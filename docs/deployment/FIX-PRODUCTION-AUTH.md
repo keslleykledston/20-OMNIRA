@@ -3,6 +3,14 @@
 Atualizado em 2026-09-20. Substitui a versão anterior deste documento, que
 assumia uma arquitetura que não é a que roda no servidor.
 
+> **Nota de validade (2026-10-19): documento histórico.** A topologia descrita
+> abaixo (Vite no host, TLS self-signed, auth mock/lab) foi superada pela
+> topologia registrada em `docs/operations/PILOT-RUNBOOK.md` e nos gates
+> posteriores de produção piloto. Não use os comandos desta página para
+> provisionar o host atual ou um host novo. Para migração entre hosts, siga
+> `docs/operations/HOST-MIGRATION-RUNBOOK.md`; confirme a realidade nos hosts
+> antes de declarar qualquer estado implantado.
+
 ## Arquitetura real do host `omnira.devops.k3gsolutions.com.br`
 
 O vhost é servido pelo **nginx do host** (não pelo container `web` do compose):
