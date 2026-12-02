@@ -9,12 +9,20 @@ services:
     # allowlist para a internet.
     extra_hosts:
     - auth.devops.k3gsolutions.com.br:172.18.0.1
+    # auth.omnira.k3gsolutions.com.br é hoje o hostname oficial do Keycloak
+    # (PILOT.1C), mas resolve pro IP público deste mesmo host — mesmo hairpin
+    # NAT do item acima. Como o nginx local só tem certificado do
+    # auth.devops.*, apontar pro NPM via LAN (172.30.0.107) em vez da bridge
+    # local: ele detém o certificado Let's Encrypt correto para este nome.
+    - auth.omnira.k3gsolutions.com.br:172.30.0.107
     ports: null
     environment:
       TZ: America/Manaus
     volumes:
     - /opt/omnira-media:/var/lib/omnira/media:ro
   worker:
+    extra_hosts:
+    - auth.omnira.k3gsolutions.com.br:172.30.0.107
     environment:
       TZ: America/Manaus
     volumes:
