@@ -1,5 +1,7 @@
 import { builtinEnvironments } from 'vitest/environments'
 
+type SetupOptions = Parameters<typeof builtinEnvironments.jsdom.setup>[1]
+
 // Vitest's built-in "jsdom" environment shadows AbortController/AbortSignal with jsdom's own
 // DOM-spec classes (vitest/dist/vendor keeps them in its override list). Node's own fetch/Request
 // validate a `signal` option against NODE's AbortSignal class, not whatever is on globalThis at
@@ -20,9 +22,9 @@ for (const key of NATIVE_KEYS) native[key] = (globalThis as Record<string, unkno
 export default {
   name: 'jsdom-node-fetch',
   transformMode: builtinEnvironments.jsdom.transformMode,
-  async setup(global, options) {
+  async setup(global: typeof globalThis, options: SetupOptions) {
     const result = await builtinEnvironments.jsdom.setup(global, options)
-    for (const key of NATIVE_KEYS) global[key] = native[key]
+    for (const key of NATIVE_KEYS) (global as Record<string, unknown>)[key] = native[key]
     return result
   },
 }
