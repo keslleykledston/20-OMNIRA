@@ -46,7 +46,7 @@ type EngineConfig struct {
 
 func DefaultEngineConfig() EngineConfig {
 	return EngineConfig{BatchRunes: 12000, BatchMessages: 80, MessageRunes: 600, MaxBatchesLive: 4, MaxBatchesBoot: 12, MaxImportBatches: 300,
-		MaxItemsInPrompt: 40, MemoryRunes: 6000, MinInterval: 10 * time.Minute, AutoMinNew: 25, AutoMaxAge: 6 * time.Hour, AutoMinOld: 5,
+		MaxItemsInPrompt: 40, MemoryRunes: 6000, MinInterval: 2 * time.Minute, AutoMinNew: 6, AutoMaxAge: 2 * time.Minute, AutoMinOld: 1,
 		ConsolidateEvery: 7 * 24 * time.Hour, ConsolidateMin: 5, MaxCandidates: 60, ProviderRetryDelay: 3 * time.Second}
 }
 
