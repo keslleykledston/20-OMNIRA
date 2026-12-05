@@ -12,6 +12,16 @@ export default defineConfig({
     environment: path.resolve(__dirname, './src/test-env/jsdom-node-fetch.ts'),
     setupFiles: ['./src/setupTests.ts'],
     exclude: ['node_modules', 'dist', 'e2e', 'e2e-real', 'e2e-oidc', 'tests/e2e'],
+    // This host has 8 cores but only ~7GB RAM, often already under memory pressure from the other
+    // services it runs (see docs/ops/ for the full stack) — vitest's default thread count (one per
+    // core) was oversubscribing it, causing random waitFor() timeouts under load: a different single
+    // test failing on most full-suite runs, always passing alone. Capping concurrency fixed it.
+    poolOptions: {
+      threads: {
+        maxThreads: 2,
+        minThreads: 1,
+      },
+    },
   },
   resolve: {
     alias: {
