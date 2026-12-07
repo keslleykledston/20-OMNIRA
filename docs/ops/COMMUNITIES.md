@@ -1,8 +1,11 @@
 # Comunidades Operacionais — operação (ADR-0061)
 
-Estado (2026-12-07): **implementado na branch `feature/operational-communities`, nunca ligado em nenhum
-ambiente**. Migrations `000208`–`000210` são aditivas e inertes com as flags desligadas (padrão). Baseline:
-`823563f` (main). Relatório completo: ver mensagem final da sessão / PR.
+Estado (2026-12-07): mesclado em `main` (PR #4) e **ativo em produção neste host**:
+`OMNIRA_OPERATIONAL_COMMUNITIES_ENABLED=true` (API registrada), `OMNIRA_OPERATIONAL_COMMUNITIES_AI_CLASSIFY_ENABLED=false`
+(sugestão de IA continua desligada, pendente de homologação — passo 6 abaixo). Migrations `000208`–`000210`
+aplicadas no Postgres real. Backup pré-deploy: `backups/omnira_dev/omnira_dev_20261207T210312Z.dump`.
+Nenhuma comunidade criada ainda em nenhum tenant real — API disponível, mas sem uso de produto ainda
+(ver passo 5 abaixo, ainda pendente). Relatório completo: `docs/delivery/OPERATIONAL-COMMUNITIES-REPORT.md`.
 
 ## O que é
 
