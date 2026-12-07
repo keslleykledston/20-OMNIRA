@@ -55,18 +55,19 @@ func (h *Handler) WithRoutingEngine(enabled bool) *Handler {
 // ---- shapes
 
 type communityItem struct {
-	ID                uuid.UUID  `json:"id"`
-	Name              string     `json:"name"`
-	Description       string     `json:"description"`
-	Icon              string     `json:"icon"`
-	Color             string     `json:"color"`
-	OperationalType   string     `json:"operational_type"`
-	PrimaryAccountID  *uuid.UUID `json:"primary_account_id"`
-	ContractReference string     `json:"contract_reference"`
-	SortOrder         int        `json:"sort_order"`
-	Status            string     `json:"status"`
-	CreatedAt         time.Time  `json:"created_at"`
-	UpdatedAt         time.Time  `json:"updated_at"`
+	ID                 uuid.UUID  `json:"id"`
+	Name               string     `json:"name"`
+	Description        string     `json:"description"`
+	Icon               string     `json:"icon"`
+	Color              string     `json:"color"`
+	OperationalType    string     `json:"operational_type"`
+	PrimaryAccountID   *uuid.UUID `json:"primary_account_id"`
+	PrimaryAccountName *string    `json:"primary_account_name"`
+	ContractReference  string     `json:"contract_reference"`
+	SortOrder          int        `json:"sort_order"`
+	Status             string     `json:"status"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 }
 
 type itemLinkItem struct {
@@ -189,6 +190,8 @@ func (h *Handler) record(r *http.Request, tc *tenancydomain.TenantContext, resou
 	_ = h.audit.Store(r.Context(), ev)
 }
 
+// scanCommunity reads the plain (RETURNING-compatible, no JOIN) column set — Create/Update can't JOIN
+// inside a RETURNING clause. fillAccountName below resolves the account's name afterwards.
 func scanCommunity(row pgx.Row) (*communityItem, error) {
 	var c communityItem
 	if err := row.Scan(&c.ID, &c.Name, &c.Description, &c.Icon, &c.Color, &c.OperationalType,
@@ -198,8 +201,29 @@ func scanCommunity(row pgx.Row) (*communityItem, error) {
 	return &c, nil
 }
 
+func fillAccountName(ctx context.Context, q platformdb.Querier, c *communityItem) error {
+	if c == nil || c.PrimaryAccountID == nil {
+		return nil
+	}
+	return q.QueryRow(ctx, `SELECT name FROM customer_accounts WHERE id=$1`, *c.PrimaryAccountID).Scan(&c.PrimaryAccountName)
+}
+
+// scanCommunityWithAccount reads the JOINed column set used by List/Get (read-only, no RETURNING
+// constraint): the SAME base columns plus the account's name in one round trip.
+func scanCommunityWithAccount(row pgx.Row) (*communityItem, error) {
+	var c communityItem
+	if err := row.Scan(&c.ID, &c.Name, &c.Description, &c.Icon, &c.Color, &c.OperationalType,
+		&c.PrimaryAccountID, &c.ContractReference, &c.SortOrder, &c.Status, &c.CreatedAt, &c.UpdatedAt, &c.PrimaryAccountName); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
 const communitySelectColumns = `id, name, description, coalesce(icon,''), coalesce(color,''), operational_type,
 	primary_account_id, coalesce(contract_reference,''), sort_order, status, created_at, updated_at`
+
+const communitySelectColumnsWithAccount = `c.id, c.name, c.description, coalesce(c.icon,''), coalesce(c.color,''), c.operational_type,
+	c.primary_account_id, coalesce(c.contract_reference,''), c.sort_order, c.status, c.created_at, c.updated_at, a.name`
 
 // ---- Communities CRUD
 
@@ -272,6 +296,10 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to create community", http.StatusInternalServerError)
 		return
 	}
+	if err := fillAccountName(ctx, q, created); err != nil {
+		http.Error(w, "failed to read primary account name", http.StatusInternalServerError)
+		return
+	}
 	h.record(r, tc, auditdomain.ResourceCommunity, id, auditdomain.ActionCommunityCreated, map[string]any{"name": req.Name})
 	writeJSON(w, http.StatusCreated, created)
 }
@@ -294,11 +322,12 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := platformdb.QuerierFromContext(ctx, h.pool)
 	rows, err := q.Query(ctx, `
-		SELECT `+communitySelectColumns+` FROM operational_communities
-		WHERE tenant_id=$1
-		  AND ($2='all' OR status=$2)
-		  AND ($3='' OR name ILIKE '%'||$3||'%')
-		ORDER BY sort_order, lower(name)`, tc.TenantID, status, search)
+		SELECT `+communitySelectColumnsWithAccount+` FROM operational_communities c
+		LEFT JOIN customer_accounts a ON a.tenant_id=c.tenant_id AND a.id=c.primary_account_id
+		WHERE c.tenant_id=$1
+		  AND ($2='all' OR c.status=$2)
+		  AND ($3='' OR c.name ILIKE '%'||$3||'%')
+		ORDER BY c.sort_order, lower(c.name)`, tc.TenantID, status, search)
 	if err != nil {
 		http.Error(w, "failed to list communities", http.StatusInternalServerError)
 		return
@@ -306,7 +335,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	out := []communityItem{}
 	for rows.Next() {
-		c, err := scanCommunity(rows)
+		c, err := scanCommunityWithAccount(rows)
 		if err != nil {
 			http.Error(w, "failed to read communities", http.StatusInternalServerError)
 			return
@@ -326,8 +355,10 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	c, err := scanCommunity(platformdb.QuerierFromContext(ctx, h.pool).QueryRow(ctx,
-		`SELECT `+communitySelectColumns+` FROM operational_communities WHERE id=$1`, id))
+	c, err := scanCommunityWithAccount(platformdb.QuerierFromContext(ctx, h.pool).QueryRow(ctx,
+		`SELECT `+communitySelectColumnsWithAccount+` FROM operational_communities c
+		 LEFT JOIN customer_accounts a ON a.tenant_id=c.tenant_id AND a.id=c.primary_account_id
+		 WHERE c.id=$1`, id))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.Error(w, "not found", http.StatusNotFound)
@@ -427,6 +458,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.Error(w, "failed to update community", http.StatusInternalServerError)
+		return
+	}
+	if err := fillAccountName(ctx, q, updated); err != nil {
+		http.Error(w, "failed to read primary account name", http.StatusInternalServerError)
 		return
 	}
 	h.record(r, tc, auditdomain.ResourceCommunity, id, auditdomain.ActionCommunityUpdated, nil)
