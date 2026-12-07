@@ -23,7 +23,7 @@ const (
 	TypeUnclassified  OperationalType = "unclassified"   // Cenário F: ainda sem classificação
 )
 
-func (t OperationalType) valid() bool {
+func (t OperationalType) Valid() bool {
 	switch t {
 	case TypeDirect, TypeOutsourcedISP, TypeClientGroup, TypeMonitoring, TypeInternal, TypeUnclassified:
 		return true
@@ -70,7 +70,7 @@ func NewCommunity(tenantID uuid.UUID, name string, operationalType OperationalTy
 	if operationalType == "" {
 		operationalType = TypeUnclassified
 	}
-	if !operationalType.valid() {
+	if !operationalType.Valid() {
 		return nil, errors.New("community: invalid operational type")
 	}
 	return &Community{

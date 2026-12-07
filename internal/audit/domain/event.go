@@ -66,13 +66,12 @@ const (
 	ActionGroupParticipantCompanyLinked   AuditAction = "group.participant_company_linked"
 	ActionGroupParticipantCompanyUnlinked AuditAction = "group.participant_company_unlinked"
 	// ADR-0061: Comunidades Operacionais — agrupador organizacional (nunca concede acesso a dados).
-	ActionCommunityCreated           AuditAction = "community.created"
-	ActionCommunityUpdated           AuditAction = "community.updated"
-	ActionCommunityArchived          AuditAction = "community.archived"
-	ActionCommunityItemLinked        AuditAction = "community.item_linked"
-	ActionCommunityItemUnlinked      AuditAction = "community.item_unlinked"
-	ActionCommunityItemReclassified  AuditAction = "community.item_reclassified"
-	ActionCommunityPreferenceChanged AuditAction = "community.preference_changed"
+	ActionCommunityCreated          AuditAction = "community.created"
+	ActionCommunityUpdated          AuditAction = "community.updated"
+	ActionCommunityArchived         AuditAction = "community.archived"
+	ActionCommunityItemLinked       AuditAction = "community.item_linked"
+	ActionCommunityItemUnlinked     AuditAction = "community.item_unlinked"
+	ActionCommunityItemReclassified AuditAction = "community.item_reclassified"
 	// ActionAttendanceOpenedFromGroup: a group never gets a queue/SLA on its own (ADR-0015) — this fires only
 	// when an agent explicitly clicks "abrir atendimento", creating a real Conversation+Ticket.
 	ActionAttendanceOpenedFromGroup    AuditAction = "community.attendance_opened_from_group"

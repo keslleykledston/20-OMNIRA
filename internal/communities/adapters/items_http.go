@@ -120,7 +120,7 @@ type communityItemView struct {
 // ListItems is the community's own tree node contents (seção 6: "grupos associados") — every ACTIVE link,
 // primary and secondary, resolved to a display name without duplicating the underlying group/conversation.
 func (h *Handler) ListItems(w http.ResponseWriter, r *http.Request) {
-	_, ok := h.session(w, r, permRead)
+	tc, ok := h.session(w, r, permRead)
 	if !ok {
 		return
 	}
@@ -129,6 +129,8 @@ func (h *Handler) ListItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	// tenant_id filtered explicitly (not left to RLS alone): has_active_membership(tenant_id, ...) checks
+	// the ROW's tenant against every tenant the session's user belongs to, not specifically this request's.
 	rows, err := platformdb.QuerierFromContext(ctx, h.pool).Query(ctx, `
 		SELECT l.id,
 		  CASE WHEN l.group_id IS NOT NULL THEN 'group' ELSE 'conversation' END,
@@ -139,8 +141,8 @@ func (h *Handler) ListItems(w http.ResponseWriter, r *http.Request) {
 		LEFT JOIN wa_groups g ON g.tenant_id=l.tenant_id AND g.id=l.group_id
 		LEFT JOIN conversations conv ON conv.tenant_id=l.tenant_id AND conv.id=l.conversation_id
 		LEFT JOIN contacts ct ON ct.tenant_id=conv.tenant_id AND ct.id=conv.contact_id
-		WHERE l.community_id=$1 AND l.status='active'
-		ORDER BY l.classification, 4`, communityID)
+		WHERE l.tenant_id=$1 AND l.community_id=$2 AND l.status='active'
+		ORDER BY l.classification, 4`, tc.TenantID, communityID)
 	if err != nil {
 		http.Error(w, "failed to list community items", http.StatusInternalServerError)
 		return
@@ -197,16 +199,17 @@ func (h *Handler) Reclassify(w http.ResponseWriter, r *http.Request) {
 			if _, err := q.Exec(ctx, `
 				UPDATE community_item_links SET classification='secondary'
 				WHERE tenant_id=$1 AND status='active' AND classification='primary' AND id<>$2
-				  AND ( (group_id IS NOT NULL AND group_id = (SELECT group_id FROM community_item_links WHERE id=$2))
-				     OR (conversation_id IS NOT NULL AND conversation_id = (SELECT conversation_id FROM community_item_links WHERE id=$2)) )`,
+				  AND ( (group_id IS NOT NULL AND group_id = (SELECT group_id FROM community_item_links WHERE tenant_id=$1 AND id=$2))
+				     OR (conversation_id IS NOT NULL AND conversation_id = (SELECT conversation_id FROM community_item_links WHERE tenant_id=$1 AND id=$2)) )`,
 				tc.TenantID, linkID); err != nil {
 				return err
 			}
 		}
+		// tenant_id filtered explicitly here too — this is the row that actually changes classification.
 		row := q.QueryRow(ctx, `
 			UPDATE community_item_links SET classification=$2, version=version+1
-			WHERE id=$1 AND status='active'
-			RETURNING `+itemLinkSelectColumns, linkID, req.Classification)
+			WHERE tenant_id=$3 AND id=$1 AND status='active'
+			RETURNING `+itemLinkSelectColumns, linkID, req.Classification, tc.TenantID)
 		var scanErr error
 		updated, scanErr = scanItemLink(row)
 		return scanErr
@@ -239,7 +242,7 @@ func (h *Handler) Unlink(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tag, err := platformdb.QuerierFromContext(ctx, h.pool).Exec(ctx, `
 		UPDATE community_item_links SET status='removed', removed_by=$2, removed_at=now()
-		WHERE id=$1 AND status='active'`, linkID, tc.ActorID)
+		WHERE id=$1 AND tenant_id=$3 AND status='active'`, linkID, tc.ActorID, tc.TenantID)
 	if err != nil {
 		http.Error(w, "failed to unlink item", http.StatusInternalServerError)
 		return
@@ -468,7 +471,7 @@ func (h *Handler) ResolveContext(w http.ResponseWriter, r *http.Request) {
 // SLA of its own (ADR-0015); a group's own activity only counts once an attendance was explicitly opened
 // from it (ADR-0061 Decision 2) and that resulting conversation got linked to this same community.
 func (h *Handler) Indicators(w http.ResponseWriter, r *http.Request) {
-	_, ok := h.session(w, r, permRead)
+	tc, ok := h.session(w, r, permRead)
 	if !ok {
 		return
 	}
@@ -479,19 +482,21 @@ func (h *Handler) Indicators(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var out indicatorsResponse
 	out.CommunityID = communityID
+	// tenant_id filtered explicitly at every step (not left to RLS alone, and not derived from the
+	// community row itself — that would resolve to a foreign tenant just as happily for a foreign id).
 	err := platformdb.QuerierFromContext(ctx, h.pool).QueryRow(ctx, `
 		WITH linked AS (
 		  SELECT group_id, conversation_id FROM community_item_links
-		  WHERE community_id=$1 AND status='active'
+		  WHERE tenant_id=$1 AND community_id=$2 AND status='active'
 		), tix AS (
 		  SELECT t.status FROM linked li
-		  JOIN tickets t ON t.tenant_id = (SELECT tenant_id FROM operational_communities WHERE id=$1) AND t.conversation_id = li.conversation_id
+		  JOIN tickets t ON t.tenant_id=$1 AND t.conversation_id = li.conversation_id
 		  WHERE li.conversation_id IS NOT NULL AND `+ticketdomain.RealTicketSQL("t")+`
 		), sla AS (
 		  SELECT DISTINCT s.conversation_id, s.state,
 		    (s.state='running' AND now() >= s.risk_at) AS at_risk
 		  FROM linked li
-		  JOIN conversation_sla s ON s.tenant_id = (SELECT tenant_id FROM operational_communities WHERE id=$1) AND s.conversation_id = li.conversation_id
+		  JOIN conversation_sla s ON s.tenant_id=$1 AND s.conversation_id = li.conversation_id
 		  WHERE li.conversation_id IS NOT NULL
 		)
 		SELECT
@@ -503,7 +508,7 @@ func (h *Handler) Indicators(w http.ResponseWriter, r *http.Request) {
 		  (SELECT count(DISTINCT conversation_id) FROM sla WHERE state='breached'),
 		  (SELECT count(*) FROM linked WHERE group_id IS NOT NULL),
 		  (SELECT count(*) FROM linked WHERE conversation_id IS NOT NULL)`,
-		communityID).Scan(&out.Open, &out.InProgress, &out.Waiting, &out.Resolved, &out.SLAAtRisk, &out.SLABreached, &out.LinkedGroups, &out.LinkedConversations)
+		tc.TenantID, communityID).Scan(&out.Open, &out.InProgress, &out.Waiting, &out.Resolved, &out.SLAAtRisk, &out.SLABreached, &out.LinkedGroups, &out.LinkedConversations)
 	if err != nil {
 		http.Error(w, "failed to compute indicators", http.StatusInternalServerError)
 		return

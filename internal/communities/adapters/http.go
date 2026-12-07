@@ -354,7 +354,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
-	_, ok := h.session(w, r, permRead)
+	tc, ok := h.session(w, r, permRead)
 	if !ok {
 		return
 	}
@@ -363,10 +363,13 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	// tenant_id is filtered explicitly, never left to RLS alone: has_active_membership(tenant_id, ...)
+	// checks the ROW's tenant against every tenant the session's user belongs to, not specifically the
+	// tenant this request's URL names — a user who is also a member of another tenant must not reach it.
 	c, err := scanCommunityWithAccount(platformdb.QuerierFromContext(ctx, h.pool).QueryRow(ctx,
 		`SELECT `+communitySelectColumnsWithAccount+` FROM operational_communities c
 		 LEFT JOIN customer_accounts a ON a.tenant_id=c.tenant_id AND a.id=c.primary_account_id
-		 WHERE c.id=$1`, id))
+		 WHERE c.tenant_id=$1 AND c.id=$2`, tc.TenantID, id))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.Error(w, "not found", http.StatusNotFound)
@@ -443,7 +446,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			  contract_reference = CASE WHEN $11::boolean THEN $12 ELSE contract_reference END,
 			  sort_order = COALESCE($13, sort_order),
 			  updated_by = $14, updated_at = now()
-			WHERE id=$1 AND status='active'
+			WHERE id=$1 AND tenant_id=$15 AND status='active'
 			RETURNING `+communitySelectColumns,
 			id, req.Name, req.Description,
 			req.Icon != nil, nullIfEmptyPtr(req.Icon),
@@ -451,7 +454,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			req.OperationalType,
 			hasAccountChange, accountID,
 			req.ContractReference != nil, nullIfEmptyPtr(req.ContractReference),
-			req.SortOrder, tc.ActorID)
+			req.SortOrder, tc.ActorID, tc.TenantID)
 		var scanErr error
 		updated, scanErr = scanCommunity(row)
 		return scanErr
@@ -488,7 +491,7 @@ func (h *Handler) Archive(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tag, err := platformdb.QuerierFromContext(ctx, h.pool).Exec(ctx, `
 		UPDATE operational_communities SET status='archived', archived_at=now(), updated_by=$2, updated_at=now()
-		WHERE id=$1 AND status='active'`, id, tc.ActorID)
+		WHERE id=$1 AND tenant_id=$3 AND status='active'`, id, tc.ActorID, tc.TenantID)
 	if err != nil {
 		http.Error(w, "failed to archive community", http.StatusInternalServerError)
 		return

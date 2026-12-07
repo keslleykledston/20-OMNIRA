@@ -189,7 +189,7 @@ func (h *Handler) UpdateRule(w http.ResponseWriter, r *http.Request) {
 			UPDATE community_classification_rules SET
 			  name = COALESCE($2, name), priority = COALESCE($3, priority), is_active = COALESCE($4, is_active),
 			  updated_by = $5, updated_at = now()
-			WHERE id=$1 RETURNING `+ruleSelectColumns, id, req.Name, req.Priority, req.IsActive, tc.ActorID)
+			WHERE id=$1 AND tenant_id=$6 RETURNING `+ruleSelectColumns, id, req.Name, req.Priority, req.IsActive, tc.ActorID, tc.TenantID)
 		var scanErr error
 		updated, scanErr = scanRule(row)
 		return scanErr
@@ -216,7 +216,8 @@ func (h *Handler) DeleteRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tag, err := platformdb.QuerierFromContext(ctx, h.pool).Exec(ctx, `DELETE FROM community_classification_rules WHERE id=$1`, id)
+	tag, err := platformdb.QuerierFromContext(ctx, h.pool).Exec(ctx,
+		`DELETE FROM community_classification_rules WHERE id=$1 AND tenant_id=$2`, id, tc.TenantID)
 	if err != nil {
 		http.Error(w, "failed to delete rule", http.StatusInternalServerError)
 		return

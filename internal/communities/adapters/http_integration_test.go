@@ -88,6 +88,18 @@ func (e *env) member(tenant uuid.UUID, role, status string) uuid.UUID {
 	return u
 }
 
+// addMembership gives an EXISTING user a second active membership, in a DIFFERENT tenant — this is
+// exactly the real-world shape (one person on two accounts) that has_active_membership(tenant_id, ...)
+// alone cannot distinguish between: it is true for the row's tenant whenever the user belongs to it, not
+// specifically to the tenant named in the request's own URL (see cross_tenant_via_rls_test.go).
+func (e *env) addMembership(user, tenant uuid.UUID, role, status string) {
+	var roleID uuid.UUID
+	if err := e.seed.QueryRow(e.ctx, `SELECT id FROM roles WHERE key=$1 AND tenant_id IS NULL`, role).Scan(&roleID); err != nil {
+		e.t.Fatal(err)
+	}
+	e.exec(`INSERT INTO memberships(tenant_id,user_id,role_id,status) VALUES($1,$2,$3,$4)`, tenant, user, roleID, status)
+}
+
 func (e *env) group(tenant, conn uuid.UUID) uuid.UUID {
 	id := uuid.New()
 	e.exec(`INSERT INTO wa_groups(id,tenant_id,channel_connection_id,provider_group_id,name,enabled) VALUES($1,$2,$3,$4,'Fixture group',true)`,

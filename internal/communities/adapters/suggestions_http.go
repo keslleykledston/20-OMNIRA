@@ -94,7 +94,7 @@ func (h *Handler) ApproveSuggestion(w http.ResponseWriter, r *http.Request) {
 	var groupID, conversationID, communityID *uuid.UUID
 	err := q.QueryRow(ctx, `
 		SELECT group_id, conversation_id, suggested_community_id FROM community_classification_suggestions
-		WHERE id=$1 AND status='pending'`, id).Scan(&groupID, &conversationID, &communityID)
+		WHERE id=$1 AND tenant_id=$2 AND status='pending'`, id, tc.TenantID).Scan(&groupID, &conversationID, &communityID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.Error(w, "suggestion not found or already decided", http.StatusNotFound)
@@ -116,8 +116,8 @@ func (h *Handler) ApproveSuggestion(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		_, err := q.Exec(ctx, `
-			UPDATE community_classification_suggestions SET status='approved', decided_by=$2, decided_at=now() WHERE id=$1`,
-			id, tc.ActorID)
+			UPDATE community_classification_suggestions SET status='approved', decided_by=$2, decided_at=now() WHERE id=$1 AND tenant_id=$3`,
+			id, tc.ActorID, tc.TenantID)
 		return err
 	})
 	if err != nil {
@@ -144,7 +144,7 @@ func (h *Handler) RejectSuggestion(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tag, err := platformdb.QuerierFromContext(ctx, h.pool).Exec(ctx, `
 		UPDATE community_classification_suggestions SET status='rejected', decided_by=$2, decided_at=now()
-		WHERE id=$1 AND status='pending'`, id, tc.ActorID)
+		WHERE id=$1 AND tenant_id=$3 AND status='pending'`, id, tc.ActorID, tc.TenantID)
 	if err != nil {
 		http.Error(w, "failed to reject suggestion", http.StatusInternalServerError)
 		return
