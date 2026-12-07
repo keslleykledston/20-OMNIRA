@@ -109,6 +109,55 @@ func (h *Handler) LinkItem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, created)
 }
 
+type communityItemView struct {
+	ID             uuid.UUID `json:"id"`
+	Kind           string    `json:"kind"` // "group" | "conversation"
+	ItemID         uuid.UUID `json:"item_id"`
+	Name           string    `json:"name"`
+	Classification string    `json:"classification"`
+}
+
+// ListItems is the community's own tree node contents (seção 6: "grupos associados") — every ACTIVE link,
+// primary and secondary, resolved to a display name without duplicating the underlying group/conversation.
+func (h *Handler) ListItems(w http.ResponseWriter, r *http.Request) {
+	_, ok := h.session(w, r, permRead)
+	if !ok {
+		return
+	}
+	communityID, ok := pathUUID(w, r, "community_id")
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	rows, err := platformdb.QuerierFromContext(ctx, h.pool).Query(ctx, `
+		SELECT l.id,
+		  CASE WHEN l.group_id IS NOT NULL THEN 'group' ELSE 'conversation' END,
+		  COALESCE(l.group_id, l.conversation_id),
+		  COALESCE(g.name, ct.display_name, ''),
+		  l.classification
+		FROM community_item_links l
+		LEFT JOIN wa_groups g ON g.tenant_id=l.tenant_id AND g.id=l.group_id
+		LEFT JOIN conversations conv ON conv.tenant_id=l.tenant_id AND conv.id=l.conversation_id
+		LEFT JOIN contacts ct ON ct.tenant_id=conv.tenant_id AND ct.id=conv.contact_id
+		WHERE l.community_id=$1 AND l.status='active'
+		ORDER BY l.classification, 4`, communityID)
+	if err != nil {
+		http.Error(w, "failed to list community items", http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+	out := []communityItemView{}
+	for rows.Next() {
+		var it communityItemView
+		if err := rows.Scan(&it.ID, &it.Kind, &it.ItemID, &it.Name, &it.Classification); err != nil {
+			http.Error(w, "failed to read community items", http.StatusInternalServerError)
+			return
+		}
+		out = append(out, it)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 type reclassifyItemRequest struct {
 	Classification string `json:"classification"`
 }

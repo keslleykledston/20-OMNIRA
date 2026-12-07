@@ -273,6 +273,34 @@ func TestItemLink_LinkPromoteDemoteUnlink(t *testing.T) {
 	}
 }
 
+func TestListItems_ReflectsLinksAndSoftRemoval(t *testing.T) {
+	e := newEnv(t)
+	tenant := e.tenant()
+	admin := e.member(tenant, "tenant_admin", "active")
+	conn := e.connection(tenant)
+	group := e.group(tenant, conn)
+	community := e.community(tenant, admin, "Fixture")
+
+	linkRec := call(t, e.app, tenant, admin, "POST", "/x", linkItemRequest{GroupID: strPtr(group.String()), Classification: "primary"},
+		map[string]string{"community_id": community.String()}, e.h.LinkItem)
+	link := decodeBody[itemLinkItem](t, linkRec)
+
+	rec := call(t, e.app, tenant, admin, "GET", "/x", nil, map[string]string{"community_id": community.String()}, e.h.ListItems)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list items: status=%d body=%s", rec.Code, rec.Body)
+	}
+	items := decodeBody[[]communityItemView](t, rec)
+	if len(items) != 1 || items[0].Kind != "group" || items[0].ItemID != group || items[0].Name != "Fixture group" {
+		t.Fatalf("unexpected items: %+v", items)
+	}
+
+	call(t, e.app, tenant, admin, "DELETE", "/x", nil, map[string]string{"item_link_id": link.ID.String()}, e.h.Unlink)
+	rec = call(t, e.app, tenant, admin, "GET", "/x", nil, map[string]string{"community_id": community.String()}, e.h.ListItems)
+	if items := decodeBody[[]communityItemView](t, rec); len(items) != 0 {
+		t.Fatalf("removed link should disappear from the item list, got %+v", items)
+	}
+}
+
 func TestItemLink_CrossTenantGroupIsRejected(t *testing.T) {
 	e := newEnv(t)
 	tenantA := e.tenant()

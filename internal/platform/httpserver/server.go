@@ -1180,6 +1180,7 @@ func (s *Server) RegisterCommunitiesHandlers(dbPool *pgxpool.Pool, h *communitie
 	s.mux.Handle("PATCH "+base+"/{community_id}", wrap(h.Update))
 	s.mux.Handle("POST "+base+"/{community_id}/archive", wrap(h.Archive))
 	s.mux.Handle("GET "+base+"/{community_id}/indicators", wrap(h.Indicators))
+	s.mux.Handle("GET "+base+"/{community_id}/items", wrap(h.ListItems))
 	s.mux.Handle("PUT "+base+"/{community_id}/preferences", wrap(h.UpsertPreference))
 	s.mux.Handle("POST "+base+"/{community_id}/items", wrap(h.LinkItem))
 	s.mux.Handle("PATCH "+base+"/items/{item_link_id}", wrap(h.Reclassify))
