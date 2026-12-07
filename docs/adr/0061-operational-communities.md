@@ -162,3 +162,33 @@ lê o que a RLS já deixaria o ator ler; não é uma concessão nova.
 - Glossário de `operational_type` pode precisar de valor configurável por tenant além dos 6 fixos, se um
   tenant fora do perfil NOC/ISP pedir — mesma lógica da "Questão em aberto" da ADR-0056 (texto livre vs.
   enum fechado); por ora enum fechado é suficiente para os Cenários A-F do pacote.
+
+## Addendum — Fase 5 (Hub & Integrations): nenhuma projeção cross-tenant construída, por decisão
+
+A Decisão 1 original previa que a Fase 5 "reaproveitasse" a ADR-0059 como projeção da Comunidade no Hub.
+Investigando a implementação real, essa frase precisa de uma correção: a ADR-0059 não dá um atalho de
+leitura cross-tenant gratuito — `hub_group_catalog`/`hub_group_tenant_links`/`hub_tenant_relationships`
+são tabelas **novas, do próprio Hub**, com RLS própria baseada em `has_hub_manage_access(...)`; elas nunca
+teriam acesso de leitura às tabelas desta ADR (`operational_communities` etc.), cuja RLS é
+`has_active_membership(tenant_id, current_user_id())` — uma concessão de Hub (`effective_access_grants`)
+nunca satisfaz essa condição, só uma linha real em `memberships` satisfaz.
+
+**Decisão:** não construir nenhuma função nova nem tabela de catálogo para projetar Comunidades no Hub
+nesta fatia. Fazer isso corretamente exigiria o mesmo padrão que a própria ADR-0059 reservou para o seu
+caso mais simples (vincular `wa_groups`) e ainda não construiu: "uma função SECURITY DEFINER estreita
+(devolve só o id, nunca enabled/nome/mensagens)" — uma superfície nova de risco de segurança que não tem
+justificativa para ser aberta sem um pedido real do dono. "Para o MVP, persistir comunidades dentro de
+escopos de tenant" (seção 11 do pacote) é tratado literalmente: **nenhuma** leitura cross-tenant de
+Comunidades existe nesta entrega, nem através do mecanismo de delegação mais forte que a ADR-0059 oferece.
+
+Prova, em Postgres real (`internal/hub/adapters/communities_isolation_test.go`): um agente do Hub com a
+delegação MAIS forte possível sobre um tenant (`management_scopes` com `'groups'` **e** `can_manage=true`
+no grant — exatamente o suficiente para ler o catálogo da ADR-0059 daquele tenant) continua lendo **zero**
+linhas de `operational_communities`, `community_item_links`, `community_classification_rules`,
+`community_classification_suggestions` e `community_user_preferences` daquele mesmo tenant. Testado também
+com delegação parcial (sem `'groups'`) e com delegação completa num tenant **diferente**.
+
+**Se uma fatia futura pedir essa projeção**, o caminho correto é uma ADR própria descrevendo exatamente o
+que cruza a fronteira (provavelmente só nome/id da comunidade, nunca os vínculos ou a lista de grupos) por
+uma função estreita — nunca abrir as policies de RLS das tabelas desta ADR para o mecanismo de delegação do
+Hub.
