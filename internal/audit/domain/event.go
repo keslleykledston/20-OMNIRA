@@ -65,16 +65,27 @@ const (
 	ActionGroupParticipantAliasSet        AuditAction = "group.participant_alias_set"
 	ActionGroupParticipantCompanyLinked   AuditAction = "group.participant_company_linked"
 	ActionGroupParticipantCompanyUnlinked AuditAction = "group.participant_company_unlinked"
-	ActionMembershipGranted               AuditAction = "membership.granted"
-	ActionMembershipRevoked               AuditAction = "membership.revoked"
-	ActionMembershipDeactivated           AuditAction = "membership.deactivated"
-	ActionMembershipReactivated           AuditAction = "membership.reactivated"
-	ActionMembershipRoleChanged           AuditAction = "membership.role_changed"
-	ActionDeviceRevokedByAdmin            AuditAction = "device.revoked_by_admin"
-	ActionInvitationCreated               AuditAction = "membership.invitation.created"
-	ActionInvitationRevoked               AuditAction = "membership.invitation.revoked"
-	ActionInvitationResent                AuditAction = "membership.invitation.resent"
-	ActionInvitationAccepted              AuditAction = "membership.invitation.accepted"
+	// ADR-0061: Comunidades Operacionais — agrupador organizacional (nunca concede acesso a dados).
+	ActionCommunityCreated           AuditAction = "community.created"
+	ActionCommunityUpdated           AuditAction = "community.updated"
+	ActionCommunityArchived          AuditAction = "community.archived"
+	ActionCommunityItemLinked        AuditAction = "community.item_linked"
+	ActionCommunityItemUnlinked      AuditAction = "community.item_unlinked"
+	ActionCommunityItemReclassified  AuditAction = "community.item_reclassified"
+	ActionCommunityPreferenceChanged AuditAction = "community.preference_changed"
+	// ActionAttendanceOpenedFromGroup: a group never gets a queue/SLA on its own (ADR-0015) — this fires only
+	// when an agent explicitly clicks "abrir atendimento", creating a real Conversation+Ticket.
+	ActionAttendanceOpenedFromGroup AuditAction = "community.attendance_opened_from_group"
+	ActionMembershipGranted         AuditAction = "membership.granted"
+	ActionMembershipRevoked         AuditAction = "membership.revoked"
+	ActionMembershipDeactivated     AuditAction = "membership.deactivated"
+	ActionMembershipReactivated     AuditAction = "membership.reactivated"
+	ActionMembershipRoleChanged     AuditAction = "membership.role_changed"
+	ActionDeviceRevokedByAdmin      AuditAction = "device.revoked_by_admin"
+	ActionInvitationCreated         AuditAction = "membership.invitation.created"
+	ActionInvitationRevoked         AuditAction = "membership.invitation.revoked"
+	ActionInvitationResent          AuditAction = "membership.invitation.resent"
+	ActionInvitationAccepted        AuditAction = "membership.invitation.accepted"
 	// ADR-0046: the invitee's sign-in account at the identity provider (prepared = created or refreshed, or left as the person's own).
 	ActionInvitationLoginPrepared  AuditAction = "membership.invitation.login_prepared"
 	ActionInvitationLoginDisabled  AuditAction = "membership.invitation.login_disabled"
@@ -181,6 +192,9 @@ const (
 	ResourceSLAPolicy          ResourceType = "sla_policy"
 	ResourceExternalApp        ResourceType = "external_app"
 	ResourceChannelParticipant ResourceType = "channel_participant"
+	// ADR-0061.
+	ResourceCommunity         ResourceType = "operational_community"
+	ResourceCommunityItemLink ResourceType = "community_item_link"
 )
 
 // AuditEvent — evento de auditoria.

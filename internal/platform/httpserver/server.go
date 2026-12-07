@@ -21,6 +21,7 @@ import (
 	auditapplication "github.com/omnira/omnira/internal/audit/application"
 	auditdomain "github.com/omnira/omnira/internal/audit/domain"
 	channeladapters "github.com/omnira/omnira/internal/channels/adapters"
+	communitiesadapters "github.com/omnira/omnira/internal/communities/adapters"
 	contactsadapters "github.com/omnira/omnira/internal/contacts/adapters"
 	"github.com/omnira/omnira/internal/conversationcontrol"
 	dashboardadapters "github.com/omnira/omnira/internal/dashboard/adapters"
@@ -1152,6 +1153,39 @@ func (s *Server) RegisterGroupHandlers(dbPool *pgxpool.Pool, h *groupsadapters.H
 	// company) would match both patterns at once. The extra segment breaks that tie by length, nothing else.
 	s.mux.Handle("PUT "+base+"/participants/{participant_id}/company/link", wrap(h.SetParticipantCompany))
 	s.mux.Handle("DELETE "+base+"/participants/{participant_id}/company/link", wrap(h.UnlinkParticipantCompany))
+}
+
+// RegisterCommunitiesHandlers mounts ADR-0061's Operational Communities routes. enabled mirrors
+// OMNIRA_OPERATIONAL_COMMUNITIES_ENABLED (same OFF-by-default shape as RegisterHubHandlers'
+// groupOrganizerAPI): with it false, zero routes are mounted — not a 404 stub, the schema just sits
+// inert.
+func (s *Server) RegisterCommunitiesHandlers(dbPool *pgxpool.Pool, h *communitiesadapters.Handler, enabled bool) {
+	if !enabled || s.authenticator == nil {
+		return
+	}
+	authnMiddleware := authn.WebMiddleware(s.authenticator, s.sessionStore)
+	authzSvc := tenancyapplication.NewAuthorizationService(
+		tenancyadapters.NewPostgresMembershipRepository(dbPool),
+		tenancyadapters.NewPostgresTenantRepository(dbPool),
+	)
+	tenantSession := tenancyadapters.AuthorizationMiddleware(dbPool, authzSvc)
+	wrap := func(fn http.HandlerFunc) http.Handler { return authnMiddleware(tenantSession(fn)) }
+	const base = "/api/v1/tenants/{tenant_id}/communities"
+	s.mux.Handle("POST "+base, wrap(h.Create))
+	s.mux.Handle("GET "+base, wrap(h.List))
+	s.mux.Handle("GET "+base+"/unclassified", wrap(h.ListUnclassified))
+	s.mux.Handle("GET "+base+"/resolve-context", wrap(h.ResolveContext))
+	s.mux.Handle("GET "+base+"/preferences", wrap(h.ListPreferences))
+	s.mux.Handle("GET "+base+"/{community_id}", wrap(h.Get))
+	s.mux.Handle("PATCH "+base+"/{community_id}", wrap(h.Update))
+	s.mux.Handle("POST "+base+"/{community_id}/archive", wrap(h.Archive))
+	s.mux.Handle("GET "+base+"/{community_id}/indicators", wrap(h.Indicators))
+	s.mux.Handle("PUT "+base+"/{community_id}/preferences", wrap(h.UpsertPreference))
+	s.mux.Handle("POST "+base+"/{community_id}/items", wrap(h.LinkItem))
+	s.mux.Handle("PATCH "+base+"/items/{item_link_id}", wrap(h.Reclassify))
+	s.mux.Handle("DELETE "+base+"/items/{item_link_id}", wrap(h.Unlink))
+	// ADR-0061 Decision 2: the only way a group gets a queue/SLA — an explicit agent click, never automatic.
+	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/groups/{group_id}/attendances", wrap(h.OpenAttendanceFromGroup))
 }
 
 // RegisterSLAAlertFeatureFlagHandlers mounts the ADR-0058 operator kill switch's admin endpoint:

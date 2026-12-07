@@ -30,6 +30,7 @@ import (
 	channelcrypto "github.com/omnira/omnira/internal/channels/adapters/crypto"
 	"github.com/omnira/omnira/internal/channels/adapters/waha"
 	channelapplication "github.com/omnira/omnira/internal/channels/application"
+	communitiesadapters "github.com/omnira/omnira/internal/communities/adapters"
 	crmevidenceadapters "github.com/omnira/omnira/internal/crmevidence/adapters"
 	"github.com/omnira/omnira/internal/entitlements"
 	flowsadapters "github.com/omnira/omnira/internal/flows/adapters"
@@ -428,6 +429,11 @@ func main() {
 		return err
 	})
 	srv.RegisterGroupHandlers(dbPool, groupsHandler)
+	// ADR-0061: Operational Communities. OFF by default (OMNIRA_OPERATIONAL_COMMUNITIES_ENABLED); the
+	// attendance-opening handler reuses the SAME routing-engine decision as the inbound webhook path
+	// (cfg.RoutingEngineEnabled), never a second, drifting copy of it.
+	communitiesHandler := communitiesadapters.NewHandler(dbPool, auditadapters.NewPostgresAuditEventRepository(dbPool)).WithRoutingEngine(cfg.RoutingEngineEnabled)
+	srv.RegisterCommunitiesHandlers(dbPool, communitiesHandler, cfg.OperationalCommunitiesEnabled)
 	if groupAIFlags.MemoryEnabled {
 		groupAIService.WithModels(intelligenceadapters.NewModelRouterFromConfig(cfg)).WithLedger(aiusageadapters.NewPostgresLedger(dbPool))
 		if groupAIFlags.ImportEnabled {
