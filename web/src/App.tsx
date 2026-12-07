@@ -17,6 +17,7 @@ import PeoplePage from './pages/PeoplePage'
 import SettingsPage from './pages/SettingsPage'
 import ExternalAppsPage from './pages/ExternalAppsPage'
 import GroupsPage from './pages/GroupsPage'
+import CommunitiesPage from './pages/CommunitiesPage'
 import AttendanceSectorsPage from './pages/AttendanceSectorsPage'
 import AttendanceCalendarsPage from './pages/AttendanceCalendarsPage'
 import AttendanceShiftsPage from './pages/AttendanceShiftsPage'
@@ -57,6 +58,7 @@ function AppRoutes() {
         <Route path="/acessos" element={<ToConsole />} />
         <Route path="/instancias/*" element={<ToConsole />} />
         <Route path="/groups" element={<GroupsPage />} />
+        <Route path="/communities" element={<CommunitiesPage />} />
         <Route path="/flows" element={<FlowsPage />} />
         <Route path="/flows/:flowId" element={<FlowEditorPage />} />
         <Route path="/contacts" element={<ContactsPage />} />

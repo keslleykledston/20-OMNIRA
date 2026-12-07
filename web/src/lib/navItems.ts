@@ -20,6 +20,9 @@ export const GROUP_ORDER: NavGroup[] = ['operacao', 'automacao', 'configuracao']
 export const navItems: NavItem[] = [
   { label: 'Dashboard', path: '/', icon: 'dashboard', group: 'operacao' },
   { label: 'Conversas', path: '/inbox', icon: 'conversations', group: 'operacao' },
+  // ADR-0061: sempre visível, como Grupos; o acesso é conferido dentro da página (community.read),
+  // concedido a tenant_agent de propósito — é a navegação do próprio agente, não uma tela administrativa.
+  { label: 'Comunidades', path: '/communities', icon: 'layers', group: 'operacao' },
   { label: 'Tickets', path: '/tickets', icon: 'tickets', group: 'operacao' },
   // PRODUCT.7A2: always visible in the sidebar, same convention as
   // Supervisor — access itself is gated inside the page
