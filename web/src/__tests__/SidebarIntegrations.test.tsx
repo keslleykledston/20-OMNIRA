@@ -26,7 +26,7 @@ describe('Sidebar — aplicações externas (ADR-0048)', () => {
     const groups = screen.getAllByRole('group')
     expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual(['Operação', 'Automação e canais', 'Configuração'])
     const names = (g: HTMLElement) => within(g).getAllByRole('link').map((l) => l.getAttribute('title')).filter((t) => t !== 'Relatórios') // Relatórios is mock-backed: only in development
-    expect(names(groups[0])).toEqual(['Dashboard', 'Conversas', 'Tickets', 'Reconciliação', 'Contatos', 'Supervisor'])
+    expect(names(groups[0])).toEqual(['Dashboard', 'Conversas', 'Comunidades', 'Tickets', 'Reconciliação', 'Contatos', 'Supervisor'])
     expect(names(groups[1])).toEqual(['Automação', 'Canais', 'Grupos'])
     expect(names(groups[2])).toEqual(['Pessoas', 'Setores e horários', 'Integrações', 'Configurações'])
     const icons = screen.getAllByRole('link').map((l) => l.querySelector('svg path')?.getAttribute('d'))

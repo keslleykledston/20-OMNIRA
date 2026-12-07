@@ -20,6 +20,9 @@ interface Props {
   icon?: IconName
   defaultOpen?: boolean
   children: ReactNode
+  /** Optional: also told about every open/close, on top of the localStorage write below — e.g. ADR-0061's
+   * community_user_preferences, so the choice follows the person across devices, not just this browser. */
+  onOpenChange?: (open: boolean) => void
 }
 
 /**
@@ -27,7 +30,7 @@ interface Props {
  * own children keep their data and behaviour; their first heading is read by screen readers but not repeated on screen,
  * since the section title already names it.
  */
-export function CollapsibleSection({ id, title, icon, defaultOpen = false, children }: Props) {
+export function CollapsibleSection({ id, title, icon, defaultOpen = false, children, onOpenChange }: Props) {
   const [open, setOpen] = useState(() => remembered(id, defaultOpen))
   return (
     <details
@@ -40,6 +43,7 @@ export function CollapsibleSection({ id, title, icon, defaultOpen = false, child
         } catch {
           /* the choice just is not remembered */
         }
+        onOpenChange?.(next)
       }}
       className="group border-b border-border-subtle"
     >

@@ -17,9 +17,12 @@ import { groupErrorMessage, groupsAPI, type Group, type GroupMessage, type Group
 import { RELATIONSHIP_LABEL } from '../../lib/contacts'
 import { dayLabel } from '../../lib/inboxModel'
 import { getTenantId } from '../../lib/session'
+import { useAccess } from '../../lib/useAccess'
 import { GroupAccountLink } from './GroupAccountLink'
 import { GroupMessageMedia } from './GroupMessageMedia'
 import { ParticipantProfileModal } from './ParticipantProfileModal'
+import { CommunityContextLine } from '../communities/CommunityContextLine'
+import { OpenAttendanceModal } from '../communities/OpenAttendanceModal'
 import clsx from 'clsx'
 
 interface Props {
@@ -41,6 +44,9 @@ export function GroupThread({ group, canManage, onBack }: Props) {
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [editingParticipant, setEditingParticipant] = useState<string | null>(null)
+  const [openingAttendance, setOpeningAttendance] = useState(false)
+  const access = useAccess()
+  const canOpenAttendance = access.can('conversation.claim')
 
   const setPurpose = useMutation({
     mutationFn: (purpose: GroupPurpose) => groupsAPI.setPurpose(group.id, purpose),
@@ -113,6 +119,7 @@ export function GroupThread({ group, canManage, onBack }: Props) {
             <div className="mt-1">
               <GroupAccountLink group={group} canManage={canManage} />
             </div>
+            <CommunityContextLine groupId={group.id} />
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -174,6 +181,12 @@ export function GroupThread({ group, canManage, onBack }: Props) {
               </label>
             )
           })()}
+          {/* ADR-0061 Decisão 2: a única forma de um grupo ganhar fila/SLA — clique explícito do agente. */}
+          {canOpenAttendance && (
+            <Button size="sm" variant="secondary" onClick={() => setOpeningAttendance(true)}>
+              Abrir atendimento
+            </Button>
+          )}
           {/* renders nothing unless the group copilot exists for this tenant and person (ADR-0060) */}
           <GroupCopilot group={group} />
           {canManage && (
@@ -316,6 +329,9 @@ export function GroupThread({ group, canManage, onBack }: Props) {
           participantId={editingParticipant}
           onClose={() => setEditingParticipant(null)}
         />
+      )}
+      {canOpenAttendance && (
+        <OpenAttendanceModal groupId={group.id} groupName={group.name} open={openingAttendance} onClose={() => setOpeningAttendance(false)} />
       )}
     </div>
   )

@@ -11,7 +11,7 @@ Memória por grupo de WhatsApp (itens tipados com evidência, editáveis por pes
 | `OMNIRA_GROUP_MEMORY_ENABLED` | false | registra a API de IA de grupo (api) e liga o worker que mantém a memória |
 | `OMNIRA_GROUP_IMPORT_ENABLED` | false | importar arquivo (precisa `OMNIRA_CREDENTIALS_KEY` e antivírus) |
 | `OMNIRA_GROUP_PROPOSALS_ENABLED` | false | rascunhar/aprovar ocorrência e tarefa (precisa `OMNIRA_SERVICE_CONTEXT_ENABLED=true`) |
-| `OMNIRA_GROUP_AUTO_ANALYZE` | false | o worker lê um grupo sozinho (volume ≥ 25 msgs, ou ≥ 5 msgs paradas há 6 h); desligado = só quando alguém pede |
+| `OMNIRA_GROUP_AUTO_ANALYZE` | false | o worker lê um grupo sozinho em janela curta (volume ≥ 6 msgs novas, ou ≥ 1 msg parada há 2 min), no mínimo a cada 2 min; desligado = só quando alguém pede |
 | `OMNIRA_GROUP_AI_DAILY_CALLS` | 48 | chamadas ao modelo por grupo por dia (trava de custo) |
 | `OMNIRA_GROUP_RAW_RETENTION_DAYS` | 90 | prazo do raw cifrado |
 | `OMNIRA_GROUP_IMPORT_TZ` | America/Manaus | fuso em que o aparelho exportou a conversa |

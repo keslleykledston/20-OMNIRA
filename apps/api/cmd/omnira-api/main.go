@@ -30,6 +30,8 @@ import (
 	channelcrypto "github.com/omnira/omnira/internal/channels/adapters/crypto"
 	"github.com/omnira/omnira/internal/channels/adapters/waha"
 	channelapplication "github.com/omnira/omnira/internal/channels/application"
+	communitiesadapters "github.com/omnira/omnira/internal/communities/adapters"
+	communitiesapp "github.com/omnira/omnira/internal/communities/application"
 	crmevidenceadapters "github.com/omnira/omnira/internal/crmevidence/adapters"
 	"github.com/omnira/omnira/internal/entitlements"
 	flowsadapters "github.com/omnira/omnira/internal/flows/adapters"
@@ -428,6 +430,17 @@ func main() {
 		return err
 	})
 	srv.RegisterGroupHandlers(dbPool, groupsHandler)
+	// ADR-0061: Operational Communities. OFF by default (OMNIRA_OPERATIONAL_COMMUNITIES_ENABLED); the
+	// attendance-opening handler reuses the SAME routing-engine decision as the inbound webhook path
+	// (cfg.RoutingEngineEnabled), never a second, drifting copy of it.
+	communitiesHandler := communitiesadapters.NewHandler(dbPool, auditadapters.NewPostgresAuditEventRepository(dbPool)).WithRoutingEngine(cfg.RoutingEngineEnabled)
+	// ADR-0061 Fase 4: AI classification is its OWN sub-flag — rules/manual classification work with it
+	// off. Platform-funded (same router group memory/copilot already use), never the tenant's own key.
+	if cfg.OperationalCommunitiesAIClassifyEnabled {
+		communitiesHandler.WithClassifier(communitiesapp.NewModelClassifier(
+			intelligenceadapters.NewModelRouterFromConfig(cfg), aiusageadapters.NewPostgresLedger(dbPool)))
+	}
+	srv.RegisterCommunitiesHandlers(dbPool, communitiesHandler, cfg.OperationalCommunitiesEnabled)
 	if groupAIFlags.MemoryEnabled {
 		groupAIService.WithModels(intelligenceadapters.NewModelRouterFromConfig(cfg)).WithLedger(aiusageadapters.NewPostgresLedger(dbPool))
 		if groupAIFlags.ImportEnabled {

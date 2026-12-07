@@ -8,6 +8,10 @@ import { analysisPending, consolidationPending, importInProgress } from './group
 export const groupAiKey = (groupId: string) => ['group-ai', getTenantId(), groupId] as const
 
 const POLL_MS = 8_000
+// an automatic run (no explicit "Analisar agora") never sets analyze_requested_at, so analysisPending()
+// stays false for it; without this slower background poll, the panel would only pick up an automatic
+// run's result on next mount/reload, never while someone is looking at it.
+const POLL_MS_BACKGROUND = 30_000
 
 /**
  * The memory and where the reading stands. It is also the feature probe: 404 = the copilot is off (no panel),
@@ -20,7 +24,11 @@ export function useGroupMemory(groupId: string, opts: { enabled: boolean; includ
     queryFn: () => groupAiAPI.memory(groupId, includeSuperseded ? { include_superseded: true } : {}),
     enabled: opts.enabled && !!getTenantId() && !!groupId,
     retry: false,
-    refetchInterval: (q) => (opts.poll && (analysisPending(q.state.data?.state) || consolidationPending(q.state.data?.state)) ? POLL_MS : false),
+    refetchInterval: (q) => {
+      if (!opts.poll) return false
+      if (analysisPending(q.state.data?.state) || consolidationPending(q.state.data?.state)) return POLL_MS
+      return POLL_MS_BACKGROUND
+    },
   })
 }
 
