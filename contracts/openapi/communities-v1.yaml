@@ -1,0 +1,474 @@
+openapi: 3.0.3
+info:
+  title: OMNIRA Operational Communities API
+  version: 0.1.0
+  description: |
+    Operational Communities (ADR-0061): a tenant-scoped organizational grouping of WhatsApp groups and,
+    optionally, conversations — never an authorization boundary of its own. Whoever can read a group or
+    conversation under its own RLS can read it whether or not it is linked to a community; linking never
+    widens access.
+
+    Kept as its own contract so the module ships without touching `omnira-v1.yaml`, same convention as
+    `group-ai-v1.yaml`. Everything is behind `OMNIRA_OPERATIONAL_COMMUNITIES_ENABLED` (default off); with it
+    off these routes are not registered at all, not a 404 stub.
+
+    Authorization is by permission key: `community.read` (admin, supervisor AND agent — this is the
+    agent's own navigation, unlike `group.read` which stays admin/supervisor-only) and `community.manage`
+    (admin, supervisor; everything that creates/edits/links/classifies). Opening an attendance from a group
+    additionally requires `conversation.claim` (the same permission manually opening any 1:1 conversation
+    already requires). Error bodies are short plain text.
+servers:
+  - url: /api/v1
+paths:
+  /tenants/{tenant_id}/communities:
+    get:
+      operationId: listCommunities
+      tags: [Communities]
+      summary: List the tenant's communities
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { name: status, in: query, schema: { type: string, enum: [active, archived, all], default: active } }
+        - { name: search, in: query, schema: { type: string, maxLength: 200 } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Community' } } } } }
+        '401': { $ref: '#/components/responses/Text' }
+        '403': { $ref: '#/components/responses/Text' }
+    post:
+      operationId: createCommunity
+      tags: [Communities]
+      summary: Create a community
+      description: Requires `community.manage`. Audited as `community.created`.
+      parameters: [{ $ref: '#/components/parameters/TenantId' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateCommunityRequest' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Community' } } } }
+        '400': { $ref: '#/components/responses/Text' }
+        '401': { $ref: '#/components/responses/Text' }
+        '403': { $ref: '#/components/responses/Text' }
+  /tenants/{tenant_id}/communities/unclassified:
+    get:
+      operationId: listUnclassifiedGroups
+      tags: [Communities]
+      summary: Every enabled group with no active primary community yet (Cenário F)
+      parameters: [{ $ref: '#/components/parameters/TenantId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/UnclassifiedGroup' } } } } }
+  /tenants/{tenant_id}/communities/resolve-context:
+    get:
+      operationId: resolveCommunityContext
+      tags: [Communities]
+      summary: Read-only, 3-state context resolution for one group or conversation
+      description: |
+        Exactly one of `group_id`/`conversation_id` is required. Never a grant — only resolves what the
+        caller's own RLS session could already read. `ambiguous` means the group's own linked account
+        disagrees with its community's primary account; no external action should proceed without the
+        agent choosing explicitly.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { name: group_id, in: query, schema: { type: string, format: uuid } }
+        - { name: conversation_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ResolvedContext' } } } }
+        '400': { $ref: '#/components/responses/Text' }
+  /tenants/{tenant_id}/communities/preferences:
+    get:
+      operationId: listCommunityPreferences
+      tags: [Communities]
+      summary: The CALLER's own favorite/expanded preferences — never another member's
+      parameters: [{ $ref: '#/components/parameters/TenantId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/CommunityPreference' } } } } }
+  /tenants/{tenant_id}/communities/{community_id}:
+    get:
+      operationId: getCommunity
+      tags: [Communities]
+      parameters: [{ $ref: '#/components/parameters/TenantId' }, { $ref: '#/components/parameters/CommunityId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Community' } } } }
+        '404': { $ref: '#/components/responses/Text' }
+    patch:
+      operationId: updateCommunity
+      tags: [Communities]
+      summary: Partial update (name/description/icon/color/operational_type/primary_account_id/contract_reference/sort_order)
+      description: Requires `community.manage`. Audited as `community.updated`.
+      parameters: [{ $ref: '#/components/parameters/TenantId' }, { $ref: '#/components/parameters/CommunityId' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateCommunityRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Community' } } } }
+        '400': { $ref: '#/components/responses/Text' }
+        '404': { $ref: '#/components/responses/Text' }
+  /tenants/{tenant_id}/communities/{community_id}/archive:
+    post:
+      operationId: archiveCommunity
+      tags: [Communities]
+      summary: Archive (never a hard delete — same convention as customer_accounts)
+      description: Requires `community.manage`. Audited as `community.archived`.
+      parameters: [{ $ref: '#/components/parameters/TenantId' }, { $ref: '#/components/parameters/CommunityId' }]
+      responses:
+        '204': { description: Archived }
+        '404': { $ref: '#/components/responses/Text' }
+  /tenants/{tenant_id}/communities/{community_id}/indicators:
+    get:
+      operationId: communityIndicators
+      tags: [Communities]
+      summary: Aggregated attendance/SLA counts of the community's LINKED CONVERSATIONS only
+      description: A group never has a ticket or SLA of its own (ADR-0015) — only a conversation opened from one, once linked, counts here.
+      parameters: [{ $ref: '#/components/parameters/TenantId' }, { $ref: '#/components/parameters/CommunityId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/CommunityIndicators' } } } }
+  /tenants/{tenant_id}/communities/{community_id}/items:
+    get:
+      operationId: listCommunityItems
+      tags: [Communities]
+      summary: The community's own linked groups/conversations (primary and secondary), resolved to a display name
+      parameters: [{ $ref: '#/components/parameters/TenantId' }, { $ref: '#/components/parameters/CommunityId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/CommunityItem' } } } } }
+    post:
+      operationId: linkCommunityItem
+      tags: [Communities]
+      summary: Link a group OR a conversation to this community (manual classification)
+      description: |
+        Requires `community.manage`. Exactly one of `group_id`/`conversation_id`. `409` when the item
+        already has an active primary community (one primary, across every community, enforced by a
+        partial unique index) or is already linked to THIS community. Never duplicates or moves the
+        underlying group/conversation. Audited as `community.item_linked`.
+      parameters: [{ $ref: '#/components/parameters/TenantId' }, { $ref: '#/components/parameters/CommunityId' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/LinkItemRequest' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/CommunityItemLink' } } } }
+        '404': { $ref: '#/components/responses/Text' }
+        '409': { $ref: '#/components/responses/Text' }
+  /tenants/{tenant_id}/communities/{community_id}/preferences:
+    put:
+      operationId: upsertCommunityPreference
+      tags: [Communities]
+      summary: Upsert the CALLER's own favorite/expanded/sort preference for this community
+      description: Only `community.read` is required — saving one's own panel layout is not an admin action.
+      parameters: [{ $ref: '#/components/parameters/TenantId' }, { $ref: '#/components/parameters/CommunityId' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpsertPreferenceRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/CommunityPreference' } } } }
+  /tenants/{tenant_id}/communities/items/{item_link_id}:
+    patch:
+      operationId: reclassifyCommunityItem
+      tags: [Communities]
+      summary: Promote a secondary link to primary (demoting the old primary of the SAME item, atomically) or demote primary to secondary
+      description: Requires `community.manage`. Audited as `community.item_reclassified`.
+      parameters: [{ $ref: '#/components/parameters/TenantId' }, { $ref: '#/components/parameters/ItemLinkId' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReclassifyRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/CommunityItemLink' } } } }
+        '404': { $ref: '#/components/responses/Text' }
+    delete:
+      operationId: unlinkCommunityItem
+      tags: [Communities]
+      summary: Unlink (always soft — the group/conversation and its history are never touched)
+      description: Requires `community.manage`. Audited as `community.item_unlinked`.
+      parameters: [{ $ref: '#/components/parameters/TenantId' }, { $ref: '#/components/parameters/ItemLinkId' }]
+      responses:
+        '204': { description: Unlinked }
+        '404': { $ref: '#/components/responses/Text' }
+  /tenants/{tenant_id}/communities/rules:
+    get:
+      operationId: listClassificationRules
+      tags: [CommunityClassification]
+      parameters: [{ $ref: '#/components/parameters/TenantId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ClassificationRule' } } } } }
+    post:
+      operationId: createClassificationRule
+      tags: [CommunityClassification]
+      summary: Create a deterministic classification rule
+      description: Requires `community.manage`. At least one match criterion is required. Audited as `community.rule_created`.
+      parameters: [{ $ref: '#/components/parameters/TenantId' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RuleRequest' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/ClassificationRule' } } } }
+        '400': { $ref: '#/components/responses/Text' }
+  /tenants/{tenant_id}/communities/rules/{rule_id}:
+    patch:
+      operationId: updateClassificationRule
+      tags: [CommunityClassification]
+      description: Requires `community.manage`. Audited as `community.rule_updated`.
+      parameters: [{ $ref: '#/components/parameters/TenantId' }, { $ref: '#/components/parameters/RuleId' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { name: { type: string }, priority: { type: integer }, is_active: { type: boolean } } } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ClassificationRule' } } } }
+        '404': { $ref: '#/components/responses/Text' }
+    delete:
+      operationId: deleteClassificationRule
+      tags: [CommunityClassification]
+      summary: Hard delete — a rule is pure configuration, not history
+      description: Requires `community.manage`. Audited as `community.rule_deleted`.
+      parameters: [{ $ref: '#/components/parameters/TenantId' }, { $ref: '#/components/parameters/RuleId' }]
+      responses:
+        '204': { description: Deleted }
+        '404': { $ref: '#/components/responses/Text' }
+  /tenants/{tenant_id}/communities/apply-rules:
+    post:
+      operationId: applyClassificationRules
+      tags: [CommunityClassification]
+      summary: Classify every enabled group still without a primary community, by active rules in priority order
+      description: |
+        Requires `community.manage`. A single deterministic statement — never reclassifies a group already
+        classified by anything (manual, another rule, or an approved AI suggestion). Idempotent: re-running
+        classifies only newly-eligible groups. Audited as `community.rules_applied`.
+      parameters: [{ $ref: '#/components/parameters/TenantId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [classified], properties: { classified: { type: integer } } } } } }
+  /tenants/{tenant_id}/communities/suggestions:
+    get:
+      operationId: listClassificationSuggestions
+      tags: [CommunityClassification]
+      summary: AI classification suggestions, for human review — never auto-applied
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { name: status, in: query, schema: { type: string, enum: [pending, approved, rejected, all], default: pending } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ClassificationSuggestion' } } } } }
+  /tenants/{tenant_id}/communities/suggestions/generate:
+    post:
+      operationId: generateClassificationSuggestions
+      tags: [CommunityClassification]
+      summary: Run the AI classifier over up to 50 unclassified groups with no pending suggestion yet
+      description: |
+        Requires `community.manage` AND `OMNIRA_OPERATIONAL_COMMUNITIES_AI_CLASSIFY_ENABLED` (else `503`).
+        Platform-funded model (the same router the group copilot, ADR-0060, already uses) — never the
+        tenant's own key. A hallucinated/out-of-list community id is dropped, never trusted. Suggestion-only:
+        nothing here writes a community_item_links row.
+      parameters: [{ $ref: '#/components/parameters/TenantId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [generated, skipped], properties: { generated: { type: integer }, skipped: { type: integer } } } } } }
+        '503': { $ref: '#/components/responses/Text' }
+  /tenants/{tenant_id}/communities/suggestions/{suggestion_id}/approve:
+    post:
+      operationId: approveClassificationSuggestion
+      tags: [CommunityClassification]
+      summary: Approve — writes a real community_item_links row (origin=ai_suggested_approved)
+      description: Requires `community.manage`. `404` if already decided (never re-applies). Audited as `community.suggestion_approved`.
+      parameters: [{ $ref: '#/components/parameters/TenantId' }, { $ref: '#/components/parameters/SuggestionId' }]
+      responses:
+        '204': { description: Approved }
+        '404': { $ref: '#/components/responses/Text' }
+        '409': { $ref: '#/components/responses/Text' }
+  /tenants/{tenant_id}/communities/suggestions/{suggestion_id}/reject:
+    post:
+      operationId: rejectClassificationSuggestion
+      tags: [CommunityClassification]
+      description: Requires `community.manage`. Never creates a link. Audited as `community.suggestion_rejected`.
+      parameters: [{ $ref: '#/components/parameters/TenantId' }, { $ref: '#/components/parameters/SuggestionId' }]
+      responses:
+        '204': { description: Rejected }
+        '404': { $ref: '#/components/responses/Text' }
+  /tenants/{tenant_id}/groups/{group_id}/attendances:
+    post:
+      operationId: openAttendanceFromGroup
+      tags: [Communities]
+      summary: The ONLY way a group's conversation gets a real ticket and a routed/SLA'd queue (ADR-0061 Decisão 2)
+      description: |
+        Requires `conversation.claim`. Exactly one of `contact_id` (existing) or `phone_e164` (found-or-created,
+        same upsert the WhatsApp webhook itself uses) identifies who is being attended — NEVER synthesized
+        from the group's own JID (ADR-0015). `subject` is required and makes the ticket real (never the
+        empty-subject placeholder the inbound webhook creates for plumbing). Idempotent: a second click with
+        the same phone reuses the same conversation/ticket and does not duplicate the community link.
+      parameters: [{ $ref: '#/components/parameters/TenantId' }, { $ref: '#/components/parameters/GroupId' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/OpenAttendanceRequest' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/OpenAttendanceResponse' } } } }
+        '400': { $ref: '#/components/responses/Text' }
+        '404': { $ref: '#/components/responses/Text' }
+components:
+  parameters:
+    TenantId: { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
+    GroupId: { name: group_id, in: path, required: true, schema: { type: string, format: uuid } }
+    CommunityId: { name: community_id, in: path, required: true, schema: { type: string, format: uuid } }
+    ItemLinkId: { name: item_link_id, in: path, required: true, schema: { type: string, format: uuid } }
+    RuleId: { name: rule_id, in: path, required: true, schema: { type: string, format: uuid } }
+    SuggestionId: { name: suggestion_id, in: path, required: true, schema: { type: string, format: uuid } }
+  responses:
+    Text: { description: Error (short plain text), content: { text/plain: { schema: { type: string } } } }
+  schemas:
+    OperationalType: { type: string, enum: [direct, outsourced_isp, client_group, monitoring, internal, unclassified] }
+    Community:
+      type: object
+      required: [id, name, description, icon, color, operational_type, primary_account_id, primary_account_name, contract_reference, sort_order, status, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, maxLength: 200 }
+        description: { type: string }
+        icon: { type: string }
+        color: { type: string }
+        operational_type: { $ref: '#/components/schemas/OperationalType' }
+        primary_account_id: { type: string, format: uuid, nullable: true }
+        primary_account_name: { type: string, nullable: true }
+        contract_reference: { type: string }
+        sort_order: { type: integer }
+        status: { type: string, enum: [active, archived] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    CreateCommunityRequest:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: string }
+        icon: { type: string }
+        color: { type: string }
+        operational_type: { $ref: '#/components/schemas/OperationalType' }
+        primary_account_id: { type: string, format: uuid, nullable: true }
+        contract_reference: { type: string }
+        sort_order: { type: integer }
+    UpdateCommunityRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, nullable: true }
+        description: { type: string, nullable: true }
+        icon: { type: string, nullable: true }
+        color: { type: string, nullable: true }
+        operational_type: { $ref: '#/components/schemas/OperationalType' }
+        primary_account_id: { type: string, format: uuid, nullable: true }
+        contract_reference: { type: string, nullable: true }
+        sort_order: { type: integer, nullable: true }
+    UnclassifiedGroup:
+      type: object
+      required: [group_id, name]
+      properties: { group_id: { type: string, format: uuid }, name: { type: string } }
+    ResolvedContext:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [resolved, ambiguous, no_access] }
+        community_id: { type: string, format: uuid }
+        community_name: { type: string }
+        account_id: { type: string, format: uuid }
+        account_name: { type: string }
+        contract_reference: { type: string }
+        reason: { type: string }
+    CommunityPreference:
+      type: object
+      required: [community_id, is_favorite, is_expanded]
+      properties:
+        community_id: { type: string, format: uuid }
+        is_favorite: { type: boolean }
+        is_expanded: { type: boolean }
+        custom_sort_order: { type: integer, nullable: true }
+    UpsertPreferenceRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        is_favorite: { type: boolean }
+        is_expanded: { type: boolean }
+        custom_sort_order: { type: integer, nullable: true }
+    CommunityIndicators:
+      type: object
+      required: [community_id, open, in_progress, waiting, resolved, sla_at_risk, sla_breached, linked_groups, linked_conversations]
+      properties:
+        community_id: { type: string, format: uuid }
+        open: { type: integer }
+        in_progress: { type: integer }
+        waiting: { type: integer }
+        resolved: { type: integer }
+        sla_at_risk: { type: integer }
+        sla_breached: { type: integer }
+        linked_groups: { type: integer }
+        linked_conversations: { type: integer }
+    CommunityItem:
+      type: object
+      required: [id, kind, item_id, name, classification]
+      properties:
+        id: { type: string, format: uuid, description: the community_item_links row id }
+        kind: { type: string, enum: [group, conversation] }
+        item_id: { type: string, format: uuid, description: the wa_groups.id or conversations.id }
+        name: { type: string }
+        classification: { type: string, enum: [primary, secondary] }
+    LinkItemRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        group_id: { type: string, format: uuid }
+        conversation_id: { type: string, format: uuid }
+        classification: { type: string, enum: [primary, secondary], default: secondary }
+    ReclassifyRequest:
+      type: object
+      required: [classification]
+      additionalProperties: false
+      properties: { classification: { type: string, enum: [primary, secondary] } }
+    CommunityItemLink:
+      type: object
+      required: [id, community_id, group_id, conversation_id, classification, origin, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        community_id: { type: string, format: uuid }
+        group_id: { type: string, format: uuid, nullable: true }
+        conversation_id: { type: string, format: uuid, nullable: true }
+        classification: { type: string, enum: [primary, secondary] }
+        origin: { type: string, enum: [manual, rule, import, ai_suggested_approved] }
+        status: { type: string, enum: [active, removed] }
+        created_at: { type: string, format: date-time }
+    RuleRequest:
+      type: object
+      required: [name, target_community_id]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        priority: { type: integer, default: 100, description: lower runs first }
+        is_active: { type: boolean, default: true }
+        match_channel_connection_id: { type: string, format: uuid, nullable: true }
+        match_provider_group_id_pattern: { type: string, nullable: true, description: SQL ILIKE pattern }
+        match_name_pattern: { type: string, nullable: true, description: SQL ILIKE pattern }
+        match_account_id: { type: string, format: uuid, nullable: true }
+        target_community_id: { type: string, format: uuid }
+        target_classification: { type: string, enum: [primary, secondary], default: primary }
+    ClassificationRule:
+      type: object
+      required: [id, name, priority, is_active, target_community_id, target_classification]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        priority: { type: integer }
+        is_active: { type: boolean }
+        match_channel_connection_id: { type: string, format: uuid, nullable: true }
+        match_provider_group_id_pattern: { type: string, nullable: true }
+        match_name_pattern: { type: string, nullable: true }
+        match_account_id: { type: string, format: uuid, nullable: true }
+        target_community_id: { type: string, format: uuid }
+        target_classification: { type: string, enum: [primary, secondary] }
+    ClassificationSuggestion:
+      type: object
+      required: [id, item_name, evidence, reason, needs_review, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        group_id: { type: string, format: uuid, nullable: true }
+        conversation_id: { type: string, format: uuid, nullable: true }
+        item_name: { type: string }
+        suggested_community_id: { type: string, format: uuid, nullable: true }
+        suggested_community_name: { type: string, nullable: true }
+        suggested_account_id: { type: string, format: uuid, nullable: true }
+        suggested_account_name: { type: string, nullable: true }
+        suggested_operational_type: { $ref: '#/components/schemas/OperationalType' }
+        confidence: { type: number, format: double, minimum: 0, maximum: 1, nullable: true }
+        evidence: { type: string }
+        reason: { type: string }
+        needs_review: { type: boolean }
+        status: { type: string, enum: [pending, approved, rejected] }
+        created_at: { type: string, format: date-time }
+    OpenAttendanceRequest:
+      type: object
+      required: [subject]
+      additionalProperties: false
+      properties:
+        contact_id: { type: string, format: uuid }
+        phone_e164: { type: string }
+        display_name: { type: string }
+        subject: { type: string, minLength: 1, maxLength: 200 }
+    OpenAttendanceResponse:
+      type: object
+      required: [conversation_id, conversation_created, ticket_id, ticket_created]
+      properties:
+        conversation_id: { type: string, format: uuid }
+        conversation_created: { type: boolean }
+        ticket_id: { type: string, format: uuid }
+        ticket_created: { type: boolean }
