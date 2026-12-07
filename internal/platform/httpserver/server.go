@@ -1185,6 +1185,16 @@ func (s *Server) RegisterCommunitiesHandlers(dbPool *pgxpool.Pool, h *communitie
 	s.mux.Handle("POST "+base+"/{community_id}/items", wrap(h.LinkItem))
 	s.mux.Handle("PATCH "+base+"/items/{item_link_id}", wrap(h.Reclassify))
 	s.mux.Handle("DELETE "+base+"/items/{item_link_id}", wrap(h.Unlink))
+	// ADR-0061 Fase 4: classificação determinística (regras) e sugestão de IA.
+	s.mux.Handle("POST "+base+"/rules", wrap(h.CreateRule))
+	s.mux.Handle("GET "+base+"/rules", wrap(h.ListRules))
+	s.mux.Handle("PATCH "+base+"/rules/{rule_id}", wrap(h.UpdateRule))
+	s.mux.Handle("DELETE "+base+"/rules/{rule_id}", wrap(h.DeleteRule))
+	s.mux.Handle("POST "+base+"/apply-rules", wrap(h.ApplyRules))
+	s.mux.Handle("GET "+base+"/suggestions", wrap(h.ListSuggestions))
+	s.mux.Handle("POST "+base+"/suggestions/generate", wrap(h.GenerateSuggestions))
+	s.mux.Handle("POST "+base+"/suggestions/{suggestion_id}/approve", wrap(h.ApproveSuggestion))
+	s.mux.Handle("POST "+base+"/suggestions/{suggestion_id}/reject", wrap(h.RejectSuggestion))
 	// ADR-0061 Decision 2: the only way a group gets a queue/SLA — an explicit agent click, never automatic.
 	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/groups/{group_id}/attendances", wrap(h.OpenAttendanceFromGroup))
 }

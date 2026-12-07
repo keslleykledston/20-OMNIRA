@@ -41,6 +41,9 @@ type Handler struct {
 	// manually-opened attendance (OpenAttendanceFromGroup) is routed/SLA'd exactly like any other new
 	// conversation — never a second, drifting copy of that decision.
 	routingEngineEnabled bool
+	// classifier is nil unless OMNIRA_OPERATIONAL_COMMUNITIES_AI_CLASSIFY_ENABLED wired one in main.go —
+	// GenerateSuggestions answers 503 while it is nil, never a half-configured attempt to call a model.
+	classifier AIClassifier
 }
 
 func NewHandler(pool *pgxpool.Pool, audit auditports.AuditEventRepository) *Handler {
@@ -49,6 +52,11 @@ func NewHandler(pool *pgxpool.Pool, audit auditports.AuditEventRepository) *Hand
 
 func (h *Handler) WithRoutingEngine(enabled bool) *Handler {
 	h.routingEngineEnabled = enabled
+	return h
+}
+
+func (h *Handler) WithClassifier(c AIClassifier) *Handler {
+	h.classifier = c
 	return h
 }
 

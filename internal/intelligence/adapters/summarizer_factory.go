@@ -41,6 +41,8 @@ func NewModelRouterFromConfig(cfg *config.Config) *application.ModelRouter {
 	add(application.TaskGroupMemory, "OMNIRA_AI_MODEL_GROUP_MEMORY", 3000)
 	add(application.TaskGroupConsolidate, "OMNIRA_AI_MODEL_GROUP_CONSOLIDATE", 3000)
 	add(application.TaskGroupProposal, "OMNIRA_AI_MODEL_GROUP_PROPOSAL", 500)
+	// ADR-0061: classification suggestion — short, structured JSON, no conversation history involved.
+	add(application.TaskCommunityClassify, "OMNIRA_AI_MODEL_COMMUNITY_CLASSIFY", 400)
 	return router
 }
 

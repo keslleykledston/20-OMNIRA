@@ -73,8 +73,11 @@ BEGIN
     EXECUTE format('GRANT SELECT, INSERT, UPDATE ON %I TO omnira_app', t);
   END LOOP;
 END $$;
--- regra de classificação é configuração pura: admin pode excluir de verdade (sem policy extra, só o DELETE
--- de omnira_app que o default privilege de migration 000006 já concede).
+-- regra de classificação é configuração pura: admin pode excluir de verdade. omnira_app já tem o DELETE
+-- concedido por padrão (migration 000006), mas FORCE ROW LEVEL SECURITY exige uma policy própria também
+-- para DELETE — sem ela, o comando roda mas afeta 0 linhas (não é um erro, só nunca encontra nada a apagar).
+CREATE POLICY community_classification_rules_delete_tenant ON community_classification_rules
+  FOR DELETE USING (has_active_membership(tenant_id, current_user_id()) OR is_system_admin());
 -- sugestão da IA é histórico de decisão (aprovada/rejeitada) — mesma regra de wa_group_proposals: "a
 -- decision is a record". Revoga o DELETE que o default privilege concede por padrão.
 REVOKE DELETE ON community_classification_suggestions FROM omnira_app;

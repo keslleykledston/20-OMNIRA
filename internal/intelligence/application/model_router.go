@@ -18,6 +18,9 @@ const (
 	TaskGroupMemory      Task = "group_memory"
 	TaskGroupConsolidate Task = "group_consolidate"
 	TaskGroupProposal    Task = "group_proposal"
+	// ADR-0061: suggest which Operational Community a group probably belongs to — suggest-only, a human
+	// always approves or rejects (internal/communities/application).
+	TaskCommunityClassify Task = "community_classify"
 )
 
 // ErrNoModel: no model is configured for the task. The caller degrades (deterministic router, manual work); it never fails.
