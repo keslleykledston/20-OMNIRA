@@ -1146,11 +1146,7 @@ components:
             - outbound
         message_type:
           type: string
-          enum:
-            - text
-            - media
-            - interactive
-            - template
+          enum: [text, image, video, audio, document, sticker, location, contact, poll, unsupported]
         body:
           type: string
           nullable: true

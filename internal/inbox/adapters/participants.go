@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	channeladapters "github.com/omnira/omnira/internal/channels/adapters"
@@ -67,4 +68,26 @@ func (r *PostgresParticipantRecorder) RecordInbound(ctx context.Context, in appl
 		WHERE tenant_id = $1 AND id = $2`,
 		tc.TenantID, in.MessageID, participant, in.ReplyToExternalID, in.ConversationID)
 	return err
+}
+
+var _ application.ParticipantContactLookup = (*PostgresParticipantRecorder)(nil)
+
+// ContactPhoneForParticipant returns the phone of the contact this participant of THIS connection is bound to ("" when
+// none). The binding was made by an earlier message that came with a real phone (WhatsApp SenderAlt), never by a name or
+// a guess; RLS keeps the read inside the webhook's tenant session, and the connection id keeps it inside one line.
+func (r *PostgresParticipantRecorder) ContactPhoneForParticipant(ctx context.Context, connectionID uuid.UUID, provider, externalID string) (string, error) {
+	tc, err := tenancydomain.FromContext(ctx)
+	if err != nil || tc.TenantID == uuid.Nil {
+		return "", errors.New("participants: tenant context required")
+	}
+	var phone string
+	err = platformdb.QuerierFromContext(ctx, r.pool).QueryRow(ctx, `
+		SELECT ct.phone_e164 FROM channel_participants cp
+		JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
+		WHERE cp.tenant_id = $1 AND cp.channel_connection_id = $2 AND cp.provider = $3 AND cp.external_participant_id = $4`,
+		tc.TenantID, connectionID, provider, externalID).Scan(&phone)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return phone, err
 }

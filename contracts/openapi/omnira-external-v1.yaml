@@ -846,7 +846,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         direction: { type: string, enum: [inbound, outbound] }
-        type: { type: string, enum: [text, image, video, audio, document, sticker] }
+        type: { type: string, enum: [text, image, video, audio, document, sticker], description: 'A location, shared contact, poll or unsupported-content placeholder is served as text; the body is its readable form' }
         body: { type: string }
         status: { type: string, enum: [received, queued, sent, delivered, read, failed, uncertain, noted] }
         private: { type: boolean, description: "ADR-0053: true for an internal note. A private message is never sent to the contact; status is always noted." }

@@ -63,6 +63,9 @@ const TYPE_LABEL: Record<string, string> = {
   document: 'Documento',
   sticker: 'Figurinha',
   location: 'Localização',
+  contact: 'Contato',
+  poll: 'Enquete',
+  unsupported: 'Conteúdo não suportado',
 };
 
 /** One-line preview of the last message ("Você: " when we wrote it; media shown by its kind). */

@@ -56,7 +56,7 @@ func (i *WebhookIntake) ProcessWebhook(ctx context.Context, connection channeldo
 	if i == nil || i.pool == nil || i.events == nil || i.inbound == nil {
 		return false, errors.New("inbox: webhook intake is not configured")
 	}
-	var duplicate bool
+	var duplicate, unresolved bool
 	err := platformdb.WithSystemTenantSession(ctx, i.pool, connection.TenantID, func(scoped context.Context) error {
 		// A suspended company is not served (ADR-0038): nothing is recorded and no automation starts. The provider still
 		// gets a success answer so it does not retry; the event, including the dedup record, is simply not kept.
@@ -69,6 +69,21 @@ func (i *WebhookIntake) ProcessWebhook(ctx context.Context, connection channeldo
 				i.dropped.Add(scoped, 1, metric.WithAttributes(attribute.String("event", eventType)))
 			}
 			return nil
+		}
+		// A sender known only by an opaque id (WhatsApp @lid without SenderAlt) that nothing binds to a contact cannot be
+		// ingested now. The loss is recorded under a DERIVED key (message id + suffix), so a redelivery while still
+		// unresolved is a duplicate and the loss stays queryable (connection, message id, time — never the content), while
+		// the message's own key stays free: once the LID is bound, a redelivery is ingested normally (exactly once).
+		if message != nil && message.FromE164 == "" {
+			ok, err := i.inbound.SenderResolvable(scoped, connection, *message)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				duplicate, err = i.events.MarkReceived(scoped, connection, deduplicationKey+UnresolvedSenderEventSuffix, eventType+UnresolvedSenderEventSuffix, payloadDigest)
+				unresolved = err == nil && !duplicate
+				return err
+			}
 		}
 		duplicate, err = i.events.MarkReceived(scoped, connection, deduplicationKey, eventType, payloadDigest)
 		if err != nil || duplicate {
@@ -94,5 +109,12 @@ func (i *WebhookIntake) ProcessWebhook(ctx context.Context, connection channeldo
 		}
 		return err
 	})
+	if err == nil && unresolved {
+		return false, channeldomain.ErrUnresolvedSender
+	}
 	return duplicate, err
 }
+
+// UnresolvedSenderEventSuffix marks, in channel_webhook_events (both provider_event_id and event_type), a message that was not
+// ingested because its sender could not be identified (see ProcessWebhook). docs/ops/RUNBOOK-INBOX-WAHA.md has the query.
+const UnresolvedSenderEventSuffix = ":unresolved_sender"

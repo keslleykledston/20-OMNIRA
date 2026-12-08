@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -187,5 +188,71 @@ func TestIngestWithoutARecorderIsUnchangedAndARecorderFailureIsNotSwallowed(t *t
 	failing := NewInboundService(stores2, stores2, stores2, ticketAdapter{stores2}, stores2).WithParticipants(&recorderStub{err: context.DeadlineExceeded})
 	if _, err := failing.Ingest(ctx, connection, inbound); err == nil {
 		t.Fatal("a failing recorder must surface (the webhook retries) instead of silently dropping the metadata")
+	}
+}
+
+// lookupRecorder is a recorder that also knows which contact phone a participant on a connection is bound to.
+type lookupRecorder struct {
+	recorderStub
+	phones  map[string]string // connection|provider|external id -> phone
+	lookups int
+}
+
+func (l *lookupRecorder) ContactPhoneForParticipant(_ context.Context, connectionID uuid.UUID, provider, externalID string) (string, error) {
+	l.lookups++
+	return l.phones[connectionID.String()+"|"+provider+"|"+externalID], nil
+}
+
+// Audit "Perdas silenciosas" (@lid without SenderAlt): a sender known only by its LID is ingested as the contact the same
+// LID is already bound to ON THIS CONNECTION; an unknown LID is refused with ErrUnresolvedSender before anything is written.
+func TestIngestResolvesAPhonelessSenderOnlyThroughAKnownParticipant(t *testing.T) {
+	tenantID, connectionID := uuid.New(), uuid.New()
+	connection := channeldomain.ChannelConnection{ID: connectionID, TenantID: tenantID, Provider: channeldomain.ProviderWAHA}
+	ctx := inboundContext(t, tenantID)
+	lid := channeldomain.InboundMessage{ConnectionID: connectionID.String(), ProviderMessageID: "lid-1", ParticipantID: "175222334484588@lid", ProviderChatID: "175222334484588@lid", Text: "oi"}
+
+	// unknown LID: refused, nothing written
+	stores, rec := &memoryStores{}, &lookupRecorder{phones: map[string]string{}}
+	svc := NewInboundService(stores, stores, stores, ticketAdapter{stores}, stores).WithParticipants(rec)
+	if _, err := svc.Ingest(ctx, connection, lid); !errors.Is(err, channeldomain.ErrUnresolvedSender) {
+		t.Fatalf("unknown lid: %v, want ErrUnresolvedSender", err)
+	}
+	if stores.contact != nil || stores.conversation != nil || stores.message != nil || len(rec.calls) != 0 {
+		t.Fatal("an unresolved sender wrote something")
+	}
+	// the same LID bound on ANOTHER connection does not resolve here
+	rec.phones[uuid.NewString()+"|waha|175222334484588@lid"] = "+5592991740090"
+	if _, err := svc.Ingest(ctx, connection, lid); !errors.Is(err, channeldomain.ErrUnresolvedSender) {
+		t.Fatalf("a participant of another connection resolved the sender: %v", err)
+	}
+
+	// known LID on this connection: ingested as that contact, the LID still recorded as participant
+	rec.phones[connectionID.String()+"|waha|175222334484588@lid"] = "+5592991740090"
+	got, err := svc.Ingest(ctx, connection, lid)
+	if err != nil || got.Contact.PhoneE164 != "+5592991740090" || got.Message.Body != "oi" || len(rec.calls) != 1 || rec.calls[0].ExternalID != "175222334484588@lid" {
+		t.Fatalf("known lid: %+v err=%v calls=%d", got, err, len(rec.calls))
+	}
+	if got.Conversation.ProviderChatID != "175222334484588@lid" {
+		t.Fatalf("the reply address must stay the LID chat: %q", got.Conversation.ProviderChatID)
+	}
+
+	// without a recorder that can look participants up, a phoneless sender is refused the same way
+	plain := NewInboundService(&memoryStores{}, &memoryStores{}, &memoryStores{}, ticketAdapter{&memoryStores{}})
+	if _, err := plain.Ingest(ctx, connection, lid); !errors.Is(err, channeldomain.ErrUnresolvedSender) {
+		t.Fatalf("no lookup: %v", err)
+	}
+}
+
+// Location / contact / poll / unsupported placeholder are stored with their own message_type, the readable text as body.
+func TestIngestSpecialContentKeepsItsType(t *testing.T) {
+	tenantID, connectionID := uuid.New(), uuid.New()
+	for _, kind := range []channeldomain.ContentKind{channeldomain.ContentLocation, channeldomain.ContentContact, channeldomain.ContentPoll, channeldomain.ContentUnsupported} {
+		stores := &memoryStores{}
+		svc := NewInboundService(stores, stores, stores, ticketAdapter{stores})
+		got, err := svc.Ingest(inboundContext(t, tenantID), channeldomain.ChannelConnection{ID: connectionID, TenantID: tenantID},
+			channeldomain.InboundMessage{ConnectionID: connectionID.String(), ProviderMessageID: "x-" + string(kind), FromE164: "+5511999999999", Text: "texto", ContentKind: kind})
+		if err != nil || got.Message.MessageType != string(kind) || got.Message.Body != "texto" {
+			t.Fatalf("%s: %+v err=%v", kind, got, err)
+		}
 	}
 }
