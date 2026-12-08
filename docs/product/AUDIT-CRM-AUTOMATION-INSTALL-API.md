@@ -1,0 +1,41 @@
+# Auditoria: CRM/ERP, automações, instalação/atualização, API headless, IA (2026-12-08)
+
+Somente leitura em `b6d73f50`. Testes Postgres citados existem; não foram rodados nesta auditoria.
+
+## Decisões
+
+| Área | Estado | Decisão |
+|---|---|---|
+| IXC | conector escrito pela doc pública, nunca validado; **não ligado** (`inbox/adapters/crm_handlers.go:99-107`), mas cadastrável e "testar conexão" passa | DEFER; esconder do catálogo |
+| k3gcrm (consultas) | mapeado contra o real em 2026-09-20 | KEEP |
+| Chamado ERP (abertura) | idempotência forte; timeout → `outcome_unknown`, nunca repete | KEEP |
+| Reconciliação de chamado | só leitura; tentativa presa bloqueia a conversa até intervenção no banco (`create_external_ticket.go:300-307,415-419`) | FIX |
+| OS externa (servicectx) | gateways nunca ligados → 503 sempre (`servicectx/adapters/wiring.go:22-23`) | MERGE com chamados ou DEFER |
+| Chatwoot → engine | CRM consulta `/external/events`; doc P2 desatualizado | KEEP; atualizar doc |
+| Flow Builder | 30+ nós; sem nó HTTP; `create_ticket` é local | KEEP; documentar |
+| Templates ISP | 12 ISP/NOC + K3G; sem varejo (2ª via, desbloqueio) | KEEP |
+| Roteamento | dois caminhos (antigo e motor ADR-0044) | SIMPLIFY após prova na K3G |
+| Respostas rápidas | não encontradas | FIX (item básico de mercado) |
+| Instalação | `docker-compose.prod.yml` sobe em modo mock (é lab); override versionado | SIMPLIFY |
+| Migrations, backup/restore, rollback, health | ok | KEEP |
+| Update Manager | assinatura/CI/registry BLOCKED_EXTERNAL | DEFER; `deploy.sh` + backup verificado é o caminho oficial |
+| Higiene | binários `omnira-api`/`omnira-worker` e arquivos `Empresa`, `Ltda}` versionados | REMOVE |
+| Contratos | `validate-specs.sh` valida 2 de 9; `group-ai-v1.yaml:195` YAML inválido | FIX |
+| Webhooks de saída, escrita externa idempotente, grupos fora do headless | ok | KEEP |
+| IA | opcional, desligada por padrão; sem teto global para a chave da plataforma | SIMPLIFY |
+
+## Perdas silenciosas
+| Onde | Hoje |
+|---|---|
+| Meta `location`/`contacts`/`reaction`/tipos novos (`channels/meta/inbound.go:126`) | descartado sem log nem métrica |
+| WAHA sem texto nem mídia (localização, vCard, enquete, reação) | 202 + métrica; nada na conversa |
+| WAHA `@lid` não resolvido | 202 + métrica; mensagem do cliente some |
+| Grupo `pending` com captura desligada | descartado por design, sem aviso |
+
+## Prioridade
+1. Destravar chamado ERP preso (ação de reconciliação auditada + métrica/alerta).
+2. Placeholder na conversa para conteúdo não suportado; alerta para `@lid` não resolvido.
+3. Esconder IXC até estar ligado.
+4. Validar todos os contratos; corrigir `group-ai-v1.yaml`.
+5. Respostas rápidas.
+6. Um caminho de deploy sem armadilhas; tirar binários e arquivos espúrios do git.
