@@ -181,17 +181,12 @@ func main() {
 	pub.SetSessionRunner(func(ctx context.Context, fn func(context.Context) error) error {
 		return platformdb.WithTenantSession(ctx, dbPool, uuid.Nil, true, fn)
 	})
-	var assignRepo routingports.AssignmentRepository = routingadapters.NewPostgresAssignmentRepository(dbPool, presenceChecker)
-	var routingEngine *routingengine.Engine
-	if cfg.RoutingEngineEnabled { // ADR-0044 phase 4: the central engine replaces the automatic assignment; manual claims stay as they were
-		routingEngineRepo := routingengine.NewRepository(dbPool, presenceChecker)
-		assignRepo = routingEngineRepo
-		routingEngine = routingEngineRepo.Engine()
-		// customer notices (queues.closed_notice): best effort, idempotent by key, sent through the same system sender the Flow Builder uses
-		noticeSender := messagesapplication.NewSystemSender(messagesadapters.NewPostgresOutboundStore(dbPool))
-		routingEngine.WithNotifier(routingNotifier{sender: noticeSender}, log.Printf)
-		log.Printf("routing engine ENABLED (OMNIRA_ROUTING_ENGINE_ENABLED=true)")
-	}
+	// ADR-0044: the central routing engine is the only automatic distributor (the legacy round-robin and its flag were retired)
+	assignRepo := routingengine.NewRepository(dbPool, presenceChecker)
+	routingEngine := assignRepo.Engine()
+	// customer notices (queues.closed_notice): best effort, idempotent by key, sent through the same system sender the Flow Builder uses
+	noticeSender := messagesapplication.NewSystemSender(messagesadapters.NewPostgresOutboundStore(dbPool))
+	routingEngine.WithNotifier(routingNotifier{sender: noticeSender}, log.Printf)
 	routingHandler, err := routingworker.NewHandler(
 		routingworker.NewPostgresConversationRunner(dbPool),
 		routingapp.NewService(assignRepo),
@@ -227,9 +222,8 @@ func main() {
 	}
 	defer routingConsumer.Stop()
 
-	if routingEngine != nil { // durable timers (a sector that was closed): the due time is a row, a restart loses nothing
-		go routingEngine.RunTimers(workerCtx, 15*time.Second)
-	}
+	// durable timers (a sector that was closed, a chain wait, SLA): the due time is a row, a restart loses nothing
+	go routingEngine.RunTimers(workerCtx, 15*time.Second)
 
 	// Realtime: Postgres NOTIFY (row triggers) -> NATS -> SSE. Best effort, ephemeral.
 	go realtime.NewBridge(dbPool, nc).Run(workerCtx)
@@ -297,7 +291,7 @@ func main() {
 			log.Printf("Hub group autodiscovery started (every %s)\n", interval)
 		}
 	}
-	livenessRepo := routingadapters.NewPostgresLivenessRepository(dbPool).WithEngineRouting(cfg.RoutingEngineEnabled).WithEngineSince(cfg.RoutingEngineSince)
+	livenessRepo := routingadapters.NewPostgresLivenessRepository(dbPool)
 	go routingworker.NewSweep(livenessRepo).Run(workerCtx)
 	presenceWakeup := routingworker.NewPresenceWakeup(livenessRepo, nc)
 	if err := presenceWakeup.Start(workerCtx); err != nil {
@@ -589,7 +583,7 @@ func main() {
 		if intelligenceFlags.AutoTicketPolicyEnabled {
 			// only the unambiguous policy actions, and a problem here never fails the job
 			pipeline = intelligenceapp.TicketPolicyPipeline{Next: pipeline, Tickets: intelligenceapp.NewTopicTicketService(topicRepo, intelligenceadapters.NewPostgresTicketPolicyRepository(dbPool),
-				intelligenceadapters.NewPostgresRoutingRepository(dbPool), inboxadapters.TicketStore{PostgresInboundStore: inboxadapters.NewPostgresInboundStore(dbPool).WithEngineRouting(cfg.RoutingEngineEnabled)}, intelligenceapp.NewTopicService(topicRepo), intelligenceFlags)}
+				intelligenceadapters.NewPostgresRoutingRepository(dbPool), inboxadapters.TicketStore{PostgresInboundStore: inboxadapters.NewPostgresInboundStore(dbPool)}, intelligenceapp.NewTopicService(topicRepo), intelligenceFlags)}
 		}
 		if intelligenceFlags.PrivateHandoffEnabled {
 			// before routing: a valid token places the message with the strongest evidence
@@ -738,7 +732,7 @@ func main() {
 				attendanceForFlows.WithSessionCloser(servicectxadapters.FinalizeHook(dbPool, serviceSvc))
 			}
 		}
-		flowEffects := flowsadapters.NewPostgresEffects(dbPool, messagesapplication.NewSystemSender(messagesadapters.NewPostgresOutboundStore(dbPool))).WithCloser(attendanceForFlows).WithEngineRouting(cfg.RoutingEngineEnabled)
+		flowEffects := flowsadapters.NewPostgresEffects(dbPool, messagesapplication.NewSystemSender(messagesadapters.NewPostgresOutboundStore(dbPool))).WithCloser(attendanceForFlows)
 		if serviceFlow != nil {
 			flowEffects.WithService(serviceFlow)
 		}
@@ -763,9 +757,7 @@ func main() {
 			}
 		}
 		flowEngine := flowsapplication.NewEngine(flowRepo, flowRepo, flowEffects.WithRouting(routingEngine, presenceChecker), flowsapplication.AllExecutorsWith(flowAI)).WithMetrics(flowCounters)
-		if routingEngine != nil { // the overflow chain may start a published flow on a conversation (destination "flow")
-			routingEngine.WithFlowStarter(flowEngine)
-		}
+		routingEngine.WithFlowStarter(flowEngine) // the overflow chain may start a published flow on a conversation (destination "flow")
 		flowHandler, err := flowsworker.NewHandler(flowsworker.NewPostgresConversationRunner(dbPool), flowEngine)
 		if err != nil {
 			log.Fatalf("flows handler error: %v", err)

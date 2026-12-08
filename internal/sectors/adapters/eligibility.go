@@ -41,8 +41,8 @@ type QueueSnapshot struct {
 	// CalendarOnly: the instant asked is not "now", so presence and workload (which only exist in real time) are NOT evaluated; the
 	// verdict answers "by calendar, shift and membership alone". Never read an eligible agent here as "would be assigned".
 	CalendarOnly bool `json:"calendar_only"`
-	// WiredToRouter says whether the live router (AssignRoundRobin) applies this same rule today. It is false until ADR-0044 phase 4:
-	// this snapshot is the rule the engine WILL apply, shown so supervisors and tests can see it first.
+	// WiredToRouter says whether the live router applies this same rule. Always true since the central routing engine became the only automatic
+	// distributor (ADR-0044; the legacy round-robin was retired); kept in the response for the clients that read it.
 	WiredToRouter bool           `json:"wired_to_router"`
 	Agents        []AgentVerdict `json:"agents"`
 }
@@ -213,7 +213,7 @@ func SnapshotWith(ctx context.Context, q platformdb.Querier, tenant, queueID uui
 			}
 		}
 	}
-	snap := QueueSnapshot{QueueID: queueID, At: at, Open: avail.Open, PresenceReq: presenceReq && realtime && !opt.SkipPresence, Truncated: truncated, CalendarOnly: !realtime, Agents: []AgentVerdict{}}
+	snap := QueueSnapshot{QueueID: queueID, At: at, Open: avail.Open, WiredToRouter: true, PresenceReq: presenceReq && realtime && !opt.SkipPresence, Truncated: truncated, CalendarOnly: !realtime, Agents: []AgentVerdict{}}
 	for _, id := range ids {
 		r := rows[id]
 		v := eligibility.Evaluate(eligibility.Facts{

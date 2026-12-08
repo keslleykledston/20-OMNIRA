@@ -98,7 +98,7 @@ func TestSupport24x7WithNobodyOnlineIsOpenButHasNoEligibleAgent(t *testing.T) {
 	h := NewHandler(e.app, e.h.audit).WithPresence(pres)
 	night := "" // presence and capacity exist only in real time: ask about NOW (the sector is 24x7, so the hour does not matter)
 	s := e.snapshot(t, a, admin, q, night, h)
-	if s.CalendarOnly || s.WiredToRouter || !s.Open || s.EligibleCnt != 0 || !has(verdictOf(s, u1), eligibility.Offline) || !has(verdictOf(s, u2), eligibility.Offline) {
+	if s.CalendarOnly || !s.WiredToRouter || !s.Open || s.EligibleCnt != 0 || !has(verdictOf(s, u1), eligibility.Offline) || !has(verdictOf(s, u2), eligibility.Offline) {
 		t.Fatalf("24x7 open, nobody online: %+v", s)
 	}
 	pres.online[p1] = true // one connects: open sector + online + capacity => eligible

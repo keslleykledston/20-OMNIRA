@@ -1,7 +1,7 @@
 package adapters_test
 
 // GROUPCONV.1 guards on a real PostgreSQL: a WhatsApp group's conversation (migration 000209) is opened and then left alone by every automatic
-// path - routing engine, legacy distributor, flow runtime, delivery worker, Hub projection, external API - and the Inbox shows it only with
+// path - routing engine, flow runtime, delivery worker, Hub projection, external API - and the Inbox shows it only with
 // the flag on. Assignment by a person works through the existing routing service, and only to someone who may read groups.
 
 import (
@@ -171,18 +171,6 @@ func TestGroupConversationIsLeftAloneByEveryAutomaticPath(t *testing.T) {
 		}
 		if n := e.count(`SELECT count(*) FROM routing_engine_state WHERE conversation_id=$1`, e.conv) + e.count(`SELECT count(*) FROM routing_engine_timers WHERE conversation_id=$1`, e.conv); n != 0 {
 			t.Fatalf("engine state/timers for a group conversation: %d", n)
-		}
-	})
-
-	t.Run("legacy round robin does not assign it", func(t *testing.T) {
-		var assigned bool
-		err := e.inSystem(func(ctx context.Context) error {
-			_, ok, err := routingadapters.NewPostgresAssignmentRepository(e.app, nil).AssignRoundRobin(ctx, e.conv, "round_robin")
-			assigned = ok
-			return err
-		})
-		if err != nil || assigned || e.count(`SELECT count(*) FROM conversations WHERE id=$1 AND assigned_to_user_id IS NOT NULL`, e.conv) != 0 {
-			t.Fatalf("legacy distributor: assigned=%v err=%v", assigned, err)
 		}
 	})
 

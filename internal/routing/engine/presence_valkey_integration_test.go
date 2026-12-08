@@ -1,4 +1,4 @@
-package adapters
+package engine_test
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	presenceadapters "github.com/omnira/omnira/internal/presence/adapters"
+	"github.com/omnira/omnira/internal/routing/engine"
 )
 
 // realPresenceStore connects to a real Valkey/Redis instance, same
@@ -62,7 +63,7 @@ func TestAssignRoundRobin_FlagOn_MultiTab_OneLiveSessionIsEligible(t *testing.T)
 	}
 	// Session A expired; session B is still alive -> agent must remain online/eligible.
 
-	repo := NewPostgresAssignmentRepository(f.app, store)
+	repo := engine.NewRepository(f.app, store)
 	assigned, ok, err := f.assignRoundRobin(t, repo, "round_robin")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -88,7 +89,7 @@ func TestAssignRoundRobin_FlagOn_LastSessionExpired_IsIneligible(t *testing.T) {
 	// The real agent never heartbeat at all (and the one touch above used an
 	// unrelated agent id and already expired) -> must be ineligible.
 
-	repo := NewPostgresAssignmentRepository(f.app, store)
+	repo := engine.NewRepository(f.app, store)
 	_, ok, err := f.assignRoundRobin(t, repo, "round_robin")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

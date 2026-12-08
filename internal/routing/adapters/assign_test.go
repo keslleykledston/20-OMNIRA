@@ -18,6 +18,7 @@ import (
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 	routingadapters "github.com/omnira/omnira/internal/routing/adapters"
 	routingapplication "github.com/omnira/omnira/internal/routing/application"
+	routingengine "github.com/omnira/omnira/internal/routing/engine"
 	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
 	tenancyapplication "github.com/omnira/omnira/internal/tenancy/application"
 	"github.com/omnira/omnira/internal/testhelpers"
@@ -402,7 +403,7 @@ func TestQueueCapacityZeroMeansNoLimit(t *testing.T) {
 	e.exec(`UPDATE queue_members SET capacity=0 WHERE tenant_id=$1 AND queue_id=$2 AND user_id=$3`, e.tenantA, queue, e.agent1)
 	want(t, e.call(e.admin, e.tenantA, next, "assign", assignTo), 200, "capacity 0 = no limit")
 
-	svc := routingapplication.NewService(routingadapters.NewPostgresAssignmentRepository(e.app, nil))
+	svc := routingapplication.NewService(routingengine.NewRepository(e.app, nil))
 	roundRobin := func(c uuid.UUID) (uuid.UUID, error) {
 		var got uuid.UUID
 		err := platformdb.WithSystemTenantSession(context.Background(), e.app, e.tenantA, func(sc context.Context) error {

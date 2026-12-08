@@ -1,4 +1,6 @@
-package adapters
+// Presence behaviour of the automatic distribution (IAM4.2-B1), written against the legacy round-robin and kept, unchanged in what they assert,
+// against the central engine that replaced it: the same repository port, the same fixture, the same presence batch sizes (50 per call).
+package engine_test
 
 import (
 	"context"
@@ -10,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
+	"github.com/omnira/omnira/internal/routing/engine"
 	"github.com/omnira/omnira/internal/routing/ports"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 	"github.com/omnira/omnira/internal/testhelpers"
@@ -139,7 +142,7 @@ func (f *presenceRoutingFixture) addAgent(t *testing.T, lastAssignedAt *time.Tim
 // before calling AssignRoundRobin (internal/worker/routing/postgres.go) —
 // without it, RLS on tenants/conversations/etc. hides everything from the
 // omnira_app role and every query looks like "no rows".
-func (f *presenceRoutingFixture) assignRoundRobin(t *testing.T, repo *PostgresAssignmentRepository, reason string) (uuid.UUID, bool, error) {
+func (f *presenceRoutingFixture) assignRoundRobin(t *testing.T, repo *engine.Repository, reason string) (uuid.UUID, bool, error) {
 	t.Helper()
 	var assigned uuid.UUID
 	var ok bool
@@ -173,7 +176,7 @@ func at(seconds int) *time.Time {
 func TestAssignRoundRobin_FlagOff_NeverCallsPresence(t *testing.T) {
 	f := newPresenceRoutingFixture(t, false)
 	userID, _ := f.addAgent(t, nil)
-	repo := NewPostgresAssignmentRepository(f.app, panicPresenceChecker{t: t})
+	repo := engine.NewRepository(f.app, panicPresenceChecker{t: t})
 
 	assigned, ok, err := f.assignRoundRobin(t, repo, "round_robin")
 	if err != nil {
@@ -188,7 +191,7 @@ func TestAssignRoundRobin_FlagOn_OnlineCandidate_IsAssigned(t *testing.T) {
 	f := newPresenceRoutingFixture(t, true)
 	userID, agentProfileID := f.addAgent(t, nil)
 	checker := &fakePresenceChecker{online: map[uuid.UUID]bool{agentProfileID: true}}
-	repo := NewPostgresAssignmentRepository(f.app, checker)
+	repo := engine.NewRepository(f.app, checker)
 
 	assigned, ok, err := f.assignRoundRobin(t, repo, "round_robin")
 	if err != nil {
@@ -208,7 +211,7 @@ func TestAssignRoundRobin_FlagOn_OfflineCandidate_IsSkipped(t *testing.T) {
 	_, offlineAgentProfile := f.addAgent(t, at(-100))
 	onlineUser, onlineAgentProfile := f.addAgent(t, at(-50))
 	checker := &fakePresenceChecker{online: map[uuid.UUID]bool{offlineAgentProfile: false, onlineAgentProfile: true}}
-	repo := NewPostgresAssignmentRepository(f.app, checker)
+	repo := engine.NewRepository(f.app, checker)
 
 	assigned, ok, err := f.assignRoundRobin(t, repo, "round_robin")
 	if err != nil {
@@ -238,7 +241,7 @@ func runChunkBoundaryCase(t *testing.T, total, onlineIndex, wantPages int) {
 		}
 	}
 	checker := &fakePresenceChecker{online: online}
-	repo := NewPostgresAssignmentRepository(f.app, checker)
+	repo := engine.NewRepository(f.app, checker)
 
 	assigned, ok, err := f.assignRoundRobin(t, repo, "round_robin")
 	if err != nil {
@@ -275,7 +278,7 @@ func TestAssignRoundRobin_FlagOn_AllOffline_ReturnsNoEligibleAgent(t *testing.T)
 	_, ap1 := f.addAgent(t, nil)
 	_, ap2 := f.addAgent(t, nil)
 	checker := &fakePresenceChecker{online: map[uuid.UUID]bool{ap1: false, ap2: false}}
-	repo := NewPostgresAssignmentRepository(f.app, checker)
+	repo := engine.NewRepository(f.app, checker)
 
 	_, ok, err := f.assignRoundRobin(t, repo, "round_robin")
 	if err != nil {
@@ -298,7 +301,7 @@ func TestAssignRoundRobin_FlagOn_AllOfflineAcrossMultiplePages_ExhaustsAllPages(
 		online[agentProfileID] = false
 	}
 	checker := &fakePresenceChecker{online: online}
-	repo := NewPostgresAssignmentRepository(f.app, checker)
+	repo := engine.NewRepository(f.app, checker)
 
 	_, ok, err := f.assignRoundRobin(t, repo, "round_robin")
 	if err != nil {
@@ -316,7 +319,7 @@ func TestAssignRoundRobin_FlagOn_PresenceError_ReturnsErrPresenceUnavailable(t *
 	f := newPresenceRoutingFixture(t, true)
 	f.addAgent(t, nil)
 	checker := &fakePresenceChecker{err: errors.New("valkey: connection refused")}
-	repo := NewPostgresAssignmentRepository(f.app, checker)
+	repo := engine.NewRepository(f.app, checker)
 
 	_, ok, err := f.assignRoundRobin(t, repo, "round_robin")
 	if ok {
@@ -330,7 +333,7 @@ func TestAssignRoundRobin_FlagOn_PresenceError_ReturnsErrPresenceUnavailable(t *
 func TestAssignRoundRobin_FlagOn_PresenceCheckerNotConfigured_FailsClosed(t *testing.T) {
 	f := newPresenceRoutingFixture(t, true)
 	f.addAgent(t, nil)
-	repo := NewPostgresAssignmentRepository(f.app, nil) // Valkey never configured for this process
+	repo := engine.NewRepository(f.app, nil) // Valkey never configured for this process
 
 	_, ok, err := f.assignRoundRobin(t, repo, "round_robin")
 	if ok {
@@ -347,7 +350,7 @@ func TestAssignRoundRobin_FlagOff_PresenceUnavailableIsIrrelevant(t *testing.T) 
 	// (no presence backend at all) must not affect a flag-off tenant.
 	f := newPresenceRoutingFixture(t, false)
 	userID, _ := f.addAgent(t, nil)
-	repo := NewPostgresAssignmentRepository(f.app, nil)
+	repo := engine.NewRepository(f.app, nil)
 
 	assigned, ok, err := f.assignRoundRobin(t, repo, "round_robin")
 	if err != nil {
@@ -365,7 +368,7 @@ func TestAssignRoundRobin_TenantFlagIsIndependent(t *testing.T) {
 	userOff, _ := fOff.addAgent(t, nil)
 
 	checkerOn := &fakePresenceChecker{online: map[uuid.UUID]bool{apOn: false}} // offline on the flag-ON tenant
-	repoOn := NewPostgresAssignmentRepository(fOn.app, checkerOn)
+	repoOn := engine.NewRepository(fOn.app, checkerOn)
 	_, ok, err := fOn.assignRoundRobin(t, repoOn, "round_robin")
 	if err != nil {
 		t.Fatalf("tenant A: unexpected error: %v", err)
@@ -374,7 +377,7 @@ func TestAssignRoundRobin_TenantFlagIsIndependent(t *testing.T) {
 		t.Fatal("tenant A (flag ON, candidate offline): expected no assignment")
 	}
 
-	repoOff := NewPostgresAssignmentRepository(fOff.app, panicPresenceChecker{t: t})
+	repoOff := engine.NewRepository(fOff.app, panicPresenceChecker{t: t})
 	assigned, ok, err := fOff.assignRoundRobin(t, repoOff, "round_robin")
 	if err != nil {
 		t.Fatalf("tenant B: unexpected error: %v", err)
@@ -388,7 +391,7 @@ func TestAssignRoundRobin_FlagOn_ConcurrentCallsHaveExactlyOneWinner(t *testing.
 	f := newPresenceRoutingFixture(t, true)
 	userID, agentProfileID := f.addAgent(t, nil)
 	checker := &fakePresenceChecker{online: map[uuid.UUID]bool{agentProfileID: true}}
-	repo := NewPostgresAssignmentRepository(f.app, checker)
+	repo := engine.NewRepository(f.app, checker)
 
 	results := make(chan uuid.UUID, 2)
 	var wg sync.WaitGroup
@@ -420,7 +423,7 @@ func TestAssignRoundRobin_FlagOn_ManualClaimStillWorksOffline(t *testing.T) {
 	f := newPresenceRoutingFixture(t, true)
 	userID, agentProfileID := f.addAgent(t, nil)
 	checker := &fakePresenceChecker{online: map[uuid.UUID]bool{agentProfileID: false}}
-	repo := NewPostgresAssignmentRepository(f.app, checker)
+	repo := engine.NewRepository(f.app, checker)
 
 	// Manual claim is a completely different method — never presence-gated,
 	// regardless of routing_require_presence.

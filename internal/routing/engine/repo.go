@@ -11,8 +11,8 @@ import (
 	sectorsadapters "github.com/omnira/omnira/internal/sectors/adapters"
 )
 
-// Repository is the engine behind the port the routing service already uses: the legacy repository keeps the manual claim, the engine
-// replaces only the automatic assignment. Enabled by OMNIRA_ROUTING_ENGINE_ENABLED (default off).
+// Repository is the engine behind the port the routing service uses: the claim repository keeps the manual claim, the engine is the only
+// automatic assignment (the legacy round-robin and its flag were retired).
 type Repository struct {
 	*routingadapters.PostgresAssignmentRepository
 	engine *Engine
@@ -25,7 +25,7 @@ func NewRepository(pool *pgxpool.Pool, presence ports.PresenceChecker) *Reposito
 	if presence != nil {
 		p = presence
 	}
-	return &Repository{PostgresAssignmentRepository: routingadapters.NewPostgresAssignmentRepository(pool, presence), engine: New(pool, p)}
+	return &Repository{PostgresAssignmentRepository: routingadapters.NewPostgresAssignmentRepository(pool), engine: New(pool, p)}
 }
 
 // AssignRoundRobin keeps the port's contract: (user, true) when somebody was assigned (or already owned it), (Nil, false) when not.

@@ -18,7 +18,7 @@ import (
 // the routing engine) and maps the answer; it decides nothing itself. It wraps the ordinary effects, so everything else is unchanged.
 type RoutingEffects struct {
 	*PostgresEffects
-	engine   *engine.Engine // nil when OMNIRA_ROUTING_ENGINE_ENABLED is off
+	engine   *engine.Engine // the worker always wires it; nil only where no engine exists (some tests)
 	presence sectorsadapters.PresenceChecker
 }
 
@@ -183,7 +183,7 @@ func (r *RoutingEffects) AssignSector(ctx context.Context, conversationID, secto
 		if reason != "" || queue == uuid.Nil {
 			return "unavailable", nil
 		}
-	} else { // no engine: the first queue of the sector by name (the legacy router distributes inside it)
+	} else { // no engine wired (tests): the first queue of the sector by name
 		qs, _, err := r.placeQueues(ctx, q, tenant, "sector", sectorID)
 		if err != nil {
 			return "", err

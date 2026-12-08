@@ -198,7 +198,7 @@ func TestFlowChoosesASectorAndTheRealEngineAndAdaptersRouteIt(t *testing.T) {
 	repo := adapters.NewPostgresFlowRepository(env.App)
 	cp := NewControlPlane(repo, repo, nil)
 	eng := routingengine.New(env.App, nil)
-	fx := &realRoutingEffects{RoutingEffects: adapters.NewPostgresEffects(env.App, nil).WithEngineRouting(true).WithRouting(eng, nil)}
+	fx := &realRoutingEffects{RoutingEffects: adapters.NewPostgresEffects(env.App, nil).WithRouting(eng, nil)}
 	flowEngine := NewEngine(repo, repo, fx, AllExecutors())
 
 	exec := func(sql string, args ...any) {
@@ -262,7 +262,7 @@ func TestFlowChoosesASectorAndTheRealEngineAndAdaptersRouteIt(t *testing.T) {
 	var jobs int
 	_ = env.Seed.QueryRow(context.Background(), `SELECT count(*) FROM outbox_events WHERE event_type='job.routing.assign.v1' AND aggregate_id=$1`, conv.String()).Scan(&jobs)
 	if jobs != 1 {
-		t.Fatalf("with the engine on, even a manual group gets its routing job: %d", jobs)
+		t.Fatalf("even a manual group gets its routing job: %d", jobs)
 	}
 	var status string
 	_ = env.Seed.QueryRow(context.Background(), `SELECT status FROM flow_runs WHERE conversation_id=$1`, conv).Scan(&status)

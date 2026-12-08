@@ -1713,7 +1713,7 @@ paths:
       tags: [Agents]
       summary: Who could receive an automatic assignment, and why not for the rest
       description: |
-        Requires `agent.read`. Evaluates sector calendar, the agent's own shift, presence and capacity as four independent rules and lists every failing reason. Read-only. For an instant that is not now the answer is `calendar_only` (presence and workload are real-time facts). `wired_to_router` is false until the routing engine adopts this rule (ADR-0044 phase 4).
+        Requires `agent.read`. Evaluates sector calendar, the agent's own shift, presence and capacity as four independent rules and lists every failing reason. Read-only. For an instant that is not now the answer is `calendar_only` (presence and workload are real-time facts). `wired_to_router` is always true: the central routing engine, the only automatic distributor, applies this rule (ADR-0044).
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
         - { $ref: '#/components/parameters/QueueId' }

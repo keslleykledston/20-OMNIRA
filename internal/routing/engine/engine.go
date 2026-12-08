@@ -1021,8 +1021,8 @@ func onlyCapacity(agents []sectorsadapters.AgentVerdict) bool {
 }
 
 // tryAssign is the atomic step for ONE candidate. Lock order everywhere is conversation -> routing state -> timer, and here the
-// conversation row is already ours; then the member row (the SAME lock the legacy round-robin takes, so a legacy worker and the engine
-// can never both take the last slot of an agent), then a try-lock per agent (never wait: a busy agent is skipped). Under those locks
+// conversation row is already ours; then the member row (two workers deciding for the same agent queue up on it,
+// so they can never both take the last slot), then a try-lock per agent (never wait: a busy agent is skipped). Under those locks
 // the candidate is evaluated AGAIN by the same eligibility rule (membership, availability, profile, shift, on-call, capacity), because
 // the snapshot that chose it may be seconds old; only then is the owner set, and only if still empty.
 // tryAssign attempts ONE candidate and holds at most one agent's locks at a time: the attempt runs in a savepoint, and when it does not end in an
