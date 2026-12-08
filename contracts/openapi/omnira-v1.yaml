@@ -34,6 +34,7 @@ tags:
   - { name: Accounts, description: "Customer accounts (organizations) the tenant serves (ADR-0018)" }
   - { name: Auth, description: Mock login (development only) }
   - { name: Inbox, description: Conversations of the tenant }
+  - { name: Tickets, description: "ERP ticket projection and the reconciliation of external create attempts (ADR-0013)" }
   - { name: Groups, description: "Read-only WhatsApp groups an administrator enabled (ADR-0015)" }
   - { name: Assignment, description: "Claim, assign, release with atomic claim and audit" }
   - { name: Messages, description: Message history and idempotent outbound text }
@@ -612,6 +613,63 @@ paths:
         '400': { $ref: '#/components/responses/Text400' }
         '401': { $ref: '#/components/responses/Text401' }
         '404': { $ref: '#/components/responses/Text404' }
+  /tenants/{tenant_id}/ticket-reconciliation/create/{attempt_id}/resolve:
+    post:
+      operationId: resolveTicketCreateAttempt
+      tags: [Tickets]
+      summary: Record what a stuck external ticket create attempt really became (ADR-0013 addendum)
+      description: |
+        For an attempt in `outcome_unknown`, or `in_flight` for more than 10 minutes (the provider call can no longer be running), a person
+        with `ticket.reconcile` records what they checked in the ERP, with a required note (who checked and how): `external_exists` (the
+        ERP is ALWAYS read once (GetTicket) and an id it does not confirm is refused; then the attempt becomes `confirmed_success` and the
+        local ticket is linked as after a normal success) or `not_created` (`confirmed_failure`, which frees the local ticket for a new
+        create). The provider is never asked to create anything. Members only: a Hub-delegated context is refused. Audited in the same
+        transaction (the audit says a note exists, never its text). `Idempotency-Key` is required: the same key and the same canonical
+        body (resolution, id, note) returns the recorded outcome with `replayed: true`; another key, or another body under the same key,
+        is a `409`.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { name: attempt_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 8, maxLength: 128, pattern: '^[A-Za-z0-9._:-]{8,128}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [resolution, note]
+              properties:
+                resolution: { type: string, enum: [external_exists, not_created] }
+                external_ticket_id: { type: string, minLength: 1, maxLength: 128, description: Required for external_exists; refused for not_created }
+                note: { type: string, minLength: 10, maxLength: 500, description: "Evidence of the check in the ERP (who, how). Kept on the attempt; never copied into the audit metadata" }
+      responses:
+        '200':
+          description: The recorded outcome
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [attempt_id, resolution, state, from_state, verified, reconciled_at, replayed]
+                properties:
+                  attempt_id: { type: string, format: uuid }
+                  resolution: { type: string, enum: [external_exists, not_created] }
+                  state: { type: string, enum: [confirmed_success, confirmed_failure] }
+                  from_state: { type: string, enum: [in_flight, outcome_unknown] }
+                  provider: { type: string, nullable: true }
+                  external_ticket_id: { type: string, nullable: true }
+                  local_ticket_id: { type: string, format: uuid, nullable: true }
+                  verified: { type: boolean }
+                  reconciled_at: { type: string, format: date-time }
+                  replayed: { type: boolean }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'Not stuck (attempt_not_stuck, attempt_in_flight_recent), already reconciled, key in use, external id linked to another ticket, or no ERP connection', content: { text/plain: { schema: { type: string } } } }
+        '422': { description: 'external_exists: the ERP does not know the id (or answered about another ticket); nothing changed', content: { text/plain: { schema: { type: string } } } }
+        '502': { description: 'external_exists: the ERP could not be read; nothing changed', content: { text/plain: { schema: { type: string } } } }
+        '503': { description: Reconciliation is not wired in this process, content: { text/plain: { schema: { type: string } } } }
   /tenants/{tenant_id}/contacts/{contact_id}/tickets:
     get:
       operationId: listContactTickets

@@ -260,3 +260,29 @@ especificação para K3G ou qualquer outro ERP real.
   precisará satisfazer.
 - Não altera o comportamento de criação automática de ticket em mensagem
   inbound.
+
+## Adendo (2026-12-08): reconciliação de tentativa de criação presa
+
+Problema: uma tentativa `outcome_unknown` (ou `in_flight` de um processo que morreu) bloqueia nova criação para o mesmo chamado local
+(índice de 000048) e nunca é repetida — correto —, mas só destravava editando o banco.
+
+Decisão (migration 000223, `internal/tickets/adapters/reconciliation_resolve.go`):
+- `POST /tenants/{t}/ticket-reconciliation/create/{attempt_id}/resolve` — uma pessoa registra o que conferiu no ERP:
+  `external_exists` + ID → `confirmed_success` e o chamado local é ligado como num sucesso normal; `not_created` → `confirmed_failure`,
+  que 000048 não conta como bloqueio: nova criação liberada. **Nunca** chama `CreateTicket`. Em `external_exists` a leitura
+  (`GetTicket`) é **obrigatória** e recusa (422/502, nada muda) se o ERP não confirmar o ID. As duas ações exigem nota (10–500
+  caracteres: quem conferiu e como). O ticket do K3G só expõe ID e status, então o servidor não valida que o chamado é do mesmo
+  cliente: risco residual aceito, coberto pela nota e pela auditoria (runbook). Dupla aprovação: possível evolução, não feita.
+- Só a partir de `outcome_unknown` ou `in_flight` com `updated_at` há mais de 10 min (`StaleInFlightAfter`; o cliente HTTP do ERP
+  desiste em 15 s, então depois disso nenhuma chamada pode estar em curso). Qualquer outro estado → 409.
+- Permissão: `ticket.reconcile` (já existente, admin e supervisor; nunca agente). Não é delegável ao Hub (fora do catálogo de 000108;
+  rota sem `Delegable` e recusa explícita no handler).
+- Concorrência: `SELECT … FOR UPDATE` da tentativa na transação da requisição; só a primeira ação muda algo, as demais recebem 409.
+- Idempotência: `Idempotency-Key` gravada na própria linha (`reconciliation_key`, única por tenant) com o SHA-256 do corpo canônico
+  (`reconciliation_request_hash`: resolução, ID, nota); mesma chave e mesmo corpo → 200 com `replayed: true`; outra chave ou outro
+  corpo → 409 (inclusive a corrida da mesma chave em duas tentativas, pelo índice único).
+- Auditoria: `ticket.create_attempt_reconciled` na mesma transação (sem auditoria, sem mudança); quem/quando/de que estado/verificado
+  ficam também na linha. A observação livre fica na linha, nunca no metadado da auditoria.
+- Risco aceito: se um processo vivo ainda tentar gravar o desfecho de uma tentativa já reconciliada, a transição é recusada
+  (`ErrAttemptInvalidTransition`) e o resultado sai `Severe` — nunca sobrescreve o que a pessoa registrou.
+- Métricas e alerta: `docs/ops/TICKET-RECONCILIATION.md`.

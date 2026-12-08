@@ -13,6 +13,7 @@ import (
 	"github.com/omnira/omnira/internal/external/netpolicy"
 	inboxadapters "github.com/omnira/omnira/internal/inbox/adapters"
 	servicectxadapters "github.com/omnira/omnira/internal/servicectx/adapters"
+	ticketsadapters "github.com/omnira/omnira/internal/tickets/adapters"
 	headlessworker "github.com/omnira/omnira/internal/worker/headless"
 	"log"
 	"net/http"
@@ -258,6 +259,9 @@ func main() {
 		go headlessworker.New(dbPool, hookWorker, cfg.HeadlessEventRetentionDays).Run(workerCtx)
 		log.Printf("Headless worker started (journal sequencer, webhook delivery, retention %dd, retry window %dh)\n", cfg.HeadlessEventRetentionDays, cfg.HeadlessWebhookRetryHours)
 	}
+	// ADR-0013 addendum: stuck external ticket create attempts (outcome_unknown / stale in_flight), as counts, for the alert in
+	// docs/ops/TICKET-RECONCILIATION.md. Read-only, every 60s.
+	go ticketsadapters.RunStuckCreateAttemptsReporter(workerCtx, dbPool, time.Minute)
 	// ADR-0038 phase 4: distribute new conversations among the members of round-robin work pools (needs migration 104).
 	if cfg.HubDistributorEnabled {
 		every := time.Duration(cfg.HubDistributorIntervalSeconds) * time.Second

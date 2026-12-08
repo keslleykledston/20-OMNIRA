@@ -147,6 +147,9 @@ const (
 	ActionExternalWebhookDeleted       AuditAction = "external_app.webhook_deleted"
 	ActionExternalWebhookSecretRotated AuditAction = "external_app.webhook_secret_rotated"
 	ActionExternalWebhookRetried       AuditAction = "external_app.webhook_delivery_retried"
+	// ActionTicketCreateAttemptReconciled: a person with ticket.reconcile recorded what a stuck ERP create attempt really became (the
+	// external ticket exists, or it was not created). Metadata: resolution, from_state, verified, provider/external id; never a note text.
+	ActionTicketCreateAttemptReconciled AuditAction = "ticket.create_attempt_reconciled"
 )
 
 // AuditOutcome — resultado da operação.
@@ -161,28 +164,29 @@ const (
 type ResourceType string
 
 const (
-	ResourceTenant             ResourceType = "tenant"
-	ResourceMembership         ResourceType = "membership"
-	ResourceDevice             ResourceType = "device"
-	ResourceRole               ResourceType = "role"
-	ResourceConversation       ResourceType = "conversation"
-	ResourceChannelConnection  ResourceType = "channel_connection"
-	ResourceAgentProfile       ResourceType = "agent_profile"
-	ResourceQueue              ResourceType = "queue"
-	ResourceContact            ResourceType = "contact"
-	ResourceGroup              ResourceType = "wa_group"
-	ResourceAccount            ResourceType = "customer_account"
-	ResourceUserIdentity       ResourceType = "user_channel_identity"
-	ResourceIdentityConflict   ResourceType = "identity_conflict"
-	ResourceTopic              ResourceType = "topic_thread"
-	ResourceSector             ResourceType = "sector"
-	ResourceCalendar           ResourceType = "calendar"
-	ResourceOnCallRoster       ResourceType = "on_call_roster"
-	ResourceAgentShift         ResourceType = "agent_shift"
-	ResourceOverflowPolicy     ResourceType = "overflow_policy"
-	ResourceSLAPolicy          ResourceType = "sla_policy"
-	ResourceExternalApp        ResourceType = "external_app"
-	ResourceChannelParticipant ResourceType = "channel_participant"
+	ResourceTenant              ResourceType = "tenant"
+	ResourceMembership          ResourceType = "membership"
+	ResourceDevice              ResourceType = "device"
+	ResourceRole                ResourceType = "role"
+	ResourceConversation        ResourceType = "conversation"
+	ResourceChannelConnection   ResourceType = "channel_connection"
+	ResourceAgentProfile        ResourceType = "agent_profile"
+	ResourceQueue               ResourceType = "queue"
+	ResourceContact             ResourceType = "contact"
+	ResourceGroup               ResourceType = "wa_group"
+	ResourceAccount             ResourceType = "customer_account"
+	ResourceUserIdentity        ResourceType = "user_channel_identity"
+	ResourceIdentityConflict    ResourceType = "identity_conflict"
+	ResourceTopic               ResourceType = "topic_thread"
+	ResourceSector              ResourceType = "sector"
+	ResourceCalendar            ResourceType = "calendar"
+	ResourceOnCallRoster        ResourceType = "on_call_roster"
+	ResourceAgentShift          ResourceType = "agent_shift"
+	ResourceOverflowPolicy      ResourceType = "overflow_policy"
+	ResourceSLAPolicy           ResourceType = "sla_policy"
+	ResourceExternalApp         ResourceType = "external_app"
+	ResourceChannelParticipant  ResourceType = "channel_participant"
+	ResourceTicketCreateAttempt ResourceType = "ticket_external_create_attempt"
 )
 
 // AuditEvent — evento de auditoria.
