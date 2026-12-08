@@ -78,14 +78,32 @@ func TestG3bAMessageInAttendanceIsStoredOnceAndReadOnce(t *testing.T) {
 		t.Fatalf("a private note fed the group AI: %d", n)
 	}
 
-	// "Apagar histórico" removes the capture only: the attendance's messages follow the conversation's retention
+	// "Apagar histórico" empties the GROUP ARCHIVE (Groups tab, external API, group AI) up to now; the attendance keeps its own history
+	g.exec(`INSERT INTO wa_group_message_suggestions (tenant_id, message_id, category, summary, confidence)
+		SELECT $1, m.id, 'info', 'resumo', 0.8 FROM messages m WHERE m.tenant_id=$1 AND m.provider_message_id='true_g3b_sent'`, g.tenant)
 	g.process("late-phone", groupMsg(g.conn, jid2, "x", "outro grupo", now)) // unrelated noise in another (unknown) group: dropped
+	attended := g.count(`SELECT count(*) FROM messages WHERE tenant_id=$1 AND conversation_id=$2`, g.tenant, conv)
 	rec = call(t, g.app, g.tenant, admin, http.MethodDelete, "/", "", map[string]string{"group_id": group.String()}, h.DeleteHistory)
 	if rec.Code/100 != 2 {
 		t.Fatalf("delete history: %d %s", rec.Code, rec.Body.String())
 	}
-	if n := g.count(`SELECT count(*) FROM group_message_log WHERE group_id=$1`, group); n != 4 {
-		t.Fatalf("attendance messages after deleting the capture: %d, want 4", n)
+	if n := g.logCount(g.tenant, admin, group); n != 0 {
+		t.Fatalf("group archive after deleting the history: %d rows, want 0", n)
+	}
+	rec = call(t, g.app, g.tenant, admin, http.MethodGet, "/?limit=50", "", map[string]string{"group_id": group.String()}, h.ListMessages)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "o link caiu") {
+		t.Fatalf("the Groups tab still lists the deleted history: %d %s", rec.Code, rec.Body.String())
+	}
+	if n := g.count(`SELECT count(*) FROM messages WHERE tenant_id=$1 AND conversation_id=$2`, g.tenant, conv); n != attended || n < 5 {
+		t.Fatalf("the attendance lost messages: %d, want %d (nothing of the attendance is deleted)", n, attended)
+	}
+	if n := g.count(`SELECT count(*) FROM wa_group_message_suggestions WHERE tenant_id=$1`, g.tenant); n != 0 {
+		t.Fatalf("group AI suggestions of the deleted history: %d, want 0", n)
+	}
+	// what arrives afterwards is the new archive
+	g.process("after", groupMsg(g.conn, jid1, "false_"+jid1+"_AFTER_1@lid", "depois de apagar", time.Now().UTC().Add(time.Second)))
+	if n := g.logCount(g.tenant, admin, group); n != 1 {
+		t.Fatalf("archive after a new message: %d, want 1", n)
 	}
 }
 
@@ -178,12 +196,6 @@ func TestG3bGroupMessageLogFollowsTenancyAndGroupRead(t *testing.T) {
 	if n := g.logCount(g.tenant, admin, group); n != 2 {
 		t.Fatalf("admin of A: %d, want 2", n)
 	}
-	g.as(g.tenant, admin, func(ctx context.Context, q platformdb.Querier) {
-		var n int
-		if err := q.QueryRow(ctx, `SELECT count(*) FROM group_sender_participants($1,$2)`, g.tenant, group).Scan(&n); err != nil || n == 0 {
-			t.Fatalf("admin of A sees no group senders: %d %v", n, err)
-		}
-	})
 	noGroups := g.memberWithoutGroups(g.tenant)
 	if n := g.logCount(g.tenant, noGroups, group); n != 1 {
 		t.Fatalf("member of A without group.read: %d, want 1 (the capture only)", n)
@@ -207,13 +219,6 @@ func TestG3bGroupMessageLogFollowsTenancyAndGroupRead(t *testing.T) {
 		var n int
 		if err := q.QueryRow(ctx, `SELECT promote_group_capture($1,$2)`, g.tenant, group).Scan(&n); err != nil || n != 0 {
 			t.Fatalf("tenant B promoted A's capture: %d %v", n, err)
-		}
-		// the SECURITY DEFINER helpers behind the group kind give B nothing of A
-		var senders, groups int
-		if err := q.QueryRow(ctx, `SELECT (SELECT count(*) FROM group_sender_participants($1,$2)),
-		        (SELECT count(*) FROM contact_sender_groups($1, (SELECT contact_id FROM channel_participants WHERE tenant_id=$1 AND contact_id IS NOT NULL LIMIT 1)))`,
-			g.tenant, group).Scan(&senders, &groups); err != nil || senders != 0 || groups != 0 {
-			t.Fatalf("tenant B reads A's group senders through the helpers: %d %d %v", senders, groups, err)
 		}
 	})
 	err := platformdb.WithTenantSession(g.ctx, g.app, adminB, false, func(c context.Context) error {
@@ -243,5 +248,74 @@ func TestG3bARedeliveryOfACapturedMessageIsNotStoredTwice(t *testing.T) {
 	}
 	if n := g.count(`SELECT count(*) FROM group_message_log WHERE group_id=$1 AND provider_message_id=$2`, group, phone.ProviderMessageID); n != 1 {
 		t.Fatalf("rows for the redelivered message: %d, want 1", n)
+	}
+}
+
+// The group kind is computed from every sender (capture AND attendance), whoever triggers it, but no function hands the senders out: a member
+// without group.read, a member of another tenant or a revoked one get no participant id of A's group attendance.
+func TestG3bTheGroupKindNeverLeaksTheSendersOfTheAttendance(t *testing.T) {
+	g := newG2(t, true)
+	group := g.group(g.tenant, g.conn, jid1, "Grupo NOC", true)
+	g.process("k1", groupMsg(g.conn, jid1, "false_"+jid1+"_K1_1@lid", "o link caiu", time.Now().UTC())) // unknown sender, in the attendance
+	if n := g.count(`SELECT count(*) FROM wa_groups WHERE id=$1 AND has_unclassified_participants`, group); n != 1 {
+		t.Fatal("setup: the unknown sender must flag the group")
+	}
+	noGroups := g.memberWithoutGroups(g.tenant)
+	tenantB, _ := g.env.tenant()
+	adminB := g.member(tenantB, "tenant_admin", "active")
+	revoked := g.member(g.tenant, "tenant_admin", "revoked")
+	for name, who := range map[string][2]uuid.UUID{"without group.read": {g.tenant, noGroups}, "tenant B": {tenantB, adminB}, "revoked": {g.tenant, revoked}} {
+		for _, fn := range []string{"group_sender_participants($1,$2)", "contact_sender_groups($1,(SELECT contact_id FROM channel_participants WHERE id = $2))"} {
+			err := platformdb.WithTenantSession(g.ctx, g.app, who[1], false, func(c context.Context) error {
+				var n int
+				if err := platformdb.QuerierFromContext(c, g.app).QueryRow(c, `SELECT count(*) FROM `+fn, g.tenant, group).Scan(&n); err != nil {
+					return err
+				}
+				if n != 0 {
+					t.Errorf("%s obtains %d sender rows of A's group through %s", name, n, fn)
+				}
+				return nil
+			})
+			if err != nil && !strings.Contains(err.Error(), "does not exist") {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		_ = who[0]
+	}
+	// the member without group.read still recomputes from every sender (a contact reclassification must not halve the group)
+	g.exec(`UPDATE wa_groups SET has_unclassified_participants=false WHERE id=$1`, group)
+	if err := platformdb.WithTenantSession(g.ctx, g.app, noGroups, false, func(c context.Context) error {
+		_, err := platformdb.QuerierFromContext(c, g.app).Exec(c, `SELECT recompute_group_kind($1,$2)`, g.tenant, group)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := g.count(`SELECT count(*) FROM wa_groups WHERE id=$1 AND has_unclassified_participants`, group); n != 1 {
+		t.Fatal("the recompute by a member without group.read missed the attendance's sender")
+	}
+	// tenant B cannot recompute (nor learn) A's group kind
+	g.exec(`UPDATE wa_groups SET has_unclassified_participants=false WHERE id=$1`, group)
+	var kind *string
+	if err := platformdb.WithTenantSession(g.ctx, g.app, adminB, false, func(c context.Context) error {
+		return platformdb.QuerierFromContext(c, g.app).QueryRow(c, `SELECT recompute_group_kind($1,$2)`, g.tenant, group).Scan(&kind)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if kind != nil || g.count(`SELECT count(*) FROM wa_groups WHERE id=$1 AND has_unclassified_participants`, group) != 0 {
+		t.Fatalf("tenant B recomputed A's group kind: %v", kind)
+	}
+}
+
+// An observer suggestion without a confidence (the column is nullable) is listed, not a panic.
+func TestG3bASuggestionWithoutConfidenceIsListed(t *testing.T) {
+	g := newG2(t, false)
+	group := g.group(g.tenant, g.conn, jid1, "Grupo NOC", true)
+	g.process("c1", groupMsg(g.conn, jid1, "c-1", "pedido 9 atrasou", time.Now().UTC()))
+	g.exec(`INSERT INTO wa_group_message_suggestions (tenant_id, group_message_id, category) SELECT tenant_id, id, 'complaint' FROM wa_group_messages WHERE group_id=$1`, group)
+	h := NewHandler(g.app, auditadapters.NewPostgresAuditEventRepository(g.app), &fakeDir{})
+	admin := g.member(g.tenant, "tenant_admin", "active")
+	rec := call(t, g.app, g.tenant, admin, http.MethodGet, "/?limit=50", "", map[string]string{"group_id": group.String()}, h.ListMessages)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"category":"complaint"`) || !strings.Contains(rec.Body.String(), `"confidence":null`) {
+		t.Fatalf("list with a suggestion without confidence: %d %s", rec.Code, rec.Body.String())
 	}
 }

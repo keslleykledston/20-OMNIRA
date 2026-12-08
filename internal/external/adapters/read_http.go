@@ -721,7 +721,8 @@ func (h *ReadHandler) ListGroupMessages(w http.ResponseWriter, r *http.Request) 
 	}
 	var out PageDTO[GroupMessageDTO]
 	err := h.scoped(r, p, func(ctx context.Context, db platformdb.Querier, v Visibility) error {
-		// the group must be visible (enabled, tenant, channel allow-list): the whole page is a 404 otherwise, same as conversation messages
+		// the group must be visible (enabled, tenant, channel allow-list): the whole page is a 404 otherwise, same as conversation messages.
+		// ADR-0061 G3b: ids, order and cursor use external_id, so a message promoted into an attendance keeps the id it was first listed with.
 		var args Args
 		vis := v.Group("g", &args)
 		var exists bool
@@ -736,15 +737,15 @@ func (h *ReadHandler) ListGroupMessages(w http.ResponseWriter, r *http.Request) 
 		where2 := vis2 + " AND gm.tenant_id = g.tenant_id AND gm.group_id = g.id AND g.id = " + args2.Add(id)
 		if cur != nil {
 			cid, _ := uuid.Parse(cur.ID)
-			where2 += " AND (gm.sent_at, gm.id) " + cmp + " (" + args2.Add(cur.Timestamp.UTC()) + ", " + args2.Add(cid) + ")"
+			where2 += " AND (gm.sent_at, gm.external_id) " + cmp + " (" + args2.Add(cur.Timestamp.UTC()) + ", " + args2.Add(cid) + ")"
 		}
 		rows, err := db.Query(ctx, `
-			SELECT gm.id, COALESCE(NULLIF(ct.alias, ''), gm.author_name), gm.from_me, gm.message_type, gm.body, gm.sent_at
+			SELECT gm.external_id, COALESCE(NULLIF(ct.alias, ''), gm.author_name), gm.from_me, gm.message_type, gm.body, gm.sent_at
 			  FROM group_message_log gm
 			  JOIN wa_groups g ON g.tenant_id = gm.tenant_id AND g.id = gm.group_id
 			  LEFT JOIN channel_participants cp ON cp.tenant_id = gm.tenant_id AND cp.id = gm.sender_channel_participant_id
 			  LEFT JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
-			 WHERE `+where2+` ORDER BY gm.sent_at `+order+`, gm.id `+order+` LIMIT `+args2.Add(limit+1), args2.Values()...)
+			 WHERE `+where2+` ORDER BY gm.sent_at `+order+`, gm.external_id `+order+` LIMIT `+args2.Add(limit+1), args2.Values()...)
 		if err != nil {
 			return err
 		}
