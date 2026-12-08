@@ -268,12 +268,15 @@ export default function ChatPane({ conversationId, onBack, onToggleContext }: Ch
             </button>
           )}
           <span className="hidden h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-surface-muted text-xs font-semibold text-text-secondary sm:flex">
-            {(conversation?.contact_name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase() || '?'}
+            {(conversation?.group_name || conversation?.contact_name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase() || '?'}
           </span>
           <div className="min-w-0">
             <h3 className="font-semibold text-text-primary truncate">
-              {conversation?.contact_name}
+              {conversation?.group_name || conversation?.contact_name}
             </h3>
+            {conversation?.conversation_kind === 'group' && (
+              <p className="truncate text-[11px] text-text-secondary">Grupo{conversation.group_account_name ? ` · ${conversation.group_account_name}` : ''}</p>
+            )}
             <WhatsAppName principal={conversation?.contact_name} whatsapp={conversation?.contact_whatsapp_name} />
             <p className="flex items-center gap-1.5 truncate text-[11px] text-text-secondary">
               <ChannelOrigin source={line?.provider ?? 'whatsapp'} detail={line?.label} />
@@ -436,6 +439,10 @@ export default function ChatPane({ conversationId, onBack, onToggleContext }: Ch
       ) : !!conversation?.assigned_to_user_id && !mine && !can('conversation.manage') && conversation.contact_kind !== 'spam' ? (
         <div role="status" className="border-t border-border-subtle bg-surface-muted px-4 py-3 text-xs text-text-secondary">
           Atendimento com {ownerName || 'outro atendente'}. Resposta indisponível.
+        </div>
+      ) : conversation?.conversation_kind === 'group' ? (
+        <div role="status" className="border-t border-border-subtle bg-surface-muted px-4 py-3 text-xs text-text-secondary">
+          Conversa de grupo: o envio ao grupo ainda não está disponível no OMNIRA. Responda pelo WhatsApp do grupo; a leitura, a fila e o encerramento funcionam aqui.
         </div>
       ) : conversation?.contact_kind === 'spam' ? (
         <div className="border-t border-border-subtle bg-surface-muted px-4 py-3 text-xs text-text-secondary">

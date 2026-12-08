@@ -249,6 +249,8 @@ function kindBadge(conv: ConversationItem) {
       return <span className={clsx(base, 'bg-status-warning-soft text-status-warning')}>Não classificado</span>
     case 'external_other':
       return <span className={clsx(base, 'bg-surface-muted text-text-secondary')}>Outros</span>
+    case 'group':
+      return <span className={clsx(base, 'bg-accent-primary-soft text-accent-primary')}>Grupo</span>
     default:
       return null
   }
@@ -274,7 +276,7 @@ function ConversationRow({
   origin?: ChannelLine;
   onSelect: (id: string) => void;
 }) {
-  const name = conv.contact_name || conv.contact_phone;
+  const name = conv.group_name || conv.contact_name || conv.contact_phone;
   // In the Spam inbox nobody is "waiting" for an answer and there is nothing to assign. A conversation with staff is not
   // attendance either (ADR-0018: no waiting metric, nothing to claim).
   const internal = conv.conversation_kind === 'internal';

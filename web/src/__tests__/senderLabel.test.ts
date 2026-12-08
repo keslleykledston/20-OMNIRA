@@ -23,3 +23,15 @@ describe('senderLabel', () => {
     expect(sameSpeaker(msg({ direction: 'inbound' }), msg({ direction: 'outbound' }))).toBe(false)
   })
 })
+
+describe('group conversation authors (ADR-0061)', () => {
+  const base = { id: 'm', conversation_id: 'c', body: 'x', direction: 'inbound' as const, status: 'received' as const, created_at: '2026-12-08T00:00:00Z' }
+  it('names each inbound message by its own author, phone when the name is unknown', () => {
+    expect(senderLabel({ ...base, author_name: 'Rafael', author_phone: '+5592' }, undefined)).toBe('Rafael')
+    expect(senderLabel({ ...base, author_phone: '+5592' }, undefined)).toBe('+5592')
+  })
+  it('starts a new run when the author changes inside a group', () => {
+    expect(sameSpeaker({ ...base, author_participant_id: 'p1' }, { ...base, author_participant_id: 'p2' })).toBe(false)
+    expect(sameSpeaker({ ...base, author_participant_id: 'p1' }, { ...base, author_participant_id: 'p1' })).toBe(true)
+  })
+})

@@ -41,7 +41,12 @@ export interface ConversationItem {
   // team | partner | supplier, present when contact_kind is internal (ADR-0018 addendum).
   contact_internal_role?: 'team' | 'partner' | 'supplier';
   // ADR-0018: what the conversation is, derived from who takes part. There is no "mixed" kind.
-  conversation_kind?: 'internal' | 'customer_service' | 'external_other' | 'unclassified';
+  conversation_kind?: 'internal' | 'customer_service' | 'external_other' | 'unclassified' | 'group';
+  // ADR-0061: a WhatsApp group's conversation (conversation_kind 'group'): the group and its client, no contact.
+  wa_group_id?: string;
+  group_name?: string;
+  group_account_id?: string;
+  group_account_name?: string;
   has_unclassified_participants?: boolean;
   // Set INSTEAD of contact_id for a conversation with a verified staff member (staff are never contacts).
   internal_user_id?: string;
@@ -69,6 +74,10 @@ export interface MessageItem {
   failure_reason?: string;
   // Who sent an outbound message (absent for inbound): a person, an external app, automation, or the phone itself.
   sender_kind?: 'agent' | 'external_app' | 'automation' | 'device';
+  // ADR-0061 G2: in a group conversation, who wrote each inbound message (never set for a 1:1 conversation).
+  author_participant_id?: string;
+  author_name?: string;
+  author_phone?: string;
   media_urls?: string[]; // DEPRECATED: use /api/v1/tenants/{id}/messages/{id}/media instead
 }
 
