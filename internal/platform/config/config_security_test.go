@@ -120,19 +120,8 @@ func TestConfigProductionHTTPS(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg := &Config{
-				Env:              "production",
-				AuthMode:         "oidc",
-				DatabaseURL:      "postgres://user:pass@localhost/db",
-				CredentialsKey:   make([]byte, 32),
-				AuthIssuer:       tt.issuer,
-				AuthRedirectURL:  tt.redirectURL,
-				AuthPostLoginURL: "/login?oidc=complete",
-				AuthAudience:     "app",
-				AuthClientID:     "client",
-				AuthClientSecret: "secret",
-				AuthCookieSecure: tt.secure,
-			}
+			cfg := validProduction()
+			cfg.AuthIssuer, cfg.AuthRedirectURL, cfg.AuthCookieSecure = tt.issuer, tt.redirectURL, tt.secure
 
 			err := cfg.Validate()
 

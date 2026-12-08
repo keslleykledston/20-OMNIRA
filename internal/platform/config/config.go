@@ -1,7 +1,9 @@
 package config
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"os"
@@ -184,6 +186,19 @@ type Config struct {
 	PlatformReleaseLedgerPath     string
 	PlatformReleaseInstallationID string
 	PlatformReleaseLease          time.Duration
+
+	// SessionCtxKey is OMNIRA_SESSION_CTX_KEY as given (ADR-0042). The signing itself reads it in internal/platform/sessionctx; it is here only so that
+	// staging/production can refuse a missing or malformed key before anything connects.
+	SessionCtxKey string
+	// GroupImportAllowUnscanned mirrors OMNIRA_GROUP_IMPORT_ALLOW_UNSCANNED (internal/groupai/application/flags.go): files imported without the antivirus.
+	GroupImportAllowUnscanned bool
+
+	// envImplicit / authModeImplicit: OMNIRA_ENV / OMNIRA_AUTH_MODE were not set and Load used the built-in default. The mock sign-in is only accepted when
+	// BOTH were written down; a forgotten variable must never be what turns it on.
+	envImplicit      bool
+	authModeImplicit bool
+	// defaulted lists the variables that staging/production need written down but that Load filled with a built-in (localhost) default.
+	defaulted []string
 }
 
 // AIReady reports whether enough configuration exists to actually construct
@@ -203,19 +218,35 @@ func (c *Config) AIReady() bool {
 	return strings.TrimSpace(c.AIModel) != "" && strings.TrimSpace(c.AIAPIKey) != ""
 }
 
+var errEmptyCredentialsKey = fmt.Errorf("OMNIRA_CREDENTIALS_KEY não pode estar vazio")
+
 func Load() *Config {
 	keyRaw := os.Getenv("OMNIRA_CREDENTIALS_KEY")
 	var key []byte
 	var keyErr error
 	if keyRaw == "" {
-		keyErr = fmt.Errorf("OMNIRA_CREDENTIALS_KEY não pode estar vazio")
+		keyErr = errEmptyCredentialsKey
 	} else {
 		key, keyErr = base64.StdEncoding.DecodeString(keyRaw)
-		if keyErr == nil && len(key) != 32 {
+		if keyErr != nil {
+			// never the decoder's message: it may quote part of the value
+			keyErr = fmt.Errorf("OMNIRA_CREDENTIALS_KEY não é base64 válido")
+		} else if len(key) != 32 {
 			keyErr = fmt.Errorf("OMNIRA_CREDENTIALS_KEY deve decodificar para 32 bytes")
 		}
 	}
+	var defaulted []string
+	for _, name := range []string{"OMNIRA_NATS_URL", "OMNIRA_AUTH_ISSUER", "OMNIRA_AUTH_AUDIENCE"} {
+		if os.Getenv(name) == "" {
+			defaulted = append(defaulted, name)
+		}
+	}
 	return &Config{
+		envImplicit:                os.Getenv("OMNIRA_ENV") == "",
+		authModeImplicit:           os.Getenv("OMNIRA_AUTH_MODE") == "",
+		defaulted:                  defaulted,
+		SessionCtxKey:              strings.TrimSpace(os.Getenv("OMNIRA_SESSION_CTX_KEY")),
+		GroupImportAllowUnscanned:  envTruthy("OMNIRA_GROUP_IMPORT_ALLOW_UNSCANNED"),
 		Env:                        getEnv("OMNIRA_ENV", "development"),
 		HTTPAddr:                   getEnv("OMNIRA_HTTP_ADDR", ":8080"),
 		DatabaseURL:                getEnv("OMNIRA_DATABASE_URL", ""),
@@ -321,6 +352,15 @@ func aiAPIKeyFromEnv() string {
 	return ""
 }
 
+// envTruthy reads a switch the way internal/groupai/application/flags.go does (true/1/yes/on), so both see the same value.
+func envTruthy(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "true", "1", "yes", "on":
+		return true
+	}
+	return false
+}
+
 func getEnv(key, defaultVal string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -356,6 +396,14 @@ func getEnvDuration(key string, defaultVal time.Duration) time.Duration {
 }
 
 func (c *Config) Validate() error {
+	if !knownEnv(c.Env) {
+		return fmt.Errorf("OMNIRA_ENV=%q desconhecido; use development, test, lab, local, dev, staging ou production", c.Env)
+	}
+	if StrictEnv(c.Env) {
+		if problems := c.productionProblems(); len(problems) > 0 {
+			return fmt.Errorf("OMNIRA_ENV=%s recusa iniciar (%d problema(s)): %s", c.Env, len(problems), strings.Join(problems, "; "))
+		}
+	}
 	if c.DatabaseURL == "" {
 		return fmt.Errorf("OMNIRA_DATABASE_URL não pode estar vazio")
 	}
@@ -375,6 +423,15 @@ func (c *Config) Validate() error {
 	if c.Env == "staging" || c.Env == "production" {
 		if authMode == "mock" {
 			return fmt.Errorf("OMNIRA_AUTH_MODE=mock é proibido em staging/production; exigido: oidc")
+		}
+	}
+	// The mock sign-in is a development tool: it needs BOTH variables written down, so a forgotten OMNIRA_ENV or OMNIRA_AUTH_MODE never turns it on.
+	if authMode == "mock" {
+		if c.envImplicit {
+			return fmt.Errorf("OMNIRA_AUTH_MODE=mock exige OMNIRA_ENV explícito (development, test, lab, local ou dev); OMNIRA_ENV não foi definido")
+		}
+		if c.authModeImplicit {
+			return fmt.Errorf("OMNIRA_AUTH_MODE não foi definido: o login mock só vale com OMNIRA_AUTH_MODE=mock explícito (desenvolvimento/teste); fora disso use oidc")
 		}
 	}
 	// Fail-closed: a flag ligada fora de um ambiente de desenvolvimento é um
@@ -475,6 +532,161 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// knownEnv: OMNIRA_ENV must be one of these. A typo ("prod", "producton") would otherwise run with development rules.
+func knownEnv(env string) bool {
+	return DevAuthEnvAllowed(env) || StrictEnv(env)
+}
+
+// StrictEnv: staging (homologação) and production. Both refuse to start with the mock sign-in, a missing credential, an invalid key or an
+// insecure switch (productionProblems).
+func StrictEnv(env string) bool {
+	return env == "staging" || env == "production"
+}
+
+// publishedCredentialsKeySHA256 is the SHA-256 of the OMNIRA_CREDENTIALS_KEY committed in the lab compose file (docker-compose.prod.yml, removed;
+// still in the Git history). Only the digest is kept here, never the key. Rotation plan: docs/architecture/DEPLOYMENT-NGINX.md.
+const publishedCredentialsKeySHA256 = "f59b20d213174d3fd54a5742fc0efb1f0aee0b59b1928911bdd9e8ddafc087f2"
+
+// placeholderMarkers are the markers of the example values in .env.example.
+var placeholderMarkers = []string{"REPLACE_WITH", "CHANGE_ME", "CHANGEME"}
+
+func isPlaceholder(v string) bool {
+	u := strings.ToUpper(v)
+	for _, m := range placeholderMarkers {
+		if strings.Contains(u, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// weakDBPasswords: the passwords migrations and compose use in development (migration 000006 creates omnira_app with "omnira_app").
+var weakDBPasswords = map[string]bool{"": true, "omnira_app": true, "omnira": true, "postgres": true, "password": true}
+
+// productionProblems lists everything that keeps a staging/production configuration from starting. The messages name the variable and the
+// rule, never the value: they end up in logs.
+func (c *Config) productionProblems() []string {
+	var p []string
+	add := func(format string, a ...any) { p = append(p, fmt.Sprintf(format, a...)) }
+
+	switch c.AuthMode {
+	case "oidc":
+	case "", "mock":
+		add("OMNIRA_AUTH_MODE=mock é proibido em staging/production; exigido: oidc")
+	default:
+		add("OMNIRA_AUTH_MODE deve ser oidc")
+	}
+	if c.DevAuthEnabled {
+		add("OMNIRA_DEV_AUTH_ENABLED=true é proibido (login sem senha)")
+	}
+	for _, name := range c.defaulted {
+		add("%s não foi definido (o padrão embutido aponta para localhost)", name)
+	}
+	for _, r := range []struct{ name, val string }{
+		{"OMNIRA_DATABASE_URL", c.DatabaseURL},
+		{"OMNIRA_NATS_URL", c.NatsURL},
+		{"OMNIRA_AUTH_ISSUER", c.AuthIssuer},
+		{"OMNIRA_AUTH_AUDIENCE", c.AuthAudience},
+		{"OMNIRA_AUTH_CLIENT_ID", c.AuthClientID},
+		{"OMNIRA_AUTH_CLIENT_SECRET", c.AuthClientSecret},
+		{"OMNIRA_AUTH_REDIRECT_URL", c.AuthRedirectURL},
+		{"OMNIRA_SESSION_CTX_KEY", c.SessionCtxKey},
+	} {
+		switch v := strings.TrimSpace(r.val); {
+		case v == "":
+			add("%s é obrigatório", r.name)
+		case isPlaceholder(v):
+			add("%s ainda tem o valor de exemplo (CHANGE_ME/REPLACE_WITH_...)", r.name)
+		}
+	}
+	if v := strings.TrimSpace(c.DatabaseURL); v != "" && !isPlaceholder(v) {
+		u, err := url.Parse(v) // never quote err: it carries the URL, password included
+		if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" {
+			add("OMNIRA_DATABASE_URL deve ser uma URL postgres:// absoluta")
+		} else if pw, _ := u.User.Password(); weakDBPasswords[pw] {
+			add("OMNIRA_DATABASE_URL usa senha vazia ou de desenvolvimento; defina OMNIRA_APP_DB_PASSWORD forte (o migrate a aplica ao papel omnira_app)")
+		}
+	}
+	switch {
+	case c.credentialsKeyErr != nil:
+		add("%s", c.credentialsKeyErr.Error())
+	case len(c.CredentialsKey) != 32:
+		add("OMNIRA_CREDENTIALS_KEY deve decodificar para 32 bytes (AES-256, ADR-0009)")
+	case allSameByte(c.CredentialsKey):
+		add("OMNIRA_CREDENTIALS_KEY é trivial (todos os bytes iguais); gere com: head -c 32 /dev/urandom | base64")
+	case sha256Hex(c.CredentialsKey) == publishedCredentialsKeySHA256:
+		add("OMNIRA_CREDENTIALS_KEY é a chave publicada no histórico do Git (compose do lab); use outra chave e siga o plano de rotação")
+	}
+	if v := strings.TrimSpace(c.SessionCtxKey); v != "" && !isPlaceholder(v) {
+		if b, err := hex.DecodeString(v); err != nil {
+			add("OMNIRA_SESSION_CTX_KEY deve ser hexadecimal (scripts/session-ctx.sh gen-key)")
+		} else if len(b) < 32 {
+			add("OMNIRA_SESSION_CTX_KEY deve ter pelo menos 32 bytes (64 caracteres hex)")
+		}
+	}
+	if !c.SessionCtxRequireEnforce {
+		add("OMNIRA_SESSION_CTX_REQUIRE_ENFORCE=false é proibido: o banco deve aceitar só contextos assinados (modo enforce, ADR-0042)")
+	}
+	if !c.AuthCookieSecure {
+		add("OMNIRA_AUTH_COOKIE_SECURE=true é obrigatório (cookie de sessão só por HTTPS)")
+	}
+	for _, r := range []struct{ name, val string }{{"OMNIRA_AUTH_ISSUER", c.AuthIssuer}, {"OMNIRA_AUTH_REDIRECT_URL", c.AuthRedirectURL}} {
+		if v := strings.TrimSpace(r.val); v != "" && !isPlaceholder(v) {
+			if u, err := url.Parse(v); err != nil || u.Scheme != "https" || u.Host == "" {
+				add("%s deve ser uma URL HTTPS absoluta", r.name)
+			}
+		}
+	}
+	if !c.OriginCheck {
+		add("OMNIRA_ORIGIN_CHECK=false é proibido (defesa contra CSRF)")
+	}
+	for _, o := range c.AllowedOrigins {
+		if strings.Contains(o, "*") {
+			add("OMNIRA_ALLOWED_ORIGINS não aceita curinga (*)")
+			break
+		}
+		if u, err := url.Parse(o); err != nil || u.Scheme != "https" || u.Host == "" {
+			add("OMNIRA_ALLOWED_ORIGINS só aceita origens https://host")
+			break
+		}
+	}
+	if c.AllowPrivilegedDB {
+		add("OMNIRA_ALLOW_PRIVILEGED_DB=true é proibido (papel privilegiado ignora a RLS)")
+	}
+	if c.GroupImportAllowUnscanned {
+		add("OMNIRA_GROUP_IMPORT_ALLOW_UNSCANNED=true é proibido (arquivo sem antivírus)")
+	}
+	if v := strings.TrimSpace(c.WebBaseURL); v != "" {
+		if u, err := url.Parse(v); err != nil || u.Scheme != "https" || u.Host == "" {
+			add("OMNIRA_WEB_BASE_URL deve ser HTTPS")
+		}
+	}
+	if c.SMTPHost != "" && c.SMTPTLS == "none" {
+		add("OMNIRA_SMTP_TLS=none é proibido em staging/production")
+	}
+	if c.WahaEnabled && isPlaceholder(c.WahaAPIKey) {
+		add("OMNIRA_WAHA_API_KEY ainda tem o valor de exemplo")
+	}
+	if c.InviteProvisionLogin && isPlaceholder(c.KeycloakProvisionerSecret) {
+		add("OMNIRA_KEYCLOAK_PROVISIONER_SECRET ainda tem o valor de exemplo")
+	}
+	return p
+}
+
+func allSameByte(b []byte) bool {
+	for _, x := range b {
+		if x != b[0] {
+			return false
+		}
+	}
+	return len(b) > 0
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // DevAuthEnvAllowed diz se o ambiente admite o login de desenvolvimento.

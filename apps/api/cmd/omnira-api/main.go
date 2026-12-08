@@ -60,11 +60,16 @@ import (
 )
 
 func main() {
+	checkConfig := flag.Bool("check-config", false, "validate the configuration from the environment and exit (0 = would start); connects to nothing")
 	flag.Parse()
 
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
 		log.Fatalf("config error: %v", err)
+	}
+	if *checkConfig {
+		log.Printf("config OK: OMNIRA_ENV=%s OMNIRA_AUTH_MODE=%s", cfg.Env, cfg.AuthMode)
+		return
 	}
 
 	// Database
