@@ -290,7 +290,9 @@ func main() {
 		probe      channelapplication.CredentialProbe
 	}{
 		{toolconnectors.K3GCRMDescriptor(true, ""), toolconnectors.K3GCRMProbe{}},
-		{toolconnectors.IXCDescriptor(true, ""), toolconnectors.IXCProbe{}},
+		// IXC: the connector exists but no action uses it yet (inbox/adapters/crm_handlers.go) and it was never validated against a
+		// real IXC. Listed as unavailable so nobody configures an integration that does nothing; existing connections are untouched.
+		{toolconnectors.IXCDescriptor(false, "Ainda não disponível: a integração com o IXC não foi validada e nenhuma ação a usa."), toolconnectors.IXCProbe{}},
 	}
 	for _, erp := range erpProviders {
 		if err := providerRegistry.RegisterDescriptor(erp.descriptor, nil); err != nil {
