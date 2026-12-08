@@ -28,4 +28,4 @@ OMNIRA_SESSION_CTX_KEY=$KEY OMNIRA_INTEGRATION_TEST=1 OMNIRA_INTEGRATION_RUN_ID=
   OMNIRA_DATABASE_URL="postgres://omnira:pw@127.0.0.1:$PORT/$DB?sslmode=disable" \
   OMNIRA_APP_DATABASE_URL="postgres://omnira_app:omnira_app@127.0.0.1:$PORT/$DB?sslmode=disable" \
   OMNIRA_NATS_URL="nats://127.0.0.1:$NPORT" OMNIRA_NATS_MONITOR_URL="http://127.0.0.1:$MPORT" OMNIRA_NATS_SERVER_NAME="$SN" \
-  go test -count=1 -p 1 ${VERBOSE:+-v} -run "$RUN" "$PKG" 2>&1 | grep -v "^go: downloading"
+  go test -count=1 -p 1 -timeout "${TIMEOUT:-10m}" ${VERBOSE:+-v} -run "$RUN" "$PKG" 2>&1 | grep -v "^go: downloading"

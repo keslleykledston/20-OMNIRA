@@ -188,8 +188,13 @@ func TestFindUnpublished_QuarantinedRow_NeverReappearsOnRetry(t *testing.T) {
 	f := newPoisonFixture(t)
 	repo := NewPostgresOutboxRepository(f.app)
 	poison := f.insertPoisonPayload(t)
+	before := quarantinedTotal.Value("")
 
 	f.findUnpublished(t, repo, 100)
+	if got := quarantinedTotal.Value("") - before; got < 1 {
+		t.Fatalf("a quarantine must be counted (alert OutboxQuarantined), delta=%d", got)
+	}
+	afterFirst := quarantinedTotal.Value("")
 	firstQuarantinedAt := f.quarantinedAt(t, poison)
 	if firstQuarantinedAt == nil {
 		t.Fatal("expected the poison row to be quarantined after the first call")
@@ -200,6 +205,9 @@ func TestFindUnpublished_QuarantinedRow_NeverReappearsOnRetry(t *testing.T) {
 	ids := f.findUnpublished(t, repo, 100)
 	if containsID(ids, poison) {
 		t.Fatal("quarantined row must never reappear in FindUnpublished again")
+	}
+	if quarantinedTotal.Value("") != afterFirst {
+		t.Fatalf("an already quarantined row must not be counted again")
 	}
 	secondQuarantinedAt := f.quarantinedAt(t, poison)
 	if secondQuarantinedAt == nil || !secondQuarantinedAt.Equal(*firstQuarantinedAt) {

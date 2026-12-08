@@ -18,6 +18,7 @@ Os rótulos são **conjuntos fechados escritos no código** (um desfecho, um tip
 | `omnira_session_ctx_rejections_total` | api, worker | Contextos de sessão assinados que **o banco recusou** (chave diferente entre o processo e o banco). Em modo `enforce` essas sessões ficam sem acesso e **não há erro HTTP para ver** |
 | `omnira_hub_events_streams_total{outcome}` / `omnira_hub_events_signals_total` | api | Fluxos do sinal de mudança do Hub (abertos, recusados por limite/acesso, encerrados por perda de acesso/duração) e sinais escritos |
 | `omnira_realtime_bridge_dropped_total{reason}` | worker | Notificações que o bridge de tempo real não publicou (par empresa/conversa não verificado, erro de verificação, limite de consultas, malformada); um salto em `unverified_pair` é alguém forjando `NOTIFY` |
+| `omnira_outbox_quarantined_total` | api, worker | Eventos do outbox postos em quarentena (nunca serão publicados: a entrega/aviso que carregavam não acontece). O id e o motivo vão para o log (`outbox event quarantined`) |
 | `omnira_session_ctx_enforce` | api, worker | `1` quando o banco, na partida do processo, estava em `enforce` |
 
 ## 2. Regras (Prometheus/Alertmanager — a pilha-alvo de `OBSERVABILITY.md`)
@@ -36,6 +37,9 @@ groups:
   - alert: SessionContextRefused      # chave do processo ≠ chave do banco: sessões sem acesso
     expr: increase(omnira_session_ctx_rejections_total[5m]) > 0
     labels: {severity: critical}
+  - alert: OutboxQuarantined         # um evento nunca será publicado; ver o log e outbox_events.quarantine_reason
+    expr: increase(omnira_outbox_quarantined_total[10m]) > 0
+    labels: {severity: warning}
   - alert: SessionContextNotEnforced
     expr: omnira_session_ctx_enforce == 0
     labels: {severity: critical}

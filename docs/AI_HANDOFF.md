@@ -20,12 +20,13 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 - G1 (merge `738a5e73`, migration 000209, ADR-0061): conversa `kind='group'`, RLS RESTRICTIVE `group.read`, Hub bloqueado, guardas de automação/envio, `POST .../groups/{id}/attendance` (flag `OMNIRA_GROUP_CONVERSATIONS_ENABLED`, off); `72e2c698`/`493ac32f` DTO e botão "Abrir/Ver atendimento".
 - `6afb5813` teste instável do webhook externo corrigido. Vitest completo 1358/1358.
 - Meta: mensagem de grupo (`messages[].group_id`, Groups API) agora é reconhecida e descartada com métrica `omnira_meta_group_messages_skipped_total`, em vez de virar conversa 1:1 com o participante.
+- Outbox em quarentena: métrica `omnira_outbox_quarantined_total`, log com id/motivo e alerta `OutboxQuarantined` (docs/ops/HUB-ALERTS.md).
 - Mock Playwright: 10 specs falham iguais antes e depois desta branch (pré-existente, não investigado).
 
 ## Pendências e riscos conhecidos
 
 - Chave de criptografia do Compose lab exposta no histórico: rotação exige plano de recriptografia; não rotacionar produção sem ordem.
-- Perdas silenciosas restantes: outbox em quarentena sem alerta; Meta ignora location/contacts/reactions com 200; lote Meta com vários números atribuído ao primeiro.
+- Perdas silenciosas restantes: Meta ignora location/contacts/reactions com 200; lote Meta com vários números atribuído ao primeiro.
 - CRM `CreateContact` HTTP dentro da transação de ingestão pode duplicar contato no CRM em reentrega.
 - Jornadas E2E reais (telefone, WAHA, ERP) não executadas; IXC sem validação real.
 
