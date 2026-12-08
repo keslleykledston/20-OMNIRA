@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	hubdomain "github.com/omnira/omnira/internal/hub/domain"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 )
 
@@ -315,8 +316,40 @@ func (s *Service) RemoveMember(ctx context.Context, hub, user uuid.UUID) (grants
 type ContractSpec struct {
 	Hub, Tenant uuid.UUID
 	ValidUntil  *time.Time
-	// QueueIDs, when non-nil, restricts the contract to those queues of the tenant (an allowlist). nil = every queue.
-	QueueIDs []uuid.UUID
+	// Queue scope (migration 000216): QueueMode all | listed | none; "" = none, the safe default (every queue is never implicit).
+	// QueueIDs is the list of a listed scope (queues of the tenant).
+	QueueMode string
+	QueueIDs  []uuid.UUID
+}
+
+// queueScopeOf validates the administrator's choice; "" with a list means listed, "" without one means none.
+func queueScopeOf(mode string, queues []uuid.UUID) (hubdomain.QueueScope, error) {
+	if mode == "" {
+		mode = hubdomain.QueueScopeNone
+		if len(queues) > 0 {
+			mode = hubdomain.QueueScopeListed
+		}
+	}
+	qs, err := hubdomain.NewQueueScope(mode, queues)
+	if err != nil {
+		return qs, invalid("%s", err.Error())
+	}
+	return qs, nil
+}
+
+// requireTenantQueues: every queue of a listed scope exists and is the tenant's.
+func requireTenantQueues(c context.Context, q platformdb.Querier, tenant uuid.UUID, qs hubdomain.QueueScope) error {
+	if qs.Mode != hubdomain.QueueScopeListed {
+		return nil
+	}
+	var found int
+	if err := q.QueryRow(c, `SELECT count(*) FROM queues WHERE tenant_id = $1 AND id = ANY($2::uuid[])`, tenant, qs.QueueIDs).Scan(&found); err != nil {
+		return err
+	}
+	if found != len(qs.QueueIDs) {
+		return invalid("every queue must exist and belong to tenant %s", tenant)
+	}
+	return nil
 }
 
 func (s *Service) CreateContract(ctx context.Context, spec ContractSpec) (uuid.UUID, error) {
@@ -326,24 +359,12 @@ func (s *Service) CreateContract(ctx context.Context, spec ContractSpec) (uuid.U
 	if spec.ValidUntil != nil && !spec.ValidUntil.After(s.now()) {
 		return uuid.Nil, invalid("valid_until must be in the future")
 	}
-	var queues []string
-	if spec.QueueIDs != nil {
-		if len(spec.QueueIDs) == 0 {
-			return uuid.Nil, invalid("an empty queue list would expose no queue at all; omit the list to cover every queue")
-		}
-		seen := map[uuid.UUID]bool{}
-		for _, id := range spec.QueueIDs {
-			if id == uuid.Nil {
-				return uuid.Nil, invalid("queue ids must not be nil")
-			}
-			if !seen[id] {
-				seen[id] = true
-				queues = append(queues, id.String())
-			}
-		}
+	qs, err := queueScopeOf(spec.QueueMode, spec.QueueIDs)
+	if err != nil {
+		return uuid.Nil, err
 	}
 	id := uuid.New()
-	err := s.tx(ctx, func(c context.Context, q platformdb.Querier) error {
+	err = s.tx(ctx, func(c context.Context, q platformdb.Querier) error {
 		if err := s.requireHub(c, q, spec.Hub); err != nil {
 			return err
 		}
@@ -354,18 +375,10 @@ func (s *Service) CreateContract(ctx context.Context, spec ContractSpec) (uuid.U
 		if tenantStatus != "active" {
 			return invalid("tenant %s is %s", spec.Tenant, tenantStatus)
 		}
-		scope := map[string]any{}
-		if queues != nil {
-			var found int
-			if err := q.QueryRow(c, `SELECT count(*) FROM queues WHERE tenant_id = $1 AND id = ANY($2::uuid[])`, spec.Tenant, queues).Scan(&found); err != nil {
-				return err
-			}
-			if found != len(queues) {
-				return invalid("every queue must exist and belong to tenant %s", spec.Tenant)
-			}
-			scope["queue_ids"] = queues
+		if err := requireTenantQueues(c, q, spec.Tenant, qs); err != nil {
+			return err
 		}
-		scopeJSON, err := json.Marshal(scope)
+		scopeJSON, err := json.Marshal(qs.Stored())
 		if err != nil {
 			return err
 		}
@@ -376,13 +389,45 @@ func (s *Service) CreateContract(ctx context.Context, spec ContractSpec) (uuid.U
 			}
 			return err
 		}
-		meta := map[string]any{"hub_id": spec.Hub, "queue_ids": queues}
+		meta := map[string]any{"hub_id": spec.Hub, "queues": qs.Mode, "queue_ids": qs.QueueIDs}
 		if spec.ValidUntil != nil {
 			meta["valid_until"] = spec.ValidUntil.UTC().Format(time.RFC3339)
 		}
 		return s.audit(c, q, &spec.Tenant, "hub.contract.created", "hub_contract", id, meta)
 	})
 	return id, err
+}
+
+// SetContractScope replaces the contract's queue scope (all | listed | none) with an explicit choice; the other keys of service_scope are kept.
+// This is also how a legacy_all contract (existing before migration 000216) is reviewed.
+func (s *Service) SetContractScope(ctx context.Context, hub, tenant uuid.UUID, mode string, queues []uuid.UUID) error {
+	if mode == "" {
+		return invalid("choose the queue scope explicitly: all, listed or none")
+	}
+	qs, err := queueScopeOf(mode, queues)
+	if err != nil {
+		return err
+	}
+	return s.tx(ctx, func(c context.Context, q platformdb.Querier) error {
+		var id uuid.UUID
+		var prev map[string]any
+		if err := q.QueryRow(c, `SELECT id, service_scope FROM hub_tenant_service_contracts WHERE hub_id = $1 AND tenant_id = $2 FOR UPDATE`, hub, tenant).Scan(&id, &prev); err != nil {
+			return mapNoRows(err, "no contract between hub %s and tenant %s", hub, tenant)
+		}
+		if err := requireTenantQueues(c, q, tenant, qs); err != nil {
+			return err
+		}
+		raw, err := json.Marshal(qs.Stored())
+		if err != nil {
+			return err
+		}
+		if _, err := q.Exec(c, `UPDATE hub_tenant_service_contracts SET service_scope = (service_scope - 'queues' - 'queue_ids') || $2::jsonb, updated_at = now() WHERE id = $1`, id, string(raw)); err != nil {
+			return err
+		}
+		from := hubdomain.ParseQueueScope(prev)
+		return s.audit(c, q, &tenant, "hub.contract.scope_changed", "hub_contract", id, map[string]any{"hub_id": hub,
+			"from": from.Mode, "from_queue_ids": from.QueueIDs, "to": qs.Mode, "to_queue_ids": qs.QueueIDs})
+	})
 }
 
 func (s *Service) SetContractStatus(ctx context.Context, hub, tenant uuid.UUID, status string) error {
@@ -714,6 +759,9 @@ type ContractInfo struct {
 	ValidUntil *time.Time
 	QueueIDs   []string
 	Restricted bool
+	// QueueMode: all | listed | none | legacy_all (migration 000216); NeedsReview for legacy_all.
+	QueueMode   string
+	NeedsReview bool
 }
 type GrantInfo struct {
 	UserID, TenantID uuid.UUID
@@ -757,14 +805,9 @@ func (s *Service) Describe(ctx context.Context, hub uuid.UUID) (Summary, error) 
 				rows.Close()
 				return err
 			}
-			if list, ok := scope["queue_ids"].([]any); ok {
-				ci.Restricted = true
-				for _, v := range list {
-					if sv, ok := v.(string); ok {
-						ci.QueueIDs = append(ci.QueueIDs, sv)
-					}
-				}
-			}
+			qs := hubdomain.ParseQueueScope(scope)
+			ci.QueueMode, ci.QueueIDs, ci.NeedsReview = qs.Mode, qs.QueueIDs, qs.NeedsReview
+			ci.Restricted = qs.Mode == hubdomain.QueueScopeListed || qs.Mode == hubdomain.QueueScopeNone
 			out.Contracts = append(out.Contracts, ci)
 		}
 		rows.Close()

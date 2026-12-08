@@ -188,7 +188,7 @@ func TestDelegatedRealtimeStreams(t *testing.T) {
 	}
 	narrow := func(queues ...uuid.UUID) { w.queueScope("A", queues...) }
 	open := func() {
-		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}'::jsonb WHERE id = $1`, w.contract["A"])
+		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}'::jsonb WHERE id = $1`, w.contract["A"])
 	}
 
 	t.Run("the instance stream delivers the events of the instance to a Hub agent, and only of that instance", func(t *testing.T) {

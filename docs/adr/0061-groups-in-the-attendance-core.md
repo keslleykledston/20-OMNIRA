@@ -289,8 +289,8 @@ administração continua restrita; sem dezenas de permissões; sem sobrescrever 
 
 Zero CRITICAL/HIGH. Tratados: (LOW) o sinal do SSE do Hub não exclui mais membro da empresa (`group_conversation_hub_reach` no cálculo); (LOW) o down só recusa por teto/concessão **ativos** com `group.read` (suspensos não bloqueiam; ao reaplicar a 000214 eles voltam a valer se reativados). Abertos, sem correção nesta etapa:
 - **MEDIUM, custo por linha no contexto delegado:** a guarda de grupo chama `actor_has_permission` (que monta `delegated_permissions`) por linha de grupo; o benchmark (abaixo) mede só o membro. Medir com `bench-hub-policies` antes de produção; correção possível: conjunto de tenants legíveis avaliado uma vez por comando.
-- **LOW, `service_command_receipts`:** a política delegada não exige sessão visível (já era assim para conversas privadas); o recibo de sessão de grupo fora das filas do contrato fica legível com `service.read` + `group.read`.
-- **LOW, `wa_groups_read_delegated`:** a linha inteira (inclui configuração da IA observadora e vínculo) fica legível ao delegado para grupo visível; restringir colunas por view se o dono quiser.
+- ~~**LOW, `service_command_receipts`**~~ corrigido na 000215 (seção "Escopo do Hub").
+- ~~**LOW, `wa_groups_read_delegated`**~~ tratado pela projeção da API (seção "Escopo do Hub").
 - **Teste faltando:** pessoa com `group.read` pelo hub Y (fila Q1) e acesso privado pelo hub X (fila Q2) vendo grupo em Q2 pela aba do Hub (a leitura do código diz fechado; o mundo de teste tem um só hub).
 - **Benchmark RLS** (`TestRLSCostOnRepresentativeVolumes`, antes → depois): HTTP inalterado (lista agente p50 1914 → 1955 ms; supervisor 1970 → 1959; sem group.read 795 → 803; mensagens de grupo 6,2 → 5,6 ms); `group_conversation_readable` por chamada: supervisor 19,9 → 21,5 µs, sem `group.read` 23,6 → 42,8 µs (consulta de concessão do caminho do Hub); contagem de sessões abertas 53,1 → 56,9 ms.
 
@@ -340,3 +340,59 @@ colunas por view fica como opção se o dono quiser.
 
 Limites: Interno/externo do autor não é exposto na lista de mensagens (nem para membro). Reversão: os downs restauram 000152 e
 removem a política e o índice; tarefas já concluídas por delegado continuam concluídas.
+
+## Escopo do Hub: recibos, `wa_groups` e filas do contrato (2026-12-08, migrations 000215–000216)
+
+Revisão da G4 (L1–L3). O dono decidiu: recibos fora do escopo são falha, sem compatibilidade.
+
+**L1 — `service_command_receipts` (000215).** Conteúdo: comando (`scope`), `Idempotency-Key` do cliente, `request_hash` (impressão digital da
+requisição), id do alvo (sessão/caso/tarefa/registro ERP) e hora. Sem texto, nome ou contato. Só é lido por (empresa, comando, chave) no replay
+(`servicectx` `ReceiptFor`), e o alvo é relido sob RLS: pela API o vazamento era um oráculo ("esta chave existe", 422) e o id de um alvo invisível
+(que a leitura seguinte não devolvia). **Gravidade: LOW.** Correção: o delegado só lê/grava recibo cujo alvo ele vê agora
+(`service_command_receipt_visible`, PL/pgSQL, EXISTS sob a RLS do chamador: contrato ∩ concessão ∩ filas, grupo só com `group.read`); `flow.step` e
+`external.update` (só sistema) nunca. Mesma regra para privado e grupo. Chave já usada por recibo invisível responde 422 (como chave reutilizada),
+não 500. Membros e sistema inalterados. Resíduo: a colisão de chave continua sendo um oráculo de existência (exige adivinhar uma chave aleatória
+do cliente; a chave primária é por empresa).
+
+**L2 — `wa_groups`.** A RLS (000214) já restringe a linha a grupo cuja conversa o delegado vê; as colunas vão só para as consultas fixas da
+aplicação. O que sai para o delegado é a projeção da API, fixada por teste (`TestDelegateSeesOnlyTheGroupsNameAndCompanyThroughTheAPI`).
+Sem mudança de banco (sem segurança por coluna).
+
+| Coluna | Uso pelo agente delegado | Sai na API delegada |
+|---|---|---|
+| `id`, `tenant_id` | identidade | `wa_group_id` |
+| `name` | nome do grupo | `group_name` (e `title`) |
+| `account_id` (+ `customer_accounts.name`) | empresa vinculada | `group_account_id`, `group_account_name` |
+| `provider_group_id` | interno: endereço `@g.us` do envio (worker) e "pode enviar" do composer | não |
+| `channel_connection_id` | interno (a conversa já tem a própria linha) | não (o `channel_connection_id` da resposta é o da conversa) |
+| `enabled`, `reading_state`, `last_message_at`, `archive_purge_requested_at` | estado operacional interno (captura/arquivo) | não |
+| `conversation_kind`, `has_unclassified_participants` | classificação do grupo (a conversa tem os seus) | não |
+| `purpose`, `is_alert_channel`, `ai_enabled`, `ai_observer_enabled` | configuração da empresa (`group.manage`/`group.ai.*`) | não |
+| `*_by`, `*_at` de configuração (`enabled_by`, `purpose_set_by`, `account_set_by`, `ai_*_by`, `alert_channel_set_by`) | quem configurou: dado pessoal desnecessário | não |
+
+Participantes: nome do autor vem de `channel_participants`, sem política delegada (decisão da G4): pode vir vazio para o delegado.
+
+**L3 — filas do contrato (000216).** `service_scope`, sem tabela nova:
+
+| Modo | JSON | Vê |
+|---|---|---|
+| A, todas | `{"queues":"all"}` | toda fila **e conversa sem fila** (escolha explícita "a empresa inteira") |
+| B, específicas | `{"queues":"listed","queue_ids":[...]}` | só essas filas; conversa sem fila não |
+| C, nenhuma | `{"queues":"none"}`, `{}` ou lista vazia | nada. **Padrão de contrato novo** (hubctl sem `--queues`, instância criada pelo painel) |
+| legado | `{"queues":"legacy_all"}` | igual a A. Marcado pela migration nos contratos sem lista; ninguém o grava depois (gatilho); `needs_review` no painel e "NEEDS REVIEW" no `hubctl show` |
+
+- Uma definição: `hub_scope_all_queues(scope)` (SQL inlinável) em `has_active_hub_access`, `acting_scope`, `hub_reach` e `hub_destination_ready`;
+  a lista continua o allowlist de antes. Go: `hub/domain.ParseQueueScope` (espelho em `ResolveHubAccess`, teste de concordância Go × RLS com os
+  modos). Conversas, mensagens, mídia, contatos, sessões/casos/tarefas, recibos, inbox do Hub e SSE já derivavam dessas funções.
+- Concessão não amplia contrato: não tem escopo de fila próprio; toda função junta a concessão ao SEU contrato.
+- CHECK `hub_contract_queue_scope_mode` recusa formas ambíguas (`all` com lista, `listed` vazio, `none` com lista, modo desconhecido).
+- Administração: `hubctl contract create --queues all|none|IDs`, `hubctl contract scope ...`, painel de Instâncias (Todas/Nenhuma; específicas
+  mostradas, definidas pelo hubctl), `PATCH /hubs/{hub}/companies/{tenant}` com `queue_scope`. Toda troca é auditada.
+- Dados existentes: sem lista → `legacy_all` (mesmo acesso); lista → `listed`; lista vazia → `none`; lista malformada intocada (continua negando).
+  Não há banco de produção consultado; o efeito real depende de quantos contratos estão sem lista (provável: os criados pelo painel do Hub).
+- Reversão: o down volta ao formato antigo com o MESMO acesso (C ganha lista vazia antes de perder o marcador) e restaura as funções
+  (`scripts/test-migration-sequence.sh` compara esquema e escopos após o down).
+- Testes (Postgres real): `TestDelegateReadsOnlyReceiptsOfResourcesItCanSee`, `TestADelegateReplaysOnlyReceiptsOfWhatItSees`,
+  `TestContractQueueModesDecideTheSameForPrivateAndGroup`, `TestHubAuthorizationAgreesWithRLS` (modos), `TestHubAdmin_QueueScopeIsExplicitAndStartsEmpty`,
+  `TestContractQueueScopeIsExplicit`, oráculos de custo (`serving_policy_cost`, `hub_reach_policy`, `destinations`).
+

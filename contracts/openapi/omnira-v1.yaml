@@ -2172,6 +2172,14 @@ paths:
                 status: { type: string, enum: [active, suspended] }
                 capabilities: { type: object, additionalProperties: { type: boolean } }
                 management_scopes: { type: array, items: { type: string, enum: [channels, integrations, groups] }, description: 'Replaces the delegated management scopes; [] withdraws them all; absent = unchanged' }
+                queue_scope:
+                  type: object
+                  additionalProperties: false
+                  required: [mode]
+                  description: 'Replaces the queues the hub serves (migration 000216); absent = unchanged. all = every queue and conversations without one; listed = only queue_ids (at least one, of this company); none = no queue. legacy_all is never accepted.'
+                  properties:
+                    mode: { type: string, enum: [all, listed, none] }
+                    queue_ids: { type: array, items: { type: string, format: uuid } }
       responses:
         '200':
           description: The company after the change
@@ -7045,6 +7053,13 @@ components:
         open_conversations: { type: integer }
         agents: { type: integer }
         management_scopes: { type: array, items: { type: string, enum: [channels, integrations, groups] }, description: What the contract delegates the hub to MANAGE here (empty = nothing) }
+        queue_scope:
+          type: object
+          description: 'Which queues the hub serves (migration 000216). A new company starts with none; legacy_all (needs_review) = a contract that predates the explicit choice and still covers every queue.'
+          properties:
+            mode: { type: string, enum: [all, listed, none, legacy_all] }
+            queue_ids: { type: array, items: { type: string, format: uuid } }
+            needs_review: { type: boolean }
         created_at: { type: string, format: date-time }
     HubInboxItem:
       type: object

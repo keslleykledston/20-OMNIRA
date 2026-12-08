@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/omnira/omnira/internal/entitlements"
+	hubdomain "github.com/omnira/omnira/internal/hub/domain"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 )
 
@@ -59,8 +60,11 @@ type Company struct {
 	OpenConversation int             `json:"open_conversations"`
 	Agents           int             `json:"agents"`
 	// ManagementScopes — what the contract delegates the Hub to MANAGE in this company (ADR-0038 phase 3): channels, integrations.
-	ManagementScopes []string  `json:"management_scopes"`
-	CreatedAt        time.Time `json:"created_at"`
+	ManagementScopes []string `json:"management_scopes"`
+	// QueueScope — which of the company's queues the Hub serves (migration 000216): all | listed | none, or legacy_all (needs_review) for a
+	// contract that predates the explicit choice. A new company starts with none.
+	QueueScope hubdomain.QueueScope `json:"queue_scope"`
+	CreatedAt  time.Time            `json:"created_at"`
 }
 
 type CreateInput struct {
@@ -75,6 +79,13 @@ type UpdateInput struct {
 	Capabilities map[string]bool // nil/empty = unchanged
 	// ManagementScopes replaces the delegated management scopes; nil = unchanged, an empty slice withdraws every delegation.
 	ManagementScopes *[]string
+	// QueueScope replaces the contract's queue scope; nil = unchanged. Mode all | listed | none (never legacy_all).
+	QueueScope *QueueScopeInput
+}
+
+type QueueScopeInput struct {
+	Mode     string
+	QueueIDs []uuid.UUID
 }
 
 // ManageableScopes are the scopes a contract can delegate today. 'team', 'queues' and 'settings' are reserved by the schema and
@@ -137,12 +148,14 @@ const companyColumns = `
 	(SELECT count(*) FROM channel_connections cc WHERE cc.tenant_id = t.id AND cc.channel = 'erp'),
 	(SELECT count(*) FROM conversations cv WHERE cv.tenant_id = t.id AND cv.status <> 'closed'),
 	(SELECT count(*) FROM effective_access_grants g WHERE g.tenant_id = t.id AND g.hub_id = c.hub_id AND g.status = 'active'),
-	c.management_scopes`
+	c.management_scopes, c.service_scope`
 
 func scanCompany(row pgx.Row) (Company, error) {
 	var co Company
+	var scope map[string]any
 	err := row.Scan(&co.ID, &co.LegalName, &co.TradeName, &co.DisplayName, &co.Status, &co.ContractStatus, &co.CreatedAt,
-		&co.Channels, &co.Integrations, &co.OpenConversation, &co.Agents, &co.ManagementScopes)
+		&co.Channels, &co.Integrations, &co.OpenConversation, &co.Agents, &co.ManagementScopes, &scope)
+	co.QueueScope = hubdomain.ParseQueueScope(scope)
 	return co, err
 }
 
@@ -349,8 +362,16 @@ func (s *Service) Update(ctx context.Context, operator, hub, tenant uuid.UUID, i
 	if in.Status != "" && in.Status != "active" && in.Status != "suspended" {
 		return Company{}, invalid("status must be active or suspended")
 	}
-	if in.Status == "" && len(in.Capabilities) == 0 && in.ManagementScopes == nil {
+	if in.Status == "" && len(in.Capabilities) == 0 && in.ManagementScopes == nil && in.QueueScope == nil {
 		return Company{}, invalid("nothing to change")
+	}
+	var queueScope *hubdomain.QueueScope
+	if in.QueueScope != nil {
+		qs, err := hubdomain.NewQueueScope(in.QueueScope.Mode, in.QueueScope.QueueIDs)
+		if err != nil {
+			return Company{}, invalid("%s", err.Error())
+		}
+		queueScope = &qs
 	}
 	var scopes []string
 	if in.ManagementScopes != nil {
@@ -435,9 +456,45 @@ func (s *Service) Update(ctx context.Context, operator, hub, tenant uuid.UUID, i
 				}
 			}
 		}
+		if queueScope != nil {
+			if err := setQueueScope(c, q, hub, tenant, operator, *queueScope); err != nil {
+				return err
+			}
+		}
 		var err error
 		out, err = s.get(c, q, hub, tenant)
 		return err
 	})
 	return out, err
+}
+
+// setQueueScope replaces the contract's queue scope (the other keys of service_scope are kept) and audits a real change.
+func setQueueScope(c context.Context, q platformdb.Querier, hub, tenant, operator uuid.UUID, qs hubdomain.QueueScope) error {
+	var prev map[string]any
+	if err := q.QueryRow(c, `SELECT service_scope FROM hub_tenant_service_contracts WHERE hub_id = $1 AND tenant_id = $2 FOR UPDATE`, hub, tenant).Scan(&prev); err != nil {
+		return err
+	}
+	if qs.Mode == hubdomain.QueueScopeListed {
+		var found int
+		if err := q.QueryRow(c, `SELECT count(*) FROM queues WHERE tenant_id = $1 AND id = ANY($2::uuid[])`, tenant, qs.QueueIDs).Scan(&found); err != nil {
+			return err
+		}
+		if found != len(qs.QueueIDs) {
+			return invalid("every queue must exist and belong to the company")
+		}
+	}
+	from := hubdomain.ParseQueueScope(prev)
+	if from.Mode == qs.Mode && slices.Equal(from.QueueIDs, qs.QueueIDs) {
+		return nil
+	}
+	raw, err := json.Marshal(qs.Stored())
+	if err != nil {
+		return err
+	}
+	if _, err := q.Exec(c, `UPDATE hub_tenant_service_contracts SET service_scope = (service_scope - 'queues' - 'queue_ids') || $3::jsonb, updated_at = now()
+	                        WHERE hub_id = $1 AND tenant_id = $2`, hub, tenant, string(raw)); err != nil {
+		return err
+	}
+	return audit(c, q, tenant, operator, "platform.company.queue_scope_changed", map[string]any{"hub_id": hub,
+		"from": from.Mode, "from_queue_ids": from.QueueIDs, "to": qs.Mode, "to_queue_ids": qs.QueueIDs})
 }

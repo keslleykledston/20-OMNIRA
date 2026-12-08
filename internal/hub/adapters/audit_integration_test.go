@@ -98,7 +98,7 @@ func TestAudit_OnlyAnAdminOfTheHubSeesItsInstancesConfigurationChanges(t *testin
 	w.auditEvent(&tA, &admin, "tickets.created", `{}`, now)
 	w.auditEvent(nil, &admin, "hub.pool.created", `{"hub_id":"`+otherHub.String()+`","name":"De outro Hub"}`, now)
 	// a company that ALSO has a contract with the other hub: what is attributed to the other hub stays out; what carries no attribution is the company's own
-	w.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from) VALUES ($1, $2, $3, now() - interval '1 day')`, uuid.New(), otherHub, tA)
+	w.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from, service_scope) VALUES ($1, $2, $3, now() - interval '1 day', '{"queues":"all"}')`, uuid.New(), otherHub, tA)
 	w.auditEvent(&tA, &otherAdmin, "hub.grant.granted", `{"hub_id":"`+otherHub.String()+`","mode":"reply","name":"SO-DO-OUTRO-HUB"}`, now.Add(-30*time.Second))
 	w.auditEvent(&tA, &admin, "channel.connection_created", `{"provider":"waha","name":"proprio-da-empresa"}`, now.Add(-90*time.Second))
 	// a foreign company's unattributed event is not ours; nor is an event about a company WITHOUT a contract with this hub, even if its metadata

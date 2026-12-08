@@ -273,12 +273,12 @@ func TestDelegatedClosingDraftThroughTheRealAttendanceRoute(t *testing.T) {
 		hold("A2", &agent)
 		w.queueScope("A", w.queue1["A"])
 		t.Cleanup(func() {
-			w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}'::jsonb WHERE id = $1`, w.contract["A"])
+			w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}'::jsonb WHERE id = $1`, w.contract["A"])
 		})
 		if code, _ := suggest(mux, agent, "A", "A2", hub); code != 404 {
 			t.Errorf("a conversation outside the contract's queues: %d, want 404", code)
 		}
-		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}'::jsonb WHERE id = $1`, w.contract["A"])
+		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}'::jsonb WHERE id = $1`, w.contract["A"])
 		req := httptest.NewRequest("POST", "/api/v1/tenants/"+w.tenant["A"].String()+"/inbox/conversations/"+w.conv["B"].String()+"/finalize/suggest", strings.NewReader("{}"))
 		req.Header.Set("X-Test-User", agent.String())
 		req.Header.Set("X-Omnira-Acting-As", hub)

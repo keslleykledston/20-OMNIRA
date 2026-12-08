@@ -149,13 +149,13 @@ func TestDelegatedAttendanceHistoryAndFollowUpsThroughTheRealRoutes(t *testing.T
 		w.exec(`INSERT INTO queues (id, tenant_id, name) VALUES ($1, $2, 'sem-conversas')`, quiet, w.tenant["A"])
 		w.queueScope("A", quiet)
 		t.Cleanup(func() {
-			w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}'::jsonb WHERE id = $1`, w.contract["A"])
+			w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}'::jsonb WHERE id = $1`, w.contract["A"])
 		})
 		code, body := do("GET", historyOf("A", contactA), "", reader, hub)
 		if code != 200 || strings.Contains(body, "segunda via") || strings.Contains(body, "ligar para confirmar") {
 			t.Errorf("a contact without a conversation in the contract's queues shows its memory: %d %s", code, body)
 		}
-		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}'::jsonb WHERE id = $1`, w.contract["A"])
+		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}'::jsonb WHERE id = $1`, w.contract["A"])
 	})
 
 	t.Run("a revoked grant is a 404", func(t *testing.T) {

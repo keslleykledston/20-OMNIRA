@@ -88,7 +88,7 @@ func newWorld(t *testing.T) *world {
 			w.conv["A0"] = w.conversation(tid, contact, nil)
 		}
 		w.contract[k] = uuid.New()
-		w.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from) VALUES ($1, $2, $3, now() - interval '1 day')`,
+		w.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from, service_scope) VALUES ($1, $2, $3, now() - interval '1 day', '{"queues":"all"}')`,
 			w.contract[k], w.hub, tid)
 	}
 	return w
@@ -449,7 +449,7 @@ func TestHubRLS_QueueScope(t *testing.T) {
 		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = $2::jsonb WHERE id = $1`, w.contract["A"], json)
 	}
 
-	t.Run("no queue_ids key means every queue, including a queue-less conversation", func(t *testing.T) {
+	t.Run("an explicit all means every queue, including a queue-less conversation", func(t *testing.T) {
 		q1, q2, none, m, i := convs()
 		if q1 != 1 || q2 != 1 || none != 1 || m != 1 || i != 1 {
 			t.Fatalf("unrestricted contract should expose all: q1=%d q2=%d none=%d msgQ2=%d inboxQ2=%d", q1, q2, none, m, i)
@@ -528,7 +528,7 @@ func TestHubRLS_RelationalIntegrity(t *testing.T) {
 		`INSERT INTO hub_inbox_items (hub_id, tenant_id, conversation_id) VALUES ($1,$2,$3)`,
 		w.hub, w.tenant["B"], w.conv["A"])
 	expectFail("a contract cannot end before it starts", "check constraint",
-		`INSERT INTO hub_tenant_service_contracts (hub_id, tenant_id, valid_from, valid_until) VALUES ($1,$2, now(), now() - interval '1 day')`,
+		`INSERT INTO hub_tenant_service_contracts (hub_id, tenant_id, valid_from, valid_until, service_scope) VALUES ($1,$2, now(), now() - interval '1 day', '{"queues":"all"}')`,
 		w.hub, tenantD)
 	expectFail("a contract scope must be a JSON object (top-level null would read as unrestricted)", "check constraint",
 		`INSERT INTO hub_tenant_service_contracts (hub_id, tenant_id, service_scope) VALUES ($1,$2, 'null'::jsonb)`, w.hub, tenantD)

@@ -518,3 +518,40 @@ func TestAContactOnlyTaskIsNotVisibleToADelegate(t *testing.T) {
 		t.Fatalf("a delegate cannot create work that hangs from nothing it sees: %d %v", r.code, r.body)
 	}
 }
+
+// Migration 000215 through the routes: a delegate's own Idempotency-Key replays (the receipt points at a session it sees), while a key a member used for a
+// session OUTSIDE the delegate's queues is never replayed to the delegate: no id of the invisible session, no 500, the same 422 as any reused key.
+func TestADelegateReplaysOnlyReceiptsOfWhatItSees(t *testing.T) {
+	s := newSvcWorld(t)
+	agent := s.agentWith(serviceKeys...)
+	own := "deleg-own-" + uuid.NewString()[:8]
+	body := fmt.Sprintf(`{"conversation_id":"%s"}`, s.conv["A"])
+	first := s.call(agent, "A", true, "POST", "/service-sessions", body, "Idempotency-Key", own)
+	if first.code != http.StatusCreated {
+		t.Fatalf("open: %d %v", first.code, first.body)
+	}
+	again := s.call(agent, "A", true, "POST", "/service-sessions", body, "Idempotency-Key", own)
+	if again.code >= 300 || again.body["id"] != first.body["id"] {
+		t.Fatalf("the delegate's own key must replay its session: %d %v", again.code, again.body)
+	}
+
+	member := s.user("svc-member-replay")
+	s.directMember(member, "A")
+	foreign := "member-key-" + uuid.NewString()[:8]
+	m := s.call(member, "A", false, "POST", "/service-sessions", fmt.Sprintf(`{"conversation_id":"%s"}`, s.conv["A2"]), "Idempotency-Key", foreign)
+	if m.code != http.StatusCreated {
+		t.Fatalf("member open: %d %v", m.code, m.body)
+	}
+	for name, b := range map[string]string{
+		"the member's very request (a queue the delegate does not see)": fmt.Sprintf(`{"conversation_id":"%s"}`, s.conv["A2"]),
+		"another request on a conversation the delegate sees":           body,
+	} {
+		r := s.call(agent, "A", true, "POST", "/service-sessions", b, "Idempotency-Key", foreign)
+		if r.body["id"] == m.body["id"] || strings.Contains(fmt.Sprint(r.body), fmt.Sprint(m.body["id"])) {
+			t.Errorf("%s: the delegate got the invisible session back: %d %v", name, r.code, r.body)
+		}
+		if r.code < 400 || r.code >= 500 {
+			t.Errorf("%s: want a 4xx refusal, got %d %v", name, r.code, r.body)
+		}
+	}
+}

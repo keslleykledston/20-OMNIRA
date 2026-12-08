@@ -201,7 +201,7 @@ func TestDelegatedContactWritesFollowTheContactDomain(t *testing.T) {
 				t.Error("empty allow-list: a link was added to a contact the contract does not reach")
 			}
 		})
-		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}' WHERE id = $1`, w.contract["A"])
+		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}' WHERE id = $1`, w.contract["A"])
 	})
 
 	t.Run("a revoked grant writes nothing", func(t *testing.T) {

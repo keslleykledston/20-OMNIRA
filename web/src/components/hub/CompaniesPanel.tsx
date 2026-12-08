@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { describeHubAdminError, hubAdminAPI, MANAGEMENT_SCOPE_LABEL, type HubCompany, type ManagementScope } from '../../lib/hub';
+import { describeHubAdminError, hubAdminAPI, MANAGEMENT_SCOPE_LABEL, type HubCompany, type HubQueueScopeChoice, type ManagementScope } from '../../lib/hub';
 import { handleUnauthorized, isUnauthorized } from '../../lib/session';
 import { Button, ConfirmDialog, EmptyState, ErrorState, Input, LoadingState, Modal, StatusBadge } from '../primitives';
 
@@ -23,7 +23,7 @@ export default function CompaniesPanel({ hubId, extra }: { hubId: string; extra?
   // the Access panel's overview carries each instance's delegated scopes (the "Gerenciar" switch depends on them): keep it in step
   const refresh = () => Promise.all([qc.invalidateQueries({ queryKey: ['hub-companies', hubId] }), qc.invalidateQueries({ queryKey: ['hub-access', hubId] })]);
   const update = useMutation({
-    mutationFn: (v: { id: string; body: { status?: 'active' | 'suspended'; capabilities?: Record<string, boolean>; management_scopes?: ManagementScope[] } }) => hubAdminAPI.update(hubId, v.id, v.body),
+    mutationFn: (v: { id: string; body: { status?: 'active' | 'suspended'; capabilities?: Record<string, boolean>; management_scopes?: ManagementScope[]; queue_scope?: HubQueueScopeChoice } }) => hubAdminAPI.update(hubId, v.id, v.body),
     onSuccess: () => { setNotice(null); void refresh(); },
     onError: (err) => { setNotice({ tone: 'error', text: describeHubAdminError(err) }); void refresh(); },
     onSettled: () => setConfirm(null),
@@ -56,6 +56,7 @@ export default function CompaniesPanel({ hubId, extra }: { hubId: string; extra?
             update.mutate({ id: c.id, body: { management_scopes: [...now] } });
           }}
           onToggleCap={(key, on) => update.mutate({ id: c.id, body: { capabilities: { [key]: on } } })}
+          onQueueScope={(mode) => update.mutate({ id: c.id, body: { queue_scope: { mode } } })}
           onStatus={() => (c.status === 'active' ? setConfirm(c) : update.mutate({ id: c.id, body: { status: 'active' } }))} />
       ))}
       <NewCompanyModal open={creating} hubId={hubId} onClose={() => setCreating(false)}
@@ -67,7 +68,7 @@ export default function CompaniesPanel({ hubId, extra }: { hubId: string; extra?
   );
 }
 
-function CompanyCard({ company: c, caps, busy, extra, hubId, onToggleCap, onToggleScope, onStatus }: {
+function CompanyCard({ company: c, caps, busy, extra, hubId, onToggleCap, onToggleScope, onQueueScope, onStatus }: {
   company: HubCompany;
   caps: { key: string; label: string; description: string; gates: string }[];
   busy: boolean;
@@ -75,9 +76,11 @@ function CompanyCard({ company: c, caps, busy, extra, hubId, onToggleCap, onTogg
   hubId: string;
   onToggleCap: (key: string, on: boolean) => void;
   onToggleScope: (scope: ManagementScope, on: boolean) => void;
+  onQueueScope: (mode: 'all' | 'none') => void;
   onStatus: () => void;
 }) {
   const suspended = c.status !== 'active';
+  const qs = c.queue_scope;
   return (
     <section aria-label={`Instância ${c.display_name}`} className="rounded-sheet border border-border-subtle bg-surface p-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -112,6 +115,26 @@ function CompanyCard({ company: c, caps, busy, extra, hubId, onToggleCap, onTogg
           ))}
         </div>
       </fieldset>
+      {qs && (
+        <fieldset className="mt-4" disabled={busy}>
+          <legend className="text-sm font-medium text-text-primary">Filas atendidas pelo Hub</legend>
+          <p className="text-xs text-text-tertiary">Quais conversas desta instância os atendentes do Hub podem ver e atender. Uma instância nova começa sem nenhuma fila.</p>
+          {qs.needs_review && (
+            <p role="status" className="mt-2 text-sm text-status-warning">Contrato anterior à escolha explícita: hoje cobre todas as filas. Revise e escolha abaixo.</p>
+          )}
+          <div className="mt-2 flex flex-wrap gap-4">
+            <label className="flex items-center gap-2 text-sm">
+              <input type="radio" name={`queue-scope-${c.id}`} checked={qs.mode === 'all'} onChange={() => onQueueScope('all')} aria-label={`Todas as filas — ${c.display_name}`} />
+              <span>Todas as filas (inclui conversas sem fila)</span>
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="radio" name={`queue-scope-${c.id}`} checked={qs.mode === 'none'} onChange={() => onQueueScope('none')} aria-label={`Nenhuma fila — ${c.display_name}`} />
+              <span>Nenhuma fila</span>
+            </label>
+            {qs.mode === 'listed' && <span className="text-sm text-text-secondary">Filas específicas: {qs.queue_ids.length} (definidas pelo hubctl)</span>}
+          </div>
+        </fieldset>
+      )}
       <fieldset className="mt-4" disabled={busy}>
         <legend className="text-sm font-medium text-text-primary">Gestão delegada ao Hub</legend>
         <p className="text-xs text-text-tertiary">O que o contrato permite ao Hub configurar nesta instância. Nada é delegado por padrão.</p>

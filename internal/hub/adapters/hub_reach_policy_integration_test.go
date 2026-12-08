@@ -26,7 +26,7 @@ func TestHubReachPoliciesAnswerLikeTheOriginalFunction(t *testing.T) {
 	// a SECOND hub serving company A with another scope: the Hub's own tab adds the queues of every hub the person belongs to
 	hub2, contract2 := uuid.New(), uuid.New()
 	w.exec(`INSERT INTO service_hubs (id, name) VALUES ($1, 'Outro Hub')`, hub2)
-	w.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from) VALUES ($1, $2, $3, now() - interval '1 day')`, contract2, hub2, w.tenant["A"])
+	w.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from, service_scope) VALUES ($1, $2, $3, now() - interval '1 day', '{"queues":"all"}')`, contract2, hub2, w.tenant["A"])
 	w.exec(`INSERT INTO hub_memberships (hub_id, user_id, role_id) VALUES ($1, $2, $3)`, hub2, agent, w.roleHubAgent)
 	g2 := uuid.New()
 	w.exec(`INSERT INTO effective_access_grants (id, hub_id, user_id, tenant_id, service_contract_id, valid_from) VALUES ($1, $2, $3, $4, $5, now() - interval '1 day')`,
@@ -100,7 +100,7 @@ func TestHubReachPoliciesAnswerLikeTheOriginalFunction(t *testing.T) {
 		}
 	}
 	reset := func() {
-		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}'::jsonb, status = 'active', valid_from = now() - interval '1 day', valid_until = NULL`)
+		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}'::jsonb, status = 'active', valid_from = now() - interval '1 day', valid_until = NULL`)
 		w.exec(`UPDATE effective_access_grants SET status = 'active', valid_from = now() - interval '1 day', valid_until = NULL`)
 		// the second hub starts OFF: its unrestricted scope would hide every scope case of the first one; the cases about two hubs switch it on
 		w.exec(`UPDATE effective_access_grants SET status = 'revoked' WHERE id = $1`, g2)
@@ -112,8 +112,11 @@ func TestHubReachPoliciesAnswerLikeTheOriginalFunction(t *testing.T) {
 		name  string
 		apply func()
 	}{
-		{"no scope at all", scopeA(`{}`)},
-		{"scope with other keys only", scopeA(`{"x": 1}`)},
+		{"no scope at all (none since 000216)", scopeA(`{}`)},
+		{"scope with other keys only (none since 000216)", scopeA(`{"x": 1}`)},
+		{"every queue, explicit", scopeA(`{"queues": "all"}`)},
+		{"explicit none", scopeA(`{"queues": "none"}`)},
+		{"listed, explicit", scopeA(`{"queues": "listed", "queue_ids": ["` + q1 + `"]}`)},
 		{"one queue", scopeA(`{"queue_ids": ["` + q1 + `"]}`)},
 		{"two queues", scopeA(`{"queue_ids": ["` + q1 + `","` + q2 + `"]}`)},
 		{"a queue of another company never widens", scopeA(`{"queue_ids": ["` + qB + `"]}`)},
@@ -172,7 +175,7 @@ func TestHubReachPoliciesAnswerLikeTheOriginalFunction(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			reset()
-			w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}'::jsonb WHERE id = $1`, contract2)
+			w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}'::jsonb WHERE id = $1`, contract2)
 			t.Cleanup(reset)
 			c.apply()
 			compare(t)

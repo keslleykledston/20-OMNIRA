@@ -837,7 +837,7 @@ func TestOverflowPolicyNewDestinationKindsAreValidatedAgainstTheCompany(t *testi
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = e.seed.Exec(context.Background(), `DELETE FROM service_hubs WHERE id=$1`, hubID) })
-	if _, err := e.seed.Exec(context.Background(), `INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id) VALUES ($1,$2,$3)`, contract, hubID, a); err != nil {
+	if _, err := e.seed.Exec(context.Background(), `INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, service_scope) VALUES ($1,$2,$3, '{"queues":"all"}')`, contract, hubID, a); err != nil {
 		t.Fatal(err)
 	}
 	if got := put(mk("hub", contract, &hubQ)); got != 200 {

@@ -285,8 +285,19 @@ export interface HubCompany {
   agents: number
   /** What the contract delegates the Hub to manage in this instance. Absent from older servers. */
   management_scopes?: ManagementScope[]
+  /** Which queues of the instance the Hub serves (migration 000216). Absent from older servers. */
+  queue_scope?: HubQueueScope
   created_at: string
 }
+
+/** all = every queue (explicit choice); listed = only queue_ids; none = no queue (default of a new instance); legacy_all = predates the choice, needs review. */
+export interface HubQueueScope {
+  mode: 'all' | 'listed' | 'none' | 'legacy_all'
+  queue_ids: string[]
+  needs_review: boolean
+}
+
+export type HubQueueScopeChoice = { mode: 'all' | 'none' } | { mode: 'listed'; queue_ids: string[] }
 
 export interface HubCompanyList {
   items: HubCompany[]
@@ -307,7 +318,7 @@ export const hubAdminAPI = {
     axios
       .post<HubCompany>(`${API_BASE}/hubs/${enc(hubId)}/companies`, body, { headers: { ...authHeaders(), 'Idempotency-Key': idempotencyKey } })
       .then((r) => r.data),
-  update: (hubId: string, tenantId: string, body: { status?: 'active' | 'suspended'; capabilities?: Record<string, boolean>; management_scopes?: ManagementScope[] }): Promise<HubCompany> =>
+  update: (hubId: string, tenantId: string, body: { status?: 'active' | 'suspended'; capabilities?: Record<string, boolean>; management_scopes?: ManagementScope[]; queue_scope?: HubQueueScopeChoice }): Promise<HubCompany> =>
     axios.patch<HubCompany>(`${API_BASE}/hubs/${enc(hubId)}/companies/${enc(tenantId)}`, body, { headers: authHeaders() }).then((r) => r.data),
 }
 

@@ -31,7 +31,10 @@ const usage = `usage: omnira-hubctl --operator NAME <command> [flags]
   hub status       --hub ID --status active|suspended
   member add       --hub ID (--user ID | --email E) [--role hub_agent|hub_admin]   (default role: hub_agent)
   member remove    --hub ID (--user ID | --email E)
-  contract create  --hub ID --tenant ID [--valid-until RFC3339] [--queues ID,ID,...]
+  contract create  --hub ID --tenant ID [--valid-until RFC3339] [--queues all|none|ID,ID,...]
+                   (queue scope, migration 000216: all = every queue of the company, an explicit choice; a list = only those; none = no queue.
+                    Without --queues the contract covers NO queue: every queue is never implicit)
+  contract scope   --hub ID --tenant ID --queues all|none|ID,ID,...   (replaces the queue scope; also how a legacy_all contract is reviewed)
   contract status  --hub ID --tenant ID --status active|suspended|revoked
   grant add        --hub ID --tenant ID (--user ID | --email E) [--valid-until RFC3339] [--reply] [--renew]
                    (over an existing grant it may only keep or narrow access; reviving a revoked grant, lifting/extending its validity or adding --reply needs --renew)
@@ -57,6 +60,7 @@ type command struct {
 	reply                    bool
 	renew                    bool
 	queues                   []uuid.UUID
+	queueMode                string // "" (not given) | all | none | listed
 	keys, preset             string // delegated serving (ADR-0040): "serving ceiling" and "serving grant"
 }
 
@@ -165,7 +169,12 @@ func parse(args []string) (command, error) {
 		}
 		c.validUntil = &t
 	}
-	if queues != "" {
+	switch queues {
+	case "":
+	case "all", "none":
+		c.queueMode = queues
+	default:
+		c.queueMode = "listed"
 		for _, part := range strings.Split(queues, ",") {
 			q, err := uuid.Parse(strings.TrimSpace(part))
 			if err != nil || q == uuid.Nil {
@@ -175,12 +184,15 @@ func parse(args []string) (command, error) {
 		}
 	}
 	switch c.group + " " + c.action {
-	case "hub create", "hub status", "member add", "member remove", "contract create", "contract status", "grant add", "grant revoke", "serving ceiling", "serving grant", "show ", "reconcile ", "distribute ", "platform-operator add", "platform-operator revoke", "platform-operator list":
+	case "hub create", "hub status", "member add", "member remove", "contract create", "contract scope", "contract status", "grant add", "grant revoke", "serving ceiling", "serving grant", "show ", "reconcile ", "distribute ", "platform-operator add", "platform-operator revoke", "platform-operator list":
 	default:
 		return c, fmt.Errorf("%w: unknown command %q", errUsage, strings.TrimSpace(c.group+" "+c.action))
 	}
 	if c.group == "hub" && c.action == "create" && strings.TrimSpace(c.name) == "" {
 		return c, fmt.Errorf("%w: --name is required", errUsage)
+	}
+	if c.group == "contract" && c.action == "scope" && c.queueMode == "" {
+		return c, fmt.Errorf("%w: --queues is required (all, none, or a comma-separated list of ids)", errUsage)
 	}
 	if (c.group == "hub" || c.group == "contract") && c.action == "status" && c.status == "" {
 		return c, fmt.Errorf("%w: --status is required", errUsage)
@@ -303,11 +315,19 @@ func execute(ctx context.Context, c command, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "user %s removed from hub %s (%d grant(s) removed with it)\n", user, c.hub, n)
 	case "contract create":
-		id, err := svc.CreateContract(ctx, provisioning.ContractSpec{Hub: c.hub, Tenant: c.tenant, ValidUntil: c.validUntil, QueueIDs: c.queues})
+		id, err := svc.CreateContract(ctx, provisioning.ContractSpec{Hub: c.hub, Tenant: c.tenant, ValidUntil: c.validUntil, QueueMode: c.queueMode, QueueIDs: c.queues})
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "contract created: %s (hub %s -> tenant %s)\n", id, c.hub, c.tenant)
+		fmt.Fprintf(out, "contract created: %s (hub %s -> tenant %s), queues: %s\n", id, c.hub, c.tenant, queueScopeLabel(c.queueMode, len(c.queues)))
+		if c.queueMode == "" {
+			fmt.Fprintln(out, "  no --queues given: the contract covers NO queue until you run `contract scope --queues all|ID,...`")
+		}
+	case "contract scope":
+		if err := svc.SetContractScope(ctx, c.hub, c.tenant, c.queueMode, c.queues); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "contract hub %s -> tenant %s now covers: %s\n", c.hub, c.tenant, queueScopeLabel(c.queueMode, len(c.queues)))
 	case "contract status":
 		if err := svc.SetContractStatus(ctx, c.hub, c.tenant, c.status); err != nil {
 			return err
@@ -383,10 +403,7 @@ func execute(ctx context.Context, c command, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "contracts (%d):\n", len(s.Contracts))
 		for _, ct := range s.Contracts {
-			scope := "all queues"
-			if ct.Restricted {
-				scope = fmt.Sprintf("%d queue(s)", len(ct.QueueIDs))
-			}
+			scope := queueScopeLabel(ct.QueueMode, len(ct.QueueIDs))
 			until := "no end"
 			if ct.ValidUntil != nil {
 				until = "until " + ct.ValidUntil.UTC().Format(time.RFC3339)
@@ -407,4 +424,17 @@ func execute(ctx context.Context, c command, out io.Writer) error {
 		}
 	}
 	return nil
+}
+
+// queueScopeLabel: how hubctl names a contract's queue scope (migration 000216).
+func queueScopeLabel(mode string, n int) string {
+	switch mode {
+	case "all":
+		return "all queues"
+	case "legacy_all":
+		return "all queues (legacy, NEEDS REVIEW: choose with `contract scope`)"
+	case "listed":
+		return fmt.Sprintf("%d queue(s)", n)
+	}
+	return "no queue"
 }
