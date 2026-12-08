@@ -69,3 +69,42 @@ describe('explainFailure', () => {
     expect(explainFailure('')).toBeNull()
   })
 })
+
+// Audit "Perdas silenciosas": content without text or media is shown with what it is, never as bare text the agent could
+// mistake for something the customer typed. The body is plain text from the server; only the map link becomes a link.
+describe('MessageBubble — location, contact, poll, unsupported', () => {
+  const inbound = (message_type: string, body: string): MessageItem => ({
+    id: 'm-' + message_type, conversation_id: 'c', direction: 'inbound', status: 'received', created_at: '2026-12-08T10:00:00Z', message_type, body,
+  })
+
+  it('labels a location and links only the map URL', () => {
+    const body = 'MASP\nAv. Paulista, 1578\n-23.561414,-46.655881\nhttps://www.google.com/maps/search/?api=1&query=-23.561414%2C-46.655881'
+    render(<MessageBubble message={inbound('location', body)} />)
+    expect(screen.getByText('O cliente enviou uma localização')).toBeInTheDocument()
+    const link = screen.getByRole('link', { name: 'Abrir no mapa' })
+    expect(link).toHaveAttribute('href', 'https://www.google.com/maps/search/?api=1&query=-23.561414%2C-46.655881')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', expect.stringContaining('noopener'))
+    expect(screen.getByText(/Av\. Paulista, 1578/)).toBeInTheDocument()
+  })
+
+  it('never links a location line that is not the map URL it expects', () => {
+    render(<MessageBubble message={inbound('location', 'Loja\njavascript:alert(1)\nhttps://evil.example/maps')} />)
+    expect(screen.queryByRole('link')).toBeNull()
+  })
+
+  it('labels a shared contact, a poll and the unsupported placeholder', () => {
+    const { rerender } = render(<MessageBubble message={inbound('contact', 'Maria Silva\nTelefone: +55 92 99111-0000')} />)
+    expect(screen.getByText('O cliente enviou um contato')).toBeInTheDocument()
+    expect(screen.getByText(/Telefone: \+55 92 99111-0000/)).toBeInTheDocument()
+    rerender(<MessageBubble message={inbound('poll', 'Qual o melhor horário?\n• Manhã\n• Tarde')} />)
+    expect(screen.getByText('O cliente enviou uma enquete')).toBeInTheDocument()
+    rerender(<MessageBubble message={inbound('unsupported', 'O cliente enviou um conteúdo não suportado — veja no celular.')} />)
+    expect(screen.getByRole('note')).toHaveTextContent('veja no celular')
+  })
+
+  it('a plain text message has no such label', () => {
+    render(<MessageBubble message={inbound('text', 'oi')} />)
+    expect(screen.queryByText(/O cliente enviou/)).toBeNull()
+  })
+})

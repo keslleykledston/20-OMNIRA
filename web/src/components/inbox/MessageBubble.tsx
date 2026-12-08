@@ -6,6 +6,18 @@ import MessageMedia from './MessageMedia';
 import { getTenantId } from '../../lib/session';
 import { explainFailure } from '../../lib/providerErrors';
 
+// Content the customer sent that is neither text nor media (the server turned it into readable plain text). The label says
+// what it is, so a location or a shared contact is never mistaken for something the customer typed.
+const SPECIAL_LABEL: Record<string, string> = {
+  location: 'O cliente enviou uma localização',
+  contact: 'O cliente enviou um contato',
+  poll: 'O cliente enviou uma enquete',
+};
+
+// Only the map link the server itself writes becomes a link; any other line stays text.
+const MAP_PREFIX = 'https://www.google.com/maps/search/?api=1&query=';
+const isMapLink = (line: string) => line.startsWith(MAP_PREFIX) && /^[-0-9.%A-Fa-f,]+$/.test(line.slice(MAP_PREFIX.length));
+
 interface MessageBubbleProps {
   message: MessageItem;
   /** Who is speaking, shown small above the text (the contact's name, or "Equipe" for our side). */
@@ -15,6 +27,8 @@ interface MessageBubbleProps {
 export default function MessageBubble({ message, sender }: MessageBubbleProps) {
   const tenantId = getTenantId();
   const isOutbound = message.direction === 'outbound';
+  const specialLabel = !isOutbound ? SPECIAL_LABEL[message.message_type ?? ''] : undefined;
+  const unsupported = !isOutbound && message.message_type === 'unsupported';
 
   // Delivery status visual symbol
   const deliverySymbol =
@@ -71,10 +85,27 @@ export default function MessageBubble({ message, sender }: MessageBubbleProps) {
         )}
         {message.body && (
           <>
-            <p className="whitespace-pre-wrap break-words">
-              {message.body}
-              <span aria-hidden="true" className={clsx('inline-block', isOutbound ? 'w-14' : 'w-10')} />
-            </p>
+            {specialLabel && <p className="mb-0.5 text-[11px] font-medium leading-tight text-text-secondary">{specialLabel}</p>}
+            {unsupported ? (
+              <p role="note" className="whitespace-pre-wrap break-words italic text-text-secondary">
+                {message.body}
+                <span aria-hidden="true" className="inline-block w-10" />
+              </p>
+            ) : (
+              <p className="whitespace-pre-wrap break-words">
+                {message.message_type === 'location'
+                  ? message.body.split('\n').map((line, i, all) => (
+                      <React.Fragment key={i}>
+                        {isMapLink(line)
+                          ? <a href={line} target="_blank" rel="noopener noreferrer" className="text-accent-primary underline">Abrir no mapa</a>
+                          : line}
+                        {i < all.length - 1 && '\n'}
+                      </React.Fragment>
+                    ))
+                  : message.body}
+                <span aria-hidden="true" className={clsx('inline-block', isOutbound ? 'w-14' : 'w-10')} />
+              </p>
+            )}
             {timeMark('absolute bottom-1 right-2')}
           </>
         )}
