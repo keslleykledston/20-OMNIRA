@@ -163,3 +163,14 @@ Com `OMNIRA_GROUP_CONVERSATIONS_ENABLED` ligado. Um só mecanismo de envio: o do
   O backfill de contexto continua sem `from_me`.
 - **Pendências.** Tráfego real (WAHA GOWS em grupo: forma do id na resposta e no eco, `reply_to` em mídia, acks por participante) não
   verificado; nenhuma mensagem real enviada.
+
+## Demandas no grupo (item 9 da missão de recuperação, 2026-12-08)
+
+Um grupo costuma trazer várias demandas ao mesmo tempo. Pela decisão 1, isso é registrado como várias tarefas e ocorrências de **uma** sessão de serviço da conversa do grupo, e não como várias conversas. O registro é manual: não há chamado automático e a IA não é exigida.
+
+- **Quem abre.** Só uma pessoa agindo por si (`AccessSourceDirect`), com `service.create` e `group.read` na própria filiação. Isso vale para o botão do painel. O gancho de "assumir" (`OMNIRA_SERVICE_AUTO_OPEN_ON_CLAIM_ENABLED`) usa a mesma regra, mas não foi testado com grupo. Fluxo, sistema e aplicação externa recebem `422 not_a_customer_conversation`. O delegado de Hub não vê o grupo e recebe `404` (RLS da 000209). A regra fica em `servicectx/application` (`caller.mayOpenOn`). Nenhuma migration nova.
+- **Dados.** `contact_id` fica NULL. `customer_id` vem do pedido; sem ele, vem de `wa_groups.account_id`, o vínculo que um administrador (`group.manage`) fez entre o grupo e a empresa. Esse valor é lido no servidor e nunca vem do payload. Ocorrência aberta da sessão herda esse cliente, como no 1:1. Tarefa de sessão de grupo não aceita `contact_id` (`400`), para que uma demanda do grupo nunca apareça no histórico de um contato.
+- **Avisos.** O aviso de protocolo nunca é enviado ao grupo. `announce` ignora a conversa de grupo, `attendance.Finalize` não chama o aviso de encerramento para grupo e `Sender.Send` responde "sem canal" para grupo. Os três pontos são provados por teste.
+- **Finalizar.** Segue a mesma regra do 1:1. A sessão ativa fecha (`closed_source=finalize`). Atendimento sem protocolo ganha um informativo, aberto e fechado na hora. Tarefas e ocorrências ficam como estão: abertas continuam abertas e concluídas continuam concluídas.
+- **Interface.** No painel da conversa de grupo, a seção "Contato" dá lugar a "Grupo", com o nome do grupo e a empresa ou "Sem empresa vinculada". "Protocolo e tarefas" mostra "Demandas do grupo" com a situação de cada uma e o botão de concluir.
+- **Verificado em Postgres real** (RLS no modo enforce): `internal/servicectx/adapters` (`TestAnAgentTracksSeveralDemandsInAGroupConversation`, `TestFinalizingAGroupClosesItsSessionLikeAPrivateConversation`, `TestTheProtocolNoticeIsNeverSentToAGroup` e o pacote inteiro) e `internal/hub/adapters` (`TestHubDelegateGetsNothingOfAGroupsDemandsThroughTheServiceModule`). Não implantado e sem tráfego real.
