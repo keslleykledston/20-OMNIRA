@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/omnira/omnira/internal/hub/provisioning"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
+	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
 	"github.com/omnira/omnira/internal/worker/hubdistributor"
 	"github.com/omnira/omnira/internal/worker/hubprojector"
 )
@@ -44,6 +45,9 @@ const usage = `usage: omnira-hubctl --operator NAME <command> [flags]
   serving grant    --hub ID --tenant ID (--user ID | --email E) (--preset atendimento|leitura | --keys a,b,... | --keys none)   (the keys of ONE person's grant; inside the ceiling; --keys none withdraws all)
   platform-operator add|revoke  (--user ID | --email E)   (who may create companies/Hubs and switch them on and off; ADR-0038)
   platform-operator list
+  person deactivate|reactivate  (--user ID | --email E)   (ADR-0038: takes the person out of the whole platform, or back in: users.status, every
+                   session and app installation revoked, the Keycloak account turned off/on when OMNIRA_KEYCLOAK_PROVISIONER_SECRET and
+                   OMNIRA_AUTH_ISSUER are set (otherwise do it in Keycloak); memberships are kept)
   show             --hub ID
   reconcile        (project every conversation into the Hub inbox once; the worker does this on a schedule when enabled)
   distribute       (hand the open, unassigned conversations of round-robin work pools to their members once; the worker does this on a schedule when OMNIRA_HUB_DISTRIBUTOR_ENABLED=true)
@@ -147,9 +151,9 @@ func parse(args []string) (command, error) {
 		return u, nil
 	}
 	var err error
-	needHub := !(c.group == "hub" && c.action == "create") && c.group != "reconcile" && c.group != "distribute" && c.group != "platform-operator"
+	needHub := !(c.group == "hub" && c.action == "create") && c.group != "reconcile" && c.group != "distribute" && c.group != "platform-operator" && c.group != "person"
 	needTenant := (c.group == "contract") || (c.group == "grant") || (c.group == "serving")
-	needUser := (c.group == "member") || (c.group == "grant") || (c.group == "serving" && c.action == "grant") || (c.group == "platform-operator" && c.action != "list")
+	needUser := (c.group == "member") || (c.group == "grant") || (c.group == "serving" && c.action == "grant") || (c.group == "platform-operator" && c.action != "list") || (c.group == "person")
 	if c.hub, err = id("hub", hub, needHub); err != nil {
 		return c, err
 	}
@@ -184,7 +188,7 @@ func parse(args []string) (command, error) {
 		}
 	}
 	switch c.group + " " + c.action {
-	case "hub create", "hub status", "member add", "member remove", "contract create", "contract scope", "contract status", "grant add", "grant revoke", "serving ceiling", "serving grant", "show ", "reconcile ", "distribute ", "platform-operator add", "platform-operator revoke", "platform-operator list":
+	case "hub create", "hub status", "member add", "member remove", "contract create", "contract scope", "contract status", "grant add", "grant revoke", "serving ceiling", "serving grant", "show ", "reconcile ", "distribute ", "platform-operator add", "platform-operator revoke", "platform-operator list", "person deactivate", "person reactivate":
 	default:
 		return c, fmt.Errorf("%w: unknown command %q", errUsage, strings.TrimSpace(c.group+" "+c.action))
 	}
@@ -379,6 +383,18 @@ func execute(ctx context.Context, c command, out io.Writer) error {
 		for _, o := range ops {
 			fmt.Fprintf(out, "  %-8s %s  %s  (granted by %s)\n", o.Status, o.UserID, o.Email, o.GrantedBy)
 		}
+	case "person deactivate", "person reactivate":
+		active := c.action == "reactivate"
+		idp := signInFromEnv()
+		res, err := svc.SetPersonActive(ctx, user, active, idp)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "user %s (%s) is %s: %d session(s) and %d app installation(s) revoked; sign-in account: %s\n",
+			res.UserID, res.Email, res.Status, res.SessionsRevoked, res.DevicesRevoked, res.SignIn)
+		if res.SignIn == "failed" || res.SignIn == "not_configured" {
+			fmt.Fprintln(out, "WARNING: the Keycloak account was not switched; do it in the Keycloak admin console")
+		}
 	case "reconcile ":
 		res, err := hubprojector.New(pool).ReconcileAll(ctx)
 		if err != nil {
@@ -424,6 +440,23 @@ func execute(ctx context.Context, c command, out io.Writer) error {
 		}
 	}
 	return nil
+}
+
+// signInFromEnv builds the Keycloak adapter the API uses for invitations (same variables), or nil when they are not set here.
+func signInFromEnv() provisioning.SignInSwitch {
+	secret, realm := os.Getenv("OMNIRA_KEYCLOAK_PROVISIONER_SECRET"), tenancyadapters.RealmFromIssuer(os.Getenv("OMNIRA_AUTH_ISSUER"))
+	if secret == "" || realm == "" {
+		return nil
+	}
+	base := os.Getenv("OMNIRA_KEYCLOAK_ADMIN_URL")
+	if base == "" {
+		base = "http://keycloak:8888"
+	}
+	client := os.Getenv("OMNIRA_KEYCLOAK_PROVISIONER_CLIENT_ID")
+	if client == "" {
+		client = "omnira-provisioner"
+	}
+	return tenancyadapters.NewKeycloakLogins(base, realm, client, secret)
 }
 
 // queueScopeLabel: how hubctl names a contract's queue scope (migration 000216).

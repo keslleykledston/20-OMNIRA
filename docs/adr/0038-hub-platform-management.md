@@ -207,3 +207,19 @@ Pergunta do ADR §5: os handlers de canal/integração dependem só do `TenantCo
 - A equipe **não concede acesso**: só escolhe entre quem já tem.
 - **Auditoria (§6, tela 6):** aba **Auditoria** do painel (`GET /hubs/{hub}/audit`): só administrador do Hub; só mudanças de configuração das instâncias **deste** Hub (acessos, delegação, equipes, conexões, situação) — nunca mensagens/atendimentos nem outro Hub; cada evento leva uma lista **branca** de fatos, jamais o registro cru.
 - **Fora desta entrega:** habilidades (`skills`), filtro por presença, SLA por equipe, reatribuição por administrador, tela "Equipe do Hub" separada (a matriz de agentes já cobre quem é do Hub e com que papel).
+
+## Adendo 2026-12-08 — primeiro administrador e desligar pessoa (auditoria AUTH-ONBOARDING)
+
+- **Primeiro administrador sem conta:** `POST /hubs/{hub}/companies` com `initial_admin_email` que não tem conta ativa única cria um
+  convite `tenant_admin` pelo mesmo fluxo da Equipe (token, 72 h, senha temporária, conta preparada no Keycloak — ADR-0046 —, e-mail,
+  auditoria) em nome do operador. Conta existente continua virando `tenant_admin` na hora. A resposta é a mesma nos dois casos
+  (`"initial_admin": "requested"`): o console não revela se o e-mail tem conta. `POST /hubs/{hub}/companies/{tenant}/initial-admin`
+  `{"email"}` reenvia (substitui o convite pendente) enquanto a empresa não tem administrador. Migration 000222: só a sessão de sistema
+  ganha INSERT em `membership_invitations`; a política de 000135 não muda. Falha do Keycloak/SMTP não desfaz a empresa (auditado em
+  `platform.company.created.metadata.initial_admin_delivery`).
+- **Desligar pessoa da plataforma:** `POST /api/v1/platform/people/{deactivate,reactivate}` `{"email"}` (só operador de plataforma; 404
+  uniforme para os outros, inclusive `tenant_admin`) e `omnira-hubctl person deactivate|reactivate`. Desligar = `users.status=inactive`
+  + todas as `auth_sessions` e instalações de app (`auth_devices`/`auth_families`, motivo `admin`) revogadas + conta do Keycloak
+  desligada e marcada `omnira_deactivated` (convite nenhum a religa) + `platform.person.deactivated` auditado. Vínculos ficam; reativar
+  religa só o que o OMNIRA desligou. O operador não desliga a si mesmo nem outro operador ativo (revogue antes com o hubctl). O recheck de
+  SSE (`ValidateSession`) passou a olhar `session_account_active` como a requisição comum já olhava.

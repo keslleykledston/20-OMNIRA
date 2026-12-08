@@ -32,6 +32,7 @@ import (
 	groupaiadapters "github.com/omnira/omnira/internal/groupai/adapters"
 	groupsadapters "github.com/omnira/omnira/internal/groups/adapters"
 	hubadapters "github.com/omnira/omnira/internal/hub/adapters"
+	"github.com/omnira/omnira/internal/hub/provisioning"
 	identityadapters "github.com/omnira/omnira/internal/identity/adapters"
 	identityapp "github.com/omnira/omnira/internal/identity/application"
 	inboxadapters "github.com/omnira/omnira/internal/inbox/adapters"
@@ -1218,6 +1219,29 @@ func (s *Server) RegisterOperatorStatusHandlers(dbPool *pgxpool.Pool, h *hubadap
 	userSession := tenancyadapters.UserSessionMiddleware(dbPool)
 	wrap := func(fn http.HandlerFunc) http.Handler { return authnMiddleware(userSession(fn)) }
 	s.mux.Handle("GET /api/v1/platform/operator-status", wrap(h.Get))
+}
+
+// RegisterPlatformPeopleHandlers mounts the platform operator's "deactivate / reactivate a person on the whole platform" (ADR-0038). Like
+// operator-status it depends on no other feature flag; anybody who is not an active platform operator gets the uniform 404.
+// logins is nil when OMNIRA does not manage the Keycloak accounts (the answer then says sign_in=not_configured).
+func (s *Server) RegisterPlatformPeopleHandlers(dbPool *pgxpool.Pool, logins *tenancyadapters.KeycloakLogins) {
+	if s.authenticator == nil {
+		return
+	}
+	var idp provisioning.SignInSwitch
+	if logins != nil {
+		idp = logins
+	}
+	h, err := hubadapters.NewPeopleHandler(dbPool, idp)
+	if err != nil {
+		log.Printf("platform people API disabled: %v", err)
+		return
+	}
+	authnMiddleware := authn.WebMiddleware(s.authenticator, s.sessionStore)
+	userSession := tenancyadapters.UserSessionMiddleware(dbPool)
+	wrap := func(fn http.HandlerFunc) http.Handler { return authnMiddleware(userSession(fn)) }
+	s.mux.Handle("POST /api/v1/platform/people/deactivate", wrap(h.Deactivate))
+	s.mux.Handle("POST /api/v1/platform/people/reactivate", wrap(h.Reactivate))
 }
 
 // RegisterGroupAIHandlers exposes the group copilot (ADR-0060): the AI opt-in of a group, its memory, the imports and the proposals. Authorization is the
