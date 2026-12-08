@@ -441,21 +441,40 @@ func TestG4DemandsOfAGroupThroughTheServiceModule(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("adding a demand: %v", err)
 	}
-	// concluding a demand stays a member's act (migration 000152: "a task is completed by an active member of the company"), for a group exactly as for
-	// a private conversation: G4 does not widen it
-	if err := delegated(func(ctx context.Context) error {
-		q := platformdb.QuerierFromContext(ctx, g.app)
-		_, err := q.Exec(ctx, "SAVEPOINT act")
-		g.must(err)
-		_, err = svc.ActTask(ctx, g.task, servicectxapplication.TaskComplete, "", 1)
-		_, rerr := q.Exec(ctx, "ROLLBACK TO SAVEPOINT act")
-		g.must(rerr)
-		return err
-	}); err == nil {
-		t.Fatal("a delegate concluded a demand (a member's act, also for private conversations)")
+	// concluding a demand of the group (ADR-0061 "Tarefas pelo Hub", migration 000217): service.close in the grant AND the ceiling, inside the
+	// contract's queues; never outside them
+	complete := func() error {
+		return delegated(func(ctx context.Context) error {
+			q := platformdb.QuerierFromContext(ctx, g.app)
+			_, err := q.Exec(ctx, "SAVEPOINT act")
+			g.must(err)
+			_, err = svc.ActTask(ctx, g.task, servicectxapplication.TaskComplete, "", 1)
+			if err != nil {
+				_, rerr := q.Exec(ctx, "ROLLBACK TO SAVEPOINT act")
+				g.must(rerr)
+			}
+			return err
+		})
 	}
-	if n := g.count(`SELECT count(*) FROM service_tasks WHERE id = $1 AND status = 'open'`, g.task); n != 1 {
-		t.Fatal("the demand changed")
+	g.queueScope("A", g.queue2["A"])
+	if err := complete(); !errors.Is(err, servicectxdomain.ErrNotFound) {
+		t.Fatalf("outside the contract's queues: want ErrNotFound, got %v", err)
+	}
+	g.queueScope("A", g.queue1["A"])
+	g.ceiling("A", "conversation.read", "service.read", "service.create", "service.update", "group.read") // the grant still claims service.close
+	if err := complete(); !errors.Is(err, servicectxdomain.ErrForbidden) {
+		t.Fatalf("without service.close in the ceiling: want ErrForbidden, got %v", err)
+	}
+	g.ceiling("A", keys...)
+	if err := complete(); err != nil {
+		t.Fatalf("a delegate concludes a demand of the group: %v", err)
+	}
+	if got := g.ownerOne(`SELECT status || '|' || completed_by_user_id::text FROM service_tasks WHERE id = $1`, g.task); got != "done|"+person.String() {
+		t.Fatalf("the demand = %s", got)
+	}
+	if n := g.count(`SELECT count(*) FROM audit_events WHERE tenant_id = $1 AND actor_id = $2 AND action = 'service_task.status_changed' AND resource_id = $3
+		AND metadata->>'via' = 'hub' AND metadata->>'hub_id' = $4`, a, person, g.task.String(), g.hub.String()); n != 1 {
+		t.Fatalf("the completion is audited under the company, by the agent, through the hub: %d", n)
 	}
 	if n := g.count(`SELECT count(*) FROM service_tasks WHERE session_id = $1`, g.session); n != 2 {
 		t.Fatalf("demands of the group = %d, want 2", n)
