@@ -29,22 +29,36 @@ func (r *PostgresRoutingRepository) q(ctx context.Context) platformdb.Querier {
 	return platformdb.QuerierFromContext(ctx, r.pool)
 }
 
-// col is the column of routing_decisions / ambiguity_cases that references the message.
-func col(k ports.MessageKind) string {
-	if k == ports.KindGroup {
-		return "group_message_id"
+// refCol is the column of routing_decisions / ambiguity_cases / intelligence_jobs / group_message_topic_links that references the message:
+// message_id for a conversation message AND for a group message stored in a group conversation, group_message_id for a captured group message
+// (ADR-0061 G3b: a group message lives in exactly one of the two tables). The lookup runs in the caller's session: a group message the caller
+// cannot read resolves to the capture column and matches nothing.
+func refCol(ctx context.Context, q platformdb.Querier, tenantID uuid.UUID, ref ports.MessageRef) (string, error) {
+	if ref.Kind != ports.KindGroup {
+		return "message_id", nil
 	}
-	return "message_id"
+	var inConversation bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM messages WHERE tenant_id=$1 AND id=$2)`, tenantID, ref.ID).Scan(&inConversation); err != nil {
+		return "", err
+	}
+	if inConversation {
+		return "message_id", nil
+	}
+	return "group_message_id", nil
 }
+
+// groupLinkConflict: a group message's topic link into the column refCol chose, under the one uniqueness rule of both (message_ref).
+const groupLinkConflict = `(tenant_id, message_ref, topic_thread_id)`
 
 func (r *PostgresRoutingRepository) LoadRoutable(ctx context.Context, tenantID uuid.UUID, ref ports.MessageRef) (*ports.RoutableMessage, error) {
 	m := &ports.RoutableMessage{Ref: ref}
 	var reply *uuid.UUID
 	var err error
 	if ref.Kind == ports.KindGroup {
+		// ADR-0061 G3b: one row per group message, whichever table holds it; a reply resolves in the same table (a group message as well)
 		err = r.q(ctx).QueryRow(ctx, `
-			SELECT g.group_id, g.sender_channel_participant_id, g.body, NOT g.from_me, g.sent_at, g.reply_to_group_message_id
-			FROM wa_group_messages g WHERE g.tenant_id=$1 AND g.id=$2`, tenantID, ref.ID).
+			SELECT g.group_id, g.sender_channel_participant_id, g.body, NOT g.from_me, g.sent_at, g.reply_to_id
+			FROM group_message_log g WHERE g.tenant_id=$1 AND g.id=$2`, tenantID, ref.ID).
 			Scan(&m.ContainerID, &m.ParticipantID, &m.Text, &m.Inbound, &m.CreatedAt, &reply)
 	} else {
 		err = r.q(ctx).QueryRow(ctx, `
@@ -68,9 +82,13 @@ func (r *PostgresRoutingRepository) LoadRoutable(ctx context.Context, tenantID u
 func (r *PostgresRoutingRepository) ActiveDecision(ctx context.Context, tenantID uuid.UUID, ref ports.MessageRef) (*ports.StoredDecision, error) {
 	var d ports.StoredDecision
 	var status string
-	err := r.q(ctx).QueryRow(ctx, fmt.Sprintf(`
+	c, err := refCol(ctx, r.q(ctx), tenantID, ref)
+	if err != nil {
+		return nil, err
+	}
+	err = r.q(ctx).QueryRow(ctx, fmt.Sprintf(`
 		SELECT id, status, selected_topic_thread_id, applied FROM routing_decisions
-		WHERE tenant_id=$1 AND %s=$2 AND applied AND overridden_at IS NULL`, col(ref.Kind)), tenantID, ref.ID).
+		WHERE tenant_id=$1 AND %s=$2 AND applied AND overridden_at IS NULL`, c), tenantID, ref.ID).
 		Scan(&d.ID, &status, &d.Selected, &d.Applied)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -82,7 +100,7 @@ func (r *PostgresRoutingRepository) ActiveDecision(ctx context.Context, tenantID
 func (r *PostgresRoutingRepository) TopicsOfMessage(ctx context.Context, tenantID uuid.UUID, ref ports.MessageRef) ([]uuid.UUID, error) {
 	table, c := "message_topic_links", "message_id"
 	if ref.Kind == ports.KindGroup {
-		table, c = "group_message_topic_links", "group_message_id"
+		table, c = "group_message_topic_links", "message_ref"
 	}
 	rows, err := r.q(ctx).Query(ctx, fmt.Sprintf(`
 		SELECT l.topic_thread_id FROM %s l JOIN topic_threads t ON t.tenant_id=l.tenant_id AND t.id=l.topic_thread_id
@@ -146,7 +164,7 @@ func (r *PostgresRoutingRepository) ParticipantTopics(ctx context.Context, tenan
 	var sql string
 	if ref.Kind == ports.KindGroup {
 		sql = `SELECT l.topic_thread_id, max(m.sent_at) FROM group_message_topic_links l
-		  JOIN wa_group_messages m ON m.tenant_id=l.tenant_id AND m.id=l.group_message_id
+		  JOIN group_message_log m ON m.tenant_id=l.tenant_id AND m.id=l.message_ref
 		  JOIN topic_threads t ON t.tenant_id=l.tenant_id AND t.id=l.topic_thread_id
 		  WHERE l.tenant_id=$1 AND m.group_id=$2 AND m.sender_channel_participant_id=$3 AND m.id <> $4
 		    AND l.relation IN ('primary','secondary') AND t.status='open'
@@ -226,9 +244,12 @@ func (r *PostgresRoutingRepository) OpenTopics(ctx context.Context, tenantID uui
 }
 
 func (r *PostgresRoutingRepository) SaveDecision(ctx context.Context, tenantID uuid.UUID, d ports.DecisionRecord) (uuid.UUID, bool, error) {
-	c := col(d.Ref.Kind)
+	c, err := refCol(ctx, r.q(ctx), tenantID, d.Ref)
+	if err != nil {
+		return uuid.Nil, false, err
+	}
 	var messageID, groupID *uuid.UUID
-	if d.Ref.Kind == ports.KindGroup {
+	if c == "group_message_id" {
 		groupID = &d.Ref.ID
 	} else {
 		messageID = &d.Ref.ID
@@ -250,7 +271,7 @@ func (r *PostgresRoutingRepository) SaveDecision(ctx context.Context, tenantID u
 		}
 		return id, err == nil, mapError(err)
 	}
-	err := r.q(ctx).QueryRow(ctx, insert+fmt.Sprintf(` ON CONFLICT (tenant_id, %s, decision_source) WHERE NOT applied AND %s IS NOT NULL DO UPDATE SET
+	err = r.q(ctx).QueryRow(ctx, insert+fmt.Sprintf(` ON CONFLICT (tenant_id, %s, decision_source) WHERE NOT applied AND %s IS NOT NULL DO UPDATE SET
 		status=EXCLUDED.status, selected_topic_thread_id=EXCLUDED.selected_topic_thread_id, confidence=EXCLUDED.confidence, signals=EXCLUDED.signals,
 		model_provider=EXCLUDED.model_provider, model_name=EXCLUDED.model_name, prompt_version=EXCLUDED.prompt_version,
 		input_tokens=EXCLUDED.input_tokens, output_tokens=EXCLUDED.output_tokens, latency_ms=EXCLUDED.latency_ms, created_at=now()
@@ -260,7 +281,11 @@ func (r *PostgresRoutingRepository) SaveDecision(ctx context.Context, tenantID u
 
 func (r *PostgresRoutingRepository) ProposalExists(ctx context.Context, tenantID uuid.UUID, ref ports.MessageRef, source domain.DecisionSource) (bool, error) {
 	var ok bool
-	err := r.q(ctx).QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM routing_decisions WHERE tenant_id=$1 AND %s=$2 AND decision_source=$3 AND NOT applied)`, col(ref.Kind)), tenantID, ref.ID, string(source)).Scan(&ok)
+	c, err := refCol(ctx, r.q(ctx), tenantID, ref)
+	if err != nil {
+		return false, err
+	}
+	err = r.q(ctx).QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM routing_decisions WHERE tenant_id=$1 AND %s=$2 AND decision_source=$3 AND NOT applied)`, c), tenantID, ref.ID, string(source)).Scan(&ok)
 	return ok, err
 }
 
@@ -272,19 +297,23 @@ func firstError(a, b error) error {
 }
 
 func (r *PostgresRoutingRepository) LinkMessage(ctx context.Context, tenantID uuid.UUID, ref ports.MessageRef, topicID uuid.UUID, relation domain.MessageRelation, source domain.DecisionSource, confidence *float64, decisionID *uuid.UUID) error {
-	table, c := "message_topic_links", "message_id"
+	table, c, conflict := "message_topic_links", "message_id", "(tenant_id, message_id, topic_thread_id)"
 	if ref.Kind == ports.KindGroup {
-		table, c = "group_message_topic_links", "group_message_id"
+		var err error
+		if c, err = refCol(ctx, r.q(ctx), tenantID, ref); err != nil {
+			return err
+		}
+		table, conflict = "group_message_topic_links", groupLinkConflict
 	}
 	rankNew := fmt.Sprintf(decisionRankSQL, "EXCLUDED.decision_source")
 	rankOld := fmt.Sprintf(decisionRankSQL, table+".decision_source")
 	_, err := r.q(ctx).Exec(ctx, fmt.Sprintf(`
 		INSERT INTO %[1]s (tenant_id, %[2]s, topic_thread_id, relation, confidence, decision_source, routing_decision_id)
 		VALUES ($1,$2,$3,$4,$5,$6,$7)
-		ON CONFLICT (tenant_id, %[2]s, topic_thread_id) DO UPDATE SET
+		ON CONFLICT %[5]s DO UPDATE SET
 		  relation = EXCLUDED.relation, confidence = EXCLUDED.confidence, decision_source = EXCLUDED.decision_source,
 		  routing_decision_id = COALESCE(EXCLUDED.routing_decision_id, %[1]s.routing_decision_id)
-		WHERE %[3]s >= %[4]s`, table, c, rankNew, rankOld),
+		WHERE %[3]s >= %[4]s`, table, c, rankNew, rankOld, conflict),
 		tenantID, ref.ID, topicID, string(relation), confidence, string(source), decisionID)
 	return mapError(err)
 }
@@ -344,15 +373,18 @@ func (r *PostgresRoutingRepository) TouchTopic(ctx context.Context, tenantID, to
 }
 
 func (r *PostgresRoutingRepository) CreateAmbiguity(ctx context.Context, tenantID uuid.UUID, ref ports.MessageRef, candidates json.RawMessage) (uuid.UUID, error) {
-	c := col(ref.Kind)
+	c, err := refCol(ctx, r.q(ctx), tenantID, ref)
+	if err != nil {
+		return uuid.Nil, err
+	}
 	var messageID, groupID *uuid.UUID
-	if ref.Kind == ports.KindGroup {
+	if c == "group_message_id" {
 		groupID = &ref.ID
 	} else {
 		messageID = &ref.ID
 	}
 	var id uuid.UUID
-	err := r.q(ctx).QueryRow(ctx, fmt.Sprintf(`
+	err = r.q(ctx).QueryRow(ctx, fmt.Sprintf(`
 		INSERT INTO ambiguity_cases (tenant_id, message_id, group_message_id, candidate_topics) VALUES ($1,$2,$3,$4::jsonb)
 		ON CONFLICT (tenant_id, %[1]s) WHERE status = 'open' AND %[1]s IS NOT NULL DO UPDATE SET candidate_topics = EXCLUDED.candidate_topics
 		RETURNING id`, c), tenantID, messageID, groupID, string(candidates)).Scan(&id)
@@ -361,7 +393,8 @@ func (r *PostgresRoutingRepository) CreateAmbiguity(ctx context.Context, tenantI
 
 const ambiguitySelect = `
 	SELECT a.id, a.message_id, a.group_message_id, a.status, a.candidate_topics, a.created_at, a.resolved_topic_thread_id,
-	       COALESCE(m.conversation_id, gm.group_id), c.assigned_to_user_id
+	       CASE WHEN m.in_group_conversation THEN c.wa_group_id ELSE COALESCE(m.conversation_id, gm.group_id) END,
+	       CASE WHEN m.in_group_conversation THEN NULL ELSE c.assigned_to_user_id END, COALESCE(m.in_group_conversation, false)
 	FROM ambiguity_cases a
 	LEFT JOIN messages m ON m.tenant_id=a.tenant_id AND m.id=a.message_id
 	LEFT JOIN conversations c ON c.tenant_id=m.tenant_id AND c.id=m.conversation_id
@@ -370,11 +403,14 @@ const ambiguitySelect = `
 func scanAmbiguity(row pgx.Row) (*ports.Ambiguity, error) {
 	var a ports.Ambiguity
 	var msg, grp *uuid.UUID
-	if err := row.Scan(&a.ID, &msg, &grp, &a.Status, &a.Candidates, &a.CreatedAt, &a.ResolvedTo, &a.Container, &a.AssignedTo); err != nil {
+	var inGroup bool
+	if err := row.Scan(&a.ID, &msg, &grp, &a.Status, &a.Candidates, &a.CreatedAt, &a.ResolvedTo, &a.Container, &a.AssignedTo, &inGroup); err != nil {
 		return nil, err
 	}
 	if grp != nil {
 		a.Ref = ports.MessageRef{Kind: ports.KindGroup, ID: *grp}
+	} else if msg != nil && inGroup { // ADR-0061 G3b: a group message stored in its group conversation
+		a.Ref = ports.MessageRef{Kind: ports.KindGroup, ID: *msg}
 	} else if msg != nil {
 		a.Ref = ports.MessageRef{Kind: ports.KindConversation, ID: *msg}
 	}
@@ -390,9 +426,9 @@ func (r *PostgresRoutingRepository) GetAmbiguity(ctx context.Context, tenantID, 
 }
 
 func (r *PostgresRoutingRepository) ListOpenAmbiguities(ctx context.Context, tenantID uuid.UUID, kind ports.MessageKind, container uuid.UUID) ([]ports.Ambiguity, error) {
-	where := ` WHERE a.tenant_id=$1 AND a.status='open' AND m.conversation_id=$2 ORDER BY a.created_at`
+	where := ` WHERE a.tenant_id=$1 AND a.status='open' AND m.conversation_id=$2 AND NOT m.in_group_conversation ORDER BY a.created_at`
 	if kind == ports.KindGroup {
-		where = ` WHERE a.tenant_id=$1 AND a.status='open' AND gm.group_id=$2 ORDER BY a.created_at`
+		where = ` WHERE a.tenant_id=$1 AND a.status='open' AND (gm.group_id=$2 OR (m.in_group_conversation AND c.wa_group_id=$2)) ORDER BY a.created_at`
 	}
 	rows, err := r.q(ctx).Query(ctx, ambiguitySelect+where, tenantID, container)
 	if err != nil {
@@ -421,8 +457,12 @@ func (r *PostgresRoutingRepository) ResolveAmbiguity(ctx context.Context, tenant
 }
 
 func (r *PostgresRoutingRepository) MarkDecisionOverridden(ctx context.Context, tenantID uuid.UUID, ref ports.MessageRef, byUser *uuid.UUID) error {
-	_, err := r.q(ctx).Exec(ctx, fmt.Sprintf(`
+	c, err := refCol(ctx, r.q(ctx), tenantID, ref)
+	if err != nil {
+		return err
+	}
+	_, err = r.q(ctx).Exec(ctx, fmt.Sprintf(`
 		UPDATE routing_decisions SET overridden_at = now(), overridden_by_user_id = $3
-		WHERE tenant_id=$1 AND %s=$2 AND applied AND overridden_at IS NULL`, col(ref.Kind)), tenantID, ref.ID, byUser)
+		WHERE tenant_id=$1 AND %s=$2 AND applied AND overridden_at IS NULL`, c), tenantID, ref.ID, byUser)
 	return err
 }

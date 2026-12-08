@@ -14,7 +14,8 @@ import (
 )
 
 // PostgresContextRepository reads only what is linked to the topic: conversation messages through message_topic_links and
-// group messages through group_message_topic_links. A message of another topic cannot be selected by construction.
+// group messages through group_message_topic_links (read through group_message_log, ADR-0061 G3b: a group message is in the capture or in a
+// group conversation). A message of another topic cannot be selected by construction.
 type PostgresContextRepository struct{ pool *pgxpool.Pool }
 
 var _ ports.ContextRepository = (*PostgresContextRepository)(nil)
@@ -42,7 +43,7 @@ const topicRowsSQL = `
 	  UNION ALL
 	  SELECT g.id, 'group', CASE WHEN g.from_me THEN 'agent' ELSE 'participant' END,
 	         COALESCE(g.sender_channel_participant_id::text, ''), g.body, g.sent_at, l.relation, false
-	  FROM group_message_topic_links l JOIN wa_group_messages g ON g.tenant_id = l.tenant_id AND g.id = l.group_message_id
+	  FROM group_message_topic_links l JOIN group_message_log g ON g.tenant_id = l.tenant_id AND g.id = l.message_ref
 	  WHERE l.tenant_id = $1 AND l.topic_thread_id = $2 AND l.relation IN ('primary','secondary','supporting')
 	) x WHERE text <> ''`
 
@@ -106,7 +107,7 @@ func (r *PostgresContextRepository) TopicStats(ctx context.Context, tenantID, to
 		  WHERE l.tenant_id = $1 AND l.topic_thread_id = $2 AND l.relation IN ('primary','secondary','supporting')
 		  UNION ALL
 		  SELECT COALESCE(g.sender_channel_participant_id::text, ''), g.sent_at
-		  FROM group_message_topic_links l JOIN wa_group_messages g ON g.tenant_id = l.tenant_id AND g.id = l.group_message_id
+		  FROM group_message_topic_links l JOIN group_message_log g ON g.tenant_id = l.tenant_id AND g.id = l.message_ref
 		  WHERE l.tenant_id = $1 AND l.topic_thread_id = $2 AND l.relation IN ('primary','secondary','supporting')
 		) x`, tenantID, topicID).Scan(&st.Messages, &st.Participants, &last)
 	st.LastAt = last

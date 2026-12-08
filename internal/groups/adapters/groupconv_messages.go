@@ -13,26 +13,26 @@ import (
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 )
 
-// GROUPCONV.2 (ADR-0061 stage G2): with OMNIRA_GROUP_CONVERSATIONS_ENABLED on, a message of an ENABLED group is also written into `messages` of
-// the group's open conversation, in the intake's own transaction, so the group is worked in the ordinary inbox. wa_group_messages stays the
-// group's complete record (AI observer, alerts, archive, Groups tab); `messages` is the attendance copy and, since G3, the one owner of the
-// attended message's media and image analysis (group_twin.go says who reads what).
+// GROUPCONV.2 (ADR-0061 stage G2) and G3b: with OMNIRA_GROUP_CONVERSATIONS_ENABLED on, a message of an ENABLED group is written into `messages`
+// of the group's open conversation, in the intake's own transaction, so the group is worked in the ordinary inbox. Since G3b it is written
+// there ONLY: wa_group_messages is the capture of what has no conversation (pending group, flag off, history before the attendance, a phone
+// message while no attendance is open). Every group reader goes through the view group_message_log (migration 000219), one row per message.
 //
-// Decisions (docs/adr/0061-groups-in-the-attendance-core.md, "G2"):
+// Decisions (docs/adr/0061-groups-in-the-attendance-core.md, "G2" and "G3b"):
 //   - Lifecycle: the same as a 1:1 conversation. The message goes to the group's OPEN conversation; when there is none (never opened, or the last
 //     one was finalized) a new one is opened. A closed conversation is never reopened.
 //   - A new conversation gets automation_mode 'none' (a CHECK keeps it so), no routing job, no flow, no notice, no placeholder ticket. Its queue
 //     is the queue of the group's previous conversation, else the line's queue (channel_connections.default_queue_id), else the tenant's
 //     default queue: the same fallbacks the 1:1 path uses, without the routing engine.
-//   - Media: ONE download, by the 1:1 pipeline (message_media: fetch, antivirus, transcript; what the inbox serves). The group pipeline's pending
-//     row for that same message is removed in the same transaction, so WAHA is never asked twice.
+//   - Media: ONE download, by the 1:1 pipeline (message_media: fetch, antivirus, transcript; what the inbox serves).
 //   - From-me messages (G2b, migration 000212): WAHA echoes every message of the tenant's own number, including what OMNIRA itself sent. An
-//     echo of an OMNIRA send (same provider id, or its reserved id) is not copied again: the send path already stored that message once, with
-//     its author. Anything else was typed on the phone itself and is copied as an outbound "device" message (no person, no key, status sent),
-//     the kind the inbox already shows as sent from the device. Only into an OPEN conversation: a phone message never opens an attendance.
-//     The raw message always stays in wa_group_messages.
-//   - Backfill: when a conversation is created (here or by the attendance endpoint) the last GroupBackfillLimit messages of the group are copied
-//     (idempotent: the 1:1 dedup key). Copied media is NOT downloaded again (WAHA keeps a file for minutes; the group pipeline already has it).
+//     echo of an OMNIRA send (same provider id, its reserved id, or the bare id) is dropped: the send path already stored that message once,
+//     with its author. Anything else was typed on the phone itself and goes in as an outbound "device" message (no person, no key, status
+//     sent), the kind the inbox already shows as sent from the device. Only into an OPEN conversation: a phone message never opens an
+//     attendance; without one it is captured.
+//   - Backfill: when a conversation is created (here or by the attendance endpoint) the last GroupBackfillLimit captured messages are copied
+//     (idempotent: the 1:1 dedup key) and promoted (promote_group_capture). Copied media is NOT downloaded again (WAHA keeps a file for minutes;
+//     the group pipeline already has it, on the promoted capture row).
 
 // GroupBackfillLimit is how many of the group's latest messages a newly created group conversation receives as context.
 const GroupBackfillLimit = 200
@@ -117,7 +117,8 @@ func mirrorGroupMessage(ctx context.Context, q platformdb.Querier, tenant, conne
 	return err == nil, err
 }
 
-// BackfillGroupConversation copies the group's latest GroupBackfillLimit messages (from-me ones excluded, see above) into the conversation.
+// BackfillGroupConversation copies the group's latest GroupBackfillLimit captured messages (from-me ones excluded, see above) into the
+// conversation and promotes them (ADR-0061 G3b): from then on the copy is the message, the capture row only keeps its file and the rollback source.
 // Idempotent: a message already in `messages` (this conversation or an earlier one of the group) is skipped by the 1:1 dedup key, so a second
 // call, or a later conversation of the same group, copies only what was never copied. Copied media keeps its type and caption but no
 // reference: nothing is downloaded again. Runs in the caller's transaction (RLS: the caller must be able to read the group and write the
@@ -130,7 +131,7 @@ func BackfillGroupConversation(ctx context.Context, q platformdb.Querier, tenant
 		       CASE WHEN g.message_type IN ('text', 'image', 'video', 'audio', 'document', 'sticker') THEN g.message_type ELSE 'text' END,
 		       g.body, g.provider_message_id, 'received', g.sender_channel_participant_id, g.reply_to_external_message_id, g.sent_at, g.sent_at
 		FROM (SELECT * FROM wa_group_messages
-		       WHERE tenant_id = $1 AND group_id = $2 AND NOT from_me
+		       WHERE tenant_id = $1 AND group_id = $2 AND NOT from_me AND message_id IS NULL
 		       ORDER BY sent_at DESC, id DESC LIMIT $4) g
 		JOIN wa_groups wg ON wg.tenant_id = g.tenant_id AND wg.id = g.group_id
 		WHERE g.body <> '' OR g.media_ref <> ''
@@ -138,6 +139,10 @@ func BackfillGroupConversation(ctx context.Context, q platformdb.Querier, tenant
 		ON CONFLICT (tenant_id, channel_connection_id, provider_message_id) WHERE provider_message_id <> '' AND channel_connection_id IS NOT NULL DO NOTHING`,
 		tenant, group, conversation, GroupBackfillLimit)
 	if err != nil {
+		return 0, err
+	}
+	// G3b: each copied capture row is promoted (its copy becomes the message, what hung off it moves along); see promote_group_capture, 000219
+	if _, err := q.Exec(ctx, `SELECT promote_group_capture($1, $2)`, tenant, group); err != nil {
 		return 0, err
 	}
 	if tag.RowsAffected() == 0 {
@@ -154,72 +159,85 @@ func BackfillGroupConversation(ctx context.Context, q platformdb.Querier, tenant
 	return tag.RowsAffected(), err
 }
 
-// mirrorIntoConversation is the intake's G2 step for one message just stored in wa_group_messages (groupMessageID) of an ENABLED group.
-func (i *Intake) mirrorIntoConversation(ctx context.Context, q platformdb.Querier, conn channeldomain.ChannelConnection, groupID, groupMessageID uuid.UUID,
-	msg channeldomain.InboundGroupMessage, sender *uuid.UUID, mediaRef, mimeType string) error {
+// storeInConversation is the intake's step for a message of an ENABLED group with the flag on (ADR-0061 G3b): it writes the message into the
+// group's conversation and NOTHING into wa_group_messages. handled=false sends the message to the capture instead (a phone message while no
+// attendance is open, or a message the inbox cannot show); stored=false with handled=true is a redelivery (or the echo of our own send).
+func (i *Intake) storeInConversation(ctx context.Context, q platformdb.Querier, conn channeldomain.ChannelConnection, groupID uuid.UUID,
+	msg channeldomain.InboundGroupMessage, sender *uuid.UUID, mediaRef, mimeType string) (handled, stored bool, err error) {
+	// a redelivery of a message the capture already holds (captured while no attendance was open) stays a single row
+	var captured bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM wa_group_messages WHERE tenant_id = $1 AND group_id = $2 AND provider_message_id = $3)`,
+		conn.TenantID, groupID, msg.ProviderMessageID).Scan(&captured); err != nil {
+		return false, false, err
+	}
+	if captured {
+		return true, false, nil
+	}
 	if msg.FromMe {
-		return mirrorDeviceMessage(ctx, q, conn.TenantID, conn.ID, groupID, msg, sender)
+		return storeDeviceMessage(ctx, q, conn.TenantID, conn.ID, groupID, msg, sender)
+	}
+	if msg.Text == "" && mediaRef == "" {
+		return false, false, nil // nothing the inbox can show (a location without text, an unknown type): the capture keeps it
 	}
 	conversation, created, err := openGroupConversation(ctx, q, conn.TenantID, groupID)
 	if err != nil {
-		return err
+		return false, false, err
 	}
-	wrote, err := mirrorGroupMessage(ctx, q, conn.TenantID, conn.ID, conversation, msg, sender, mediaRef, mimeType)
-	if err != nil {
-		return err
-	}
-	if wrote && mediaRef != "" {
-		// one download: the 1:1 pipeline (message_media, enqueued by the insert above) fetches it; the group pipeline's row, created by the
-		// wa_group_messages insert in this same transaction and therefore not yet visible to any worker, goes away. The Groups tab and the
-		// group AI read the file and its analysis through the conversation copy (G3, group_twin.go).
-		if _, err := q.Exec(ctx, `DELETE FROM wa_group_message_media WHERE tenant_id = $1 AND group_message_id = $2 AND status = 'pending'`,
-			conn.TenantID, groupMessageID); err != nil {
-			return err
-		}
+	// the file is fetched once, by the inbox pipeline (message_media, enqueued by this insert): the group pipeline never sees it
+	if stored, err = mirrorGroupMessage(ctx, q, conn.TenantID, conn.ID, conversation, msg, sender, mediaRef, mimeType); err != nil {
+		return false, false, err
 	}
 	if created {
-		_, err = BackfillGroupConversation(ctx, q, conn.TenantID, groupID, conversation)
+		if _, err = BackfillGroupConversation(ctx, q, conn.TenantID, groupID, conversation); err != nil {
+			return false, false, err
+		}
 	}
-	return err
+	return true, stored, nil
 }
 
-// mirrorDeviceMessage handles a from-me message of an enabled group (see the decisions above): the echo of an OMNIRA send is skipped, a message
-// typed on the phone goes into the group's open conversation as an outbound "device" message. Its media stays with the group pipeline (the
-// inbox pipeline only downloads inbound files): the row keeps the type and the caption.
-func mirrorDeviceMessage(ctx context.Context, q platformdb.Querier, tenant, connection, group uuid.UUID, msg channeldomain.InboundGroupMessage,
-	sender *uuid.UUID) error {
+// storeDeviceMessage handles a from-me message of an enabled group (see the decisions above). The echo of an OMNIRA send is dropped: the send
+// path already stored that message, with its author. A message typed on the phone goes into the group's open conversation as an outbound
+// "device" message; with no attendance open it is not handled here (the capture keeps it, with its media for the group pipeline).
+func storeDeviceMessage(ctx context.Context, q platformdb.Querier, tenant, connection, group uuid.UUID, msg channeldomain.InboundGroupMessage,
+	sender *uuid.UUID) (handled, stored bool, err error) {
 	if msg.ProviderMessageID == "" {
-		return nil
+		return false, false, nil
 	}
-	var conversation uuid.UUID
-	err := q.QueryRow(ctx, `SELECT id FROM conversations WHERE tenant_id = $1 AND wa_group_id = $2 AND status = 'open'`, tenant, group).Scan(&conversation)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // no attendance open: the phone message stays in the group store only
-	}
-	if err != nil {
-		return err
-	}
-	// the delivery worker takes the same lock while it records the provider id of a send (dropDeviceTwin): the check below then sees it
-	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('omnira.group-echo:' || $1::text, 0))`, conversation.String()); err != nil {
-		return err
+	var conversation *uuid.UUID
+	var open uuid.UUID
+	err = q.QueryRow(ctx, `SELECT id FROM conversations WHERE tenant_id = $1 AND wa_group_id = $2 AND status = 'open'`, tenant, group).Scan(&open)
+	switch {
+	case err == nil:
+		conversation = &open
+		// the delivery worker takes the same lock while it records the provider id of a send (dropDeviceTwin): the check below then sees it
+		if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('omnira.group-echo:' || $1::text, 0))`, open.String()); err != nil {
+			return false, false, err
+		}
+	case !errors.Is(err, pgx.ErrNoRows):
+		return false, false, err
 	}
 	tail := wahaIDTail(msg.ProviderMessageID)
 	// The echo of OMNIRA's own send: the stored provider id (after the send), the reserved id (text, committed BEFORE the send), or the bare id
-	// of a message of this conversation. A file's echo that beats the send's answer is recorded here as "device" and removed by the delivery
-	// worker when the provider names the id (dropDeviceTwin).
+	// of an outbound message of a conversation of this group. A file's echo that beats the send's answer is recorded here as "device" and
+	// removed by the delivery worker when the provider names the id (dropDeviceTwin).
 	var ours bool
 	if err := q.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM messages WHERE tenant_id = $1 AND channel_connection_id = $2 AND provider_message_id = $3)
 		    OR ($4 <> '' AND EXISTS (SELECT 1 FROM messages WHERE tenant_id = $1 AND channel_connection_id = $2 AND reserved_provider_message_id = $4))
-		    OR ($4 <> '' AND EXISTS (SELECT 1 FROM messages WHERE tenant_id = $1 AND conversation_id = $5 AND direction = 'outbound'
-		                              AND split_part(provider_message_id, '_', 3) = $4))`,
-		tenant, connection, msg.ProviderMessageID, tail, conversation).Scan(&ours); err != nil {
-		return err
+		    OR ($4 <> '' AND EXISTS (SELECT 1 FROM conversations c JOIN messages m ON m.tenant_id = c.tenant_id AND m.conversation_id = c.id
+		                              WHERE c.tenant_id = $1 AND c.wa_group_id = $5 AND m.direction = 'outbound'
+		                                AND split_part(m.provider_message_id, '_', 3) = $4))`,
+		tenant, connection, msg.ProviderMessageID, tail, group).Scan(&ours); err != nil {
+		return false, false, err
 	}
-	if ours || msg.Text == "" && msg.Media == nil {
-		return nil
+	if ours {
+		return true, false, nil
 	}
-	_, err = q.Exec(ctx, `
+	if conversation == nil || msg.Text == "" && msg.Media == nil {
+		return false, false, nil // no attendance open, or nothing to show: the phone message stays in the capture only
+	}
+	// Its media stays out of the inbox pipeline (it only downloads inbound files): the row keeps the type and the caption.
+	tag, err := q.Exec(ctx, `
 		INSERT INTO messages (tenant_id, conversation_id, channel_connection_id, direction, message_type, body, provider_message_id, status,
 		  sender_channel_participant_id, reply_to_external_message_id, reply_to_message_id, created_at, updated_at)
 		VALUES ($1, $2, $3, 'outbound', $4, $5, $6, 'sent', $7, $8,
@@ -229,8 +247,11 @@ func mirrorDeviceMessage(ctx context.Context, q platformdb.Querier, tenant, conn
 		      ORDER BY m.created_at DESC LIMIT 1)) END,
 		  $9, $9)
 		ON CONFLICT (tenant_id, channel_connection_id, provider_message_id) WHERE provider_message_id <> '' AND channel_connection_id IS NOT NULL DO NOTHING`,
-		tenant, conversation, connection, inboxMessageType(msg.Type), msg.Text, msg.ProviderMessageID, sender, msg.ReplyToExternalID, deviceTime(msg.SentAt))
-	return err
+		tenant, *conversation, connection, inboxMessageType(msg.Type), msg.Text, msg.ProviderMessageID, sender, msg.ReplyToExternalID, deviceTime(msg.SentAt))
+	if err != nil {
+		return false, false, err
+	}
+	return true, tag.RowsAffected() == 1, nil
 }
 
 // deviceTime: when the phone sent it (the provider's timestamp), never in the future.

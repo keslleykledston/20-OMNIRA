@@ -153,6 +153,23 @@ func (i *Intake) resolveGroup(ctx context.Context, q platformdb.Querier, conn ch
 	return id, storeMedia, keep, state == readingEnabled, nil
 }
 
+// touchGroup is the bookkeeping of a stored group message, whichever table holds it.
+func (i *Intake) touchGroup(ctx context.Context, q platformdb.Querier, conn channeldomain.ChannelConnection, groupID uuid.UUID,
+	msg channeldomain.InboundGroupMessage, senderID *uuid.UUID) error {
+	if _, err := q.Exec(ctx, `
+		UPDATE wa_groups SET last_message_at = GREATEST(COALESCE(last_message_at, '-infinity'::timestamptz), $3), updated_at = now()
+		WHERE tenant_id = $1 AND id = $2`, conn.TenantID, groupID, msg.SentAt); err != nil {
+		return err
+	}
+	// ADR-0018: each participant is classified individually; the group's kind follows (internal / customer_service /
+	// external_other / unclassified, never a guess).
+	if senderID != nil {
+		_, err := q.Exec(ctx, `SELECT recompute_group_kind($1, $2)`, conn.TenantID, groupID)
+		return err
+	}
+	return nil
+}
+
 // ProcessGroupMessage returns ingested=true when the message was stored, duplicate=true when the
 // provider event was already seen, and both false when the message was dropped (an excluded group, or a
 // pending/unknown one while the company's group_pending_capture is off): not even the dedup record is
@@ -211,6 +228,22 @@ func (i *Intake) ProcessGroupMessage(ctx context.Context, conn channeldomain.Cha
 		if msg.Media != nil && storeMedia {
 			mediaRef, mimeType = msg.Media.MediaRef, msg.Media.MimeType
 		}
+		// ADR-0061 G3b: a message that goes into the group's conversation is stored there ONLY (flag on, group enabled); everything else is
+		// captured in wa_group_messages (pending group, flag off, a phone message while no attendance is open, a message the inbox cannot show).
+		if i.conversations && enabled {
+			handled, stored, err := i.storeInConversation(scoped, q, conn, groupID, msg, senderID, mediaRef, mimeType)
+			if err != nil {
+				return err
+			}
+			if handled {
+				if !stored {
+					duplicate = true
+					return nil
+				}
+				ingested = true
+				return i.touchGroup(scoped, q, conn, groupID, msg, senderID)
+			}
+		}
 		var groupMessageID uuid.UUID
 		err = q.QueryRow(scoped, `
 			INSERT INTO wa_group_messages
@@ -225,32 +258,15 @@ func (i *Intake) ProcessGroupMessage(ctx context.Context, conn channeldomain.Cha
 			RETURNING id`,
 			conn.TenantID, groupID, msg.ProviderMessageID, msg.AuthorJID, msg.AuthorName, msg.FromMe, msg.Type, msg.Text, msg.SentAt,
 			senderID, msg.ReplyToExternalID, mediaRef, mimeType).Scan(&groupMessageID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, pgx.ErrNoRows) {
+			duplicate = true
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-		if err == nil {
-			ingested = true
-			// GROUPCONV.2: an ENABLED group's message (pending ones are never mirrored) also goes
-			// into the group's conversation, in this same transaction and under the same dedup.
-			if i.conversations && enabled {
-				if err := i.mirrorIntoConversation(scoped, q, conn, groupID, groupMessageID, msg, senderID, mediaRef, mimeType); err != nil {
-					return err
-				}
-			}
-			if _, err = q.Exec(scoped, `
-				UPDATE wa_groups SET last_message_at = GREATEST(COALESCE(last_message_at, '-infinity'::timestamptz), $3), updated_at = now()
-				WHERE tenant_id = $1 AND id = $2`, conn.TenantID, groupID, msg.SentAt); err != nil {
-				return err
-			}
-			// ADR-0018: each participant is classified individually; the group's kind follows (internal / customer_service /
-			// external_other / unclassified, never a guess).
-			if senderID != nil {
-				_, err = q.Exec(scoped, `SELECT recompute_group_kind($1, $2)`, conn.TenantID, groupID)
-			}
-			return err
-		}
-		duplicate = true
-		return nil
+		ingested = true
+		return i.touchGroup(scoped, q, conn, groupID, msg, senderID)
 	})
 	if i.counter != nil {
 		outcome := "dropped_not_enabled"

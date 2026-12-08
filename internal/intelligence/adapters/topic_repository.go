@@ -330,7 +330,7 @@ func (r *PostgresTopicRepository) MessageKindInTopic(ctx context.Context, tenant
 	err := r.q(ctx).QueryRow(ctx, `
 		SELECT 'conversation' FROM message_topic_links WHERE tenant_id=$1 AND topic_thread_id=$2 AND message_id=$3
 		UNION ALL
-		SELECT 'group' FROM group_message_topic_links WHERE tenant_id=$1 AND topic_thread_id=$2 AND group_message_id=$3 LIMIT 1`, tenantID, topicID, messageID).Scan(&kind)
+		SELECT 'group' FROM group_message_topic_links WHERE tenant_id=$1 AND topic_thread_id=$2 AND message_ref=$3 LIMIT 1`, tenantID, topicID, messageID).Scan(&kind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", domain.ErrReferenceNotFound
 	}

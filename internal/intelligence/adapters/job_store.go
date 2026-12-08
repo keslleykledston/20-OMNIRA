@@ -27,21 +27,30 @@ func (s *PostgresJobStore) system(ctx context.Context, fn func(ctx context.Conte
 }
 
 func (s *PostgresJobStore) EnsureFromEvent(ctx context.Context, ref ports.MessageRef, version string) (bool, error) {
-	source, c, gate := "messages", "message_id", ""
+	source := "messages"
+	insert := `
+			INSERT INTO intelligence_jobs (tenant_id, message_id, pipeline_version)
+			SELECT m.tenant_id, m.id, $2 FROM messages m WHERE m.id = $1
+			ON CONFLICT (tenant_id, message_id, pipeline_version) WHERE message_id IS NOT NULL DO NOTHING`
 	if ref.Kind == ports.KindGroup {
+		// ADR-0061 G3b: a group message is a row of group_message_log, kept in wa_group_messages (capture) or in messages (a group conversation);
+		// the job references it in the matching column. A capture id promoted since the event was emitted resolves to its copy.
 		// Only a group that is being read (enabled) feeds the pipeline. A message stored while its group was still
 		// PENDING (wa_groups.reading_state, migration 000208, captured only with group_pending_capture on) gets no job:
 		// the event is acknowledged (the message exists) and nothing reads its content.
-		source, c = "wa_group_messages", "group_message_id"
-		gate = ` AND EXISTS (SELECT 1 FROM wa_groups g WHERE g.tenant_id = m.tenant_id AND g.id = m.group_id AND g.enabled)`
+		source = "group_message_log"
+		insert = `
+			INSERT INTO intelligence_jobs (tenant_id, group_message_id, message_id, pipeline_version)
+			SELECT m.tenant_id, CASE WHEN m.source = 'capture' THEN m.id END, CASE WHEN m.source = 'conversation' THEN m.id END, $2
+			FROM group_message_log m
+			WHERE m.id = COALESCE((SELECT p.message_id FROM wa_group_messages p WHERE p.id = $1), $1)
+			  AND EXISTS (SELECT 1 FROM wa_groups g WHERE g.tenant_id = m.tenant_id AND g.id = m.group_id AND g.enabled)
+			ON CONFLICT DO NOTHING`
 	}
 	var created bool
 	err := s.system(ctx, func(ctx context.Context, q platformdb.Querier) error {
 		// the tenant comes from the stored row, never from the event payload
-		tag, err := q.Exec(ctx, fmt.Sprintf(`
-			INSERT INTO intelligence_jobs (tenant_id, %[1]s, pipeline_version)
-			SELECT m.tenant_id, m.id, $2 FROM %[2]s m WHERE m.id = $1%[3]s
-			ON CONFLICT (tenant_id, %[1]s, pipeline_version) WHERE %[1]s IS NOT NULL DO NOTHING`, c, source, gate), ref.ID, version)
+		tag, err := q.Exec(ctx, insert, ref.ID, version)
 		if err != nil {
 			return err
 		}
@@ -50,7 +59,9 @@ func (s *PostgresJobStore) EnsureFromEvent(ctx context.Context, ref ports.Messag
 			return nil
 		}
 		var exists bool
-		if err := q.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE id = $1)`, source), ref.ID).Scan(&exists); err != nil {
+		// a promoted capture row is not in the view but still exists (its copy is the message)
+		if err := q.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE id = $1)
+			OR ($2 AND EXISTS (SELECT 1 FROM wa_group_messages WHERE id = $1))`, source), ref.ID, ref.Kind == ports.KindGroup).Scan(&exists); err != nil {
 			return err
 		}
 		if !exists {
@@ -80,20 +91,29 @@ func (s *PostgresJobStore) Claim(ctx context.Context, limit int, lease time.Dura
 			UPDATE intelligence_jobs j
 			SET state = 'running', attempts = j.attempts + 1, started_at = now(), locked_until = now() + make_interval(secs => $2::float8), updated_at = now()
 			FROM due WHERE j.id = due.id
-			RETURNING j.id, j.tenant_id, j.message_id, j.group_message_id, j.pipeline_version, j.attempts`, limit, lease.Seconds())
+			RETURNING j.id, j.tenant_id, j.message_id, j.group_message_id, j.pipeline_version, j.attempts,
+			  -- ADR-0061 G3b: a message of a group conversation is a GROUP message; a promoted capture row is read through its copy
+			  COALESCE((SELECT m.in_group_conversation FROM messages m WHERE m.tenant_id = j.tenant_id AND m.id = j.message_id), false),
+			  (SELECT p.message_id FROM wa_group_messages p WHERE p.tenant_id = j.tenant_id AND p.id = j.group_message_id)`, limit, lease.Seconds())
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var j ports.Job
-			var msg, grp *uuid.UUID
-			if err := rows.Scan(&j.ID, &j.TenantID, &msg, &grp, &j.PipelineVersion, &j.Attempt); err != nil {
+			var msg, grp, promoted *uuid.UUID
+			var inGroup bool
+			if err := rows.Scan(&j.ID, &j.TenantID, &msg, &grp, &j.PipelineVersion, &j.Attempt, &inGroup, &promoted); err != nil {
 				return err
 			}
-			if grp != nil {
+			switch {
+			case promoted != nil:
+				j.Ref = ports.MessageRef{Kind: ports.KindGroup, ID: *promoted}
+			case grp != nil:
 				j.Ref = ports.MessageRef{Kind: ports.KindGroup, ID: *grp}
-			} else if msg != nil {
+			case msg != nil && inGroup:
+				j.Ref = ports.MessageRef{Kind: ports.KindGroup, ID: *msg}
+			case msg != nil:
 				j.Ref = ports.MessageRef{Kind: ports.KindConversation, ID: *msg}
 			}
 			out = append(out, j)

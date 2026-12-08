@@ -628,7 +628,7 @@ func attachGroupLastMessagePreviews(ctx context.Context, db platformdb.Querier, 
 	}
 	rows, err := db.Query(ctx, `
 		SELECT DISTINCT ON (gm.group_id) gm.group_id, COALESCE(NULLIF(ct.alias, ''), gm.author_name), gm.from_me, gm.message_type, gm.body, gm.sent_at
-		  FROM wa_group_messages gm
+		  FROM group_message_log gm
 		  LEFT JOIN channel_participants cp ON cp.tenant_id = gm.tenant_id AND cp.id = gm.sender_channel_participant_id
 		  LEFT JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
 		 WHERE gm.tenant_id = $1 AND gm.group_id = ANY($2::uuid[])
@@ -740,7 +740,7 @@ func (h *ReadHandler) ListGroupMessages(w http.ResponseWriter, r *http.Request) 
 		}
 		rows, err := db.Query(ctx, `
 			SELECT gm.id, COALESCE(NULLIF(ct.alias, ''), gm.author_name), gm.from_me, gm.message_type, gm.body, gm.sent_at
-			  FROM wa_group_messages gm
+			  FROM group_message_log gm
 			  JOIN wa_groups g ON g.tenant_id = gm.tenant_id AND g.id = gm.group_id
 			  LEFT JOIN channel_participants cp ON cp.tenant_id = gm.tenant_id AND cp.id = gm.sender_channel_participant_id
 			  LEFT JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
@@ -797,7 +797,7 @@ func (h *ReadHandler) ListGroupParticipants(w http.ResponseWriter, r *http.Reque
 		}
 		rows, err := db.Query(ctx, `
 			SELECT DISTINCT cp.id, COALESCE(NULLIF(ct.alias, ''), cp.display_name, '') AS name
-			  FROM wa_group_messages gm
+			  FROM group_message_log gm
 			  JOIN channel_participants cp ON cp.tenant_id = gm.tenant_id AND cp.id = gm.sender_channel_participant_id
 			  LEFT JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
 			 WHERE gm.tenant_id = $1 AND gm.group_id = $2

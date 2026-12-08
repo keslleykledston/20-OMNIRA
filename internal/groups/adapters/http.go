@@ -438,7 +438,7 @@ const groupSelect = `
 	LEFT JOIN channel_connections cc ON cc.tenant_id = g.tenant_id AND cc.id = g.channel_connection_id
 	LEFT JOIN LATERAL (
 	  -- the author shows under the team's alias when the participant is a known contact
-	  SELECT COALESCE(NULLIF(ct.alias, ''), m.author_name) AS author_name, m.from_me, m.message_type, m.body FROM wa_group_messages m
+	  SELECT COALESCE(NULLIF(ct.alias, ''), m.author_name) AS author_name, m.from_me, m.message_type, m.body FROM group_message_log m
 	  LEFT JOIN channel_participants cp ON cp.tenant_id = m.tenant_id AND cp.id = m.sender_channel_participant_id
 	  LEFT JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
 	  WHERE m.tenant_id = g.tenant_id AND m.group_id = g.id
@@ -1078,14 +1078,13 @@ func (h *Handler) ListMessages(w http.ResponseWriter, r *http.Request) {
 	rows, err := q.Query(r.Context(), `
 		SELECT m.id, COALESCE(NULLIF(cp.alias, ''), NULLIF(ct.alias, ''), m.author_name), m.from_me, m.message_type, m.body, m.sent_at,
 		       s.category, s.summary, s.suggested_action, s.confidence,
-		       cp.id, ca.name, cp.company_role, cp.is_downstream_client, COALESCE(van.body, tw.body)
-		FROM wa_group_messages m
+		       cp.id, ca.name, cp.company_role, cp.is_downstream_client, cap.body
+		FROM group_message_log m -- ADR-0061 G3b: one row per message, whichever table holds it
 		LEFT JOIN channel_participants cp ON cp.tenant_id = m.tenant_id AND cp.id = m.sender_channel_participant_id
 		LEFT JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
 		LEFT JOIN customer_accounts ca ON ca.tenant_id = cp.tenant_id AND ca.id = cp.company_account_id
-		LEFT JOIN wa_group_message_suggestions s ON s.tenant_id = m.tenant_id AND s.group_message_id = m.id
-		LEFT JOIN wa_group_message_analysis van ON van.tenant_id = m.tenant_id AND van.group_message_id = m.id AND van.status = 'done'
-		`+groupTwinCaptionJoin("m", "tw")+` -- ADR-0061 G3: the caption of an attended message is its conversation copy's
+		LEFT JOIN wa_group_message_suggestions s ON s.tenant_id = m.tenant_id AND s.message_ref = m.id
+		`+groupCaptionJoin("m", "cap")+`
 		WHERE `+where+` ORDER BY m.sent_at DESC, m.id DESC LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		http.Error(w, "failed to list messages", http.StatusInternalServerError)
@@ -1125,7 +1124,8 @@ func (h *Handler) ListMessages(w http.ResponseWriter, r *http.Request) {
 
 // DeleteHistory removes every stored message of a group (an explicit, audited action, separate from
 // disabling) and requests the removal of its archived files. The group keeps its enabled state. Backups
-// already taken still contain the messages until they expire.
+// already taken still contain the messages until they expire. ADR-0061: it deletes the group's CAPTURE
+// (wa_group_messages); the messages of its attendances are conversation messages and follow the conversations' retention.
 func (h *Handler) DeleteHistory(w http.ResponseWriter, r *http.Request) {
 	tc, ok := h.session(w, r, permManage)
 	if !ok {
@@ -1631,7 +1631,7 @@ func (h *Handler) Participants(w http.ResponseWriter, r *http.Request) {
 	rows, err := q.Query(r.Context(), `
 		SELECT cp.id, cp.display_name, cp.alias, cp.company_account_id, ca.name, cp.company_role, cp.is_downstream_client,
 		       count(*), max(gm.sent_at)
-		FROM wa_group_messages gm
+		FROM group_message_log gm
 		JOIN channel_participants cp ON cp.tenant_id = gm.tenant_id AND cp.id = gm.sender_channel_participant_id
 		LEFT JOIN customer_accounts ca ON ca.tenant_id = cp.tenant_id AND ca.id = cp.company_account_id
 		WHERE gm.tenant_id = $1 AND gm.group_id = $2
@@ -1662,7 +1662,7 @@ func (h *Handler) scanParticipant(ctx context.Context, q platformdb.Querier, ten
 	var it groupParticipantItem
 	err := q.QueryRow(ctx, `
 		SELECT cp.id, cp.display_name, cp.alias, cp.company_account_id, ca.name, cp.company_role, cp.is_downstream_client,
-		       COALESCE((SELECT count(*) FROM wa_group_messages m WHERE m.tenant_id = cp.tenant_id AND m.sender_channel_participant_id = cp.id), 0),
+		       COALESCE((SELECT count(*) FROM group_message_log m WHERE m.tenant_id = cp.tenant_id AND m.sender_channel_participant_id = cp.id), 0),
 		       COALESCE(cp.last_seen_at, cp.created_at)
 		FROM channel_participants cp
 		LEFT JOIN customer_accounts ca ON ca.tenant_id = cp.tenant_id AND ca.id = cp.company_account_id
@@ -1875,7 +1875,7 @@ func (h *Handler) Media(w http.ResponseWriter, r *http.Request) {
 	// (pending without group.manage, or outside the person's conversation scope: 404, same as missing media).
 	var state string
 	if err := platformdb.QuerierFromContext(r.Context(), h.pool).QueryRow(r.Context(), `
-		SELECT g.reading_state FROM wa_group_messages m JOIN wa_groups g ON g.tenant_id = m.tenant_id AND g.id = m.group_id
+		SELECT g.reading_state FROM group_message_log m JOIN wa_groups g ON g.tenant_id = m.tenant_id AND g.id = m.group_id
 		WHERE m.tenant_id = $1 AND m.id = $2 AND m.group_id = $3`, tc.TenantID, messageID, gid).Scan(&state); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.Error(w, "media not found", http.StatusNotFound)
