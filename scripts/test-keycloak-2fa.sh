@@ -66,6 +66,10 @@ if [ "${E2E:-1}" = 1 ]; then
     postgres:16-alpine sh /tools/migrate-sql.sh up | tail -1
   docker exec "$PG" psql -U omnira -d postgres -X -q -c "GRANT CONNECT ON DATABASE omnira_kc2fa TO omnira_app" >/dev/null
   GOFLAGS=-buildvcs=false go build -o "$WORK/omnira-api" ./apps/api/cmd/omnira-api
+  # On a loaded host the API's OIDC discovery (10 s timeout) can lose to a slow Keycloak: warm it first and retry the start (environment,
+  # not the code under test; the reason is printed).
+  for _ in $(seq 1 30); do curl -sf -m 5 "http://127.0.0.1:$PORT/realms/omnira/.well-known/openid-configuration" >/dev/null && break; sleep 2; done
+  start_api() {
   (
     export OMNIRA_ENV=development OMNIRA_HTTP_ADDR="127.0.0.1:$APIPORT" OMNIRA_SESSION_CTX_KEY="$KEY" OMNIRA_CREDENTIALS_KEY="$(head -c 32 /dev/urandom | base64)"
     export OMNIRA_DATABASE_URL="postgres://omnira_app:omnira_app@127.0.0.1:$PGPORT/omnira_kc2fa?sslmode=disable" OMNIRA_NATS_URL="nats://127.0.0.1:$NPORT"
@@ -79,7 +83,14 @@ if [ "${E2E:-1}" = 1 ]; then
     exec "$WORK/omnira-api"
   ) > "$WORK/api.log" 2>&1 &
   API_PID=$!
-  for _ in $(seq 1 120); do curl -sf "http://127.0.0.1:$APIPORT/api/v1/auth/mode" >/dev/null 2>&1 && break; sleep 0.5; done
+  for _ in $(seq 1 120); do curl -sf "http://127.0.0.1:$APIPORT/api/v1/auth/mode" >/dev/null 2>&1 && return 0; kill -0 "$API_PID" 2>/dev/null || return 1; sleep 0.5; done
+  return 1
+  }
+  for attempt in 1 2 3; do
+    start_api && break
+    echo "API start attempt $attempt failed: $(tail -1 "$WORK/api.log")"
+    kill "$API_PID" 2>/dev/null || true
+  done
   curl -sf "http://127.0.0.1:$APIPORT/api/v1/auth/mode" >/dev/null || { echo "FAIL: the API did not start"; tail -30 "$WORK/api.log"; exit 1; }
   grep -m1 "admin two-step verification" "$WORK/api.log" || { echo "FAIL: enforce mode not reported"; exit 1; }
   OMNIRA_ARGS=(--omnira "http://localhost:$APIPORT" --psql "docker exec -i $PG psql -U omnira -d omnira_kc2fa -X -q -t -A -v ON_ERROR_STOP=1")
