@@ -661,12 +661,15 @@ func TestReconcile_HeartbeatKeepsLockAliveDuringLongObservation(t *testing.T) {
 	exec := &Executor{
 		Ledger: ledgerA, Compose: compose, Migrate: &fakeMigrateRunner{}, Backup: &fakeBackupRunner{}, BackupVerify: &fakeBackupVerifier{},
 		HealthTimeout: time.Second,
-		ObserveWindow: 400 * time.Millisecond, // bem maior que o lease abaixo
+		ObserveWindow: 2400 * time.Millisecond, // 4× o lease abaixo
 	}
 
 	// lease curto o bastante para expirar várias vezes ao longo da janela de observação SE o
-	// heartbeat não estivesse renovando-o (hbInterval = lease/3 ≈ 27ms).
-	lease := 80 * time.Millisecond
+	// heartbeat não estivesse renovando-o (hbInterval = lease/3 = 200ms). Com 80ms (antes), um atraso
+	// de agendamento ou do lock de escrita do SQLite acima de ~53ms entre dois heartbeats vencia o lease DE
+	// VERDADE e holder-b assumia: falha intermitente sob carga, não defeito do heartbeat. 600ms tolera
+	// ~400ms de atraso e o teste continua provando que, sem heartbeat, o lock teria vencido (B tenta em 2,5× o lease).
+	lease := 600 * time.Millisecond
 	installationID := "inst-heartbeat-test"
 
 	h0, err := ledgerA.AcquireLock(context.Background(), installationID, "holder-a", lease)
@@ -685,7 +688,7 @@ func TestReconcile_HeartbeatKeepsLockAliveDuringLongObservation(t *testing.T) {
 
 	// No MEIO da janela de observação (bem depois do lease original ter "vencido" sem
 	// heartbeat), um segundo processo tenta assumir a instalação.
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(1500 * time.Millisecond)
 	_, err = ledgerB.AcquireLock(context.Background(), installationID, "holder-b", time.Minute)
 	if !errors.Is(err, ErrLockHeld) {
 		t.Fatalf("holder-b deveria ser recusado enquanto o heartbeat de holder-a mantém o lock vivo, veio %v", err)
