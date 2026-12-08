@@ -7620,7 +7620,7 @@ components:
       enum: [pending, enabled, excluded]
     GroupItem:
       type: object
-      required: [id, name, enabled, reading_state, purpose, account_id, account_name, additional_accounts, connection_id, connection_account, ai_observer_enabled, is_alert_channel, last_message_at, last_message]
+      required: [id, name, enabled, reading_state, purpose, account_id, account_name, additional_accounts, connection_id, connection_account, ai_observer_enabled, is_alert_channel, last_message_at, last_message, attendance_available, open_conversation_id]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -7644,6 +7644,8 @@ components:
         is_alert_channel: { type: boolean, description: 'ADR-0058: at most one group per tenant may be this. The ONE exception to "nothing is sent to a group" — a real WhatsApp message is sent here when a conversation''s SLA breaches. Can only be true while `enabled` is also true, never while the group is linked to a customer account (account_id), and never unless `purpose` is `internal_management` or `internal_team`.' }
         last_message_at: { type: string, format: date-time, nullable: true }
         last_message: { type: object, nullable: true, allOf: [{ $ref: '#/components/schemas/GroupLastMessage' }] }
+        attendance_available: { type: boolean, description: 'ADR-0061: attendances can be opened for groups here (OMNIRA_GROUP_CONVERSATIONS_ENABLED).' }
+        open_conversation_id: { type: string, format: uuid, nullable: true, description: 'ADR-0061: the group open conversation, if any.' }
     GroupPurpose:
       type: string
       description: |
