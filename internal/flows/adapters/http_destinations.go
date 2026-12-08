@@ -265,24 +265,24 @@ func (h *Handler) UpdateHTTPDestination(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, "invalid", msg)
 		return
 	}
-	setSecret := "secret_ciphertext"
+	setSecret := "" // keep: the column is not even readable by this role, so it is left out of SET
 	var sealed []byte
 	switch {
 	case kind == "none":
-		setSecret = "NULL"
+		setSecret = ", secret_ciphertext=NULL"
 	case secret != "":
 		if sealed, err = h.seal(secret); err != nil {
 			writeErr(w, http.StatusServiceUnavailable, "unavailable", "credential encryption is not configured")
 			return
 		}
-		setSecret = "$9"
+		setSecret = ", secret_ciphertext=$9"
 	}
 	args := []any{tc.TenantID, id, name, base, kind, header, active, tc.ActorID}
-	if setSecret == "$9" {
+	if sealed != nil {
 		args = append(args, sealed)
 	}
 	if _, err := q.Exec(ctx, `UPDATE flow_http_destinations SET name=$3, base_url=$4, auth_kind=$5, auth_header=$6, active=$7, updated_by=$8,
-		secret_ciphertext=`+setSecret+`, updated_at=now() WHERE tenant_id=$1 AND id=$2`, args...); err != nil {
+		updated_at=now()`+setSecret+` WHERE tenant_id=$1 AND id=$2`, args...); err != nil {
 		writeDestDBErr(w, err)
 		return
 	}

@@ -12,7 +12,7 @@ Somente leitura em `b6d73f50`. Testes Postgres citados existem; não foram rodad
 | Reconciliação de chamado | só leitura; tentativa presa bloqueia a conversa até intervenção no banco (`create_external_ticket.go:300-307,415-419`) | FIX |
 | OS externa (servicectx) | gateways nunca ligados → 503 sempre (`servicectx/adapters/wiring.go:22-23`) | MERGE com chamados ou DEFER |
 | Chatwoot → engine | CRM consulta `/external/events`; doc P2 desatualizado | KEEP; atualizar doc |
-| Flow Builder | 30+ nós; sem nó HTTP; `create_ticket` é local | KEEP; documentar |
+| Flow Builder | 30+ nós; nó HTTP `http_request` só para destinos do admin (ADR-0019 adendo 2026-12-08, flag off); `create_ticket` é local | KEEP; documentar |
 | Templates ISP | 12 ISP/NOC + K3G; sem varejo (2ª via, desbloqueio) | KEEP |
 | Roteamento | dois caminhos (antigo e motor ADR-0044) | SIMPLIFY após prova na K3G |
 | Respostas rápidas | implementadas na branch `simp/quick-replies` (migration 000225, `/quick-replies`, `/` no composer, Configurações > Respostas rápidas); não implantado | DONE (branch) |

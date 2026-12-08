@@ -112,6 +112,11 @@ var ErrBadDestination = errors.New("netpolicy: the destination URL is not accept
 // is not hard-blocked, an allowed port, no credentials, no query, no fragment. A private literal passes here: whether it may really be
 // called is decided at every connection (the operator's exceptions for that tenant). It is NOT the protection against rebinding.
 func ValidateDestinationURL(raw string) error {
+	return ValidateDestinationURLPorts(raw, DestinationPorts)
+}
+
+// ValidateDestinationURLPorts is ValidateDestinationURL with another port list (tests use the httptest port).
+func ValidateDestinationURLPorts(raw string, ports map[string]bool) error {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.Opaque != "" || len(raw) > 500 {
 		return ErrBadDestination
@@ -120,7 +125,7 @@ func ValidateDestinationURL(raw string) error {
 	if host == "" || strings.ContainsAny(host, " \t\r\n%") {
 		return ErrBadDestination
 	}
-	if port := u.Port(); port != "" && !DestinationPorts[port] {
+	if port := u.Port(); port != "" && !ports[port] {
 		return fmt.Errorf("%w: port %s is not allowed", ErrBadDestination, port)
 	}
 	if ip := net.ParseIP(host); ip != nil {

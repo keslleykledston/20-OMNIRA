@@ -173,7 +173,7 @@ func (g *HTTPGateway) CallHTTP(ctx context.Context, c ports.HTTPCall) (ports.HTT
 		return ports.HTTPResult{}, fmt.Errorf("flows http: load destination: %w", err)
 	}
 	base, err := url.Parse(d.baseURL)
-	if err != nil || !d.active || netpolicy.ValidateDestinationURL(d.baseURL) != nil {
+	if err != nil || !d.active || netpolicy.ValidateDestinationURLPorts(d.baseURL, g.opt.Ports) != nil {
 		res.Outcome = ports.HTTPUnavailable
 		return record()
 	}
