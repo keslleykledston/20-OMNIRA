@@ -13,11 +13,13 @@ Atualizado 2026-12-07 (Claude Code assumiu do Codex). Decisões, domínio, matri
 
 B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha paralela). Workspace único = operação `(tenant, acting)` explícita por aba sobre a API `/tenants/{t}` + `X-Omnira-Acting-As`; pilha `/hubs/{hub}/inbox` sai após paridade.
 
-## Feito e verificado
+## Feito e verificado (commits locais, sem push)
 
-- `0d21fe20` `GET /me/operations` (flag `OMNIRA_WORKSPACE_OPS_ENABLED`, off). Teste em Postgres real, modo `enforce`: `scripts/test-integration-one.sh ./internal/hub/adapters TestMyOperations` PASS.
-- Vitest completo: 1347/1347 PASS.
-- Codex (antes): WAHA lab sem chave fixa; grupo sob limite de disco → 503; contexto delegado explícito preservado; retries WAHA configurados para sessões novas.
+- W1 `0d21fe20` `GET /me/operations`; W2 `4e84a9d9`+`6b32be88` operação por aba e troca sem reload (flag `OMNIRA_WORKSPACE_OPS_ENABLED`). Postgres real (`TestMyOperations`), Vitest, Playwright `e2e/workspace-switch.mock.spec.ts` 3/3, revisão independente Claude sem CRITICAL/HIGH.
+- G0 (merge `c93b2a46`, migration 000208): `reading_state`, captura de pendentes por empresa (`group_pending_capture`, off), WAHA privado 202 para `@lid` sem número e tipo não suportado.
+- G1 (merge `738a5e73`, migration 000209, ADR-0061): conversa `kind='group'`, RLS RESTRICTIVE `group.read`, Hub bloqueado, guardas de automação/envio, `POST .../groups/{id}/attendance` (flag `OMNIRA_GROUP_CONVERSATIONS_ENABLED`, off); `72e2c698`/`493ac32f` DTO e botão "Abrir/Ver atendimento".
+- `6afb5813` teste instável do webhook externo corrigido. Vitest completo 1358/1358.
+- Mock Playwright: 10 specs falham iguais antes e depois desta branch (pré-existente, não investigado).
 
 ## Pendências e riscos conhecidos
 
@@ -29,6 +31,8 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 
 ## Próximo passo executável
 
-1. Revisar e integrar `simp/ingest` e `simp/groupconv` (diff, testes Postgres, revisão independente).
-2. W2: Workspace por operação no frontend (`?op=`, `api(op)`, chaves de cache com operação, sem reload) atrás de flag.
-3. G2: espelhar mensagens novas de grupo em `messages`; envio ao grupo; finalizar sem contato.
+1. Revisar e integrar `simp/group-messages` (G2) — worktree `/data/cafegpt/tmp/wt-simp-gmsg`.
+2. G2b: tela da conversa de grupo na inbox (autor por mensagem, composer bloqueado até o envio) e envio ao grupo.
+3. Gate de integração completo na árvore final (não rodar enquanto a árvore muda: o banco-modelo é migrado no início).
+4. Decisão do dono: `tenant_agent` recebe `group.read`? (hoje só supervisor/admin atendem grupos).
+5. Benchmark de custo das políticas RLS de grupo nas tabelas `service_*` antes de produção.

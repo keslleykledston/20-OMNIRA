@@ -80,10 +80,11 @@ flowchart LR
 | # | Fatia | Estado |
 |---|---|---|
 | W1 | `GET /me/operations` (`OMNIRA_WORKSPACE_OPS_ENABLED`) | Feito (`0d21fe20`), teste em Postgres real com modo `enforce` |
-| G0 | Leitura de grupo `pending/enabled/excluded`, captura opcional | Em execução (branch `simp/ingest`, migration 000208) |
-| G1 | Grupo como conversa (`conversations.wa_group_id`, RLS `group.read`, bloqueio do Hub), abrir atendimento sem enviar nada | Em execução (branch `simp/groupconv`, migration 000209) |
-| W2 | Workspace por operação no frontend (`?op=`), troca sem reload, atrás de flag | Próxima |
-| G2 | Mensagens novas de grupo também em `messages`; envio ao grupo; fechamento sem contato | Depois de G1 |
+| G0 | Leitura de grupo `pending/enabled/excluded`, captura opcional (`group_pending_capture`) | Feito e integrado (000208); 8 pacotes em Postgres real |
+| G1 | Grupo como conversa (`conversations.wa_group_id`, RLS `group.read`, bloqueio do Hub), abrir atendimento sem enviar nada; botão na tela do grupo | Feito e integrado (000209, ADR-0061); Postgres real + Vitest |
+| W2 | Operação por aba (sessionStorage) e troca sem reload, atrás de `OMNIRA_WORKSPACE_OPS_ENABLED` | Feito (`4e84a9d9`, `6b32be88`); Vitest + Playwright 3/3; revisão independente sem CRITICAL/HIGH |
+| G2 | Mensagens de grupo também em `messages` (autor por mensagem), backfill, finalizar sem contato, SSE com `group.read` | Em execução (branch `simp/group-messages`, migration 000210 se necessária) |
+| G2b | Envio ao grupo pela entrega comum; tela da conversa de grupo (autor, composer) | Depois de G2 |
 | W3/W4 | `/me/inbox` agregada (fan-out por operação, nunca transação cross-tenant) e SSE por usuário | Depois de W2 |
 | W5/W6 | `/inbox` aponta para o Workspace; remover pilha Hub inbox e autorização Go duplicada | Após paridade |
 
