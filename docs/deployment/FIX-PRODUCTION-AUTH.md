@@ -50,6 +50,8 @@ mock é obrigatório `OMNIRA_ENV=lab`.
 
 ## Correção aplicada
 
+> **Histórico (2026-12-08):** o `docker-compose.prod.yml` descrito abaixo foi removido. Ambientes e implantação atuais: `docs/architecture/DEPLOYMENT-NGINX.md`.
+
 Stack mínima em `docker-compose.prod.yml` (postgres + nats + api):
 
 ```yaml

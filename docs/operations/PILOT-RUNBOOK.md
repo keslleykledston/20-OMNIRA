@@ -283,6 +283,9 @@ docker inspect -f 'health={{.State.Health.Status}}' omnira-web   # espera "healt
 
 ### Comando canônico
 
+> 2026-12-08: o procedimento de produção (K3G: build aqui + `docker save/load`, preflight `-check-config`, `COMPOSE_FILE`) está em
+> `docs/architecture/DEPLOYMENT-NGINX.md` §5. `scripts/deploy.sh` é a variante de host único e o texto abaixo descreve só ele.
+
 ```bash
 scripts/deploy.sh
 ```
