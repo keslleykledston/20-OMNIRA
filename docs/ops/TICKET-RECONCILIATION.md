@@ -35,9 +35,16 @@ Sem Prometheus (cron + ntfy hoje): `curl -s localhost:9090/metrics | grep omnira
 1. Quem tem `ticket.reconcile` (administrador ou supervisor da empresa) abre **Reconciliação → Criação**. Linhas presas mostram
    "Chamado existe no ERP" e "Não foi criado".
 2. Procure no ERP um chamado do cliente com o assunto/horário da tentativa.
-3. Achou: "Chamado existe no ERP", informe o número (marque "Conferir no ERP antes de gravar" para o OMNIRA ler o chamado antes).
+3. Achou: "Chamado existe no ERP", informe o número e, em "Como você conferiu no ERP", como confirmou que é deste atendimento
+   (ex.: CNPJ do cliente e horário). O OMNIRA sempre lê o chamado no ERP antes de gravar e recusa um número que o ERP não conheça.
    O chamado local fica ligado a ele.
-4. Não achou: "Não foi criado". A conversa volta a poder abrir chamado (o atendente abre de novo pela conversa).
-5. Tudo fica em auditoria (`ticket.create_attempt_reconciled`). Nada é reenviado ao ERP automaticamente.
+4. Não achou: "Não foi criado", descrevendo a busca feita no ERP. A conversa volta a poder abrir chamado (o atendente abre de novo
+   pela conversa).
+5. Tudo fica em auditoria (`ticket.create_attempt_reconciled`, com `has_note`; o texto da nota fica só na tentativa). Nada é reenviado
+   ao ERP automaticamente.
+
+**Risco residual:** o ERP (K3G) devolve só ID e status do chamado, sem cliente/contato. O OMNIRA prova que o número existe, não que é
+do mesmo cliente; um número de outro cliente digitado por engano seria ligado. Mitigação: nota obrigatória, auditoria com quem fez,
+permissão só de administrador/supervisor. Dupla aprovação é uma evolução possível, não implementada.
 
 `in_flight` com menos de 10 min é recusado (a chamada ainda pode estar em curso): espere.

@@ -10,6 +10,7 @@ DROP INDEX IF EXISTS ticket_external_create_attempts_reconciliation_key_uq;
 ALTER TABLE ticket_external_create_attempts
   DROP CONSTRAINT IF EXISTS ticket_external_create_attempts_reconciliation_complete,
   DROP COLUMN IF EXISTS reconciliation_note,
+  DROP COLUMN IF EXISTS reconciliation_request_hash,
   DROP COLUMN IF EXISTS reconciliation_verified,
   DROP COLUMN IF EXISTS reconciliation_key,
   DROP COLUMN IF EXISTS reconciled_from_state,

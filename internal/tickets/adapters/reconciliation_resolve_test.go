@@ -21,7 +21,7 @@ import (
 )
 
 // Real-Postgres tests of the reconciliation ACTION on a stuck external create attempt (migration 000223, ADR-0013 addendum).
-// The provider is a fake: CreateTicket must never be reached; GetTicket only when the caller asks to verify.
+// The provider is a fake: CreateTicket must never be reached; external_exists always reads the ticket once (GetTicket) and requires a note.
 
 type fakeReconcileConnector struct {
 	mu       sync.Mutex
@@ -134,6 +134,10 @@ func stuckAttempt(t *testing.T, seed *pgxpool.Pool, tenantID, actorID uuid.UUID,
 
 const notCreatedBody = `{"resolution":"not_created","note":"conferido no ERP: nada foi aberto"}`
 
+func existsBody(id string) string {
+	return `{"resolution":"external_exists","external_ticket_id":"` + id + `","note":"achei no ERP pelo cliente e horario"}`
+}
+
 func TestResolveRequiresTicketReconcile(t *testing.T) {
 	seed, app := seedPool(t), appPool(t)
 	tenantID := seedTenant(t, seed, "resolveperm")
@@ -141,12 +145,22 @@ func TestResolveRequiresTicketReconcile(t *testing.T) {
 	agentID := seedMember(t, seed, tenantID, "tenant_agent", "active")
 	attemptID, _, _ := stuckAttempt(t, seed, tenantID, adminID, "outcome_unknown", time.Hour)
 
-	rec := callResolve(t, app, newResolveHandler(app, &fakeReconcileConnector{}), tenantID, agentID, attemptID, tenancydomain.AccessSourceDirect, "resolve-perm-1", notCreatedBody)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("tenant_agent: HTTP %d, want 403: %s", rec.Code, rec.Body.String())
+	conn := &fakeReconcileConnector{}
+	h := newResolveHandler(app, conn)
+	for i, body := range []string{notCreatedBody, existsBody("123")} {
+		rec := callResolve(t, app, h, tenantID, agentID, attemptID, tenancydomain.AccessSourceDirect, "resolve-perm-"+string(rune('a'+i))+"-key", body)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("tenant_agent: HTTP %d, want exactly 403: %s", rec.Code, rec.Body.String())
+		}
 	}
 	if got := loadAttemptRow(t, seed, attemptID); got.state != "outcome_unknown" || got.reconciled {
 		t.Fatalf("attempt changed without permission: %+v", got)
+	}
+	if n := countReconcileAudits(t, seed, tenantID, attemptID); n != 0 {
+		t.Fatalf("audit events = %d for a refused action, want 0", n)
+	}
+	if conn.gets != 0 || conn.creates != 0 {
+		t.Fatalf("provider reached without permission: gets=%d creates=%d", conn.gets, conn.creates)
 	}
 }
 
@@ -219,7 +233,7 @@ func TestResolveRefusesAttemptThatIsNotStuck(t *testing.T) {
 
 	conv := seedConversation(t, seed, tenantID)
 	failed := seedCreateAttempt(t, seed, tenantID, conv, adminID, "confirmed_failure", createAttemptSeed{})
-	rec = callResolve(t, app, h, tenantID, adminID, failed, tenancydomain.AccessSourceDirect, "resolve-failed-1", `{"resolution":"external_exists","external_ticket_id":"T-1"}`)
+	rec = callResolve(t, app, h, tenantID, adminID, failed, tenancydomain.AccessSourceDirect, "resolve-failed-1", existsBody("T-1"))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("confirmed_failure: HTTP %d, want 409", rec.Code)
 	}
@@ -249,11 +263,15 @@ func TestResolveValidatesRequest(t *testing.T) {
 		"no key":          {"", notCreatedBody},
 		"bad key":         {"short", notCreatedBody},
 		"bad resolution":  {"resolve-validate-1", `{"resolution":"retry"}`},
-		"missing ext id":  {"resolve-validate-2", `{"resolution":"external_exists"}`},
-		"ext id on fail":  {"resolve-validate-3", `{"resolution":"not_created","external_ticket_id":"9"}`},
+		"missing ext id":  {"resolve-validate-2", `{"resolution":"external_exists","note":"conferido no ERP agora"}`},
+		"ext id on fail":  {"resolve-validate-3", `{"resolution":"not_created","external_ticket_id":"9","note":"conferido no ERP agora"}`},
+		"fail no note":    {"resolve-validate-7", `{"resolution":"not_created"}`},
+		"fail short note": {"resolve-validate-8", `{"resolution":"not_created","note":"  ok ok   "}`},
+		"exists no note":  {"resolve-validate-9", `{"resolution":"external_exists","external_ticket_id":"12"}`},
+		"skip verify":     {"resolve-validate-10", `{"resolution":"external_exists","external_ticket_id":"12","verify":false,"note":"conferido no ERP agora"}`},
 		"note too long":   {"resolve-validate-4", `{"resolution":"not_created","note":"` + strings.Repeat("x", 501) + `"}`},
 		"malformed json":  {"resolve-validate-5", `{"resolution":`},
-		"control char id": {"resolve-validate-6", `{"resolution":"external_exists","external_ticket_id":"12\n3"}`},
+		"control char id": {"resolve-validate-6", `{"resolution":"external_exists","external_ticket_id":"12\n3","note":"conferido no ERP agora"}`},
 	} {
 		rec := callResolve(t, app, h, tenantID, adminID, attemptID, tenancydomain.AccessSourceDirect, c.key, c.body)
 		if rec.Code != http.StatusBadRequest {
@@ -324,7 +342,7 @@ func TestResolveExternalExistsLinksTheLocalTicket(t *testing.T) {
 	attemptID, ticketID, _ := stuckAttempt(t, seed, tenantID, supervisorID, "in_flight", time.Hour)
 
 	rec := callResolve(t, app, newResolveHandler(app, conn), tenantID, supervisorID, attemptID, tenancydomain.AccessSourceDirect, "resolve-success-1",
-		`{"resolution":"external_exists","external_ticket_id":" 28181 "}`)
+		existsBody(" 28181 "))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("external_exists: HTTP %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -339,12 +357,12 @@ func TestResolveExternalExistsLinksTheLocalTicket(t *testing.T) {
 	if provider == nil || *provider != "k3g" || ext == nil || *ext != "28181" {
 		t.Fatalf("local ticket not linked: provider=%v ext=%v", provider, ext)
 	}
-	if conn.creates != 0 || conn.gets != 0 {
-		t.Fatalf("provider was called without verify: creates=%d gets=%d", conn.creates, conn.gets)
+	if conn.creates != 0 || conn.gets != 1 {
+		t.Fatalf("external_exists must read the ERP exactly once and never create: creates=%d gets=%d", conn.creates, conn.gets)
 	}
 	var body map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
-	if body["state"] != "confirmed_success" || body["external_ticket_id"] != "28181" || body["verified"] != false {
+	if body["state"] != "confirmed_success" || body["external_ticket_id"] != "28181" || body["verified"] != true {
 		t.Fatalf("response = %v", body)
 	}
 }
@@ -358,7 +376,7 @@ func TestResolveExternalExistsWithVerification(t *testing.T) {
 	missing := &fakeReconcileConnector{getErr: &connectors.TicketingError{Code: connectors.TicketingNotFound, Message: "nope"}}
 	attemptID, ticketID, _ := stuckAttempt(t, seed, tenantID, adminID, "outcome_unknown", time.Hour)
 	rec := callResolve(t, app, newResolveHandler(app, missing), tenantID, adminID, attemptID, tenancydomain.AccessSourceDirect, "resolve-verify-1",
-		`{"resolution":"external_exists","external_ticket_id":"404","verify":true}`)
+		existsBody("404"))
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("verify not found: HTTP %d, want 422: %s", rec.Code, rec.Body.String())
 	}
@@ -369,7 +387,7 @@ func TestResolveExternalExistsWithVerification(t *testing.T) {
 	// the provider answers: the snapshot's status lands on the local ticket
 	found := &fakeReconcileConnector{snapshot: &connectors.ExternalTicket{ExternalID: "777", ExternalStatus: "2", ExternalStatusLabel: "Em andamento"}}
 	rec = callResolve(t, app, newResolveHandler(app, found), tenantID, adminID, attemptID, tenancydomain.AccessSourceDirect, "resolve-verify-2",
-		`{"resolution":"external_exists","external_ticket_id":"777","verify":true}`)
+		existsBody("777"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("verify found: HTTP %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -391,7 +409,7 @@ func TestResolveRefusesAnExternalIDLinkedToAnotherTicket(t *testing.T) {
 	attemptID, _, _ := stuckAttempt(t, seed, tenantID, adminID, "outcome_unknown", time.Hour)
 
 	rec := callResolve(t, app, newResolveHandler(app, &fakeReconcileConnector{}), tenantID, adminID, attemptID, tenancydomain.AccessSourceDirect, "resolve-dupe-1",
-		`{"resolution":"external_exists","external_ticket_id":"999"}`)
+		existsBody("999"))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("external id of another ticket: HTTP %d, want 409: %s", rec.Code, rec.Body.String())
 	}
@@ -406,7 +424,7 @@ func TestResolveIsIdempotentPerKey(t *testing.T) {
 	adminID := seedMember(t, seed, tenantID, "tenant_admin", "active")
 	attemptID, _, _ := stuckAttempt(t, seed, tenantID, adminID, "outcome_unknown", time.Hour)
 	h := newResolveHandler(app, &fakeReconcileConnector{})
-	body := `{"resolution":"external_exists","external_ticket_id":"321"}`
+	body := existsBody("321")
 
 	first := callResolve(t, app, h, tenantID, adminID, attemptID, tenancydomain.AccessSourceDirect, "resolve-idem-1", body)
 	second := callResolve(t, app, h, tenantID, adminID, attemptID, tenancydomain.AccessSourceDirect, "resolve-idem-1", body)
@@ -417,6 +435,11 @@ func TestResolveIsIdempotentPerKey(t *testing.T) {
 	_ = json.Unmarshal(second.Body.Bytes(), &b)
 	if b["replayed"] != true {
 		t.Fatalf("second call must say replayed: %v", b)
+	}
+	// same key, same resolution and id, but a different note: a different request
+	if rec := callResolve(t, app, h, tenantID, adminID, attemptID, tenancydomain.AccessSourceDirect, "resolve-idem-1",
+		`{"resolution":"external_exists","external_ticket_id":"321","note":"outra conferencia, outro texto"}`); rec.Code != http.StatusConflict {
+		t.Fatalf("same key, different note: HTTP %d, want 409", rec.Code)
 	}
 	// same key, different request
 	if rec := callResolve(t, app, h, tenantID, adminID, attemptID, tenancydomain.AccessSourceDirect, "resolve-idem-1", notCreatedBody); rec.Code != http.StatusConflict {
@@ -451,7 +474,7 @@ func TestResolveConcurrentConfirmationsExactlyOneWins(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			actor, body := adminID, `{"resolution":"external_exists","external_ticket_id":"4242"}`
+			actor, body := adminID, existsBody("4242")
 			if i%2 == 1 {
 				actor, body = supervisorID, notCreatedBody
 			}
@@ -501,5 +524,41 @@ func TestStuckAttemptsFunctionCountsWithoutIdentifiers(t *testing.T) {
 	n, err := ReportStuckCreateAttempts(context.Background(), app)
 	if err != nil || n < 2 {
 		t.Fatalf("ReportStuckCreateAttempts = %d, %v", n, err)
+	}
+}
+
+func TestResolveSameKeyOnTwoAttemptsConcurrentlyIsAConflictNotAnError(t *testing.T) {
+	seed, app := seedPool(t), appPool(t)
+	tenantID := seedTenant(t, seed, "resolvekeyrace")
+	adminID := seedMember(t, seed, tenantID, "tenant_admin", "active")
+	h := newResolveHandler(app, &fakeReconcileConnector{})
+	for round := 0; round < 5; round++ {
+		first, _, _ := stuckAttempt(t, seed, tenantID, adminID, "outcome_unknown", time.Hour)
+		second, _, _ := stuckAttempt(t, seed, tenantID, adminID, "outcome_unknown", time.Hour)
+		key := "resolve-keyrace-" + uuid.NewString()[:8]
+		codes := make([]int, 2)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i, id := range []uuid.UUID{first, second} {
+			wg.Add(1)
+			go func(i int, id uuid.UUID) {
+				defer wg.Done()
+				<-start
+				codes[i] = callResolve(t, app, h, tenantID, adminID, id, tenancydomain.AccessSourceDirect, key, notCreatedBody).Code
+			}(i, id)
+		}
+		close(start)
+		wg.Wait()
+		ok, conflict := 0, 0
+		for _, c := range codes {
+			if c == http.StatusOK {
+				ok++
+			} else if c == http.StatusConflict {
+				conflict++
+			}
+		}
+		if ok != 1 || conflict != 1 {
+			t.Fatalf("round %d: codes = %v, want one 200 and one 409 (never 500)", round, codes)
+		}
 	}
 }

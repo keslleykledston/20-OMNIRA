@@ -112,26 +112,29 @@ function OpenConversationAction({ conversationId }: { conversationId: string }) 
 // ADR-0013 addendum: the two reconciliation actions of a STUCK create attempt (outcome_unknown, or in_flight past the backend's
 // threshold). The person checked the ERP and records what they found; nothing is ever re-sent to the ERP. The dialog is the
 // confirmation, and its Idempotency-Key lives as long as the dialog, so a retry after a network failure is the same action.
+// Same rule as the backend (minNoteChars): the note is the evidence of the check in the ERP.
+const MIN_NOTE_CHARS = 10
+
 function ResolveDialog({ attempt, mode, onClose, onDone }: { attempt: CreateAttemptItem; mode: CreateResolution; onClose: () => void; onDone: () => void }) {
   const [key] = useState(newReconcileKey)
   const [externalId, setExternalId] = useState('')
-  const [verify, setVerify] = useState(false)
   const [note, setNote] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const exists = mode === 'external_exists'
   const trimmedId = externalId.trim()
+  const trimmedNote = note.trim()
+  const noteOk = trimmedNote.length >= MIN_NOTE_CHARS
 
   const submit = async () => {
     setPending(true)
     setError(null)
     try {
-      const n = note.trim()
       await resolveCreateAttempt(
         attempt.id,
         exists
-          ? { resolution: 'external_exists', external_ticket_id: trimmedId, verify, ...(n ? { note: n } : {}) }
-          : { resolution: 'not_created', ...(n ? { note: n } : {}) },
+          ? { resolution: 'external_exists', external_ticket_id: trimmedId, note: trimmedNote }
+          : { resolution: 'not_created', note: trimmedNote },
         key,
       )
       onDone()
@@ -149,7 +152,7 @@ function ResolveDialog({ attempt, mode, onClose, onDone }: { attempt: CreateAtte
       title={exists ? 'O chamado existe no ERP' : 'O chamado não foi criado no ERP'}
       description={
         exists
-          ? 'Informe o número do chamado que você encontrou no ERP. Ele será ligado a este atendimento como se a criação tivesse respondido normalmente. Nada é reenviado ao ERP.'
+          ? 'Informe o número do chamado que você encontrou no ERP e como confirmou que é deste atendimento. O OMNIRA consulta o ERP antes de gravar e recusa um número que o ERP não conheça; depois o chamado é ligado a este atendimento. Nada é reenviado ao ERP.'
           : 'Confirme apenas se você conferiu no ERP que nenhum chamado foi aberto. A tentativa será encerrada como falha e um novo chamado poderá ser aberto pela conversa. Nada é reenviado ao ERP.'
       }
       onClose={onClose}
@@ -161,7 +164,7 @@ function ResolveDialog({ attempt, mode, onClose, onDone }: { attempt: CreateAtte
             size="sm"
             onClick={() => void submit()}
             isLoading={pending}
-            disabled={exists && trimmedId === ''}
+            disabled={!noteOk || (exists && trimmedId === '')}
           >
             {exists ? 'Confirmar que existe' : 'Confirmar que não foi criado'}
           </Button>
@@ -181,18 +184,15 @@ function ResolveDialog({ attempt, mode, onClose, onDone }: { attempt: CreateAtte
                 className="mt-1 w-full rounded-control border border-border-subtle bg-surface px-3 py-2 text-sm"
               />
             </label>
-            <label className="flex items-center gap-2 text-sm text-text-secondary">
-              <input type="checkbox" checked={verify} onChange={(e) => setVerify(e.target.checked)} />
-              Conferir no ERP antes de gravar
-            </label>
           </>
         )}
         <label className="block text-sm">
-          <span className="text-text-primary">Observação (opcional)</span>
+          <span className="text-text-primary">Como você conferiu no ERP</span>
           <textarea
             value={note}
             maxLength={500}
             rows={2}
+            placeholder={exists ? 'Ex.: achei pelo CNPJ do cliente, aberto às 10:42' : 'Ex.: busquei pelo CNPJ e pelo horário, nenhum chamado'}
             onChange={(e) => setNote(e.target.value)}
             className="mt-1 w-full rounded-control border border-border-subtle bg-surface px-3 py-2 text-sm"
           />

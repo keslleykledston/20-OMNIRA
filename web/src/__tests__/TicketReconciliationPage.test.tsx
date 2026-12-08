@@ -447,15 +447,19 @@ describe('TicketReconciliationPage — resolving a stuck create attempt', () => 
     expect(screen.getAllByRole('button', { name: 'Não foi criado' })).toHaveLength(4);
   });
 
-  it('"Não foi criado" asks for confirmation, then posts not_created with an Idempotency-Key and reloads', async () => {
+  it('"Não foi criado" asks for confirmation and a note of at least 10 characters, then posts not_created with an Idempotency-Key and reloads', async () => {
     mockReconciliation({ create: page([createAttempt({ id: 'ca-1', state: 'outcome_unknown' })]) });
     vi.mocked(axios.post).mockResolvedValue({ data: { state: 'confirmed_failure', replayed: false } });
     renderAt(<TicketReconciliationPage />);
     fireEvent.click((await screen.findAllByRole('button', { name: 'Não foi criado' }))[0]);
     const dialog = await screen.findByRole('dialog');
     expect(vi.mocked(axios.post)).not.toHaveBeenCalled();
-    fireEvent.change(within(dialog).getByLabelText('Observação (opcional)'), { target: { value: 'conferido no ERP' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirmar que não foi criado' }));
+    const confirmFail = within(dialog).getByRole('button', { name: 'Confirmar que não foi criado' });
+    expect(confirmFail).toBeDisabled();
+    fireEvent.change(within(dialog).getByLabelText('Como você conferiu no ERP'), { target: { value: 'curto' } });
+    expect(confirmFail).toBeDisabled();
+    fireEvent.change(within(dialog).getByLabelText('Como você conferiu no ERP'), { target: { value: 'conferido no ERP' } });
+    fireEvent.click(confirmFail);
     await waitFor(() => expect(vi.mocked(axios.post)).toHaveBeenCalledTimes(1));
     const [url, body, config] = vi.mocked(axios.post).mock.calls[0] as [string, any, any];
     expect(url.endsWith(resolveUrl('ca-1'))).toBe(true);
@@ -465,7 +469,7 @@ describe('TicketReconciliationPage — resolving a stuck create attempt', () => 
     await waitFor(() => expect(vi.mocked(axios.get).mock.calls.filter(([u]) => (u as string).endsWith('/ticket-reconciliation/create')).length).toBeGreaterThan(1));
   });
 
-  it('"Chamado existe no ERP" requires the external id and posts external_exists (with verify when asked)', async () => {
+  it('"Chamado existe no ERP" requires the external id and a note, offers no way to skip the ERP check, and posts external_exists', async () => {
     mockReconciliation({ create: page([createAttempt({ id: 'ca-2', state: 'outcome_unknown' })]) });
     vi.mocked(axios.post).mockResolvedValue({ data: { state: 'confirmed_success', replayed: false } });
     renderAt(<TicketReconciliationPage />);
@@ -473,14 +477,16 @@ describe('TicketReconciliationPage — resolving a stuck create attempt', () => 
     const dialog = await screen.findByRole('dialog');
     const confirm = within(dialog).getByRole('button', { name: 'Confirmar que existe' });
     expect(confirm).toBeDisabled();
+    expect(within(dialog).queryByRole('checkbox')).not.toBeInTheDocument();
     fireEvent.change(within(dialog).getByLabelText('ID do chamado no ERP'), { target: { value: ' 28181 ' } });
-    fireEvent.click(within(dialog).getByLabelText('Conferir no ERP antes de gravar'));
+    expect(confirm).toBeDisabled();
+    fireEvent.change(within(dialog).getByLabelText('Como você conferiu no ERP'), { target: { value: 'achei pelo CNPJ do cliente' } });
     expect(confirm).not.toBeDisabled();
     fireEvent.click(confirm);
     await waitFor(() => expect(vi.mocked(axios.post)).toHaveBeenCalledTimes(1));
     const [url, body] = vi.mocked(axios.post).mock.calls[0] as [string, any];
     expect(url.endsWith(resolveUrl('ca-2'))).toBe(true);
-    expect(body).toEqual({ resolution: 'external_exists', external_ticket_id: '28181', verify: true });
+    expect(body).toEqual({ resolution: 'external_exists', external_ticket_id: '28181', note: 'achei pelo CNPJ do cliente' });
   });
 
   it('a refusal from the server is shown in the dialog and nothing is retried', async () => {
@@ -489,6 +495,7 @@ describe('TicketReconciliationPage — resolving a stuck create attempt', () => 
     renderAt(<TicketReconciliationPage />);
     fireEvent.click((await screen.findAllByRole('button', { name: 'Não foi criado' }))[0]);
     const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Como você conferiu no ERP'), { target: { value: 'conferido no ERP' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirmar que não foi criado' }));
     await within(dialog).findByText(/já foi reconciliada|não está mais presa/i);
     expect(vi.mocked(axios.post)).toHaveBeenCalledTimes(1);
@@ -500,6 +507,7 @@ describe('TicketReconciliationPage — resolving a stuck create attempt', () => 
     renderAt(<TicketReconciliationPage />);
     fireEvent.click((await screen.findAllByRole('button', { name: 'Não foi criado' }))[0]);
     const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Como você conferiu no ERP'), { target: { value: 'conferido no ERP' } });
     const confirm = within(dialog).getByRole('button', { name: 'Confirmar que não foi criado' });
     fireEvent.click(confirm);
     await within(dialog).findByText(/não foi possível/i);

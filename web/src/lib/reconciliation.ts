@@ -127,8 +127,7 @@ export type CreateResolution = 'external_exists' | 'not_created';
 export interface ResolveCreateAttemptBody {
   resolution: CreateResolution;
   external_ticket_id?: string;
-  verify?: boolean;
-  note?: string;
+  note: string;
 }
 
 // Same threshold as the backend (StaleInFlightAfter): before it the provider call may still be running. Presentation only — the

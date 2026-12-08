@@ -2,6 +2,8 @@ package adapters
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log"
@@ -29,9 +31,13 @@ import (
 // A create attempt whose provider write may have happened (outcome_unknown, or in_flight older than StaleInFlightAfter) blocks every new
 // external create for its local ticket (000048) and is never retried automatically. A person with ticket.reconcile looks in the ERP and
 // records what they found:
-//   - external_exists: the ticket exists; they type its id. The attempt becomes confirmed_success with that id and the local ticket is
-//     linked exactly as after a normal success. Optionally verified first with ONE provider read (GetTicket); CreateTicket is never called.
-//   - not_created: nothing was opened. The attempt becomes confirmed_failure, which 000048 does not count as blocking: a new create is allowed.
+//   - external_exists: the ticket exists; they type its id. It is ALWAYS verified first with one provider read (GetTicket — part of every
+//     TicketingConnector); an id the ERP does not confirm is refused. The provider's ticket carries only id and status (no customer or
+//     contact), so the association with this local ticket cannot be checked by the server: a note saying who checked and how is required,
+//     and the residual risk is documented in docs/ops/TICKET-RECONCILIATION.md. The attempt becomes confirmed_success with that id and the
+//     local ticket is linked exactly as after a normal success. CreateTicket is never called.
+//   - not_created: nothing was opened. A note describing the check in the ERP is required. The attempt becomes confirmed_failure, which
+//     000048 does not count as blocking: a new create is allowed. (A second approver is a possible evolution, not done.)
 //
 // Everything happens in the request's tenant transaction, under a row lock on the attempt (FOR UPDATE), so concurrent actions serialise
 // and only the first one changes anything. The action is idempotent per Idempotency-Key (stored on the row, unique per tenant) and audited
@@ -45,6 +51,9 @@ const StaleInFlightAfter = 10 * time.Minute
 const (
 	resolutionExternalExists = "external_exists"
 	resolutionNotCreated     = "not_created"
+	// minNoteChars: the note is the evidence of the check in the ERP (who, how); a few characters cannot be one.
+	minNoteChars = 10
+	maxNoteChars = 500
 )
 
 var (
@@ -60,18 +69,24 @@ var (
 		"Age of the oldest stuck external ticket create attempt (0 when none)")
 )
 
-// WithReconciliation enables the reconciliation action: runtime names the provider (and serves the optional verification read), audit
+// WithReconciliation enables the reconciliation action: runtime names the provider (and serves the verification read), audit
 // records the action. Without them the action answers 503.
 func (h *Handler) WithReconciliation(runtime ports.TicketingRuntimeResolver, audit auditports.AuditEventRepository) *Handler {
 	h.runtime, h.audit = runtime, audit
 	return h
 }
 
+// resolveRequest has no way to skip the ERP check: an unknown field (e.g. "verify") is a 400.
 type resolveRequest struct {
 	Resolution       string `json:"resolution"`
 	ExternalTicketID string `json:"external_ticket_id"`
-	Verify           bool   `json:"verify"`
 	Note             string `json:"note"`
+}
+
+// hash is the SHA-256 of the canonical request (after trimming): a replay must carry exactly the same resolution, id and note.
+func (r resolveRequest) hash() string {
+	sum := sha256.Sum256([]byte(r.Resolution + "\x00" + r.ExternalTicketID + "\x00" + r.Note))
+	return hex.EncodeToString(sum[:])
 }
 
 // ResolveCreateAttemptResponse is the answer of the action (and of its replay).
@@ -110,6 +125,7 @@ type lockedAttempt struct {
 	reconciledFrom    *string
 	reconciliationKey *string
 	verified          *bool
+	requestHash       *string
 }
 
 // ResolveCreateAttempt — POST /tenants/{tenant_id}/ticket-reconciliation/create/{attempt_id}/resolve.
@@ -165,25 +181,26 @@ func (h *Handler) ResolveCreateAttempt(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case resolutionNotCreated:
-		if req.ExternalTicketID != "" || req.Verify {
-			http.Error(w, "not_created takes no external_ticket_id and no verify", http.StatusBadRequest)
+		if req.ExternalTicketID != "" {
+			http.Error(w, "not_created takes no external_ticket_id", http.StatusBadRequest)
 			return
 		}
 	default:
 		http.Error(w, "resolution must be external_exists or not_created", http.StatusBadRequest)
 		return
 	}
-	if len([]rune(req.Note)) > 500 {
-		http.Error(w, "note is limited to 500 characters", http.StatusBadRequest)
+	if n := len([]rune(req.Note)); n < minNoteChars || n > maxNoteChars {
+		http.Error(w, "note is required (10-500 characters): who checked the ERP and how", http.StatusBadRequest)
 		return
 	}
+	reqHash := req.hash()
 
 	q := platformdb.QuerierFromContext(ctx, h.pool)
 	var a lockedAttempt
 	err = q.QueryRow(ctx, `
-		SELECT state, provider, external_ticket_id, local_ticket_id, updated_at, reconciled_at, reconciled_from_state, reconciliation_key, reconciliation_verified
+		SELECT state, provider, external_ticket_id, local_ticket_id, updated_at, reconciled_at, reconciled_from_state, reconciliation_key, reconciliation_verified, reconciliation_request_hash
 		FROM ticket_external_create_attempts WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tc.TenantID, attemptID).
-		Scan(&a.state, &a.provider, &a.externalID, &a.localTicketID, &a.updatedAt, &a.reconciledAt, &a.reconciledFrom, &a.reconciliationKey, &a.verified)
+		Scan(&a.state, &a.provider, &a.externalID, &a.localTicketID, &a.updatedAt, &a.reconciledAt, &a.reconciledFrom, &a.reconciliationKey, &a.verified, &a.requestHash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, "attempt not found", http.StatusNotFound)
 		return
@@ -195,7 +212,7 @@ func (h *Handler) ResolveCreateAttempt(w http.ResponseWriter, r *http.Request) {
 
 	// Already reconciled: the same key and the same request is a replay; anything else is refused.
 	if a.reconciledAt != nil {
-		if a.reconciliationKey != nil && *a.reconciliationKey == key && sameResolution(a, req) {
+		if a.reconciliationKey != nil && *a.reconciliationKey == key && a.requestHash != nil && *a.requestHash == reqHash {
 			writeJSON(w, ResolveCreateAttemptResponse{AttemptID: attemptID, Resolution: req.Resolution, State: a.state, FromState: derefOr(a.reconciledFrom),
 				Provider: a.provider, ExternalTicketID: a.externalID, LocalTicketID: a.localTicketID, Verified: a.verified != nil && *a.verified,
 				ReconciledAt: *a.reconciledAt, Replayed: true})
@@ -233,20 +250,17 @@ func (h *Handler) ResolveCreateAttempt(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := ResolveCreateAttemptResponse{AttemptID: attemptID, Resolution: req.Resolution, FromState: a.state, LocalTicketID: a.localTicketID}
-	var note *string
-	if req.Note != "" {
-		note = &req.Note
-	}
+	note := &req.Note
 
 	if req.Resolution == resolutionNotCreated {
 		err = q.QueryRow(ctx, `
 			UPDATE ticket_external_create_attempts
 			SET state = 'confirmed_failure', reconciled_by = $3, reconciled_at = now(), reconciled_from_state = state,
-			    reconciliation_key = $4, reconciliation_verified = false, reconciliation_note = $5, updated_at = now()
+			    reconciliation_key = $4, reconciliation_verified = false, reconciliation_note = $5, reconciliation_request_hash = $6, updated_at = now()
 			WHERE tenant_id = $1 AND id = $2 AND state IN ('in_flight', 'outcome_unknown')
-			RETURNING state, reconciled_at`, tc.TenantID, attemptID, tc.ActorID, key, note).Scan(&resp.State, &resp.ReconciledAt)
+			RETURNING state, reconciled_at`, tc.TenantID, attemptID, tc.ActorID, key, note, reqHash).Scan(&resp.State, &resp.ReconciledAt)
 		if err != nil {
-			http.Error(w, "internal server error", http.StatusInternalServerError)
+			writeWriteError(w, err)
 			return
 		}
 	} else {
@@ -256,24 +270,24 @@ func (h *Handler) ResolveCreateAttempt(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		provider := rt.TicketingConnector.Name()
-		status, label := "", ""
-		if req.Verify {
-			snap, gerr := rt.TicketingConnector.GetTicket(ctx, req.ExternalTicketID)
-			if gerr != nil {
-				switch connectors.TicketingErrorCodeOf(gerr) {
-				case connectors.TicketingNotFound, connectors.TicketingNotMigrated:
-					http.Error(w, "external_ticket_not_found: the ERP does not know this ticket id", http.StatusUnprocessableEntity)
-				default:
-					http.Error(w, "provider_unavailable: the ERP could not be read; nothing was changed", http.StatusBadGateway)
-				}
-				return
+		// Mandatory: one read (never a write). The ERP's ticket has no customer/contact to compare with the local one (id + status only),
+		// so beyond "it exists" the evidence is the required note.
+		snap, gerr := rt.TicketingConnector.GetTicket(ctx, req.ExternalTicketID)
+		if gerr != nil {
+			switch connectors.TicketingErrorCodeOf(gerr) {
+			case connectors.TicketingNotFound, connectors.TicketingNotMigrated:
+				http.Error(w, "external_ticket_not_found: the ERP does not know this ticket id", http.StatusUnprocessableEntity)
+			default:
+				http.Error(w, "provider_unavailable: the ERP could not be read; nothing was changed", http.StatusBadGateway)
 			}
-			if snap == nil || snap.ExternalID != req.ExternalTicketID {
-				http.Error(w, "external_ticket_mismatch: the ERP answered about another ticket", http.StatusUnprocessableEntity)
-				return
-			}
-			status, label, resp.Verified = snap.ExternalStatus, snap.ExternalStatusLabel, true
+			return
 		}
+		if snap == nil || snap.ExternalID != req.ExternalTicketID {
+			http.Error(w, "external_ticket_mismatch: the ERP answered about another ticket", http.StatusUnprocessableEntity)
+			return
+		}
+		status, label := snap.ExternalStatus, snap.ExternalStatusLabel
+		resp.Verified = true
 		// The external id must not already be another local ticket's, and the local ticket must not already point elsewhere. Checked before
 		// any write: a unique violation would abort the whole transaction.
 		var conflict bool
@@ -303,13 +317,13 @@ func (h *Handler) ResolveCreateAttempt(w http.ResponseWriter, r *http.Request) {
 			SET state = 'confirmed_success', provider = $3, external_ticket_id = $4,
 			    projection_synced_at = CASE WHEN local_ticket_id IS NULL THEN NULL ELSE now() END,
 			    reconciled_by = $5, reconciled_at = now(), reconciled_from_state = state,
-			    reconciliation_key = $6, reconciliation_verified = $7, reconciliation_note = $8, updated_at = now()
+			    reconciliation_key = $6, reconciliation_verified = $7, reconciliation_note = $8, reconciliation_request_hash = $9, updated_at = now()
 			WHERE tenant_id = $1 AND id = $2 AND state IN ('in_flight', 'outcome_unknown')
 			RETURNING state, reconciled_at, provider, external_ticket_id`,
-			tc.TenantID, attemptID, provider, req.ExternalTicketID, tc.ActorID, key, resp.Verified, note).
+			tc.TenantID, attemptID, provider, req.ExternalTicketID, tc.ActorID, key, resp.Verified, note, reqHash).
 			Scan(&resp.State, &resp.ReconciledAt, &resp.Provider, &resp.ExternalTicketID)
 		if err != nil {
-			http.Error(w, "internal server error", http.StatusInternalServerError)
+			writeWriteError(w, err)
 			return
 		}
 	}
@@ -324,7 +338,7 @@ func (h *Handler) ResolveCreateAttempt(w http.ResponseWriter, r *http.Request) {
 	ev.SetMetadata("from_state", a.state)
 	ev.SetMetadata("to_state", resp.State)
 	ev.SetMetadata("verified", resp.Verified)
-	ev.SetMetadata("has_note", note != nil)
+	ev.SetMetadata("has_note", true)
 	if a.localTicketID != nil {
 		ev.SetMetadata("local_ticket_id", a.localTicketID.String())
 	}
@@ -342,15 +356,15 @@ func (h *Handler) ResolveCreateAttempt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
-func sameResolution(a lockedAttempt, req resolveRequest) bool {
-	switch req.Resolution {
-	case resolutionNotCreated:
-		return a.state == "confirmed_failure"
-	case resolutionExternalExists:
-		return a.state == "confirmed_success" && a.externalID != nil && *a.externalID == req.ExternalTicketID &&
-			a.verified != nil && *a.verified == req.Verify
+// writeWriteError: the same Idempotency-Key used at the same time on two DIFFERENT attempts passes the pre-check in both transactions and
+// the second one hits the unique index of 000223 — that is a conflict of the caller's, not a server error.
+func writeWriteError(w http.ResponseWriter, err error) {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		http.Error(w, "idempotency_key_in_use", http.StatusConflict)
+		return
 	}
-	return false
+	http.Error(w, "internal server error", http.StatusInternalServerError)
 }
 
 func writeLinkError(w http.ResponseWriter, err error) {
