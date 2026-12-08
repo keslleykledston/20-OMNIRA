@@ -13,7 +13,7 @@ Hoje o grupo vive fora de `conversations` (`wa_groups`, `wa_group_messages`). To
 
 1. **O grupo ganha uma conversa** (`conversations.conversation_kind = 'group'`, `wa_group_id` → `wa_groups`), em vez de uma pilha paralela em `wa_groups`. `wa_groups` guarda os metadados (empresa, finalidade, IA, estado de leitura). Uma conversa aberta por grupo; várias demandas são `service_cases`/`service_tasks`, não várias conversas.
 2. **Visibilidade:** política RLS RESTRICTIVE `FOR ALL` em `conversations` e em toda tabela de serviço que pende de uma sessão, caso ou tarefa de grupo. Só lê ou escreve quem tem `group.read` na própria filiação, ou uma sessão de sistema. Gatilhos impedem pontes entre caso de grupo e sessão comum.
-3. **Hub:** grupos não são servidos por delegação nesta etapa (bloqueio explícito, sem depender de chave delegável). Liberar exige escopo de grupo no contrato e testes próprios.
+3. **Hub:** ~~grupos não são servidos por delegação nesta etapa~~. Desde a G4 (migration 000214), servidos só dentro de um escopo de grupo explícito: a chave `group.read` no teto do contrato E na concessão da pessoa, e o escopo de filas que o contrato já tem. Fechado por padrão. Ver "G4 — grupos pelo Hub".
 4. **Automação:** conversas de grupo têm `automation_mode='none'`. Roteamento automático, flows, avisos de abertura e encerramento ficam fora. Desde a G2b só uma pessoa envia ao grupo, pelo composer.
 5. **Estado de leitura** (`wa_groups.reading_state`: `pending`, `enabled`, `excluded`): distingue "ainda não classificado" de "excluído pelo admin". Captura de pendentes por empresa (`group_pending_capture`, desligada por padrão). Só grupos `enabled` alimentam IA, alertas, API externa e mídia.
 
@@ -26,14 +26,14 @@ Hoje o grupo vive fora de `conversations` (`wa_groups`, `wa_group_messages`). To
 | G2 | Mensagens novas do grupo também em `messages` (entrada) e finalizar sem contato (migration 000210). Envio ao grupo fica para G2b | Entrada e finalizar implementados e testados em Postgres real (não implantado) |
 | G2b | Responder ao grupo pelo composer, pelo pipeline de saída do 1:1 (migration 000212) | Implementado e testado em Postgres real com WAHA falso (não implantado; sem WAHA real) |
 | G3 | Uma cópia de mídia e de análise: aba Grupos, observador e visão leem a mídia e a legenda da cópia em `messages`; visão do inbox sob o consentimento de grupo (sem migration) | Feito em parte (passos 1 e 3 do plano revistos; passo 2 adiado, ver "G3 — o que foi feito"). Testado em Postgres real, não implantado |
-| G4 | Escopo de grupo delegável ao Hub | A fazer, com teste próprio |
+| G4 | Escopo de grupo delegável ao Hub (migration 000214) | Implementado e testado em Postgres real (não implantado; sem WhatsApp real). Ver "G4 — grupos pelo Hub" |
 
 ## Consequências
 
 - Uma regra por capacidade: o que vale para conversa vale para grupo (lista, atribuição, transferência, sessão), sem segunda implementação.
 - ~~**Decisão de produto pendente:** o papel `tenant_agent` não tem `group.read`.~~ Decidido pelo dono em 2026-12-08: ver a seção "Agentes".
 - Custo das funções por linha nas tabelas de serviço não medido (pendência de benchmark antes de produção).
-- ~~O SSE do tenant ainda pode emitir id, estado e responsável de conversa de grupo para quem não tem `group.read`.~~ Corrigido na G2: a ponte de tempo real marca `group: true` a partir do banco e o SSE só repassa esses eventos a quem tem `group.read` (mesma função da RLS, reavaliada a cada recheck; erro = não repassa; Hub nunca).
+- ~~O SSE do tenant ainda pode emitir id, estado e responsável de conversa de grupo para quem não tem `group.read`.~~ Corrigido na G2: a ponte de tempo real marca `group: true` a partir do banco e o SSE só repassa esses eventos a quem tem `group.read` (mesma função da RLS, reavaliada a cada recheck; erro = não repassa; Hub só com `group.read` delegado, desde a G4).
 - Down da 000209 recusa enquanto houver ticket ou sessão ligada a conversa de grupo.
 
 ## G2 — mensagens do grupo no inbox (entrada) e finalizar
@@ -173,7 +173,7 @@ O agente operacional (`tenant_agent`) atende grupos como canais normais, sem vir
 - **Arquivo bruto (aba Grupos: `GET .../groups`, `accounts-summary`, `.../messages`, `.../participants`, `.../media`).** Regra mínima escolhida: quem tem `group.manage` vê o arquivo inteiro (classifica os grupos); quem não tem é restrito exatamente quando o escopo de setor restringe suas conversas (`SectorScopeRestricts`), e então só vê os grupos cuja conversa de atendimento (a aberta, senão a mais recente) passa em `conversation_in_sector_scope`. Grupo sem conversa fica fora (fail closed). Fora do escopo = `404`, igual a grupo inexistente. Por quê: o arquivo nunca mostra ao agente mais do que o Inbox mostraria; sem escopo de setor o agente já vê toda conversa da empresa, então todo grupo habilitado também; um papel personalizado só com `group.read` continua funcionando como antes enquanto o escopo de setor está desligado. Papel personalizado com `group.read` + `group.manage` mantém o arquivo completo.
 - **Mídia do arquivo.** A mensagem precisa pertencer ao grupo da URL (senão `404`); grupo `pending` só para `group.manage`; e a regra de escopo acima. Antes bastava o id da mensagem.
 - **Administração continua com `group.manage`** (e as chaves `group.ai.*`): ativar/excluir grupo, configuração de ingestão, apagar histórico, IA observadora, canal de alerta, finalidade, vínculo com cliente, abrir atendimento (`POST .../attendance`) e a lista de grupos disponíveis. A tela já separa: "Ver atendimento" com `group.read`, "Abrir atendimento" só com `group.manage`. Não há razão operacional para o agente abrir o atendimento: a ingestão abre a conversa sozinha quando chega mensagem de grupo habilitado.
-- **Hub (G4) continua fechado.** Teste: uma pessoa que é `tenant_agent` da empresa (logo, com `group.read` na própria filiação) e também agente de Hub com concessão viva incluindo `group.read` vê o mundo do grupo como membro e nada dele agindo pelo Hub. Para abrir a G4: escopo de grupo no contrato (quais grupos/filas), `group_conversation_readable` aceitar o contexto delegado só dentro desse escopo, `hub_inbox_items` aceitar conversa de grupo, SSE do Hub com o mesmo filtro e testes próprios de RLS, rota e tempo real.
+- ~~**Hub (G4) continua fechado.**~~ Aberto pela G4 com escopo explícito (seção "G4 — grupos pelo Hub"). Texto original: Teste: uma pessoa que é `tenant_agent` da empresa (logo, com `group.read` na própria filiação) e também agente de Hub com concessão viva incluindo `group.read` vê o mundo do grupo como membro e nada dele agindo pelo Hub. Para abrir a G4: escopo de grupo no contrato (quais grupos/filas), `group_conversation_readable` aceitar o contexto delegado só dentro desse escopo, `hub_inbox_items` aceitar conversa de grupo, SSE do Hub com o mesmo filtro e testes próprios de RLS, rota e tempo real.
 - **Verificado em Postgres real** (RLS, modo enforce): `internal/groups/adapters` (TestAgentAttendsGroupConversationsUnderTheSameScopeAsPrivateOnes, TestMigration000211GrantsGroupReadToTheSystemAgentOnly e os testes antigos ajustados), `internal/hub/adapters` (TestHubDelegateWhoIsAlsoATenantAgentGetsNoGroupWhileActing e os de grupo), `internal/attendance/adapters` (finalizar), `internal/inbox/adapters` (SSE). Envio ao grupo segue para a G2b.
 
 ## G2b — responder ao grupo pelo composer
@@ -225,7 +225,7 @@ Zero CRITICAL/HIGH. Dois MEDIUM, tratados:
 
 Um grupo costuma trazer várias demandas ao mesmo tempo. Pela decisão 1, isso é registrado como várias tarefas e ocorrências de **uma** sessão de serviço da conversa do grupo, e não como várias conversas. O registro é manual: não há chamado automático e a IA não é exigida.
 
-- **Quem abre.** Só uma pessoa agindo por si (`AccessSourceDirect`), com `service.create` e `group.read` na própria filiação. Isso vale para o botão do painel. O gancho de "assumir" (`OMNIRA_SERVICE_AUTO_OPEN_ON_CLAIM_ENABLED`) usa a mesma regra, mas não foi testado com grupo. Fluxo, sistema e aplicação externa recebem `422 not_a_customer_conversation`. O delegado de Hub não vê o grupo e recebe `404` (RLS da 000209). A regra fica em `servicectx/application` (`caller.mayOpenOn`). Nenhuma migration nova.
+- **Quem abre.** Só uma pessoa agindo por si (`AccessSourceDirect`), com `service.create` e `group.read` na própria filiação. Isso vale para o botão do painel. O gancho de "assumir" (`OMNIRA_SERVICE_AUTO_OPEN_ON_CLAIM_ENABLED`) usa a mesma regra, mas não foi testado com grupo. Fluxo, sistema e aplicação externa recebem `422 not_a_customer_conversation`. O delegado de Hub sem `group.read` delegado não vê o grupo e recebe `404` (RLS da 000209). Desde a G4, o delegado com `group.read` no teto e na concessão, dentro das filas do contrato, também abre e trata as demandas do grupo (`AccessSourceHubServe`, com as chaves `service.*` delegadas). A regra fica em `servicectx/application` (`caller.mayOpenOn`). Nenhuma migration nova.
 - **Dados.** `contact_id` fica NULL. Com grupo vinculado a uma empresa (`wa_groups.account_id`, feito por um administrador com `group.manage` e lido no servidor), a sessão e as ocorrências dela usam essa empresa; um `customer_id` diferente no pedido é recusado (`400`; revisão Codex). Grupo sem empresa vinculada aceita o cliente informado, como no 1:1. Tarefa de grupo, pela sessão ou só pela ocorrência, não aceita `contact_id` (`400`), para que uma demanda do grupo nunca apareça no histórico de um contato. Teste: `TestGroupDemandsKeepTheGroupsCompanyAndNameNoContact` (falha sem a correção).
 - **Avisos.** O aviso de protocolo nunca é enviado ao grupo. `announce` ignora a conversa de grupo, `attendance.Finalize` não chama o aviso de encerramento para grupo e `Sender.Send` responde "sem canal" para grupo. Os três pontos são provados por teste.
 - **Finalizar.** Segue a mesma regra do 1:1. A sessão ativa fecha (`closed_source=finalize`). Atendimento sem protocolo ganha um informativo, aberto e fechado na hora. Tarefas e ocorrências ficam como estão: abertas continuam abertas e concluídas continuam concluídas.
@@ -238,3 +238,58 @@ Zero CRITICAL/HIGH. Um MEDIUM corrigido: a cópia de uma mensagem era achada por
 repetido em dois grupos da mesma linha emprestaria arquivo e legenda de um grupo ao outro. As buscas (`group_twin.go`, `group_media_reader.go`)
 agora exigem que a conversa da cópia seja do mesmo grupo. `TestG3TheCopyOfOneGroupNeverServesAnotherGroupWithTheSameProviderID` falha sem a
 correção (200 com o arquivo do outro grupo; legenda emprestada) e passa com ela.
+
+## G4 — grupos pelo Hub (2026-12-08)
+
+Pedido do dono (item 1): o agente de Hub atende grupos "respeitando organização, operação, setor, fila, grant delegado, escopo e distribuição";
+administração continua restrita; sem dezenas de permissões; sem sobrescrever papéis personalizados das empresas.
+
+- **Escopo = duas coisas que já existem.** (1) a chave `group.read`, no teto do contrato (`hub_tenant_service_contracts.delegable_permissions`,
+  só pela plataforma via hubctl) **e** na concessão da pessoa (`effective_access_grants.permissions`). `delegated_permissions()` já é
+  concessão ∩ teto ∩ delegável: concessão que alega `group.read` sob contrato que não delega não vale nada. (2) o escopo de filas do contrato
+  (`service_scope.queue_ids`), o mesmo que já decide quais conversas privadas o Hub vê. A conversa de grupo vive numa fila (G2), então "quais grupos"
+  = "os grupos cuja conversa está numa fila coberta".
+- **Por que não uma lista por grupo.** Uma regra por capacidade (decisão 1): o grupo é uma conversa e segue organização, fila e setor como a
+  privada. Uma lista de grupos no contrato seria uma segunda autorização, paralela à fila, a manter em sincronia com cada grupo novo e cada
+  troca de fila; e seria a primeira lista por objeto nos contratos do Hub. A distribuição é a da fila: quem organiza a operação move a conversa do
+  grupo de fila e o escopo acompanha.
+- **Uma chave nova delegável, nenhuma permissão nova.** `group.read` ganha linha em `permission_domains` num domínio próprio (`group`), que não
+  abre nenhum outro domínio. `group.manage` e `group.ai.*` continuam sem linha: nunca delegáveis (hubctl recusa; escritas diretas no teto e na
+  concessão são ignoradas por `delegated_permissions`). Nenhum papel de empresa é tocado. Nenhum preset de hubctl inclui `group.read`: delegar
+  grupos é sempre explícito (`--keys ...,group.read`) e exige `conversation.read` (hubctl recusa sem).
+- **Banco é a autoridade (000214).** `group_conversation_access(tenant, fila, checar_escopo)`, PL/pgSQL, curto-circuito na ordem: sistema →
+  contexto delegado (só a empresa do contexto e `actor_has_permission(group.read)`, que agindo pelo Hub responde só pela concessão ∩ teto; o
+  escopo de fila já é `conversations_acting_hub_only`) → pessoa por si (`group.read` da própria filiação **ou**, se não for membro da empresa,
+  `group_conversation_hub_reach`: concessão viva com `group.read` ∩ teto e contrato cobrindo a fila). `group_conversation_readable(tenant)`
+  passa a chamá-la (todas as guardas de mensagens, mídia, serviço e encerramento herdam); a guarda de `conversations` passa a fila.
+  Membro da empresa é julgado só pela filiação (um contexto por vez): concessão de Hub nunca acrescenta grupo à caixa do membro.
+- **Projeção do Hub.** `hub_inbox_items.in_group_conversation` (gatilho, derivado da conversa, nunca do escritor); o gatilho só aceita item de
+  grupo para hub cujo contrato delega `group.read` (senão 42501). Leitura do item de grupo: `hub_group_item_visible` = `group.read` por AQUELE
+  hub e o contrato dele cobrindo a fila real. O projetor inclui a conversa de grupo só para hub cujo teto tem `group.read` (nome = nome do grupo).
+- **`wa_groups`.** Política de leitura no contexto delegado: só a linha de um grupo cuja conversa o delegado vê agora. Escrita, nenhuma.
+- **Rotas.** O que o delegado faz no escopo: ler conversa, mensagens e mídia (mídia pela chave `media.read`), assumir e transferir (o destino
+  também precisa de `group.read` pelo hub: `Candidates`/`Transfer`), responder pelo composer (WAHA, endereço `@g.us`, sem janela de 24 h, a mesma
+  regra de linha do composer do membro), demandas (`servicectx`: `mayOpenOn` aceita `HubServe` para grupo) e finalizar só com
+  `conversation.finalize` no teto e na concessão (sem aviso de encerramento, sem pendência de contato). O caminho de escrita do Hub (sessão de
+  sistema) prova de novo `group.read` sob as mesmas travas (`delegationHolds`). Aba Grupos (`/tenants/{id}/groups/*`) e tudo de `group.manage`
+  continuam só para membro: essas rotas não são `Delegable` e recusam o contexto delegado.
+- **Tempo real.** SSE do Hub (`/hubs/{hub}/events`): evento `group: true` só quando o hub delega `group.read` à pessoa (reavaliado a cada recheck)
+  e o filtro de fila de sempre. SSE da instância agindo pelo Hub: `GroupsReadableServing` (mesma função da RLS dentro do contexto delegado), na
+  admissão e a cada recheck delegado; revogação encerra o stream.
+- **Web.** O painel de operações do Workspace mostra conversa de grupo de operação delegada exatamente quando o servidor a devolve (removido o
+  filtro do cliente).
+- **Distribuição automática** continua excluindo grupos (como no membro): o grupo é assumido por uma pessoa.
+- **Não feito / limites.** O nome do autor (participante) da mensagem de grupo pode vir vazio para o delegado: `channel_participants` não tem política
+  delegada (decisão: não abrir dados de terceiros do grupo ao Hub nesta etapa). Citação (`reply_to_message_id`) não é suportada no envio delegado.
+  O gancho de "assumir" não abre protocolo de grupo (igual antes).
+- **Contrato sem lista de filas + `group.read`** = todos os grupos da empresa, coerente com as conversas privadas desse contrato.
+- **Reversão.** O down recusa enquanto um teto ou concessão tiver `group.read` (retirar antes pelo hubctl) e restaura 000209/000213.
+
+### Revisão da G4 (subagente Claude; `CODEX_PLUGIN_NOT_EXECUTED`, 2026-12-08)
+
+Zero CRITICAL/HIGH. Tratados: (LOW) o sinal do SSE do Hub não exclui mais membro da empresa (`group_conversation_hub_reach` no cálculo); (LOW) o down só recusa por teto/concessão **ativos** com `group.read` (suspensos não bloqueiam; ao reaplicar a 000214 eles voltam a valer se reativados). Abertos, sem correção nesta etapa:
+- **MEDIUM, custo por linha no contexto delegado:** a guarda de grupo chama `actor_has_permission` (que monta `delegated_permissions`) por linha de grupo; o benchmark (abaixo) mede só o membro. Medir com `bench-hub-policies` antes de produção; correção possível: conjunto de tenants legíveis avaliado uma vez por comando.
+- **LOW, `service_command_receipts`:** a política delegada não exige sessão visível (já era assim para conversas privadas); o recibo de sessão de grupo fora das filas do contrato fica legível com `service.read` + `group.read`.
+- **LOW, `wa_groups_read_delegated`:** a linha inteira (inclui configuração da IA observadora e vínculo) fica legível ao delegado para grupo visível; restringir colunas por view se o dono quiser.
+- **Teste faltando:** pessoa com `group.read` pelo hub Y (fila Q1) e acesso privado pelo hub X (fila Q2) vendo grupo em Q2 pela aba do Hub (a leitura do código diz fechado; o mundo de teste tem um só hub).
+- **Benchmark RLS** (`TestRLSCostOnRepresentativeVolumes`, antes → depois): HTTP inalterado (lista agente p50 1914 → 1955 ms; supervisor 1970 → 1959; sem group.read 795 → 803; mensagens de grupo 6,2 → 5,6 ms); `group_conversation_readable` por chamada: supervisor 19,9 → 21,5 µs, sem `group.read` 23,6 → 42,8 µs (consulta de concessão do caminho do Hub); contagem de sessões abertas 53,1 → 56,9 ms.

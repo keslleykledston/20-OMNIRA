@@ -2,8 +2,8 @@ package adapters_test
 
 // GROUPCONV.1 (migration 000209) on a real PostgreSQL, runtime role under RLS: a WhatsApp group's conversation and everything that hangs off it
 // (service session, case, task, context event) is reachable only by a person of the tenant whose active role holds group.read, or by a system
-// session. A Hub delegate whose contract covers the group's queue - acting or not, with group.read delegated or not - reaches none of it, and a
-// case/task can never bridge a group session to a session the delegate does see.
+// session. A Hub delegate whose contract covers the group's queue reaches none of it WITHOUT group.read delegated (G4, migration 000214, opens it
+// with the key: group_hub_scope_integration_test.go), and a case/task can never bridge a group session to a session the delegate does see.
 
 import (
 	"context"
@@ -198,16 +198,17 @@ func TestGroupConversationIsOnlyForWhoMayReadGroups(t *testing.T) {
 	})
 }
 
-func TestHubDelegateNeverReachesAGroupConversation(t *testing.T) {
+// Without group.read delegated (G4): group.manage in the ceiling and the grant opens nothing (it is never delegable), and the projection refuses the item.
+func TestHubDelegateWithoutGroupReadNeverReachesAGroupConversation(t *testing.T) {
 	g := newGroupConvWorld(t)
 	g.queueScope("A", g.queue1["A"]) // the contract covers exactly the group conversation's queue
-	keys := []string{"conversation.read", "service.read", "service.create", "service.update", "group.read", "group.manage"}
+	keys := []string{"conversation.read", "service.read", "service.create", "service.update", "group.manage"}
 	g.ceiling("A", keys...)
 	agent := g.hubAgent("group-delegate")
 	g.grantKeys(g.grant(agent, "A"), keys...)
 
 	if s := g.seen(agent, true); s != (groupSeen{plainConv: 1, plainSessions: 1}) {
-		t.Fatalf("acting for the hub (group.read delegated): only the ordinary conversation and session: %+v", s)
+		t.Fatalf("acting for the hub (no group.read): only the ordinary conversation and session: %+v", s)
 	}
 	if s := g.seen(agent, false); s.conv != 0 || s.sessions != 0 || s.cases != 0 || s.caseLinks != 0 || s.tasks != 0 || s.events != 0 || s.plainConv != 1 {
 		t.Fatalf("through hub reach (not acting): the ordinary conversation, nothing of the group: %+v", s)
@@ -232,13 +233,13 @@ func TestHubDelegateNeverReachesAGroupConversation(t *testing.T) {
 }
 
 // ADR-0061 "Agentes" / G4: since 000211 the plain agent's OWN membership holds group.read. A person who is both a tenant_agent of A and a Hub
-// agent with a live grant on A (keys including group.read) sees the group world as a member, and NOTHING of it while acting for the Hub:
-// group_conversation_readable refuses any acting context, whatever the grant or the membership carries. Opening groups to the Hub is G4.
-func TestHubDelegateWhoIsAlsoATenantAgentGetsNoGroupWhileActing(t *testing.T) {
+// agent with a live grant on A WITHOUT group.read sees the group world as a member, and NOTHING of it while acting for the Hub: in the delegated
+// context only the grant AND the ceiling count, never the membership.
+func TestHubDelegateWhoIsAlsoATenantAgentGetsNoGroupWhileActingWithoutGroupRead(t *testing.T) {
 	g := newGroupConvWorld(t)
 	g.queueScope("A", g.queue1["A"])
-	keys := []string{"conversation.read", "service.read", "group.read"}
-	g.ceiling("A", keys...)
+	keys := []string{"conversation.read", "service.read"}
+	g.ceiling("A", "conversation.read", "service.read", "group.read") // the contract would allow it; this grant does not hold it
 	person := g.hubAgent("agent-and-delegate")
 	g.grantKeys(g.grant(person, "A"), keys...)
 	g.directMember(person, "A") // tenant_agent of A: group.read on the membership itself
@@ -314,12 +315,12 @@ func TestACaseNeverBridgesAGroupSessionAndAnOrdinaryOne(t *testing.T) {
 }
 
 // ADR-0061 "Demandas no grupo": the service module's own use cases, called by a Hub delegate acting for the instance (a live grant with every
-// service key and group.read, the contract covering the group's queue, AND a tenant_agent membership of their own), find nothing of the group's
-// attendance and change nothing of it; the same person as a member sees it all.
-func TestHubDelegateGetsNothingOfAGroupsDemandsThroughTheServiceModule(t *testing.T) {
+// service key but NOT group.read, the contract covering the group's queue, AND a tenant_agent membership of their own), find nothing of the group's
+// attendance and change nothing of it; the same person as a member sees it all. (With group.read: TestG4DemandsOfAGroupThroughTheServiceModule.)
+func TestHubDelegateWithoutGroupReadGetsNothingOfAGroupsDemandsThroughTheServiceModule(t *testing.T) {
 	g := newGroupConvWorld(t)
 	g.queueScope("A", g.queue1["A"])
-	keys := []string{"conversation.read", "service.read", "service.create", "service.update", "service.close", "group.read"}
+	keys := []string{"conversation.read", "service.read", "service.create", "service.update", "service.close"}
 	g.ceiling("A", keys...)
 	person := g.hubAgent("demands-delegate")
 	g.grantKeys(g.grant(person, "A"), keys...)

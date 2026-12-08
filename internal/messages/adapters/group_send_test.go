@@ -238,6 +238,8 @@ func TestOnlyWhoMayOperateTheGroupConversationSendsToIt(t *testing.T) {
 	}
 }
 
+var errHubGuardRefused = errors.New("hub guard: no group.read through the hub")
+
 func TestNoAutomaticPathAndNoHubSessionEverSendsToAGroup(t *testing.T) {
 	f := newGroupFixture(t)
 	store := messagesadapters.NewPostgresOutboundStore(f.app)
@@ -274,8 +276,9 @@ func TestNoAutomaticPathAndNoHubSessionEverSendsToAGroup(t *testing.T) {
 	}); err != nil || st != messagesapplication.SystemNoChannel {
 		t.Fatalf("system sender on a group: %s %v", st, err)
 	}
-	// a Hub session (delegated source) is refused by the composer itself, and the Hub's write path (the delegated sender, which runs in a
-	// system session after proving the delegation) has no phone to send to
+	// a Hub session (delegated source) is refused by the member's composer itself. The Hub's write path (the delegated sender, which runs in a
+	// system session) answers a group since ADR-0061 G4, but only after its guard proves the delegation (group.read through the hub, queue scope,
+	// reply grant: internal/hub/adapters TestG4DelegateClaimsAnswersAndFinalizesAGroup); a guard that refuses leaves nothing written
 	if err := platformdb.WithTenantSession(context.Background(), f.app, f.supervisor, false, func(c context.Context) error {
 		tc, err := tenancydomain.NewHubServeTenantContext(f.tenantA, f.supervisor, uuid.New(), uuid.New(), uuid.New(), []string{"conversation.reply", "group.read"}, "g2b")
 		if err != nil {
@@ -288,10 +291,10 @@ func TestNoAutomaticPathAndNoHubSessionEverSendsToAGroup(t *testing.T) {
 	}
 	if err := platformdb.WithSystemTenantSession(context.Background(), f.app, f.tenantA, func(ctx context.Context) error {
 		_, err := messagesapplication.NewDelegatedSender(store).Send(ctx, f.supervisor, f.conv, "oi", "g2b-hub-00002",
-			func(context.Context, *ports.SendContext) error { return nil })
+			func(context.Context, *ports.SendContext) error { return errHubGuardRefused })
 		return err
-	}); !errors.Is(err, messagesapplication.ErrChannelUnavailable) {
-		t.Fatalf("the delegated (Hub) sender on a group: %v", err)
+	}); !errors.Is(err, errHubGuardRefused) {
+		t.Fatalf("the delegated (Hub) sender on a group whose guard refuses: %v", err)
 	}
 	if n := f.count(`SELECT count(*) FROM messages WHERE conversation_id=$1 AND direction='outbound'`, f.conv); n != 0 {
 		t.Fatalf("outbound rows written by automatic paths: %d", n)

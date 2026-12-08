@@ -313,21 +313,44 @@ func TestHubEvents_AnEventOfACompanyThatLeftIsDroppedAfterTheNextRecheck(t *test
 	}
 }
 
-// GROUPCONV.2 (ADR-0061): an event the bridge marked as a WhatsApp group conversation's is never signalled to a Hub, even under an unrestricted contract.
-func TestHubEvents_NeverSignalAGroupConversation(t *testing.T) {
+// GROUPCONV.2 / G4 (ADR-0061): an event the bridge marked as a WhatsApp group conversation's is signalled to a Hub person only while THIS hub delegates
+// group.read to them (grant AND ceiling), even under an unrestricted contract; losing the key stops it at the next recheck.
+func TestHubEvents_SignalAGroupConversationOnlyWithGroupRead(t *testing.T) {
 	w := newWorld(t)
-	api := w.eventsAPI(t, fastEvents)
+	opts, waitFullRecheck := countedRechecks(t)
+	api := w.eventsAPI(t, opts)
 	agent := w.hubAgent("agent")
-	w.grant(agent, "A")
+	g := w.grant(agent, "A")
+	w.ceiling("A", "conversation.read", "group.read")
+	w.grantKeys(g, "conversation.read")
+	groupEvent := func() {
+		group, _ := json.Marshal(map[string]any{"type": "message_received", "id": w.conv["A"].String(), "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "data": map[string]any{}, "group": true})
+		w.must(api.nc.Publish("inbox.events."+w.tenant["A"].String()+"."+w.conv["A"].String(), group))
+		_ = api.nc.Flush()
+	}
 	s := api.open(t, agent, "")
-	group, _ := json.Marshal(map[string]any{"type": "message_received", "id": w.conv["A"].String(), "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "data": map[string]any{}, "group": true})
-	w.must(api.nc.Publish("inbox.events."+w.tenant["A"].String()+"."+w.conv["A"].String(), group))
-	_ = api.nc.Flush()
+	groupEvent()
 	if got := s.next(600 * time.Millisecond); got != "" {
-		t.Fatalf("a group conversation's event was signalled to a Hub: %q", got)
+		t.Fatalf("a group conversation's event was signalled without group.read: %q", got)
 	}
 	api.publish(w.tenant["A"], w.conv["A"])
 	if got := s.next(2 * time.Second); got != "event: changed|data: {}" {
 		t.Fatalf("an ordinary event after it: %q", got)
+	}
+
+	w.grantKeys(g, "conversation.read", "group.read")
+	waitFullRecheck()
+	_ = s.next(300 * time.Millisecond) // drain
+	groupEvent()
+	if got := s.next(2 * time.Second); got != "event: changed|data: {}" {
+		t.Fatalf("with group.read through this hub the group event must be signalled: %q", got)
+	}
+
+	w.ceiling("A", "conversation.read") // the contract stops delegating it: the grant's claim no longer counts
+	waitFullRecheck()
+	_ = s.next(300 * time.Millisecond)
+	groupEvent()
+	if got := s.next(700 * time.Millisecond); got != "" {
+		t.Fatalf("a group event was signalled after the ceiling lost group.read: %q", got)
 	}
 }

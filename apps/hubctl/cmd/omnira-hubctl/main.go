@@ -37,7 +37,7 @@ const usage = `usage: omnira-hubctl --operator NAME <command> [flags]
                    (over an existing grant it may only keep or narrow access; reviving a revoked grant, lifting/extending its validity or adding --reply needs --renew)
                    (--reply lets the agent claim and answer; without it the grant is read-only, and renewing without it removes the capability)
   grant revoke     --hub ID --tenant ID (--user ID | --email E)
-  serving ceiling  --hub ID --tenant ID (--preset atendimento|leitura | --keys a,b,... | --keys none)   (ADR-0040: what the CONTRACT lets the hub delegate to its people in this company)
+  serving ceiling  --hub ID --tenant ID (--preset atendimento|leitura | --keys a,b,... | --keys none)   (ADR-0040: what the CONTRACT lets the hub delegate to its people in this company; group.read opens the company's WhatsApp groups inside the contract's queues, ADR-0061 G4, never in a preset)
   serving grant    --hub ID --tenant ID (--user ID | --email E) (--preset atendimento|leitura | --keys a,b,... | --keys none)   (the keys of ONE person's grant; inside the ceiling; --keys none withdraws all)
   platform-operator add|revoke  (--user ID | --email E)   (who may create companies/Hubs and switch them on and off; ADR-0038)
   platform-operator list

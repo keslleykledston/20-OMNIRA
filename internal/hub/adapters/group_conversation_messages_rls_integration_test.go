@@ -2,7 +2,8 @@ package adapters_test
 
 // GROUPCONV.2 (migration 000210) on a real PostgreSQL, runtime role under RLS: the messages copied into a group conversation, their media and
 // their transcript are reachable only by a person of the tenant whose role holds group.read (or a system session). A Hub delegate whose contract
-// covers the queue - acting or not, group.read delegated or not - an agent without group.read and tenant B's admin see none of it.
+// covers the queue WITHOUT group.read delegated, an agent without group.read and tenant B's admin see none of it; with group.read delegated (G4,
+// migration 000214) the delegate reads the messages, and the files and transcripts by their own key (media.read).
 
 import (
 	"context"
@@ -72,15 +73,30 @@ func TestGroupConversationMessagesAreOnlyForWhoMayReadGroups(t *testing.T) {
 	}
 
 	g.queueScope("A", g.queue1["A"])
-	keys := []string{"conversation.read", "service.read", "group.read", "group.manage"}
-	g.ceiling("A", keys...)
+	keys := []string{"conversation.read", "service.read", "media.read", "group.manage"} // group.manage is never delegable: it opens nothing
+	g.ceiling("A", append(keys, "group.read")...)
 	delegate := g.hubAgent("group-messages-delegate")
-	g.grantKeys(g.grant(delegate, "A"), keys...)
+	dg := g.grant(delegate, "A")
+	g.grantKeys(dg, keys...)
 	if s := seen(delegate, true); s.messages != 0 || s.media != 0 || s.analysis != 0 {
-		t.Fatalf("Hub delegate acting: %+v", s)
+		t.Fatalf("Hub delegate acting without group.read: %+v", s)
 	}
 	if s := seen(delegate, false); s.messages != 0 || s.media != 0 || s.analysis != 0 {
-		t.Fatalf("Hub delegate through reach: %+v", s)
+		t.Fatalf("Hub delegate through reach without group.read: %+v", s)
+	}
+	g.grantKeys(dg, append(keys, "group.read")...)
+	if s := seen(delegate, true); s != (groupMessagesSeen{1, 1, 1, 1}) {
+		t.Fatalf("Hub delegate acting with group.read in scope: %+v", s)
+	}
+	if s := seen(delegate, false); s.messages != 1 {
+		t.Fatalf("Hub delegate on the Hub tab with group.read in scope: %+v", s)
+	}
+	g.queueScope("A", g.queue2["A"])
+	if s := seen(delegate, true); s.messages != 0 || s.media != 0 || s.analysis != 0 {
+		t.Fatalf("Hub delegate acting, the group outside the contract's queues: %+v", s)
+	}
+	if s := seen(delegate, false); s.messages != 0 {
+		t.Fatalf("Hub tab, the group outside the contract's queues: %+v", s)
 	}
 
 	// an agent cannot write into the group conversation, even by claiming the row is not a group's

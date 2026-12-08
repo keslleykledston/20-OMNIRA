@@ -5,6 +5,7 @@ import (
 	"log"
 
 	"github.com/google/uuid"
+	channeldomain "github.com/omnira/omnira/internal/channels/domain"
 	"github.com/omnira/omnira/internal/entitlements"
 	mediadomain "github.com/omnira/omnira/internal/media/domain"
 	"github.com/omnira/omnira/internal/messages/ports"
@@ -55,8 +56,8 @@ func (a *Attachments) delegatedTarget(ctx context.Context, actor, conversationID
 	case *sc.AssignedTo != actor:
 		return nil, nil, ErrNotAssignedToYou
 	}
-	if sc.ConnectionID == nil || !sc.ConnectionReady || sc.ToE164 == "" {
-		return nil, nil, ErrChannelUnavailable
+	if err := delegatedChannel(sc); err != nil {
+		return nil, nil, err
 	}
 	if a.sender.entitled != nil {
 		if err := a.sender.entitled(ctx, tc.TenantID, entitlements.OutboundAttachments); err != nil {
@@ -75,7 +76,14 @@ func (a *Attachments) delegatedTarget(ctx context.Context, actor, conversationID
 // CanSendMedia says whether files may be offered to a Hub agent on this conversation right now: the company's switch, a provider this deployment delivers
 // with and a live text line. It does not look at who holds the conversation (the screen shows the clip, the send refuses what is not allowed).
 func (a *Attachments) CanSendMedia(ctx context.Context, tenant uuid.UUID, sc *ports.SendContext) bool {
-	if a == nil || a.delegated == nil || sc == nil || sc.ConnectionID == nil || !sc.ConnectionReady || sc.ToE164 == "" {
+	if a == nil || a.delegated == nil || sc == nil || sc.ConnectionID == nil || !sc.ConnectionReady {
+		return false
+	}
+	if sc.Group { // ADR-0061 G4: a group's address and a provider that sends to groups, instead of a phone
+		if !channeldomain.GroupSendSupported(sc.Provider) || !channeldomain.IsGroupChatID(sc.GroupChatID) {
+			return false
+		}
+	} else if sc.ToE164 == "" {
 		return false
 	}
 	if a.sender.entitled != nil && a.sender.entitled(ctx, tenant, entitlements.OutboundAttachments) != nil {
