@@ -27,27 +27,22 @@ function publishChange(tenant: string, conversation: string): Promise<void> {
 }
 
 
-test('Conversas junta as instâncias liberadas pelo Hub, com o logo de origem, e filtra por instância', async ({ page }) => {
+test('Conversas: uma aba por instância liberada pelo Hub (W5/W6: sem "Todas"), cada uma com a visão de texto dela e o logo de origem', async ({ page }) => {
   await signIn(page, 'agent1@e2e.test');
   await page.goto('/inbox');
-  await expect(page.getByRole('heading', { name: 'Conversas' })).toBeVisible();
+  // abas por instância (ADR-0040 §7): só as instâncias liberadas; a C, sem acesso, não existe na barra; não há aba "Todas"
+  const bar = page.getByRole('tablist', { name: 'Instâncias' });
+  await expect(bar.getByRole('tab', { name: 'NorteNet' })).toBeVisible();
+  await expect(bar.getByRole('tab')).toHaveCount(2);
+  await expect(bar.getByRole('tab', { name: /^Todas/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Filtrar por instância' })).toHaveCount(0);
   const list = page.getByRole('list', { name: 'Conversas do Hub' });
-  await expect(list.getByText('Jose Carlos')).toBeVisible(); // instância A
-  await expect(list.getByText('Maria Souza')).toBeVisible(); // instância B
+  await expect(list.getByText('Jose Carlos')).toBeVisible(); // instância A (a primeira aba)
+  await expect(list.getByText('Maria Souza')).toHaveCount(0); // B fica na aba dela
   await expect(list.getByText('Ana Lima')).toHaveCount(0); // C: o agente não tem acesso
   await expect(list.getByRole('img', { name: 'WhatsApp' }).first()).toBeVisible();
   await expect(page.getByRole('link', { name: 'Hub', exact: true })).toHaveCount(0); // não existe item "Hub" no menu
 
-  await page.getByRole('button', { name: 'Filtrar por instância' }).click();
-  await page.getByRole('checkbox', { name: 'NorteNet' }).check();
-  await expect(list.getByText('Jose Carlos')).toHaveCount(0);
-  await expect(list.getByText('Maria Souza')).toBeVisible();
-
-  // abas por instância (ADR-0040 §7): Todas + as instâncias liberadas; a C, sem acesso, não existe na barra
-  const bar = page.getByRole('tablist', { name: 'Instâncias' });
-  await expect(bar.getByRole('tab', { name: 'Todas' })).toBeVisible();
-  await expect(bar.getByRole('tab', { name: 'NorteNet' })).toBeVisible();
-  await expect(bar.getByRole('tab')).toHaveCount(3);
   await bar.getByRole('tab', { name: 'NorteNet' }).click();
   await expect(page.getByRole('note').first()).toContainText('chegam na próxima etapa');
   await expect(list.getByText('Maria Souza')).toBeVisible();
@@ -85,19 +80,15 @@ test('layout aprovado: a fila de pendentes fica separada do histórico, as conve
   await queue.getByRole('tab', { name: 'Em andamento' }).click();
   // busca por nome, no servidor
   await queue.getByRole('searchbox', { name: 'Buscar cliente' }).fill('maria');
-  await expect(list.getByText('Maria Souza')).toBeVisible();
-  await expect(list.getByText('Jose Carlos')).toHaveCount(0);
+  await expect(list.getByText('Jose Carlos')).toHaveCount(0); // Maria é da NorteNet: a aba da ISP Roraima não a mostra
+  await queue.getByRole('searchbox', { name: 'Buscar cliente' }).fill('jose');
+  await expect(list.getByText('Jose Carlos')).toBeVisible();
   await queue.getByRole('searchbox', { name: 'Buscar cliente' }).fill('');
-  // a faixa diz para quem se atende; as conversas abertas viram abas
-  await expect(page.getByText('Caixa: Todas as instâncias')).toBeVisible();
+  // a faixa diz para quem se atende; a conversa aberta vira aba
+  await expect(page.getByText('Caixa: ISP Roraima')).toBeVisible();
   await list.getByText('Jose Carlos').click();
-  await list.getByText('Maria Souza').click();
-  await expect(page.getByText('Contexto ativo: NorteNet')).toBeVisible();
-  const open = page.getByRole('tablist', { name: 'Atendimentos abertos' });
-  await expect(open.getByRole('tab')).toHaveCount(2);
-  await open.getByRole('tab').first().click();
   await expect(page.getByText('Contexto ativo: ISP Roraima')).toBeVisible();
-  await page.getByRole('button', { name: 'Fechar aba de Maria Souza' }).click();
+  const open = page.getByRole('tablist', { name: 'Atendimentos abertos' });
   await expect(open.getByRole('tab')).toHaveCount(1);
   // a recarga da página não perde a aba: o navegador guarda só o id; o nome volta do servidor
   await page.reload();

@@ -19,8 +19,8 @@ vi.mock('axios');
 
 const item = (id: string, over: Partial<HubInboxItem> = {}): HubInboxItem => ({
   id,
-  tenant_id: 'tenant-' + id,
-  tenant_name: 'Instância ' + id,
+  tenant_id: ONLY,
+  tenant_name: 'Instância Um',
   conversation_id: 'conv-' + id,
   customer_name: 'Cliente ' + id,
   channel: 'whatsapp',
@@ -44,6 +44,8 @@ const detail = (it: HubInboxItem, assignment: 'none' | 'me' | 'other' = 'none'):
 });
 
 const H1 = { id: 'hub-1', name: 'K3G Service Desk', role: 'hub_agent' };
+// the page is the Hub's text view of ONE instance (W5/W6)
+const ONLY = 'inst-one';
 let items: HubInboxItem[] = [];
 let fullContext = true;
 let counts: { open: number; waiting: number; mine: number; closed: number } | undefined;
@@ -104,7 +106,7 @@ afterEach(() => {
 describe('Hub layout contract — the queue is apart from the history', () => {
   it('has the scope tabs (in progress / finalized), the filter tabs, the search and the company filter in the queue column', async () => {
     serve();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await screen.findByText('Cliente a');
     const queue = screen.getByRole('region', { name: 'Caixa do Hub' });
     const scope = within(queue).getByRole('tablist', { name: 'Escopo das conversas' });
@@ -117,7 +119,7 @@ describe('Hub layout contract — the queue is apart from the history', () => {
   it('asks the server for the in-progress queue by default, the pending ones, mine and, apart, the history', async () => {
     serve();
     const user = userEvent.setup();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await screen.findByText('Cliente a');
     expect(lastSegment()).toBe('open');
     expect(screen.queryByText('Cliente d')).toBeNull(); // the finalized one is not in the queue
@@ -144,7 +146,7 @@ describe('Hub layout contract — the queue is apart from the history', () => {
   it('the search is sent after a pause, trimmed, as q (never as a tenant)', async () => {
     serve();
     const user = userEvent.setup();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await screen.findByText('Cliente a');
     await user.type(screen.getByRole('searchbox', { name: 'Buscar cliente' }), '  cliente b ');
     await waitFor(() => expect(inboxParams.some((p) => p.q === 'cliente b')).toBe(true));
@@ -158,7 +160,7 @@ describe('Hub layout contract — the queue is apart from the history', () => {
 
   it('asks for the counters of the tabs (they are opt-in on the server) and for nothing else it does not show', async () => {
     serve();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await screen.findByText('Cliente a');
     expect(inboxParams.every((p) => p.include === 'counts')).toBe(true);
   });
@@ -166,7 +168,7 @@ describe('Hub layout contract — the queue is apart from the history', () => {
   it('shows the counters of the tabs (the pending queue first) and a plain empty queue', async () => {
     counts = { open: 3, waiting: 2, mine: 1, closed: 1 };
     serve();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await screen.findByText('Cliente a');
     expect(await screen.findByRole('tab', { name: 'Pendentes (2)' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Minhas (1)' })).toBeInTheDocument();
@@ -175,11 +177,11 @@ describe('Hub layout contract — the queue is apart from the history', () => {
 
   it('each row names the company in full and who holds it, relative to the caller', async () => {
     serve();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await screen.findByText('Cliente a');
     const list = screen.getByRole('list', { name: 'Conversas do Hub' });
     const row = (n: string) => within(list).getByText('Cliente ' + n).closest('button')!;
-    expect(row('a')).toHaveTextContent('Instância a');
+    expect(row('a')).toHaveTextContent('Instância Um');
     expect(row('a')).toHaveTextContent('Na fila');
     expect(row('b')).toHaveTextContent('Com você');
     expect(row('c')).toHaveTextContent('Com outro');
@@ -190,7 +192,7 @@ describe('Hub layout contract — the queue is apart from the history', () => {
 describe('Hub layout contract — queue | conversation | collapsible details', () => {
   const openA = async () => {
     const user = userEvent.setup();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await user.click((await screen.findByText('Cliente a')).closest('button')!);
     await screen.findByText('Sem internet desde ontem');
     return user;
@@ -204,7 +206,7 @@ describe('Hub layout contract — queue | conversation | collapsible details', (
     expect(within(aside).getAllByText(/^(Contato|Linha do tempo|Ações)$/).map((e) => e.textContent)).toEqual(['Contato', 'Linha do tempo', 'Ações']);
     expect(within(aside).getByLabelText('Atendimento')).toHaveTextContent('Em atendimento');
     expect(aside.querySelectorAll('details')).toHaveLength(3);
-    expect(aside).toHaveTextContent('Instância a'); // the company, in full
+    expect(aside).toHaveTextContent('Instância Um'); // the company, in full
     expect(aside).toHaveTextContent('Sem responsável');
     // the three regions are siblings of one grid, in this order
     const regions = [screen.getByRole('region', { name: 'Caixa do Hub' }), screen.getByRole('region', { name: 'Conversa selecionada' }), aside.parentElement!];
@@ -254,8 +256,8 @@ describe('Hub layout contract — queue | conversation | collapsible details', (
       serve();
       const user = await openA();
       const aside = await screen.findByRole('complementary', { name: 'Detalhes do atendimento' });
-      await user.click(within(aside).getByRole('button', { name: /Abrir na caixa completa de Instância a/ }));
-      expect(assign).toHaveBeenCalledWith('/inbox?instancia=tenant-a&conversation_id=conv-a');
+      await user.click(within(aside).getByRole('button', { name: /Abrir na caixa completa de Instância Um/ }));
+      expect(assign).toHaveBeenCalledWith(`/inbox?instancia=${ONLY}&conversation_id=conv-a`);
       expect(getActingHub()).toBe('hub-1'); // entered as an agent of THIS hub; nothing else was decided by the screen
     } finally {
       Object.defineProperty(window, 'location', { configurable: true, value: original });
@@ -278,26 +280,26 @@ describe('Hub layout contract — which company is being served, and the attenda
   it('says above the panes which company the person is acting for (the whole box before a conversation is open)', async () => {
     serve();
     const user = userEvent.setup();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await screen.findByText('Cliente a');
-    expect(screen.getByText('Caixa: Todas as instâncias')).toBeInTheDocument();
+    expect(screen.getByText('Caixa: Instância Um')).toBeInTheDocument();
     expect(screen.getByText('3 conversas')).toBeInTheDocument(); // the three open ones
     await user.click(await rowOf('a'));
-    expect(await screen.findByText('Contexto ativo: Instância a')).toBeInTheDocument();
+    expect(await screen.findByText('Contexto ativo: Instância Um')).toBeInTheDocument();
     await user.click(await rowOf('b'));
-    expect(await screen.findByText('Contexto ativo: Instância b')).toBeInTheDocument();
+    expect(await screen.findByText('Contexto ativo: Instância Um')).toBeInTheDocument();
   });
 
   it('opening conversations keeps them as tabs above the conversation, each with its company; a tab selects, closing only forgets it', async () => {
     serve();
     const user = userEvent.setup();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     expect(screen.queryByRole('tablist', { name: 'Atendimentos abertos' })).toBeNull();
     await user.click(await rowOf('a'));
     await user.click(await rowOf('b'));
     const strip = await screen.findByRole('tablist', { name: 'Atendimentos abertos' });
     const tabs = within(strip).getAllByRole('tab');
-    expect(tabs.map((t) => t.textContent)).toEqual(['CACliente aInstância a', 'CBCliente bInstância b']);
+    expect(tabs.map((t) => t.textContent)).toEqual(['CACliente aInstância Um', 'CBCliente bInstância Um']);
     expect(tabs[1]).toHaveAttribute('aria-selected', 'true');
     // another tab brings its conversation back
     await user.click(tabs[0]);
@@ -317,9 +319,9 @@ describe('Hub layout contract — which company is being served, and the attenda
 
   it('taking an attendance asks the list again, so it leaves the pending queue and is in "Minhas" without waiting for the next poll', async () => {
     serve();
-    vi.mocked(axios.post).mockResolvedValue({ data: { item_id: 'a', conversation_id: 'conv-a', changed: true, tenant: { id: 'tenant-a', name: 'Instância a' } } });
+    vi.mocked(axios.post).mockResolvedValue({ data: { item_id: 'a', conversation_id: 'conv-a', changed: true, tenant: { id: 'tenant-a', name: 'Instância Um' } } });
     const user = userEvent.setup();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await user.click(await rowOf('a'));
     await screen.findByRole('button', { name: 'Assumir' });
     const before = inboxParams.length;
@@ -328,17 +330,17 @@ describe('Hub layout contract — which company is being served, and the attenda
     expect(String(vi.mocked(axios.post).mock.calls[0][0])).toMatch(/\/inbox\/a\/claim$/);
   });
 
-  it('a company the server stops offering takes its tabs (and the names in them) away', async () => {
+  it('when the server stops offering the instance, its tabs (and the names in them) go away', async () => {
     serve();
     const user = userEvent.setup();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await user.click(await rowOf('a'));
     await user.click(await rowOf('b'));
     const strip = await screen.findByRole('tablist', { name: 'Atendimentos abertos' });
     expect(within(strip).getAllByRole('tab')).toHaveLength(2);
-    items = items.filter((i) => i.tenant_id !== 'tenant-b'); // the grant on company b ended
+    items = []; // the grant on the instance ended
     await user.click(screen.getByRole('tab', { name: /Minhas/ })); // any new read of the list brings the companies the person may serve now
-    await waitFor(() => expect(within(screen.getByRole('tablist', { name: 'Atendimentos abertos' })).getAllByRole('tab')).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole('tablist', { name: 'Atendimentos abertos' })).toBeNull());
     expect(screen.queryByText('Cliente b', { selector: 'strong, span' })).toBeNull();
     // and the attendance that was open on screen goes with it: no cached messages of a company the person may no longer read
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Cliente b' })).toBeNull());
@@ -349,7 +351,7 @@ describe('Hub layout contract — which company is being served, and the attenda
   it('a conversation that can no longer be opened does not stay as a tab', async () => {
     serve();
     const user = userEvent.setup();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await user.click(await rowOf('a'));
     await screen.findByRole('tablist', { name: 'Atendimentos abertos' });
     items = items.filter((i) => i.id !== 'b'); // access to b ended: its detail is a 404
@@ -370,7 +372,7 @@ describe('Hub layout contract — the attendances opened as tabs survive a reloa
   it('brings the open attendances and the selected one back after a reload, with names the SERVER says now; the browser keeps ids only', async () => {
     serve();
     const user = userEvent.setup();
-    const first = renderAt(<HubInboxPage />);
+    const first = renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await user.click(await rowOf('a'));
     await user.click(await rowOf('b'));
     await screen.findByRole('tablist', { name: 'Atendimentos abertos' });
@@ -381,30 +383,30 @@ describe('Hub layout contract — the attendances opened as tabs survive a reloa
     first.unmount();
     // the reload: a customer was renamed meanwhile; the tab shows what the server says now
     items = items.map((i) => (i.id === 'a' ? { ...i, customer_name: 'Cliente a (renomeado)' } : i));
-    renderAt(<HubInboxPage />);
-    await waitFor(() => expect(tabNames()).toEqual(['CACliente a (renomeado)Instância a', 'CBCliente bInstância b']));
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
+    await waitFor(() => expect(tabNames()).toEqual(['CACliente a (renomeado)Instância Um', 'CBCliente bInstância Um']));
     expect(await screen.findByRole('heading', { name: 'Cliente b' })).toBeInTheDocument();
   });
 
   it('does not bring back an attendance the person can no longer open', async () => {
     serve();
     const user = userEvent.setup();
-    const first = renderAt(<HubInboxPage />);
+    const first = renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await user.click(await rowOf('a'));
     await user.click(await rowOf('b'));
     await waitFor(() => expect(JSON.parse(sessionStorage.getItem('omnira.hub.tabs.hub-1') ?? '{}').ids).toEqual(['a', 'b']));
     first.unmount();
     items = items.filter((i) => i.id !== 'a'); // the access to a ended: its detail is a 404
-    renderAt(<HubInboxPage />);
-    await waitFor(() => expect(tabNames()).toEqual(['CBCliente bInstância b']));
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
+    await waitFor(() => expect(tabNames()).toEqual(['CBCliente bInstância Um']));
     await waitFor(() => expect(JSON.parse(sessionStorage.getItem('omnira.hub.tabs.hub-1') ?? '{}').ids).toEqual(['b']));
   });
 
   it('does not overwrite what was kept with the empty first render, and a sign-out forgets it', async () => {
     serve();
     sessionStorage.setItem('omnira.hub.tabs.hub-1', JSON.stringify({ ids: ['a'], selected: 'a' }));
-    renderAt(<HubInboxPage />);
-    await waitFor(() => expect(tabNames()).toEqual(['CACliente aInstância a']));
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
+    await waitFor(() => expect(tabNames()).toEqual(['CACliente aInstância Um']));
     const { clearSession } = await import('../lib/session');
     clearSession();
     expect(sessionStorage.getItem('omnira.hub.tabs.hub-1')).toBeNull();
@@ -413,13 +415,13 @@ describe('Hub layout contract — the attendances opened as tabs survive a reloa
   it('ignores a damaged or oversized entry instead of failing', async () => {
     serve();
     sessionStorage.setItem('omnira.hub.tabs.hub-1', '{not json');
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await screen.findByText('Cliente a');
     expect(screen.queryByRole('tablist', { name: 'Atendimentos abertos' })).toBeNull();
   });
 });
 
-describe('Hub layout contract — the aggregated tab follows the change signal of the Hub', () => {
+describe("Hub layout contract — the Hub's text view follows the change signal of the Hub", () => {
   it('re-reads the list as soon as the Hub says something changed, without waiting for the next poll', async () => {
     serve();
     let push!: (t: string) => void;
@@ -427,7 +429,7 @@ describe('Hub layout contract — the aggregated tab follows the change signal o
     const fetchMock = vi.fn().mockResolvedValue({ status: 200, ok: true, body } as unknown as Response);
     vi.stubGlobal('fetch', fetchMock);
     try {
-      renderAt(<HubInboxPage />);
+      renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
       await screen.findByText('Cliente a');
       await waitFor(() => expect(fetchMock).toHaveBeenCalled());
       expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/hubs\/hub-1\/events$/);

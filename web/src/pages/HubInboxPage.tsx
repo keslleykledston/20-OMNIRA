@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { hubAPI, type HubCompanyOption, type HubInboxItem, type HubItemDetail, type HubSegmentCounts } from '../lib/hub';
@@ -14,34 +13,29 @@ import { useHubEvents } from '../hooks/useHubEvents';
 import { Drawer, EmptyState, ErrorState, LoadingState } from '../components/primitives';
 import HubInboxList from '../components/hub/HubInboxList';
 import HubItemView from '../components/hub/HubItemView';
-import CompanyFilter from '../components/hub/CompanyFilter';
 import HubInboxToolbar, { segmentOf, type HubView } from '../components/hub/HubInboxToolbar';
 import HubContextPane from '../components/hub/HubContextPane';
 import HubOpenTabs, { type OpenAttendance } from '../components/hub/HubOpenTabs';
 import { Icon } from '../components/primitives';
 
-// "Conversas" for a person the Hub authorized for two or more companies (ADR-0039): ONE inbox across every company they are
-// authorized to serve, with a company filter where a single-company person has the channel selector. What appears here is
-// decided by the server from their live grants; nothing in this page chooses a tenant. Replying needs a reply-capable grant.
-// It is chosen by ConversationsEntry, not by a menu entry of its own (the old "Hub" item was the same inbox under another name).
-// `embedded` is the page living inside the Conversas tabs: the tabs are how one reaches an instance's full inbox, so the link to it
-// is not shown. `onlyCompany` pins the list to ONE instance (the tab of an instance the person reaches only through the Hub): the
-// title row and the company filter go away, the tab already says which instance it is. `notice` is a line shown above the list.
-function emptyText(view: HubView, search: string, filtered: boolean): string {
+// The Hub's text view of ONE instance (ADR-0039/0040): what "Conversas" shows for an instance the person reaches through the Hub WITHOUT the full context
+// (a grant without serving keys, such as the Access panel's read/reply, or delegated serving off). What appears here is decided by the server from their
+// live grants; nothing in this page chooses a tenant (`onlyCompany` only narrows the authorized view). Replying needs a reply-capable grant.
+// W5/W6: the aggregated inbox of every instance of a Hub ("Todas") is retired; the Workspace's operations panel says what waits in each operation.
+// It is chosen by ConversationsEntry, never by a menu entry of its own. `notice` is a line shown above the list.
+function emptyText(view: HubView, search: string): string {
   if (search) return 'Nada encontrado para esta busca.';
   if (view === 'closed') return 'Aqui ficam os atendimentos finalizados.';
-  if (view === 'waiting') return filtered ? 'Não há conversas na fila das instâncias selecionadas.' : 'Nenhuma conversa pendente: quando um cliente escrever e ninguém tiver assumido, ela aparece aqui.';
+  if (view === 'waiting') return 'Não há conversas na fila desta instância.';
   if (view === 'mine') return 'Você não está com nenhuma conversa agora. Assuma uma da fila de pendentes.';
-  return filtered ? 'Não há conversas nas instâncias selecionadas.' : 'Você não tem acesso delegado a nenhuma instância neste Hub, ou ainda não há conversas.';
+  return 'Não há conversas nesta instância.';
 }
 
-export default function HubInboxPage({ hubId: preferredHub = '', embedded = false, onlyCompany = '', notice }: { hubId?: string; embedded?: boolean; onlyCompany?: string; notice?: React.ReactNode }) {
+export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice }: { hubId: string; onlyCompany: string; notice?: React.ReactNode }) {
   const queryClient = useQueryClient();
   const hubs = useMyHubs();
   const myTenants = useMyTenants();
-  const [filter, setFilter] = useState<{ hub: string; ids: string[] }>({ hub: '', ids: [] });
   const list = hubs.data ?? [];
-  const [pickedHub, setPickedHub] = useState(preferredHub);
   // The selection remembers which hub it belongs to, so an item id can never be used against another hub (not even for one render).
   const [selection, setSelection] = useState({ hub: '', id: '' });
   const isMobile = useMediaQuery('(max-width: 767px)');
@@ -53,7 +47,7 @@ export default function HubInboxPage({ hubId: preferredHub = '', embedded = fals
   const [view, setView] = useState<HubView>('all');
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounced(search.trim(), 300);
-  const hub = list.find((h) => h.id === pickedHub) ?? list[0];
+  const hub = list.find((h) => h.id === preferredHub);
   const hubId = hub?.id ?? '';
   const selected = selection.hub === hubId ? selection.id : '';
   // The attendances opened as tabs (names the server showed in the list; they authorize nothing). Like the selection they belong to ONE hub.
@@ -109,9 +103,8 @@ export default function HubInboxPage({ hubId: preferredHub = '', embedded = fals
     const ids = tabKey ? tabKey.split(',') : [];
     saveTabs(hubId, { ids, selected: ids.includes(selected) ? selected : '' });
   }, [hubId, restored, tabKey, selected]);
-  // like the selection, the filter belongs to ONE hub
-  const companyIds = onlyCompany ? [onlyCompany] : filter.hub === hubId ? filter.ids : [];
-  const openTabs = companyIds.length > 0 ? allOpenTabs.filter((t) => companyIds.includes(t.tenantId)) : allOpenTabs;
+  const companyIds = [onlyCompany];
+  const openTabs = allOpenTabs.filter((t) => t.tenantId === onlyCompany);
   const closeTab = (id: string) => {
     const idx = openTabs.findIndex((t) => t.id === id);
     const rest = openTabs.filter((t) => t.id !== id);
@@ -210,35 +203,12 @@ export default function HubInboxPage({ hubId: preferredHub = '', embedded = fals
     );
   }
 
-  const scopeLabel = companyIds.length === 0 ? 'Todas as instâncias' : companyIds.length === 1 ? (companies.find((c) => c.id === companyIds[0])?.name ?? '1 instância') : `${companyIds.length} instâncias`;
+  const scopeLabel = companies.find((c) => c.id === onlyCompany)?.name ?? '1 instância';
   const showList = !isMobile || !selected;
   const showDetail = !isMobile || !!selected;
   return (
     <div className="flex h-full min-h-0 flex-col">
       {notice && <div role="note" className="border-b border-border-subtle bg-surface-muted px-4 py-2 text-[12px] text-text-secondary">{notice}</div>}
-      {!onlyCompany && (
-        <div className="flex flex-wrap items-center gap-3 border-b border-border-subtle px-4 py-3">
-          <h1 className="text-lg font-semibold text-text-primary">Conversas</h1>
-          {companies.length > 1 && (
-            <CompanyFilter companies={companies} value={companyIds} onChange={(ids) => { setFilter({ hub: hubId, ids }); setSelection({ hub: hubId, id: '' }); }} />
-          )}
-          {list.length > 1 ? (
-            <label className="flex items-center gap-2 text-sm text-text-secondary">
-              <span className="sr-only">Hub</span>
-              <select aria-label="Trocar de Hub" value={hubId} onChange={(e) => setPickedHub(e.target.value)} className="h-9 rounded-control border border-border-light bg-surface px-2 text-sm font-medium text-text-primary">
-                {list.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
-              </select>
-            </label>
-          ) : (
-            <span className="text-sm text-text-secondary">{hub.name}</span>
-          )}
-          <div className="ml-auto flex items-center gap-3">
-            {!embedded && (myTenants.data?.length ?? 0) > 0 && (
-              <Link to="/inbox?modo=empresa" className="text-sm text-text-secondary underline-offset-2 hover:underline">Caixa completa de uma instância</Link>
-            )}
-          </div>
-        </div>
-      )}
       {/* Which company the person is acting for, said above the panes like the company tabs of the approved design */}
       <div className="flex min-h-9 shrink-0 items-center gap-2 border-b border-border-subtle bg-surface-muted px-4 py-2 text-[11px]">
         <Icon name="supervisor" size={14} className="shrink-0 text-accent-primary" />
@@ -260,7 +230,7 @@ export default function HubInboxPage({ hubId: preferredHub = '', embedded = fals
               {inbox.isLoading && <LoadingState message="Carregando conversas…" />}
               {inbox.isError && <div className="p-4"><ErrorState message="Não foi possível carregar as conversas." action={{ label: 'Tentar novamente', onClick: () => void inbox.refetch() }} /></div>}
               {!inbox.isLoading && !inbox.isError && items.length === 0 && (
-                <EmptyState title="Nenhuma conversa" description={emptyText(view, debouncedSearch, companyIds.length > 0)} />
+                <EmptyState title="Nenhuma conversa" description={emptyText(view, debouncedSearch)} />
               )}
               {items.length > 0 && (
                 <HubInboxList items={items} selectedId={selected} onSelect={(id) => setSelected(id, items.find((i) => i.id === id))} hasMore={!!inbox.hasNextPage} loadingMore={inbox.isFetchingNextPage} onLoadMore={() => void inbox.fetchNextPage()} />

@@ -274,3 +274,47 @@ describe('switching operation', () => {
     expect(localStorage.getItem(ACTING_KEY)).toBeNull()
   })
 })
+
+// W5/W6: the server's counts, the limited operations (instances reached through the Hub without the full context) and the collapsible panel.
+describe('W5/W6 — server counts, limited operations, collapsible panel', () => {
+  const opLimited: WorkspaceOperation = { key: `h:${H}:${C}`, tenant_id: C, tenant_name: 'ISP Gama', acting: `hub:${H}`, hub_id: H, hub_name: 'K3G Hub', limited: true, waiting: 4 }
+
+  it('a limited operation is never the tab operation, never streamed, opens without naming its hub and only changes the in-app location', () => {
+    expect(isCurrentOperation(opLimited, C, H)).toBe(false)
+    expect(liveOperations([opA, opLimited], A, '').map((o) => o.key)).toEqual([])
+    expect(operationUrl(opLimited)).toBe(`/inbox?instancia=${C}`)
+    const same = vi.fn()
+    openOperation(opLimited, undefined, { tenantId: A, actingHub: '' }, same)
+    expect(same).toHaveBeenCalledWith(`/inbox?instancia=${C}`)
+    expect(localStorage.getItem(ACTING_KEY)).toBeNull()
+  })
+
+  it('shows the server count where it gave one (a member operation keeps its own list length) and never lists a limited operation', async () => {
+    stubStreams()
+    autoAnswer = () => [conv('a1'), conv('a2')]
+    renderPanel([opA, { ...opB, waiting: 7 }, opLimited], { tenantId: A, actingHub: '' })
+    expect(await screen.findByLabelText('7 esperando resposta')).toBeInTheDocument() // B: the server's number, not its list of 2
+    expect(await screen.findByLabelText('2 esperando resposta')).toBeInTheDocument() // A (member): its list
+    expect(screen.getByLabelText('4 esperando resposta')).toBeInTheDocument() // the limited operation: the server's number
+    fireEvent.click(screen.getByLabelText('Expandir ISP Gama'))
+    expect(screen.getByText(/conversas e resposta por texto/)).toBeInTheDocument()
+    expect(listCalls(C)).toBe(0)
+    expect(streams.some((s) => s.url.includes(`/tenants/${C}/`))).toBe(false)
+  })
+
+  it('folds to a narrow strip that keeps the total, and the choice is remembered for the browser tab', async () => {
+    stubStreams()
+    sessionStorage.clear()
+    autoAnswer = () => []
+    const view = renderPanel([opA, { ...opB, waiting: 3 }, opLimited], { tenantId: A, actingHub: '' })
+    fireEvent.click(screen.getByRole('button', { name: 'Recolher o painel de operações' }))
+    expect(screen.queryByText('Operações')).toBeNull()
+    expect(await screen.findByLabelText('7 esperando resposta')).toBeInTheDocument()
+    expect(sessionStorage.getItem('omnira.ops.panel.collapsed')).toBe('1')
+    view.unmount()
+    renderPanel([opA], { tenantId: A, actingHub: '' })
+    fireEvent.click(screen.getByRole('button', { name: 'Expandir o painel de operações' }))
+    expect(screen.getByText('Operações')).toBeInTheDocument()
+    expect(sessionStorage.getItem('omnira.ops.panel.collapsed')).toBe('0')
+  })
+})

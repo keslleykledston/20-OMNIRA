@@ -14,8 +14,8 @@ vi.mock('../lib/session', async (orig) => ({ ...(await orig<typeof import('../li
 
 const item = (id: string, over: Partial<HubInboxItem> = {}): HubInboxItem => ({
   id,
-  tenant_id: 'tenant-' + id,
-  tenant_name: 'Instância ' + id,
+  tenant_id: ONLY,
+  tenant_name: 'Instância Um',
   conversation_id: 'conv-' + id,
   customer_name: 'Cliente ' + id,
   channel: 'whatsapp',
@@ -41,7 +41,8 @@ const detail = (it: HubInboxItem, over: Partial<HubItemDetail> = {}): HubItemDet
 
 type Hubs = { id: string; name: string; role: string }[];
 const H1 = { id: 'hub-1', name: 'K3G Service Desk', role: 'hub_agent' };
-const H2 = { id: 'hub-2', name: 'Outro Hub', role: 'hub_agent' };
+// the page is the Hub's text view of ONE instance (W5/W6): the instance the fixtures' first item belongs to
+const ONLY = 'inst-one';
 
 let candidatesReply: object[] = [];
 let hubsReply: Hubs | 404 | 500 = [H1];
@@ -97,7 +98,7 @@ describe('HubInboxPage — availability', () => {
   it('says the Hub is unavailable (and never asks for an inbox) when the server has it off', async () => {
     hubsReply = 404;
     serve();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     expect(await screen.findByText('Hub indisponível')).toBeInTheDocument();
     expect(calls().some((u) => u.includes('/inbox'))).toBe(false);
   });
@@ -105,7 +106,7 @@ describe('HubInboxPage — availability', () => {
   it('says the same for someone who belongs to no Hub', async () => {
     hubsReply = [];
     serve();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     expect(await screen.findByText('Hub indisponível')).toBeInTheDocument();
   });
 
@@ -113,7 +114,7 @@ describe('HubInboxPage — availability', () => {
     hubsReply = 500;
     serve();
     const user = userEvent.setup();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     expect(await screen.findByText('Não foi possível carregar o Hub.')).toBeInTheDocument();
     hubsReply = [H1];
     pages = { 'hub-1': [{ items: [item('a')], has_more: false }] };
@@ -124,49 +125,50 @@ describe('HubInboxPage — availability', () => {
   it('signs the user out when the session is no longer valid', async () => {
     inboxError = 401;
     serve();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await waitFor(() => expect(unauthorized).toHaveBeenCalled());
   });
 });
 
-describe('HubInboxPage — the aggregated inbox', () => {
-  it('lists conversations of several companies, each with the company name in full', async () => {
+describe('HubInboxPage — the text view of one instance', () => {
+  it('lists the conversations of the instance, each with the instance name in full', async () => {
     pages = { 'hub-1': [{ items: [item('a', { unread_count: 3 }), item('b', { status: 'closed' }), item('c', { priority: 'urgent' })], has_more: false }] };
     serve();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     const list = await screen.findByRole('list', { name: 'Conversas do Hub' });
     for (const id of ['a', 'b', 'c']) {
       const row = within(list).getByText('Cliente ' + id).closest('button')!;
-      expect(row).toHaveTextContent('Instância ' + id);
+      expect(row).toHaveTextContent('Instância Um');
     }
     expect(within(list).getByLabelText('3 sem resposta')).toBeInTheDocument();
     expect(within(list).getByText('Finalizado')).toBeInTheDocument();
     expect(within(list).getByText('Urgente')).toBeInTheDocument();
   });
 
-  it('never sends a tenant selector: the inbox is requested by hub only', async () => {
+  it('never sends a tenant selector: the inbox is requested by hub, only narrowed to the instance', async () => {
     pages = { 'hub-1': [{ items: [item('a')], has_more: false }] };
     serve();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await screen.findByText('Cliente a');
     const inboxCalls = vi.mocked(axios.get).mock.calls.filter((c) => String(c[0]).endsWith('/hubs/hub-1/inbox'));
     expect(inboxCalls.length).toBeGreaterThan(0);
     for (const c of inboxCalls) {
       expect(JSON.stringify((c[1] as any)?.params ?? {})).not.toMatch(/tenant/i);
+      expect((c[1] as any)?.params?.companies).toBe(ONLY);
       expect(String(c[0])).not.toMatch(/tenant/i);
     }
   });
 
   it('shows an empty state when there is nothing delegated', async () => {
     serve();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     expect(await screen.findByText('Nenhuma conversa')).toBeInTheDocument();
   });
 
   it('shows an error with retry when the inbox fails', async () => {
     inboxError = 500;
     serve();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     expect(await screen.findByText('Não foi possível carregar as conversas.')).toBeInTheDocument();
   });
 
@@ -177,7 +179,7 @@ describe('HubInboxPage — the aggregated inbox', () => {
     ] };
     serve();
     const user = userEvent.setup();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await screen.findByText('Cliente a');
     await user.click(screen.getByRole('button', { name: 'Carregar mais' }));
     await screen.findByText('Cliente c');
@@ -195,7 +197,7 @@ describe('HubInboxPage — opening a conversation', () => {
     details = { 'hub-1/a': detail(a) };
     serve();
     const user = userEvent.setup();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await user.click((await screen.findByText('Cliente a')).closest('button')!);
     const header = (await screen.findByRole('heading', { name: 'Cliente a' })).closest('header')!;
     expect(header).toHaveTextContent('ISP Roraima');
@@ -215,7 +217,7 @@ describe('HubInboxPage — opening a conversation', () => {
     details = { 'hub-1/a': 404 };
     serve();
     const user = userEvent.setup();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await user.click((await screen.findByText('Cliente a')).closest('button')!);
     expect(await screen.findByText('Não foi possível abrir')).toBeInTheDocument();
     expect(screen.getByText(/acesso pode ter sido encerrado/)).toBeInTheDocument();
@@ -229,30 +231,12 @@ describe('HubInboxPage — opening a conversation', () => {
     details = { 'hub-1/a': detail(a) };
     serve();
     const user = userEvent.setup();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     expect(await screen.findByText('Selecione uma conversa')).toBeInTheDocument();
     const row = (await screen.findByText('Cliente a')).closest('button')!;
     expect(row).toHaveAttribute('aria-pressed', 'false');
     await user.click(row);
     await waitFor(() => expect(row).toHaveAttribute('aria-pressed', 'true'));
-  });
-
-  it('switching hub drops the selection and asks for the other hub only', async () => {
-    hubsReply = [H1, H2];
-    const a = item('a'), z = item('z');
-    pages = { 'hub-1': [{ items: [a], has_more: false }], 'hub-2': [{ items: [z], has_more: false }] };
-    details = { 'hub-1/a': detail(a), 'hub-2/z': detail(z) };
-    serve();
-    const user = userEvent.setup();
-    renderAt(<HubInboxPage />);
-    await user.click((await screen.findByText('Cliente a')).closest('button')!);
-    await screen.findByText('Sem internet desde ontem');
-    await user.selectOptions(screen.getByLabelText('Trocar de Hub'), 'hub-2');
-    expect(await screen.findByText('Cliente z')).toBeInTheDocument();
-    expect(screen.queryByText('Cliente a')).toBeNull();
-    expect(screen.queryByText('Sem internet desde ontem')).toBeNull();
-    expect(screen.getByText('Selecione uma conversa')).toBeInTheDocument();
-    expect(calls().some((u) => u.endsWith('/hubs/hub-2/inbox/a'))).toBe(false); // an item id is never carried across hubs
   });
 });
 
@@ -264,7 +248,7 @@ describe('HubInboxPage — small screens', () => {
     details = { 'hub-1/a': detail(a) };
     serve();
     const user = userEvent.setup();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await user.click((await screen.findByText('Cliente a')).closest('button')!);
     expect(await screen.findByText('Sem internet desde ontem')).toBeInTheDocument();
     expect(screen.queryByRole('list', { name: 'Conversas do Hub' })).toBeNull();
@@ -310,7 +294,7 @@ describe('HubInboxPage — claiming and replying (write path)', () => {
     };
     serve();
     const user = userEvent.setup();
-    renderAt(<HubInboxPage />);
+    renderAt(<HubInboxPage hubId={H1.id} onlyCompany={ONLY} />);
     await user.click((await screen.findByText('Cliente a')).closest('button')!);
     await screen.findByText('Sem internet desde ontem');
     return user;
