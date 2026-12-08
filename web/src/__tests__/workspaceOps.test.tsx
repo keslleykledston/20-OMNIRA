@@ -135,9 +135,11 @@ describe('one request per operation, with its own acting value', () => {
     ])
   })
 
-  it('a delegated operation never shows a group conversation; a member operation does', async () => {
+  it('a group conversation is shown exactly when the server returns it, member or delegated (ADR-0061 G4: the database decides)', async () => {
     autoAnswer = () => [conv('c1'), conv('g1', { conversation_kind: 'group', wa_group_id: 'wg', group_name: 'Grupo' })]
     expect((await fetchOperationWaiting(opA)).items.map((c) => c.id)).toEqual(['c1', 'g1'])
+    expect((await fetchOperationWaiting(opB)).items.map((c) => c.id)).toEqual(['c1', 'g1'])
+    autoAnswer = () => [conv('c1')] // a grant without group.read: the server returns no group, and none appears
     expect((await fetchOperationWaiting(opB)).items.map((c) => c.id)).toEqual(['c1'])
   })
 

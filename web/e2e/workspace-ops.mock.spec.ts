@@ -54,7 +54,7 @@ async function install(page: Page, opts: { opsRoute: boolean; slowMainListOfA?: 
       // the mock server refuses a request whose acting value does not match the tenant (as the real middleware does)
       const ok = tenant === A ? acting === undefined || acting === 'member' : tenant === B ? acting === `hub:${HUB}` : false;
       if (!ok) return route.fulfill({ status: 404, body: 'not found' });
-      const items = tenant === A ? [conv(A1, 'Cliente Alfa')] : [conv(B1, 'Cliente Beta'), conv(GB, 'x', { conversation_kind: 'group', wa_group_id: 'g', group_name: 'Grupo que não deve aparecer' })];
+      const items = tenant === A ? [conv(A1, 'Cliente Alfa')] : [conv(B1, 'Cliente Beta'), conv(GB, 'x', { conversation_kind: 'group', wa_group_id: 'g', group_name: 'Grupo do Hub' })];
       if (sub === 'inbox/conversations') {
         if (url.searchParams.get('waiting') === 'true') return json(route, { items, has_more: false });
         if (tenant === A && opts.slowMainListOfA) await new Promise((r) => setTimeout(r, opts.slowMainListOfA));
@@ -85,7 +85,8 @@ test('the panel groups the operations, reads each with its own acting value and 
   await expect(panel).toBeVisible();
   await expect(panel.getByRole('region', { name: 'ISP Alfa' })).toBeVisible();
   const beta = panel.getByRole('region', { name: 'ISP Beta via K3G Hub' });
-  await expect(beta.getByLabel('1 esperando resposta')).toBeVisible(); // the group of the delegated operation is not counted
+  // ADR-0061 G4: the server returned the group (group.read delegated, inside the contract's queues): the client shows exactly what it got
+  await expect(beta.getByLabel('2 esperando resposta')).toBeVisible();
   await page.evaluate(() => ((window as unknown as { __marker: number }).__marker = 42));
   // streams: the tab's operation by its InboxWorkspace, the other operation by the panel with its own acting value; nothing else
   await expect
@@ -93,7 +94,7 @@ test('the panel groups the operations, reads each with its own acting value and 
     .toEqual([`/tenants/${A}/inbox/events -`, `/tenants/${B}/inbox/events hub:${HUB}`]);
 
   await beta.getByRole('button', { name: 'Expandir ISP Beta' }).click();
-  await expect(beta.getByText('Grupo que não deve aparecer')).toHaveCount(0);
+  await expect(beta.getByText('Grupo do Hub')).toBeVisible();
   await beta.getByText('Cliente Beta', { exact: true }).click();
 
   await expect(page).toHaveURL(new RegExp(`instancia=${B}&hub=${HUB}&conversation_id=${B1}`));

@@ -53,8 +53,9 @@ export interface OperationWaiting {
 }
 
 /**
- * What waits for an answer in one operation (server-side filter `waiting=true`, open conversations, newest first). A delegated operation never
- * shows a group conversation (G4 not done): the server already refuses them; this drops one if it ever came, as a second barrier.
+ * What waits for an answer in one operation (server-side filter `waiting=true`, open conversations, newest first). A group conversation of a
+ * delegated operation is shown exactly when the server returns it (ADR-0061 G4: group.read in the hub's grant and contract, inside the contract's
+ * queue scope, decided by the database); the client adds no rule of its own.
  */
 export async function fetchOperationWaiting(op: WorkspaceOperation, signal?: AbortSignal): Promise<OperationWaiting> {
   const res = await axios.get<{ items?: ConversationItem[]; has_more?: boolean }>(`${API_BASE}/tenants/${op.tenant_id}/inbox/conversations`, {
@@ -62,8 +63,7 @@ export async function fetchOperationWaiting(op: WorkspaceOperation, signal?: Abo
     headers: operationHeaders(op),
     signal,
   })
-  const items = (res.data?.items ?? []).filter((c) => !isDelegated(op) || (c.conversation_kind !== 'group' && !c.wa_group_id))
-  return { items, more: !!res.data?.has_more }
+  return { items: res.data?.items ?? [], more: !!res.data?.has_more }
 }
 
 export const waitingLabel = (w: OperationWaiting | undefined): string => (!w ? '' : w.more ? `${WAITING_LIMIT}+` : w.items.length ? String(w.items.length) : '')
