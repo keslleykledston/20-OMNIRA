@@ -142,3 +142,101 @@ Load 5.6–7.0. Same benchmark, app role, enforce.
 
 Codex review of 000213: no CRITICAL/HIGH/MEDIUM; the LOW (forged-false INSERT on a group conversation) is covered by
 `TestGroupConversationSessionFlagCannotBeForged`.
+
+## Hub delegado (agente do Hub agindo pela empresa), 2026-12-08
+
+Branch `simp/hub-bench` (base 45e2c481). Item 7 do dono e a pendência MEDIUM do ADR-0061 G4 ("a guarda de grupo chama
+`actor_has_permission` por linha no contexto delegado"). Nada implantado.
+
+**Método.** `internal/hub/adapters/hub_rls_bench_integration_test.go` (`TestHubDelegatedRLSCost`), com
+`OMNIRA_RLS_BENCH=1 VERBOSE=1 TIMEOUT=90m HUB_BENCH_COMPARE=1 HUB_BENCH_REPS=5 scripts/test-integration-one.sh ./internal/hub/adapters TestHubDelegatedRLSCost`.
+Postgres 16 descartável, migrator de produção, papel de aplicação, contexto assinado em modo **enforce**. HTTP pelos handlers reais
+(`Delegable` → `AuthorizationMiddleware` → handler, `X-Omnira-Acting-As: hub:<id>`, `WithGroupConversations(true)`); 1 aquecimento + 5 medições por rota
+(o p95 de 5 amostras é praticamente o máximo). SQL: `EXPLAIN (ANALYZE, BUFFERS)` no contexto delegado (`lock_served_tenant`, a mesma porta do
+middleware), mediana de 5. Custo por chamada: o laço de 10 000 linhas do benchmark do membro. `HUB_BENCH_COMPARE=1` desfaz a 000221 com o próprio
+`.down.sql`, mede o "antes", reaplica o `.up.sql` e mede o "depois" **no mesmo banco semeado e na mesma sessão do host**.
+
+**Volume (ISP / terceirização).** 1 hub atendendo 4 empresas; por empresa 4 filas (Suporte, Financeiro, Comercial, Cobrança), 10 000 conversas
+privadas (metade abertas, espalhadas nas filas) com 10 mensagens, 1 sessão de atendimento a cada 2 abertas, 20 grupos `enabled` com conversa aberta
+(espalhados nas filas) e 1 500 mensagens cada, 1 sessão por conversa de grupo, projeção do Hub (`hub_inbox_items`) com todas as conversas. Total:
+520 000 mensagens, 40 080 conversas, 10 080 sessões. Contrato modo **all** e modo **listed** (2 das 4 filas). Sujeitos: supervisor e agente
+membros da empresa (referência), delegado com `group.read` (teto e concessão) e delegado sem `group.read`; chaves comuns
+`conversation.read/.reply/.claim, contact.read, media.read, service.read/.create/.update`.
+
+**Carga do host (1 min, início/fim):** exploratório `hub-bench-1.log` 22,7 / 23,6 (interrompido, ver abaixo); antes×depois `hub-bench-3.log`
+28,3 / 22,2; depois completo `hub-bench-4.log` 35,7 / 48,3. Host compartilhado com outros agentes rodando testes de integração ao mesmo tempo: só
+diferenças muito acima de 20 % são achados. Logs em `/data/cafegpt/tmp/claude-1000/s/206104445057/scratchpad/` (`hub-bench-{1,3,4}.log`,
+`list-plan-delegate.txt`, `gates.log`), fora do git.
+
+### Gargalo achado (provado) e causa
+
+A lista do Workspace delegado levava **~45 s** por página (supervisor membro, mesmos dados: ~3,8 s). Plano capturado
+(`list-plan-delegate.txt`, delegado, jit off): 49,1 s de execução, quase tudo no LATERAL `w` ("esperando desde"): para cada conversa de grupo aberta
+ele lê todas as mensagens inbound (1 500, grupo não tem saída), e cada uma dessas 30 000 linhas pagava a guarda de `messages`
+(`group_conversation_readable`) **e**, pela política delegada de `messages`, a de `conversations` (`group_conversation_access`, 55 000 laços de
+0,44 ms). Custo por chamada no contexto delegado: `actor_has_permission` **756 µs** (membro 12,6 µs), `group_conversation_readable` **829 µs**
+(membro 26 µs), `delegated_permissions` sozinho 137 µs: função SQL chamando função SQL (`actor_has_permission` → `delegated_permissions`),
+montada de novo a cada linha (mesmo mecanismo da causa 1 acima). As guardas que testam `group_conversation_readable` primeiro
+(`service_tasks`, `service_cases`, `context_events`, ...) pagavam isso também nas linhas privadas.
+
+### Correção: migration 000221 (mesmo significado)
+
+O CONJUNTO de empresas cujas conversas de grupo o contexto pode ler é calculado **uma vez por comando** (sub-select sem correlação = InitPlan, o
+padrão de `acting_scope()` da 000114) e cada linha só testa `tenant_id = ANY(conjunto)`. `group_readable_tenants(p_reach)` avalia, para cada
+candidata, as MESMAS funções de antes (`actor_has_permission`, `group_conversation_hub_reach`); candidatas = empresas onde a pessoa tem filiação ou
+concessão (`group_candidate_tenants`, SECURITY DEFINER, só ids da própria pessoa) ou a empresa do contexto delegado; sessão de sistema = termo
+`(SELECT is_system_admin())`. A guarda de `conversations` mantém por linha só o alcance da aba do Hub com a fila (`group_conversation_hub_reach(t,
+fila, true)`), que depende da linha. As 14 guardas de grupo mudam; `group_conversation_readable/access` ficam (SSE e Go). Nada é guardado entre
+comandos. Down restaura as expressões exatas. Equivalência provada por `TestGroupReadableSetAnswersLikeThePerRowPredicate` (10 sujeitos × 3
+empresas × 3 filas, em 6 estados da cadeia: viva, concessão revogada, chave fora da concessão, fora do teto, fila fora do contrato, filiação
+inativa; mais leitura/escrita, tenant B, sistema); vermelho sem a 000221 (função inexistente), verde com ela.
+
+### Resultados (papel de aplicação, enforce; antes×depois na mesma sessão, `hub-bench-3.log`)
+
+| Medida | membro supervisor antes | membro depois | delegado +group.read antes | delegado +group.read depois | delegado −group.read antes | depois | owner (ref.) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| HTTP lista, 1ª página (p50) | 3 820 ms | 589 ms | **45 626 ms** | **376 ms** | 213 ms | 207 ms | |
+| HTTP lista, página 2 (cursor) | 1 163 ms | 452 ms | 289 ms | 340 ms | 339 ms | 242 ms | |
+| HTTP lista, filtro de fila | 1 199 ms | 279 ms | **11 147 ms** | **242 ms** | 210 ms | 135 ms | |
+| HTTP lista, busca q= | 194 ms | 78 ms | 122 ms | 106 ms | 119 ms | 63 ms | |
+| HTTP histórico (status=closed) | 1 071 ms | 445 ms | 288 ms | 328 ms | 272 ms | 213 ms | |
+| HTTP lista, só grupos | 2 676 ms | 173 ms | **42 362 ms** | **166 ms** | 40 ms | 79 ms | |
+| HTTP mensagens, conversa privada | 30 ms | 9 ms | 39 ms | 111 ms | 48 ms | 66 ms | |
+| HTTP linha do tempo, privada | 18 ms | 5 ms | 35 ms | 31 ms | 106 ms | 48 ms | |
+| HTTP mensagens, conversa de grupo | 19 ms | 11 ms | 134 ms | 32 ms | **1 160 ms** (vazia) | **67 ms** (vazia) | |
+| HTTP mensagens de grupo, página 2 | 27 ms | 12 ms | 109 ms | 28 ms | | | |
+| SQL conversas abertas, 50 mais novas | 33 ms | 35 ms | 23 ms | 13 ms | 27 ms | 10 ms | 0,05 ms |
+| SQL contar conversas de grupo | 1,5 ms | 1,4 ms | 22 ms | 7,6 ms | 20 ms | 5,4 ms | 0,02 ms |
+| SQL página de mensagens, grupo | 3,2 ms | 1,7 ms | 85 ms | 10 ms | **1 099 ms** | **3,3 ms** | 0,04 ms |
+| SQL contar mensagens de 1 grupo (1 500) | 45 ms | 12 ms | **2 296 ms** | **12 ms** | 1 212 ms | 3,5 ms | 0,15 ms |
+| SQL contar mensagens de grupo da empresa (30 000) | 1 722 ms | 1 079 ms | **23 937 ms** | **76 ms** | 23 524 ms | 55 ms | 36 ms |
+| SQL contar sessões abertas | 17 ms | 17 ms | 13 029 ms | 12 218 ms | 12 952 ms | 12 491 ms | 0,4 ms |
+
+Modo **listed** (2 das 4 filas, depois, `hub-bench-3.log`): delegado +group.read lista 186 ms, filtro de fila 177 ms, só grupos 89 ms, mensagens de
+grupo 41 ms; −group.read lista 166 ms. Rodadas diferentes de p50 abaixo de ~100 ms variam com a carga (ex.: mensagens privadas do delegado 39 → 111 ms na mesma rodada: ruído, não regressão: numa mensagem privada a guarda já parava em `NOT in_group_conversation` antes e depois). Rodada completa só "depois" (`hub-bench-4.log`, carga maior): delegado +group.read lista 325 ms, supervisor
+1 519 ms (a primeira medida do supervisor oscilou 589–1 519 ms entre rodadas: carga, não concluído).
+
+| Outras medidas (depois, `hub-bench-4.log`) | Resultado |
+|---|---|
+| `GET /me/operations?include=waiting,limited` (4 operações delegadas com contagem) | delegado +group.read 1 054 ms (listed 956), −group.read 689 ms; membro sem operação de Hub 7,7 ms (não equivalente) |
+| SSE delegado, ciclo de recheck (AuthorizeServing + ScopeUnrestricted + GroupsReadableServing, 3 transações) | p50 27 ms / p95 36 ms (all); 47 / 89 ms (listed) — a cada `DelegatedRecheck − DatabaseTimeout` (padrão 15 s) |
+| SSE delegado, filtro por evento (`ServingConversationVisible`) | p50 15,5 ms (all), 25 ms (listed) |
+| Revogação: concessão revogada → próxima requisição (lista e mensagens de grupo) | 404 em 2,5–2,8 ms (p50, 5 tentativas cada); recheck do SSE recusa em 1,6 ms |
+| `group.read` tirado da concessão / do teto, fila fora do contrato → mensagens do grupo | próxima requisição já vazia (200 com 0 itens, a mesma resposta de uma conversa inexistente) em 20–26 ms |
+| Tempo até o stream SSE cair após revogação | limitado pelo intervalo do recheck (padrão 15 s, código `sse.go`); não medido de ponta a ponta |
+
+### Ficou aberto (medido, não corrigido aqui)
+
+- **Sessões de atendimento no contexto delegado (pré-existente, 000154).** `service_sessions_acting_scope` chama
+  `service_conversation_visible()` por linha: **5,0 ms por chamada** no delegado (membro 0,23 ms; cada chamada refaz a consulta de conversas com
+  as InitPlans de `acting_scope()` da política delegada). Lista de sessões abertas no formato da rota `GET .../service-sessions` (50 mais novas):
+  281 ms delegado × 20 ms membro; painel (sessão de uma conversa) 11 ms × 0,4 ms; contar todas as abertas 12–14 s (nenhuma rota faz isso hoje). Não
+  tem relação com grupos e a correção exige reestruturar as políticas da 000154 (calcular a visibilidade por comando, como a 000221): fica proposta,
+  com este benchmark como prova de antes/depois.
+- `GET /me/operations?include=waiting` ~1 s para 4 empresas × 10 000 itens da projeção (opt-in, contagem). Sem referência equivalente de membro.
+- `actor_has_permission` no contexto delegado continua 756 µs por chamada; depois da 000221 nenhuma guarda de grupo o chama por linha, mas
+  qualquer política nova que o chame por linha paga isso.
+- Supervisor membro: contar 30 000 mensagens de grupo ainda 1 079 ms (outras políticas de membro por linha; não investigado).
+- Gates: `internal/groups/adapters`, `internal/servicectx/adapters`, `internal/inbox/adapters`, `internal/attendance/adapters` ok;
+  `internal/hub/adapters`: `TestMyOperationsWaitingPerOperation` falha COM e SEM a 000221 (pré-existente, não tocado);
+  `TestHubEvents_ABurstIsOneSignal...` falhou uma vez no pacote inteiro sob carga ~30 e passou 3× isolado com a 000221 (instável sob carga).
