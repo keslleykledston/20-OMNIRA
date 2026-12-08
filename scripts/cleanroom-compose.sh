@@ -14,6 +14,7 @@ P=omnira-cr
 free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
 WEB_PORT=$(free_port); API_PORT=$(free_port)
 rand() { head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24; }
+export OMNIRA_ENV=development OMNIRA_AUTH_MODE=mock OMNIRA_DEV_AUTH_ENABLED=true   # explicit: the compose file has no default mode
 export OMNIRA_DB_NAME=omnira_cr POSTGRES_PASSWORD="$(rand)" OMNIRA_APP_DB_PASSWORD="$(rand)"
 export OMNIRA_CREDENTIALS_KEY="$(head -c 32 /dev/urandom | base64)"
 WK="$(rand)"; export WAHA_API_KEY="$WK" OMNIRA_WAHA_API_KEY="$WK" OMNIRA_WAHA_ENABLED=true

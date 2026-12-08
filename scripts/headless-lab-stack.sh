@@ -43,6 +43,8 @@ if not os.path.exists(env_path):   # secrets are generated once, kept only in th
     with open(env_path, "w") as f:
         f.write(f"""COMPOSE_PROJECT_NAME=omnira-hl
 OMNIRA_ENV=development
+OMNIRA_AUTH_MODE=mock
+OMNIRA_DEV_AUTH_ENABLED=true
 OMNIRA_DB_NAME=omnira_hl
 OMNIRA_APP_DB_PASSWORD={secrets.token_hex(12)}
 POSTGRES_PASSWORD={secrets.token_hex(12)}
@@ -56,6 +58,12 @@ OMNIRA_HEADLESS_WEBHOOK_RETRY_HOURS=72
 OMNIRA_PUBLIC_BASE_URL=http://127.0.0.1:43000
 """)
     os.chmod(env_path, 0o600)
+else:   # a lab .env written before the compose file stopped defaulting to mock: add the explicit development sign-in once
+    cur = open(env_path).read()
+    add = [l for l in ("OMNIRA_AUTH_MODE=mock", "OMNIRA_DEV_AUTH_ENABLED=true") if l.split("=")[0] + "=" not in cur]
+    if add:
+        with open(env_path, "a") as f:
+            f.write("\n".join(add) + "\n")
 print("lab compose:", os.path.join(lab, "docker-compose.yml"))
 print("lab env    :", env_path, "(secrets generated once; not printed)")
 PY

@@ -17,7 +17,7 @@ DB=omnira_e2e; API_PORT=28961; WEB_PORT=4173; WAHA_PORT=23200; SMTP_PORT=12525; 
 # and (b) NATS reachable on its fixed port — not any particular Compose project or
 # container_name. Resolve the Postgres container by which one actually publishes
 # 127.0.0.1:55434 (works for docker-compose.yml's "omnira-postgres" and for
-# docker-compose.prod.yml's project-prefixed name alike); NATS only needs the port
+# a project-prefixed container name alike); NATS only needs the port
 # open, no exec. E2E_PG_CONTAINER/E2E_NATS_PORT remain explicit overrides.
 resolve_pg_container() {
   [ -n "${E2E_PG_CONTAINER:-}" ] && { echo "$E2E_PG_CONTAINER"; return; }
@@ -60,14 +60,14 @@ docker run -d --name omnira-e2e-valkey -p 127.0.0.1:$VALKEY_PORT:6379 valkey/val
 for i in $(seq 1 20); do docker exec omnira-e2e-valkey valkey-cli ping >/dev/null 2>&1 && break; sleep 1; done
 docker exec omnira-e2e-valkey valkey-cli ping >/dev/null 2>&1 || die "valkey not healthy"
 KEY=$(head -c 32 /dev/urandom | base64)
-# OMNIRA_ENV defaults to "development" (config.go), which allows dev auth, but the
+# OMNIRA_ENV and OMNIRA_AUTH_MODE=mock must be explicit (config.go refuses an implicit mock); the dev
 # route only registers when OMNIRA_DEV_AUTH_ENABLED=true is explicit (IAM1 hardening:
 # neither a missing OMNIRA_ENV nor a forgotten flag alone opens the door). Without it
 # /login never renders the email field ("no auth method configured") and every test
 # that logs in times out waiting for a field that doesn't exist.
 ENVS=(-e OMNIRA_CREDENTIALS_KEY="$KEY" -e OMNIRA_NATS_URL="nats://127.0.0.1:$NATS_PORT"
       -e OMNIRA_VALKEY_URL="redis://127.0.0.1:$VALKEY_PORT/0"
-      -e OMNIRA_ENV=development -e OMNIRA_DEV_AUTH_ENABLED=true
+      -e OMNIRA_ENV=development -e OMNIRA_AUTH_MODE=mock -e OMNIRA_DEV_AUTH_ENABLED=true
       -e OMNIRA_WAHA_ENABLED=true -e OMNIRA_WAHA_BASE_URL=http://127.0.0.1:$WAHA_PORT -e OMNIRA_WAHA_API_KEY=$WAHA_KEY
       -e OMNIRA_PUBLIC_BASE_URL=http://host.docker.internal:$API_PORT
       # invitation e-mail: the invitation-email spec runs its own plaintext SMTP sink on this port

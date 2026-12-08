@@ -40,3 +40,6 @@ backups/
 # build outputs at the repo root (were committed by mistake in b330ccd2)
 /omnira-api
 /omnira-worker
+
+# Host-specific compose files are explicit (COMPOSE_FILE in .env), never an auto-loaded override in the repository.
+docker-compose.override.yml
