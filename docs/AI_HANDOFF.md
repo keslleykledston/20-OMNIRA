@@ -23,3 +23,12 @@ Produto: atendimento privado e em grupos, incluindo operação própria e delega
 - `go test ./...` passou no worktree. Build frontend passou no checkout original. Vitest completo: 1343 passaram, 1 falhou em `PlatformReleasesPage.test.tsx:885` (expectativa de data/hora); causa não investigada. Não confundir testes com validação E2E.
 - Prioridade: concluir diagnóstico com inventário e matriz de capacidades; testar banco isolado e jornadas reais; investigar ingestão de grupos, concorrência, revogação realtime e fluxo Hub; desenhar migração aditiva antes de consolidar modelos.
 - Não foram realizadas migrations, implantação, push, PR ou operações no banco de produção. Não há evidência suficiente para declarar cenários P0 aprovados.
+
+## Revisão de segurança — 2026-12-07
+
+- WIP 68b9f727 revertida por 7dc1a9e4 antes de integração: `group_id` não está disponível na API e migration 208 foi retirada da branch. Histórico e proposta preservados nos commits 68b9f727 e bf3fe5fe; patch adicional em `/tmp/omnira-208-pg.patch`.
+- Revisão independente encontrou duas falhas: INSERT direto sem `group.read` na RLS e exposição por tarefas/solicitações externas ligadas simultaneamente a caso de grupo e sessão delegada. Auditar também `context_events`, `service_external_links`, `external_record_requests`, recibos e propostas antes de reintroduzir. Não interpretar ausência da funcionalidade como conclusão do requisito de produto.
+- PostgreSQL/NATS descartáveis iniciaram, porém migrador foi interrompido antes dos testes; 208 permanece NÃO VALIDADA. Antes da reintrodução testar SQL runtime adversarial, endpoints e revogação; validação do teste cross-tenant precisa chave inédita e erro específico.
+- Revisão Workspace: contexto global localStorage compartilhado entre abas, interceptor pode sobrescrever header delegado explícito e stream não depende do Hub. Troca sem reload permanece insegura; implantar contexto atômico por aba e geração por operação antes de trocar comportamento.
+- Interceptor Axios preserva cabeçalho de Hub explicitamente definido pela requisição mesmo após troca do Hub global. 87 testes frontend em 7 arquivos e `tsc --noEmit` passaram; requests sem escopo explícito, ABA e streams continuam pendentes. Reload permanece.
+- Após reversão 208, `GOMAXPROCS=2 go test -p 1 ./internal/servicectx/... ./internal/groups/adapters ./internal/channels/adapters/waha` passou; integrações condicionais não executadas.

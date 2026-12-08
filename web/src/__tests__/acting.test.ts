@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import axios from 'axios'
-import { ACTING_HEADER, clearActing, getActingHub, getActingName, installActingInterceptor, isActing, messageMediaUrl, setActing } from '../lib/acting'
+import { ACTING_HEADER, clearActing, getActingHub, getActingName, installActingInterceptor, isActing, messageMediaUrl, scopedHeaders, setActing } from '../lib/acting'
 import { clearSession } from '../lib/session'
 import { enterDelegatedInstance, leaveDelegatedInstance, switchTenant } from '../lib/tenants'
 
@@ -49,6 +49,23 @@ describe('acting context', () => {
     expect(messageMediaUrl('T-B', 'M1')).toBe('/api/v1/tenants/T-B/messages/M1/media')
     setActing('hub-1', 'Beta')
     expect(messageMediaUrl('T-B', 'M1')).toBe('/api/v1/hubs/hub-1/serve/T-B/messages/M1/media')
+  })
+
+  it('keeps the request’s explicit Hub when the active Hub changes before dispatch', async () => {
+    installActingInterceptor()
+    setActing('hub-1', 'Beta')
+    const request = axios.get('/api/v1/tenants/T-B/inbox/conversations', {
+      headers: scopedHeaders({ tenantId: 'T-B', hubId: 'hub-1' }),
+      adapter: async (config) => ({
+        data: config.headers.get(ACTING_HEADER),
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      }),
+    })
+    setActing('hub-2', 'Beta')
+    expect((await request).data).toBe('hub:hub-1')
   })
 
   it('a sign-out never keeps the delegated context', () => {

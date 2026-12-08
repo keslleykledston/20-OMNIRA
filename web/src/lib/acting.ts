@@ -74,6 +74,7 @@ export function installActingInterceptor(): void {
   if (installed) return
   installed = true
   axios.interceptors.request.use((config) => {
+    if (config.headers.has(ACTING_HEADER)) return config
     const hub = getActingHub()
     if (!hub) return config
     const tenant = getTenantId()
