@@ -36,3 +36,7 @@ backups/
 /omnira-hubctl
 /omnira-update-agent
 /omnira-updatectl
+
+# build outputs at the repo root (were committed by mistake in b330ccd2)
+/omnira-api
+/omnira-worker
