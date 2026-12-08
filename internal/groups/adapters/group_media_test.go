@@ -133,7 +133,11 @@ func TestGroupMediaRepositoryEnqueueVisionRespectsTheTenantAIOptInGate(t *testin
 	gidB := e.group(tenantB, connB, jid1, "Do B", true)
 	mA := e.groupMediaMessage(tenantA, gidA, "/api/files/a.jpg", "image/jpeg")
 	mB := e.groupMediaMessage(tenantB, gidB, "/api/files/b.jpg", "image/jpeg")
-	e.exec(`UPDATE wa_group_message_media SET status='clean', mime='image/jpeg' WHERE group_message_id IN ($1,$2)`, mA, mB)
+	// a captured but unclassified (pending) group of the opted-in tenant: its media is stored, never analysed
+	gidP := e.group(tenantA, connA, jid2, "Pendente", false)
+	e.exec(`UPDATE wa_groups SET reading_state='pending' WHERE id=$1`, gidP)
+	mP := e.groupMediaMessage(tenantA, gidP, "/api/files/p.jpg", "image/jpeg")
+	e.exec(`UPDATE wa_group_message_media SET status='clean', mime='image/jpeg' WHERE group_message_id IN ($1,$2,$3)`, mA, mB, mP)
 	e.exec(`INSERT INTO tenant_ai_integrations(tenant_id, provider, enabled, secret_ciphertext, consent_at, group_media_enabled) VALUES($1,'gemini',true,'\x00','now'::timestamptz,true)`, tenantA)
 	e.exec(`INSERT INTO tenant_ai_integrations(tenant_id, provider, enabled, secret_ciphertext, consent_at, group_media_enabled) VALUES($1,'gemini',true,'\x00','now'::timestamptz,false)`, tenantB)
 
@@ -147,6 +151,9 @@ func TestGroupMediaRepositoryEnqueueVisionRespectsTheTenantAIOptInGate(t *testin
 	}
 	if got := e.count(`SELECT count(*) FROM wa_group_message_analysis WHERE tenant_id=$1 AND kind='description'`, tenantA); got != 1 {
 		t.Fatalf("A's analysis row = %d", got)
+	}
+	if got := e.count(`SELECT count(*) FROM wa_group_message_analysis WHERE group_message_id=$1`, mP); got != 0 {
+		t.Fatalf("a pending group's media was sent to the AI: %d", got)
 	}
 	if got := e.count(`SELECT count(*) FROM wa_group_message_analysis WHERE tenant_id=$1`, tenantB); got != 0 {
 		t.Fatalf("B opted into 1:1 vision but never into group_media_enabled, yet got a row: %d", got)

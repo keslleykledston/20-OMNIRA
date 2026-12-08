@@ -108,7 +108,8 @@ func TestIntakePendingCaptureIsOptInAndNeverStoresExcludedGroups(t *testing.T) {
 	}
 
 	e.pendingCapture(tenantA, true)
-	// The unknown group: registered as pending and stored. Its media is NOT referenced (nothing is downloaded).
+	// The unknown group: registered as pending and stored WITH its media (an authorized group loses nothing before it is
+	// classified; the file goes through the same fetch + antivirus, and AI never reads a pending group).
 	m := groupMsg(connA, jid1, "m-on", "primeira mensagem", sent)
 	m.Type, m.Media = "image", &channeldomain.InboundMedia{Kind: channeldomain.MediaKindImage, MediaRef: "http://waha/file", MimeType: "image/jpeg"}
 	if ing, dup := process(connA, "on-1", m); !ing || dup {
@@ -121,11 +122,11 @@ func TestIntakePendingCaptureIsOptInAndNeverStoresExcludedGroups(t *testing.T) {
 	if s, en := e.readingState(gid); s != readingPending || en {
 		t.Fatalf("captured group state = %s enabled=%v, want pending/false", s, en)
 	}
-	if n := e.count(`SELECT count(*) FROM wa_group_messages WHERE group_id=$1 AND media_ref='' AND body='primeira mensagem'`, gid); n != 1 {
-		t.Fatalf("pending message stored without media ref: %d", n)
+	if n := e.count(`SELECT count(*) FROM wa_group_messages WHERE group_id=$1 AND media_ref='http://waha/file' AND body='primeira mensagem'`, gid); n != 1 {
+		t.Fatalf("pending message stored with its media ref: %d", n)
 	}
-	if n := e.count(`SELECT count(*) FROM wa_group_message_media mm JOIN wa_group_messages m ON m.id=mm.group_message_id WHERE m.group_id=$1`, gid); n != 0 {
-		t.Fatalf("a pending group's media was enqueued for download: %d", n)
+	if n := e.count(`SELECT count(*) FROM wa_group_message_media mm JOIN wa_group_messages m ON m.id=mm.group_message_id WHERE m.group_id=$1`, gid); n != 1 {
+		t.Fatalf("a captured pending group's media must be enqueued for download (WAHA keeps files minutes): %d", n)
 	}
 	if dedup("on-1") != 1 {
 		t.Fatal("a stored pending message must leave its dedup record")

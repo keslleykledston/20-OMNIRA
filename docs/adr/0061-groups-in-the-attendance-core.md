@@ -66,3 +66,51 @@ Com `OMNIRA_GROUP_CONVERSATIONS_ENABLED` ligado (padrão desligado; desligado na
   sessão de sistema. SSE: ver Consequências.
 - **API.** `ConversationItem`: `group_name`, `group_account_id`, `group_account_name` (só conversa de grupo). `MessageItem`:
   `author_participant_id`, `author_name`, `author_phone`, `reply_to_message_id` (só mensagem de conversa de grupo). Evento de tempo real: `group`.
+
+## Fonte de verdade das mensagens de grupo (decisão 2026-12-08)
+
+**Alvo:** `messages` é a única fonte operacional de mensagem, privada ou de grupo: conversa, atendimento, mídia servida ao agente, transcrição, IA, API externa e eventos. Uma regra por capacidade.
+
+**`wa_group_messages` tem uma função legítima, e só ela: área de captura de grupo sem atendimento.** Ela guarda mensagens de grupo que ainda não pertencem a nenhuma conversa: grupo `pending` capturado e histórico anterior à flag. A conversa privada nasce na primeira mensagem; um grupo pendente, não, porque ninguém decidiu atendê-lo. É o mesmo papel de uma fila de entrada, não de um segundo modelo de atendimento.
+
+| Pergunta | Regra |
+|---|---|
+| Fonte de verdade | grupo `enabled` com conversa: `messages`. Grupo `pending`: `wa_group_messages` (captura) até ser habilitado. |
+| Deduplicação | o id do provedor é único nas duas tabelas (`ON CONFLICT`), e a cópia acontece na mesma transação da ingestão. |
+| Consistência e falha parcial | uma transação por mensagem: ou as duas linhas são gravadas, ou nenhuma, e o provedor reentrega. Não há sincronizador assíncrono. |
+| Histórico | ao abrir a conversa, o backfill copia as últimas 200, de forma idempotente. |
+| Mídia | baixada uma vez. Para grupo habilitado, pelo pipeline do inbox; para pendente, pelo pipeline do grupo, com a mesma quarentena e o mesmo antivírus. A IA só lê grupos `enabled`. |
+| Retenção e exclusão | a mídia segue o expurgo de cada pipeline. "Apagar histórico" (group.manage) apaga a captura; as mensagens já em atendimento seguem a retenção de conversas. |
+| Migração dos dados antigos | não move nada à força: o backfill cobre o que vira atendimento. A cópia em massa fica para G3, com script de verificação. |
+
+**G3 (consolidação, sem tabela nova nem sincronizador):**
+1. Os consumidores (groupai, observador, intelligence, API externa, organizador do Hub e aba Grupos) passam a ler `messages` quando a mensagem está em conversa.
+2. A ingestão de grupo `enabled` deixa de gravar em `wa_group_messages` e grava só em `messages`. `wa_group_messages` fica para `pending` e legado.
+3. Ao habilitar um grupo, a captura pendente é promovida para a conversa pelo mesmo backfill.
+
+Nenhuma tabela ou dado é removido sem script de verificação de contagem, como `scripts/test-migration-sequence.sh`.
+
+## Estados de um grupo (decisão 2026-12-08)
+
+| Estado | O que o OMNIRA guarda | Quem vê |
+|---|---|---|
+| A. Autorizado e não classificado (`pending` com `group_pending_capture` ligado na empresa) | texto **e mídia**: a mídia é baixada na hora, porque o WAHA guarda arquivos por cerca de 3 min, e passa pela mesma quarentena e antivírus. Nada de IA. | só quem classifica (`group.manage`) |
+| B. Excluído pelo admin (`excluded`) | nada a partir da exclusão | — |
+| C. Fora do escopo (`pending` com captura desligada) | nada; só a contagem em métrica | — |
+
+O histórico que o provedor não entrega não é recuperado. A tela de Grupos mostra o estado de cada grupo ("Aguardando classificação" ou "Excluído") e o efeito do interruptor de captura.
+
+## WhatsApp Oficial (Meta) e grupos
+
+Conforme a documentação atual da Meta (Groups API):
+- os grupos são criados pela própria empresa via API, por convite e com até 8 participantes;
+- a mensagem chega no webhook `messages` com `messages[].group_id`, e `from` é o participante;
+- o status de envio vem com `recipient_type: "group"`;
+- tipo não suportado chega como `type: "unsupported"`, erro 130501;
+- os tipos suportados são texto, mídia e templates.
+
+Isso não cobre os grupos de clientes já existentes no WhatsApp. Esses continuam pelo WAHA.
+
+**Hoje:** uma mensagem de grupo da Meta é reconhecida pelo `group_id`, confirmada ao provedor, contada em `omnira_meta_group_messages_skipped_total` e não armazenada. Nunca vira conversa 1:1.
+
+**Quando uma conta tiver a Groups API habilitada:** o adaptador Meta entrega a mensagem ao mesmo núcleo de grupos, com `provider_group_id` igual ao `group_id` e mesma ingestão, estado, conversa e envio, atrás de uma capacidade da conexão. Não haverá uma segunda implementação. Até lá, a conexão Meta não anuncia grupos e a interface informa a limitação.

@@ -16,9 +16,9 @@ func TestIntakeDecisionByReadingStateAndCapture(t *testing.T) {
 		{"excluded, capture off", readingExcluded, true, false, false, false},
 		{"excluded, capture on: never stored", readingExcluded, true, true, false, false},
 		{"pending, capture off: dropped as before", readingPending, true, false, false, false},
-		{"pending, capture on: text only", readingPending, true, true, true, false},
+		{"pending, capture on: stored with media (nothing lost before classification)", readingPending, true, true, true, true},
 		{"unknown, capture off: dropped as before", "", false, false, false, false},
-		{"unknown, capture on: text only", "", false, true, true, false},
+		{"unknown, capture on: stored with media", "", false, true, true, true},
 	} {
 		store, media := intakeDecision(tc.state, tc.known, tc.capture)
 		if store != tc.store || media != tc.storeMedia {
