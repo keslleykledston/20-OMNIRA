@@ -167,7 +167,29 @@ for v in $(echo "$NEWER" | sort -r); do
       if mig "$PWD/migrations" down "$v" >"$WORK/refuse219.log" 2>&1; then fail "$v down lost a media reference it could not rebuild"; fi
       grep -q "000219 down: 1 group messages in attendances cannot be rebuilt" "$WORK/refuse219.log" || { cat "$WORK/refuse219.log"; fail "$v refused for another reason (media ref)"; }
       sql -c "DELETE FROM messages WHERE id='99999999-9999-9999-9999-999999999992'"
-      echo "   refused OK (no provider id, provider id over 300, body over 20000, media reference over 2000)"
+      sql -c "INSERT INTO messages(id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, provider_message_id, media_ref, mime_type)
+                VALUES ('99999999-9999-9999-9999-999999999992','$T','$CONV','$C','outbound','image','tipo longo','long-mime','waha://x',repeat('m', 101))"
+      sql -c "UPDATE messages SET status='sent' WHERE id='99999999-9999-9999-9999-999999999992'"
+      if mig "$PWD/migrations" down "$v" >"$WORK/refuse219.log" 2>&1; then fail "$v down lost a media type it could not rebuild"; fi
+      grep -q "000219 down: 1 group messages in attendances cannot be rebuilt" "$WORK/refuse219.log" || { cat "$WORK/refuse219.log"; fail "$v refused for another reason (mime)"; }
+      sql -c "DELETE FROM messages WHERE id='99999999-9999-9999-9999-999999999992'"
+      echo "   refused OK (no provider id, provider id over 300, body over 20000, media reference over 2000, media type over 100)"
+      echo "== down $v must refuse a quote of another group's message (never re-point it by provider id to a message of this group)"
+      G_X=44444444-4444-4444-4444-444444444499; CONV_X=77777777-7777-7777-7777-777777777799
+      sql <<SQL
+INSERT INTO wa_groups(id, tenant_id, channel_connection_id, provider_group_id, name, enabled) VALUES ('$G_X','$T','$C','120363000000000099@g.us','Outro', true);
+INSERT INTO conversations(id, tenant_id, wa_group_id, channel_connection_id, conversation_kind, title, status, automation_mode)
+  VALUES ('$CONV_X','$T','$G_X','$C','group','Outro','open','none');
+INSERT INTO messages(id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, provider_message_id)
+  VALUES ('99999999-9999-9999-9999-9999999999b1','$T','$CONV_X','$C','inbound','text','no outro grupo','other-1');
+INSERT INTO messages(id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, provider_message_id, reply_to_external_message_id, reply_to_message_id)
+  VALUES ('99999999-9999-9999-9999-9999999999b2','$T','$CONV','$C','inbound','text','cita o outro grupo','cross-1','m1','99999999-9999-9999-9999-9999999999b1');
+SQL
+      if mig "$PWD/migrations" down "$v" >"$WORK/refuse219c.log" 2>&1; then fail "$v down re-pointed a quote of another group"; fi
+      grep -q "000219 down: 1 rebuilt group messages quote a message that has no capture row in their group" "$WORK/refuse219c.log" || { cat "$WORK/refuse219c.log"; fail "$v refused for another reason (cross-group quote)"; }
+      sql -c "DELETE FROM messages WHERE id IN ('99999999-9999-9999-9999-9999999999b2','99999999-9999-9999-9999-9999999999b1');
+              DELETE FROM conversations WHERE id='$CONV_X'; DELETE FROM wa_groups WHERE id='$G_X'"
+      echo "   refused OK"
       echo "== down $v must refuse while an AI row could not move back (a message hidden by 'Apagar histórico' with a job on it)"
       sql -c "INSERT INTO messages(id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, provider_message_id, created_at)
                 VALUES ('99999999-9999-9999-9999-999999999993','$T','$CONV','$C','inbound','text','apagada do arquivo','hid-1', now() - interval '100 minutes');

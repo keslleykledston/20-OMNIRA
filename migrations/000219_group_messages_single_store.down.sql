@@ -45,14 +45,18 @@ SELECT r.tenant_id, r.group_id, r.provider_message_id, left(COALESCE(cp.external
   FROM g3b_rebuild r
   LEFT JOIN channel_participants cp ON cp.tenant_id = r.tenant_id AND cp.id = r.sender_channel_participant_id;
 
--- the quoted message, as the capture links it: the capture row of the message the conversation links (promoted or rebuilt), else the
--- capture's own rule (latest row of the group with that provider id or WAHA tail)
-UPDATE wa_group_messages gm SET reply_to_group_message_id = COALESCE(
-         (SELECT q.id FROM wa_group_messages q WHERE q.tenant_id = r.tenant_id AND q.message_id = r.reply_to_message_id AND q.group_id = r.group_id),
-         (SELECT q.id FROM wa_group_messages q
-           WHERE q.tenant_id = r.tenant_id AND q.group_id = r.group_id AND q.id <> gm.id
-             AND (q.provider_message_id = r.reply_to_external_message_id OR split_part(q.provider_message_id, '_', 3) = r.reply_to_external_message_id)
-           ORDER BY q.sent_at DESC LIMIT 1))
+-- the quoted message, as the capture links it. When the conversation links it (reply_to_message_id) that link alone decides: the capture row of
+-- that message (promoted or rebuilt) in the SAME group. Only without it, the capture's own rule (latest row of the group with that provider id
+-- or WAHA tail).
+UPDATE wa_group_messages gm SET reply_to_group_message_id = CASE
+         WHEN r.reply_to_message_id IS NOT NULL THEN
+           (SELECT q.id FROM wa_group_messages q WHERE q.tenant_id = r.tenant_id AND q.message_id = r.reply_to_message_id AND q.group_id = r.group_id)
+         ELSE
+           (SELECT q.id FROM wa_group_messages q
+             WHERE q.tenant_id = r.tenant_id AND q.group_id = r.group_id AND q.id <> gm.id
+               AND (q.provider_message_id = r.reply_to_external_message_id OR split_part(q.provider_message_id, '_', 3) = r.reply_to_external_message_id)
+             ORDER BY q.sent_at DESC LIMIT 1)
+         END
   FROM g3b_rebuild r
  WHERE gm.tenant_id = r.tenant_id AND gm.message_id = r.id
    AND (r.reply_to_message_id IS NOT NULL OR COALESCE(r.reply_to_external_message_id, '') <> '');
@@ -68,20 +72,24 @@ ON CONFLICT (tenant_id, group_message_id) DO NOTHING;
 ALTER TABLE wa_group_messages ENABLE TRIGGER wa_group_messages_media_enqueue;
 ALTER TABLE wa_group_messages ENABLE TRIGGER wa_group_messages_persisted_event;
 
--- refuse rather than lose: a rebuilt row that quotes a message of the group's history must find that message in the capture
+-- refuse rather than lose: a rebuilt row whose conversation links a quoted message must find it in the capture of the same group. The only
+-- quoted message allowed to have no capture row is one of the same group that the group's history does not hold (deleted from the archive,
+-- a private note, an unsent send). A quote of another group's or conversation's message is refused, never re-pointed.
 DO $reply$
 DECLARE n BIGINT;
 BEGIN
   SELECT count(*) INTO n FROM g3b_rebuild r
     JOIN wa_group_messages gm ON gm.tenant_id = r.tenant_id AND gm.message_id = r.id
-    JOIN messages q ON q.tenant_id = r.tenant_id AND q.id = r.reply_to_message_id
-    JOIN conversations qc ON qc.tenant_id = q.tenant_id AND qc.id = q.conversation_id AND qc.wa_group_id = r.group_id
-    JOIN wa_groups wg ON wg.tenant_id = r.tenant_id AND wg.id = r.group_id
-   WHERE gm.reply_to_group_message_id IS NULL
-     AND NOT q.private AND (q.direction = 'inbound' OR q.status IN ('sent', 'delivered', 'read'))
-     AND (wg.history_cleared_at IS NULL OR q.created_at > wg.history_cleared_at);
+   WHERE r.reply_to_message_id IS NOT NULL AND gm.reply_to_group_message_id IS NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM messages q
+         JOIN conversations qc ON qc.tenant_id = q.tenant_id AND qc.id = q.conversation_id AND qc.wa_group_id = r.group_id
+         JOIN wa_groups wg ON wg.tenant_id = qc.tenant_id AND wg.id = qc.wa_group_id
+        WHERE q.tenant_id = r.tenant_id AND q.id = r.reply_to_message_id
+          AND (q.private OR NOT (q.direction = 'inbound' OR q.status IN ('sent', 'delivered', 'read'))
+               OR (wg.history_cleared_at IS NOT NULL AND q.created_at <= wg.history_cleared_at)));
   IF n <> 0 THEN
-    RAISE EXCEPTION '000219 down: % rebuilt group messages quote a message of the group that has no capture row; use a forward fix instead', n;
+    RAISE EXCEPTION '000219 down: % rebuilt group messages quote a message that has no capture row in their group (another group or conversation, or a message missing from the capture); use a forward fix instead', n;
   END IF;
 END $reply$;
 
