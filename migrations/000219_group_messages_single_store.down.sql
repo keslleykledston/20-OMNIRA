@@ -9,7 +9,7 @@
 -- archive mark ("Apagar histórico") are not rebuilt: the owner asked to delete them from the group's archive (they stay in their attendance).
 CREATE TEMP TABLE g3b_rebuild ON COMMIT DROP AS
 SELECT m.id, m.tenant_id, c.wa_group_id AS group_id, m.provider_message_id, m.direction, m.message_type, m.body, m.created_at,
-       m.sender_channel_participant_id, m.reply_to_external_message_id
+       m.sender_channel_participant_id, m.reply_to_external_message_id, m.reply_to_message_id, m.media_ref, m.mime_type
   FROM messages m
   JOIN conversations c ON c.tenant_id = m.tenant_id AND c.id = m.conversation_id AND c.wa_group_id IS NOT NULL
   JOIN wa_groups wg ON wg.tenant_id = c.tenant_id AND wg.id = c.wa_group_id
@@ -24,24 +24,66 @@ BEGIN
   SELECT count(*) INTO n FROM g3b_rebuild r
    WHERE r.provider_message_id IS NULL OR char_length(r.provider_message_id) NOT BETWEEN 1 AND 300
       OR char_length(r.body) > 20000
+      OR char_length(COALESCE(r.media_ref, '')) > 2000 OR char_length(COALESCE(r.mime_type, '')) > 100
+      OR char_length(COALESCE(r.reply_to_external_message_id, '')) > 300
       OR r.message_type NOT IN ('text','image','video','audio','document','sticker','location','other')
       OR EXISTS (SELECT 1 FROM wa_group_messages o WHERE o.tenant_id = r.tenant_id AND o.group_id = r.group_id AND o.provider_message_id = r.provider_message_id);
   IF n <> 0 THEN
-    RAISE EXCEPTION '000219 down: % group messages in attendances cannot be rebuilt in wa_group_messages (no or too long provider id, body over 20000, unknown type, or a capture row already holds the id); use a forward fix instead', n;
+    RAISE EXCEPTION '000219 down: % group messages in attendances cannot be rebuilt in wa_group_messages (no or too long provider id, body over 20000, media reference/type or quoted id too long, unknown type, or a capture row already holds the id); use a forward fix instead', n;
   END IF;
 END $fit$;
 
 ALTER TABLE wa_group_messages DISABLE TRIGGER wa_group_messages_persisted_event; -- a rebuilt row is not a new message: no second AI event
+ALTER TABLE wa_group_messages DISABLE TRIGGER wa_group_messages_media_enqueue;   -- its file is the copy's (below), not a new download
 
--- 1. rebuild the capture row of a message that lives only in `messages`
+-- 1. rebuild the capture row of a message that lives only in `messages`, with its media reference and quoted message
 INSERT INTO wa_group_messages (tenant_id, group_id, provider_message_id, author_jid, author_name, from_me, message_type, body, sent_at, created_at,
-                               sender_channel_participant_id, reply_to_external_message_id, message_id)
+                               sender_channel_participant_id, reply_to_external_message_id, media_ref, mime_type, message_id)
 SELECT r.tenant_id, r.group_id, r.provider_message_id, left(COALESCE(cp.external_participant_id, ''), 100), left(COALESCE(cp.display_name, ''), 200),
-       r.direction = 'outbound', r.message_type, r.body, r.created_at, r.created_at, r.sender_channel_participant_id, r.reply_to_external_message_id, r.id
+       r.direction = 'outbound', r.message_type, r.body, r.created_at, r.created_at, r.sender_channel_participant_id,
+       COALESCE(r.reply_to_external_message_id, ''), COALESCE(r.media_ref, ''), COALESCE(r.mime_type, ''), r.id
   FROM g3b_rebuild r
   LEFT JOIN channel_participants cp ON cp.tenant_id = r.tenant_id AND cp.id = r.sender_channel_participant_id;
 
+-- the quoted message, as the capture links it: the capture row of the message the conversation links (promoted or rebuilt), else the
+-- capture's own rule (latest row of the group with that provider id or WAHA tail)
+UPDATE wa_group_messages gm SET reply_to_group_message_id = COALESCE(
+         (SELECT q.id FROM wa_group_messages q WHERE q.tenant_id = r.tenant_id AND q.message_id = r.reply_to_message_id AND q.group_id = r.group_id),
+         (SELECT q.id FROM wa_group_messages q
+           WHERE q.tenant_id = r.tenant_id AND q.group_id = r.group_id AND q.id <> gm.id
+             AND (q.provider_message_id = r.reply_to_external_message_id OR split_part(q.provider_message_id, '_', 3) = r.reply_to_external_message_id)
+           ORDER BY q.sent_at DESC LIMIT 1))
+  FROM g3b_rebuild r
+ WHERE gm.tenant_id = r.tenant_id AND gm.message_id = r.id
+   AND (r.reply_to_message_id IS NOT NULL OR COALESCE(r.reply_to_external_message_id, '') <> '');
+
+-- the file: the copy's inbox file stays where it is and the previous reader finds it through the twin (G3, group_twin); a media message whose
+-- copy has no file gets the group pipeline's row, as the trigger would have queued it
+INSERT INTO wa_group_message_media (tenant_id, group_message_id)
+SELECT gm.tenant_id, gm.id FROM g3b_rebuild r
+  JOIN wa_group_messages gm ON gm.tenant_id = r.tenant_id AND gm.message_id = r.id
+ WHERE gm.media_ref <> '' AND NOT EXISTS (SELECT 1 FROM message_media mm WHERE mm.tenant_id = r.tenant_id AND mm.message_id = r.id)
+ON CONFLICT (tenant_id, group_message_id) DO NOTHING;
+
+ALTER TABLE wa_group_messages ENABLE TRIGGER wa_group_messages_media_enqueue;
 ALTER TABLE wa_group_messages ENABLE TRIGGER wa_group_messages_persisted_event;
+
+-- refuse rather than lose: a rebuilt row that quotes a message of the group's history must find that message in the capture
+DO $reply$
+DECLARE n BIGINT;
+BEGIN
+  SELECT count(*) INTO n FROM g3b_rebuild r
+    JOIN wa_group_messages gm ON gm.tenant_id = r.tenant_id AND gm.message_id = r.id
+    JOIN messages q ON q.tenant_id = r.tenant_id AND q.id = r.reply_to_message_id
+    JOIN conversations qc ON qc.tenant_id = q.tenant_id AND qc.id = q.conversation_id AND qc.wa_group_id = r.group_id
+    JOIN wa_groups wg ON wg.tenant_id = r.tenant_id AND wg.id = r.group_id
+   WHERE gm.reply_to_group_message_id IS NULL
+     AND NOT q.private AND (q.direction = 'inbound' OR q.status IN ('sent', 'delivered', 'read'))
+     AND (wg.history_cleared_at IS NULL OR q.created_at > wg.history_cleared_at);
+  IF n <> 0 THEN
+    RAISE EXCEPTION '000219 down: % rebuilt group messages quote a message of the group that has no capture row; use a forward fix instead', n;
+  END IF;
+END $reply$;
 
 -- 2. move the dependents back to the capture row
 UPDATE wa_group_message_suggestions s SET group_message_id = gm.id, message_id = NULL

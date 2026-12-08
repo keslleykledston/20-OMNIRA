@@ -100,7 +100,15 @@ INSERT INTO ambiguity_cases(tenant_id, group_message_id)
   SELECT tenant_id, id FROM wa_group_messages WHERE group_id='$G_ON' AND provider_message_id IN ('m2','m21');
 INSERT INTO intelligence_jobs(tenant_id, group_message_id, pipeline_version)
   SELECT tenant_id, id, 'seq' FROM wa_group_messages WHERE group_id='$G_ON' AND provider_message_id IN ('m1','m2','m3','m20');
+-- media and a quoted message on twins (m4 image, m5 quotes m3) and on non-twins (m24 image, m25 quotes m24)
+UPDATE wa_group_messages SET message_type='image', media_ref='waha://'||provider_message_id, mime_type='image/jpeg'
+ WHERE group_id='$G_ON' AND provider_message_id IN ('m4','m24');
+UPDATE wa_group_messages r SET reply_to_external_message_id=q.provider_message_id, reply_to_group_message_id=q.id
+  FROM wa_group_messages q WHERE r.group_id='$G_ON' AND q.group_id='$G_ON'
+   AND ((r.provider_message_id='m5' AND q.provider_message_id='m3') OR (r.provider_message_id='m25' AND q.provider_message_id='m24'));
 SQL
+capture_fields() { sql -c "SELECT string_agg(r.id||':'||r.provider_message_id||':'||r.message_type||':'||r.media_ref||':'||r.mime_type||':'||r.reply_to_external_message_id||':'||COALESCE(r.reply_to_group_message_id::text,'-'), ',' ORDER BY r.provider_message_id) FROM wa_group_messages r WHERE r.group_id='$G_ON' AND r.provider_message_id ~ '^m[0-9]+$'"; }
+CAPTURE_BEFORE=$(capture_fields)
 deps() { sql -c "SELECT (SELECT count(*) FROM wa_group_message_suggestions)||'/'||(SELECT count(*) FROM group_message_topic_links)||'/'||(SELECT count(*) FROM routing_decisions)||'/'||(SELECT count(*) FROM ambiguity_cases)||'/'||(SELECT count(*) FROM intelligence_jobs)"; }
 BEFORE_G3B="$(counts) deps=$(deps)"; echo "   before 000219: $BEFORE_G3B"
 [ "$(deps)" = "3/3/2/2/4" ] || fail "setup of the AI rows: $(deps)"
@@ -128,6 +136,18 @@ INSERT INTO wa_group_message_suggestions(tenant_id, message_id, category, summar
   VALUES ('$T','99999999-9999-9999-9999-999999999991','info','s live',0.9);
 SQL
 [ "$(sql -c "SELECT count(*) FROM wa_group_messages WHERE provider_message_id='live-1'")" = 0 ] || fail "setup: live-1 must have no capture row"
+sql <<SQL
+-- an image with its inbox file, an image whose file was never fetched, a reply to a promoted message, a reply to a new one
+INSERT INTO messages(id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, provider_message_id, media_ref, mime_type)
+  VALUES ('99999999-9999-9999-9999-9999999999a1','$T','$CONV','$C','inbound','image','foto','media-1','waha://media-1','image/png'),
+         ('99999999-9999-9999-9999-9999999999a2','$T','$CONV','$C','inbound','document','pdf','media-2','waha://media-2','application/pdf');
+DELETE FROM message_media WHERE message_id='99999999-9999-9999-9999-9999999999a2';
+UPDATE message_media SET status='clean', kind='image', mime='image/png' WHERE message_id='99999999-9999-9999-9999-9999999999a1';
+INSERT INTO messages(id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, provider_message_id, reply_to_external_message_id, reply_to_message_id)
+  SELECT '99999999-9999-9999-9999-9999999999a3','$T','$CONV','$C','inbound','text','sobre o m1','reply-1','m1', m.id FROM messages m WHERE m.provider_message_id='m1' AND m.conversation_id='$CONV';
+INSERT INTO messages(id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, provider_message_id, reply_to_external_message_id, reply_to_message_id)
+  VALUES ('99999999-9999-9999-9999-9999999999a4','$T','$CONV','$C','inbound','text','sobre a foto','reply-2','media-1','99999999-9999-9999-9999-9999999999a1');
+SQL
 
 for v in $(echo "$NEWER" | sort -r); do
   case "$v" in
@@ -141,7 +161,13 @@ for v in $(echo "$NEWER" | sort -r); do
         grep -q "000219 down: 1 group messages in attendances cannot be rebuilt" "$WORK/refuse219.log" || { cat "$WORK/refuse219.log"; fail "$v refused for another reason ($pm)"; }
         sql -c "DELETE FROM messages WHERE id='99999999-9999-9999-9999-999999999992'"
       done
-      echo "   refused OK (no provider id, provider id over 300, body over 20000)"
+      sql -c "INSERT INTO messages(id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, provider_message_id, media_ref)
+                VALUES ('99999999-9999-9999-9999-999999999992','$T','$CONV','$C','outbound','image','ref longa','long-ref',repeat('r', 2001))"
+      sql -c "UPDATE messages SET status='sent' WHERE id='99999999-9999-9999-9999-999999999992'"
+      if mig "$PWD/migrations" down "$v" >"$WORK/refuse219.log" 2>&1; then fail "$v down lost a media reference it could not rebuild"; fi
+      grep -q "000219 down: 1 group messages in attendances cannot be rebuilt" "$WORK/refuse219.log" || { cat "$WORK/refuse219.log"; fail "$v refused for another reason (media ref)"; }
+      sql -c "DELETE FROM messages WHERE id='99999999-9999-9999-9999-999999999992'"
+      echo "   refused OK (no provider id, provider id over 300, body over 20000, media reference over 2000)"
       echo "== down $v must refuse while an AI row could not move back (a message hidden by 'Apagar histórico' with a job on it)"
       sql -c "INSERT INTO messages(id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, provider_message_id, created_at)
                 VALUES ('99999999-9999-9999-9999-999999999993','$T','$CONV','$C','inbound','text','apagada do arquivo','hid-1', now() - interval '100 minutes');
@@ -158,11 +184,18 @@ for v in $(echo "$NEWER" | sort -r); do
       back=$(sql -c "SELECT count(*) FROM wa_group_message_suggestions s JOIN wa_group_messages g ON g.id=s.group_message_id WHERE g.provider_message_id IN ('live-1','m1','m2','m20')")
       [ "$back" = 4 ] || fail "000219 down: AI rows back on the capture: $back (want 4)"
       [ "$(deps)" = "4/3/2/2/4" ] || fail "000219 down: AI rows after the rollback: $(deps) (want 4/3/2/2/4)"
+      [ "$(capture_fields)" = "$CAPTURE_BEFORE" ] || fail "000219 down: the original capture rows changed (media/reply fields)"
+      got=$(sql -c "SELECT string_agg(r.provider_message_id||':'||r.message_type||':'||r.media_ref||':'||r.mime_type||':'||r.reply_to_external_message_id||':'||COALESCE(q.provider_message_id,'-')||':'||(SELECT count(*) FROM wa_group_message_media x WHERE x.group_message_id=r.id), ',' ORDER BY r.provider_message_id)
+                    FROM wa_group_messages r LEFT JOIN wa_group_messages q ON q.id=r.reply_to_group_message_id WHERE r.provider_message_id IN ('media-1','media-2','reply-1','reply-2')")
+      want="media-1:image:waha://media-1:image/png::-:0,media-2:document:waha://media-2:application/pdf::-:1,reply-1:text:::m1:m1:0,reply-2:text:::media-1:media-1:0"
+      [ "$got" = "$want" ] || fail "000219 down: rebuilt media/reply fields: $got (want $want)"
+      echo "   rebuilt field by field: media reference and type, quoted message (promoted and new), group file row only where the copy has none; original capture rows unchanged"
       [ "$(sql -c "SELECT count(*) FROM wa_group_messages WHERE provider_message_id='hid-1'")" = 0 ] || fail "000219 down: a message deleted from the archive came back"
       [ "$(sql -c "SELECT count(*) FROM messages WHERE provider_message_id='hid-1'")" = 1 ] || fail "000219 down: the attendance lost hid-1"
       echo "   live-1 rebuilt in the capture, hid-1 stays out of the archive and in its attendance, every AI row back on the capture ($(deps))"
       # leave the data as the baseline had it (live-1 and hid-1 are test data written after the baseline)
-      sql -c "DELETE FROM wa_group_messages WHERE provider_message_id='live-1'; DELETE FROM messages WHERE id IN ('99999999-9999-9999-9999-999999999991','99999999-9999-9999-9999-999999999993')"
+      sql -c "DELETE FROM wa_group_messages WHERE provider_message_id IN ('live-1','media-1','media-2','reply-1','reply-2');
+              DELETE FROM messages WHERE id IN ('99999999-9999-9999-9999-999999999991','99999999-9999-9999-9999-999999999993','99999999-9999-9999-9999-9999999999a1','99999999-9999-9999-9999-9999999999a2','99999999-9999-9999-9999-9999999999a3','99999999-9999-9999-9999-9999999999a4')"
       continue
       ;;
     000209_*)
