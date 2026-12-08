@@ -27,6 +27,10 @@ paths:
         Needs `service.create`. With `conversation_id` the contact comes from the conversation and the conversation's ACTIVE session is returned when it already
         has one (at most one is active at a time; many follow one another). Without a conversation it logs an attendance by another channel (a phone call).
         The protocol (`<PREFIX>-<n>`, e.g. `KTG-1001`: the company's own 2-6 capital letters, numbers from 1001) is unique per company and allocated in the same transaction. A conversation that is closed, internal or not visible cannot have one.
+        A WhatsApp group's conversation (ADR-0061 "Demandas no grupo"; visible only with `group.read`, never through the Hub) may have one when a person acting
+        as themself opens it: `contact_id` is null and, unless `customer_id` is given, `customer_id` is the account the group is linked to. The group's several
+        demands are the session's tasks and cases. A flow, the system or a Hub delegate gets `422 not_a_customer_conversation` (or `404` when it cannot see
+        the group). Nothing is ever sent to the group about the protocol. A task of a group session never names a contact (`400 invalid`).
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
         - { name: Idempotency-Key, in: header, required: false, schema: { type: string, minLength: 8, maxLength: 128 } }

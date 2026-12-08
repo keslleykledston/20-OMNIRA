@@ -93,6 +93,10 @@ func (s *Service) announce(ctx context.Context, c caller, sess *domain.Session, 
 	if !ok {
 		return
 	}
+	// a WhatsApp group is never told anything automatically (ADR-0061 decision 4): only a person writes to it, through the composer
+	if f, err := s.repo.ReadConversation(ctx, *sess.ConversationID); err == nil && f.Kind == KindGroup {
+		return
+	}
 	a := ports.Announcement{TenantID: sess.TenantID, ConversationID: *sess.ConversationID, SessionID: sess.ID, Protocol: sess.Protocol, Actor: actor, Mode: mode}
 	err := s.repo.InSavepoint(ctx, func(ctx context.Context) (err error) {
 		// a courtesy never takes the request down: a panic becomes an error, which rolls the savepoint back like any other failure
@@ -139,6 +143,24 @@ func (s *Service) WithMetrics(m Metrics) *Service {
 		s.metrics = m
 	}
 	return s
+}
+
+// KindGroup is conversations.conversation_kind of a WhatsApp group's conversation (ADR-0061, migration 000209).
+const KindGroup = "group"
+
+// mayOpenOn says whether this caller may hold a service session on the conversation. A conversation with a customer (a contact): anyone the module
+// already lets in. A WhatsApp group's conversation (no contact, ADR-0061 "Demandas no grupo"): only a person acting as themself (a direct member); a flow,
+// the system, an external application or a Hub delegate never opens or keeps one there (the database refuses the Hub and anyone without group.read anyway).
+// An internal (staff) conversation: nobody.
+func (c caller) mayOpenOn(f *ports.ConversationFacts) bool {
+	switch {
+	case f.Kind == "internal":
+		return false
+	case f.Kind == KindGroup:
+		return !c.system && c.tc.Source == tenancydomain.AccessSourceDirect && c.tc.ActorID != uuid.Nil
+	default:
+		return f.ContactID != nil
+	}
 }
 
 // caller is who is acting: a person (authorized by permission) or the system (a flow, or the finalization that was already authorized by its own rules).
@@ -285,7 +307,7 @@ func (s *Service) open(ctx context.Context, c caller, in domain.OpenInput) (Open
 		if facts, err = s.repo.LockConversation(ctx, *in.ConversationID); err != nil {
 			return OpenResult{}, err
 		}
-		if facts.ContactID == nil || facts.Kind == "internal" {
+		if !c.mayOpenOn(facts) {
 			return OpenResult{}, domain.ErrNotACustomerChat
 		}
 		if facts.Status == "closed" {
@@ -344,6 +366,12 @@ func (s *Service) create(ctx context.Context, c caller, in domain.OpenInput, fac
 	if facts != nil {
 		contact = facts.ContactID
 	}
+	// a group's attendance belongs to the customer account an administrator linked the group to (wa_groups.account_id), unless the person named
+	// one: valid by the group's own foreign key, never taken from the request
+	customer := in.CustomerID
+	if customer == nil && facts != nil && facts.Kind == KindGroup {
+		customer = facts.GroupAccountID
+	}
 	if facts == nil { // a contact that comes from the conversation row is valid by its foreign key; only one the caller names has to be proven to exist
 		if err := s.mustExist(ctx, contact, s.repo.ContactExists, "contact_id"); err != nil {
 			return nil, err
@@ -368,7 +396,7 @@ func (s *Service) create(ctx context.Context, c caller, in domain.OpenInput, fac
 	}
 	sess := &domain.Session{
 		ID: uuid.New(), TenantID: c.tc.TenantID, Protocol: domain.FormatProtocol(prefix, seq), ProtocolSequence: seq,
-		ConversationID: in.ConversationID, ContactID: contact, CustomerID: in.CustomerID, QueueID: in.QueueID, CategoryID: in.CategoryID,
+		ConversationID: in.ConversationID, ContactID: contact, CustomerID: customer, QueueID: in.QueueID, CategoryID: in.CategoryID,
 		Status: domain.SessionOpen, OriginChannel: in.OriginChannel, OpenedSource: in.Source, OpenedBy: c.actorID(), OpenedAt: now,
 		Version: 1, CreatedAt: now, UpdatedAt: now,
 	}
@@ -908,7 +936,9 @@ func (s *Service) CloseForFinalize(ctx context.Context, conversationID uuid.UUID
 	if err != nil {
 		return err
 	}
-	if facts.ContactID == nil || facts.Kind == "internal" {
+	// a group's attendance is finalized only by a person (attendance.Finalize; the Hub, system and external paths refuse it), so the group gets the same
+	// protocol rule as a private conversation; the notice is never sent to a group (announce, and attendance.Finalize skips it)
+	if facts.Kind == "internal" || (facts.ContactID == nil && facts.Kind != KindGroup) {
 		return nil
 	}
 	sess, err := s.repo.ActiveByConversation(ctx, conversationID)

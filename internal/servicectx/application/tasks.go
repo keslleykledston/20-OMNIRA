@@ -81,6 +81,9 @@ func (s *Service) CreateTask(ctx context.Context, raw domain.TaskOpenInput) (Tas
 		}
 		if contact == nil {
 			contact = sess.ContactID // valid by the session's own foreign key
+		} else if sess.ConversationID != nil && sess.ContactID == nil {
+			// a WhatsApp group's session (ADR-0061): the group's demands name no contact, so a group task never surfaces in a contact's history
+			return TaskResult{}, domain.Invalid("a group attendance has no contact")
 		} else if sess.ContactID != nil && *sess.ContactID != *contact {
 			return TaskResult{}, domain.Invalid("contact_id is not the contact of the session")
 		}
