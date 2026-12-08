@@ -560,6 +560,12 @@ func (r *PostgresRepository) SaveReceipt(ctx context.Context, scope, key, reques
 	}
 	_, err = r.q(ctx).Exec(ctx, `INSERT INTO service_command_receipts (tenant_id, scope, idempotency_key, request_hash, session_id, case_id, task_id, external_record_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
 		tenant, scope, key, requestHash, sess, cs, task, rec)
+	// The key is taken by a receipt this caller cannot read (migration 000215: a Hub delegate reads only the receipts of what it sees). Same answer as any
+	// reused key, never a 500 and never the other receipt's target.
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23505" {
+		return domain.ErrIdempotencyMismatch
+	}
 	return mapErr(err)
 }
 
