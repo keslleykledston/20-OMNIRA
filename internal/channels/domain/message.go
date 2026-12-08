@@ -55,6 +55,9 @@ type InboundMessage struct {
 	// ReplyToExternalID é o id (no provedor) da mensagem respondida/citada, se houver. Pode ser o id completo
 	// (Meta) ou só o segmento curto (WAHA); a resolução para uma mensagem do OMNIRA é feita no armazenamento.
 	ReplyToExternalID string
+	// ContentKind marca conteúdo sem texto nem mídia que o adapter transformou num texto legível (localização, contato,
+	// enquete) ou num aviso (conteúdo não suportado). Vazio para texto e mídia. Vira o message_type da mensagem.
+	ContentKind ContentKind
 }
 
 // InboundGroupMessage é uma mensagem de um grupo do WhatsApp (ADR-0015). Fica separada de

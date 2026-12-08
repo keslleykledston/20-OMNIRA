@@ -7851,7 +7851,7 @@ components:
       required: [direction, message_type, body_preview, created_at]
       properties:
         direction: { type: string, enum: [inbound, outbound] }
-        message_type: { type: string, enum: [text, image, video, audio, document, sticker] }
+        message_type: { type: string, enum: [text, image, video, audio, document, sticker, location, contact, poll, unsupported], description: 'location/contact/poll: a customer message without text or media, body is its readable form (map link, phones, options); unsupported: placeholder for content OMNIRA cannot show (migration 000224)' }
         body_preview: { type: string, description: 'Body truncated to 140 characters plus an ellipsis; empty for media without caption' }
         created_at: { type: string, format: date-time }
     ContactConversationItem:
@@ -8125,7 +8125,7 @@ components:
         conversation_id: { type: string, format: uuid }
         channel_connection_id: { type: string, format: uuid }
         direction: { type: string, enum: [inbound, outbound] }
-        message_type: { type: string, enum: [text, image, video, audio, document, sticker] }
+        message_type: { type: string, enum: [text, image, video, audio, document, sticker, location, contact, poll, unsupported], description: 'location/contact/poll: a customer message without text or media, body is its readable form (map link, phones, options); unsupported: placeholder for content OMNIRA cannot show (migration 000224)' }
         body: { type: string }
         media_ref: { type: string }
         mime_type: { type: string }

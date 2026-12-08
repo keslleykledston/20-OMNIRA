@@ -153,7 +153,7 @@ func attachLastMessagePreviews(ctx context.Context, db platformdb.Querier, tenan
 		ids[i] = it.ID
 	}
 	rows, err := db.Query(ctx, `
-		SELECT DISTINCT ON (m.conversation_id) m.conversation_id, m.id, m.direction, m.message_type, m.body, m.created_at
+		SELECT DISTINCT ON (m.conversation_id) m.conversation_id, m.id, m.direction, `+externalMessageType+`, m.body, m.created_at
 		  FROM messages m
 		 WHERE m.tenant_id = $1 AND m.conversation_id = ANY($2::uuid[])
 		 ORDER BY m.conversation_id, m.created_at DESC, m.id DESC`, tenantID, ids)
@@ -364,7 +364,7 @@ func (h *ReadHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 			where2 += " AND (m.created_at, m.id) " + cmp + " (" + args2.Add(cur.Timestamp.UTC()) + ", " + args2.Add(cid) + ")"
 		}
 		rows, err := db.Query(ctx, `
-			SELECT m.id, m.direction, m.message_type, COALESCE(m.body, ''), m.status, m.private, m.sent_by_user_id IS NOT NULL, m.sent_by_installation_id, m.created_at,
+			SELECT m.id, m.direction, `+externalMessageType+`, COALESCE(m.body, ''), m.status, m.private, m.sent_by_user_id IS NOT NULL, m.sent_by_installation_id, m.created_at,
 			       COALESCE(mm.id, om.id), COALESCE(mm.kind, om.kind, ''), COALESCE(mm.mime, om.mime, ''), COALESCE(mm.size_bytes, om.size_bytes, 0),
 			       CASE WHEN mm.id IS NOT NULL THEN mm.status WHEN om.id IS NOT NULL THEN CASE WHEN om.file_purged_at IS NULL THEN 'clean' ELSE 'source_gone' END END
 			  FROM messages m
@@ -861,3 +861,8 @@ func (h *ReadHandler) ListTemplates(w http.ResponseWriter, r *http.Request) {
 	externalMetric.Inc("served")
 	WriteJSON(w, r, http.StatusOK, map[string]any{"items": items})
 }
+
+// externalMessageType keeps the v1 contract's closed set of message types (text, image, video, audio, document, sticker): a
+// location, shared contact, poll or the "unsupported" placeholder (migration 000224) is served as "text", its body being the
+// readable representation (the map link, the contact's phones, the poll options, "veja no celular").
+const externalMessageType = `CASE WHEN m.message_type IN ('location','contact','poll','unsupported') THEN 'text' ELSE m.message_type END`

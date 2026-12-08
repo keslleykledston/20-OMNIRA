@@ -1,0 +1,25 @@
+{
+  "location_data": {"id":"false_5511988887777@c.us_3EB0LOC1","timestamp":1765000000,"from":"5511988887777@c.us","fromMe":false,"body":"","hasMedia":false,
+    "_data":{"Info":{"PushName":"Cliente"},"Message":{"locationMessage":{"degreesLatitude":-23.561414,"degreesLongitude":-46.655881,"name":"MASP","address":"Av. Paulista, 1578 - Bela Vista, São Paulo"}}}},
+  "location_normalized": {"id":"false_5511988887777@c.us_3EB0LOC2","timestamp":1765000001,"from":"5511988887777@c.us","fromMe":false,"body":"","hasMedia":false,
+    "location":{"latitude":"-3.119028","longitude":"-60.021731","description":"Teatro Amazonas"}},
+  "location_ephemeral": {"id":"false_5511988887777@c.us_3EB0LOC3","timestamp":1765000002,"from":"5511988887777@c.us","fromMe":false,"body":"","hasMedia":false,
+    "_data":{"Info":{},"Message":{"ephemeralMessage":{"message":{"liveLocationMessage":{"degreesLatitude":-3.1,"degreesLongitude":-60.02}}}}}},
+  "vcard_normalized": {"id":"false_5511988887777@c.us_3EB0VC1","timestamp":1765000003,"from":"5511988887777@c.us","fromMe":false,"body":"","hasMedia":false,
+    "vCards":["BEGIN:VCARD\nVERSION:3.0\nN:Silva;Maria;;;\nFN:Maria Silva\nitem1.TEL;waid=5592991110000:+55 92 99111-0000\nitem1.X-ABLabel:Celular\nTEL;TYPE=WORK:+55 92 3333-4444\nEND:VCARD"]},
+  "vcard_data": {"id":"false_5511988887777@c.us_3EB0VC2","timestamp":1765000004,"from":"5511988887777@c.us","fromMe":false,"body":"","hasMedia":false,
+    "_data":{"Info":{},"Message":{"contactsArrayMessage":{"displayName":"2 contatos","contacts":[
+      {"displayName":"João","vcard":"BEGIN:VCARD\nVERSION:3.0\nFN:João Souza\nTEL;type=CELL;waid=5511977776666:+55 11 97777-6666\nEND:VCARD"},
+      {"displayName":"Ana","vcard":"BEGIN:VCARD\nVERSION:3.0\nN:Lima;Ana;;;\nTEL:+55 11 3000-0000\nEND:VCARD"}]}}}},
+  "poll_data": {"id":"false_5511988887777@c.us_3EB0POLL","timestamp":1765000005,"from":"5511988887777@c.us","fromMe":false,"body":"","hasMedia":false,
+    "_data":{"Info":{},"Message":{"pollCreationMessageV3":{"name":"Qual o melhor horário?","options":[{"optionName":"Manhã"},{"optionName":"Tarde"}],"selectableOptionsCount":1}}}},
+  "reaction_data": {"id":"false_5511988887777@c.us_3EB0RX","timestamp":1765000006,"from":"5511988887777@c.us","fromMe":false,"body":"","hasMedia":false,
+    "_data":{"Info":{},"Message":{"reactionMessage":{"key":{"remoteJID":"5511988887777@s.whatsapp.net","fromMe":true,"ID":"3EB0AAAA11"},"text":"👍","senderTimestampMS":1765000006000}}}},
+  "protocol_data": {"id":"false_5511988887777@c.us_3EB0PROTO","timestamp":1765000007,"from":"5511988887777@c.us","fromMe":false,"body":"","hasMedia":false,
+    "_data":{"Info":{},"Message":{"protocolMessage":{"key":{"ID":"3EB0AAAA11"},"type":0}}}},
+  "unknown_data": {"id":"false_5511988887777@c.us_3EB0UNK","timestamp":1765000008,"from":"5511988887777@c.us","fromMe":false,"body":"","hasMedia":false,
+    "_data":{"Info":{},"Message":{"orderMessage":{"orderID":"1","itemCount":2}}}},
+  "empty": {"id":"false_5511988887777@c.us_3EB0EMPTY","timestamp":1765000009,"from":"5511988887777@c.us","fromMe":false,"body":""},
+  "lid_without_alt": {"id":"false_175222334484588@lid_3EB0LID","timestamp":1765000010,"from":"175222334484588@lid","fromMe":false,"body":"oi, tudo bem?",
+    "_data":{"Info":{"PushName":"Cliente LID"}}}
+}

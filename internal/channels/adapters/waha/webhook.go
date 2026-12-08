@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -21,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnira/omnira/internal/channels/domain"
 	"github.com/omnira/omnira/internal/channels/ports"
+	"github.com/omnira/omnira/internal/platform/opsmetrics"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -33,14 +35,22 @@ var (
 	ErrMalformedWebhook        = errors.New("waha: malformed webhook")
 	ErrUnsupportedWebhookEvent = errors.New("waha: unsupported webhook event")
 	ErrIgnoredWebhookMessage   = errors.New("waha: ignored provider-originated message")
-	// A private message no retry can ever make usable. Both wrap ErrUnsupportedWebhookEvent, so the handler answers 202
-	// (WAHA stops retrying) instead of a 400 that WAHA retried until it gave up; each has its own metric status so the
-	// loss stays visible.
-	//   - ErrUnresolvedLIDSender: the sender is an opaque @lid and WAHA sent no _data.Info.SenderAlt, so there is no phone
-	//     to identify the contact by — inventing one from the LID would create a contact with a false identity.
-	//   - ErrUnsupportedContent: no text and no media (location, vCard, poll, reaction...): nothing the 1:1 model stores.
-	ErrUnresolvedLIDSender = fmt.Errorf("%w: @lid sender without SenderAlt", ErrUnsupportedWebhookEvent)
-	ErrUnsupportedContent  = fmt.Errorf("%w: message without text or media", ErrUnsupportedWebhookEvent)
+	// A private event no retry can ever make usable, and that is deliberately NOT a message. Both wrap
+	// ErrUnsupportedWebhookEvent, so the handler answers 202 (WAHA stops retrying) and counts it:
+	//   - ErrReaction: an emoji on a message we already show; the messages table has no field for it (log + metric only).
+	//   - ErrProtocolMessage: a delete/edit/ephemeral-setting notice, not something the customer wrote.
+	// Location, shared contacts, polls and anything unknown are NOT here: they become a visible message (see specialContent).
+	ErrReaction        = fmt.Errorf("%w: reaction", ErrUnsupportedWebhookEvent)
+	ErrProtocolMessage = fmt.Errorf("%w: protocol message", ErrUnsupportedWebhookEvent)
+)
+
+// specialContent counts private customer messages that are neither text nor media, by what was done with them
+// (closed set). unresolvedSender counts @lid senders without SenderAlt by how the intake resolved them.
+var (
+	specialContent = opsmetrics.NewCounter("omnira_waha_inbound_special_content_total", "WAHA private customer messages that are not plain text or media, by type",
+		"type", "location", "contact", "poll", "unsupported", "reaction", "protocol")
+	unresolvedSender = opsmetrics.NewCounter("omnira_waha_lid_sender_total", "WAHA private messages whose @lid sender came without SenderAlt, by outcome",
+		"outcome", "resolved", "unresolved")
 )
 
 type WebhookRequest struct {
@@ -111,12 +121,185 @@ type webhookMessage struct {
 		ID          string `json:"id"`
 		Participant string `json:"participant"`
 	} `json:"replyTo"`
-	Data *struct {
+	// Location and VCards are WAHA's normalized fields (WAMessage); the GOWS engine also passes whatsmeow's raw message
+	// in _data.Message. They stay raw here and are decoded only for a message without text or media (specialContentOf),
+	// so an unexpected shape in them can never turn an ordinary message (or a group message) into a malformed webhook.
+	Location json.RawMessage `json:"location"`
+	VCards   json.RawMessage `json:"vCards"`
+	Data     *struct {
 		Info *struct {
 			SenderAlt string `json:"SenderAlt"`
 			PushName  string `json:"PushName"`
 		} `json:"Info"`
+		Message json.RawMessage `json:"Message"`
 	} `json:"_data"`
+}
+
+type normalizedLocation struct {
+	Latitude    flexFloat `json:"latitude"`
+	Longitude   flexFloat `json:"longitude"`
+	Name        string    `json:"name"`
+	Address     string    `json:"address"`
+	Description string    `json:"description"`
+}
+
+// rawMessage is the part of whatsmeow's waE2E.Message (JSON field names of the protobuf) that matters for content without
+// text or media. Wrappers (ephemeral, view once) are unwrapped once.
+type rawMessage struct {
+	Location     *rawLocation `json:"locationMessage"`
+	LiveLocation *rawLocation `json:"liveLocationMessage"`
+	Contact      *rawContact  `json:"contactMessage"`
+	ContactsArr  *struct {
+		Contacts []rawContact `json:"contacts"`
+	} `json:"contactsArrayMessage"`
+	PollV1     *rawPoll        `json:"pollCreationMessage"`
+	PollV2     *rawPoll        `json:"pollCreationMessageV2"`
+	PollV3     *rawPoll        `json:"pollCreationMessageV3"`
+	Reaction   json.RawMessage `json:"reactionMessage"`
+	Protocol   json.RawMessage `json:"protocolMessage"`
+	PollVote   json.RawMessage `json:"pollUpdateMessage"`
+	Ephemeral  *rawWrapper     `json:"ephemeralMessage"`
+	ViewOnce   *rawWrapper     `json:"viewOnceMessage"`
+	ViewOnceV2 *rawWrapper     `json:"viewOnceMessageV2"`
+}
+
+type rawWrapper struct {
+	Message *rawMessage `json:"message"`
+}
+
+type rawLocation struct {
+	Lat     *float64 `json:"degreesLatitude"`
+	Lng     *float64 `json:"degreesLongitude"`
+	Name    string   `json:"name"`
+	Address string   `json:"address"`
+}
+
+type rawContact struct {
+	DisplayName string `json:"displayName"`
+	VCard       string `json:"vcard"`
+}
+
+type rawPoll struct {
+	Name    string `json:"name"`
+	Options []struct {
+		OptionName string `json:"optionName"`
+	} `json:"options"`
+}
+
+func (m *rawMessage) inner() *rawMessage {
+	if m == nil {
+		return nil
+	}
+	for _, w := range []*rawWrapper{m.Ephemeral, m.ViewOnce, m.ViewOnceV2} {
+		if w != nil && w.Message != nil {
+			return w.Message
+		}
+	}
+	return m
+}
+
+// flexFloat accepts a JSON number or a numeric string (WAHA has sent coordinates both ways).
+type flexFloat struct {
+	V  float64
+	OK bool
+}
+
+func (f *flexFloat) UnmarshalJSON(b []byte) error {
+	s := strings.Trim(string(b), `"`)
+	if s == "" || s == "null" {
+		return nil
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return nil // an unusable coordinate is simply absent, never a malformed webhook
+	}
+	f.V, f.OK = v, true
+	return nil
+}
+
+// specialContentOf turns a private message without text or media into what the conversation shows. A reaction or a
+// protocol message returns its sentinel (not a message). Anything unrecognised is the "unsupported" placeholder.
+func specialContentOf(p webhookMessage) (domain.ContentKind, string, error) {
+	// Every decode below is best effort: a shape we do not understand just falls through to the placeholder.
+	var raw *rawMessage
+	if p.Data != nil && len(p.Data.Message) > 0 {
+		var m rawMessage
+		if json.Unmarshal(p.Data.Message, &m) == nil {
+			raw = m.inner()
+		}
+	}
+	if raw != nil {
+		switch {
+		case len(raw.Reaction) > 0 && string(raw.Reaction) != "null":
+			return "", "", ErrReaction
+		case (len(raw.Protocol) > 0 && string(raw.Protocol) != "null") || (len(raw.PollVote) > 0 && string(raw.PollVote) != "null"):
+			return "", "", ErrProtocolMessage
+		}
+	}
+	var l normalizedLocation
+	if len(p.Location) > 0 && json.Unmarshal(p.Location, &l) == nil {
+		name := firstNonEmpty(l.Name, l.Description)
+		if text := domain.LocationText(l.Latitude.V, l.Longitude.V, l.Latitude.OK && l.Longitude.OK, name, l.Address); text != "" {
+			return domain.ContentLocation, text, nil
+		}
+	}
+	var cards []string
+	if len(p.VCards) > 0 && json.Unmarshal(p.VCards, &cards) == nil && len(cards) > 0 {
+		var shared []domain.SharedContact
+		for _, card := range cards {
+			shared = append(shared, domain.ParseVCard(card))
+		}
+		if text := domain.ContactsText(shared); text != "" {
+			return domain.ContentContact, text, nil
+		}
+	}
+	if raw != nil {
+		for _, l := range []*rawLocation{raw.Location, raw.LiveLocation} {
+			if l == nil {
+				continue
+			}
+			var lat, lng float64
+			if l.Lat != nil && l.Lng != nil {
+				lat, lng = *l.Lat, *l.Lng
+			}
+			if text := domain.LocationText(lat, lng, l.Lat != nil && l.Lng != nil, l.Name, l.Address); text != "" {
+				return domain.ContentLocation, text, nil
+			}
+		}
+		var contacts []rawContact
+		if raw.Contact != nil {
+			contacts = append(contacts, *raw.Contact)
+		}
+		if raw.ContactsArr != nil {
+			contacts = append(contacts, raw.ContactsArr.Contacts...)
+		}
+		if len(contacts) > 0 {
+			var shared []domain.SharedContact
+			for _, c := range contacts {
+				sc := domain.ParseVCard(c.VCard)
+				if strings.TrimSpace(sc.Name) == "" {
+					sc.Name = c.DisplayName
+				}
+				shared = append(shared, sc)
+			}
+			if text := domain.ContactsText(shared); text != "" {
+				return domain.ContentContact, text, nil
+			}
+		}
+		for _, poll := range []*rawPoll{raw.PollV3, raw.PollV2, raw.PollV1} {
+			if poll == nil {
+				continue
+			}
+			var options []string
+			for _, o := range poll.Options {
+				options = append(options, o.OptionName)
+			}
+			if text := domain.PollText(poll.Name, options); text != "" {
+				return domain.ContentPoll, text, nil
+			}
+		}
+	}
+	return domain.ContentUnsupported, domain.UnsupportedText, nil
 }
 
 // sanitizeSenderName limpa o nome de perfil vindo do remetente. O valor é
@@ -215,15 +398,32 @@ func (p *WahaProvider) ParseWebhook(conn domain.ChannelConnection, body []byte) 
 		return result, ErrUnsupportedWebhookEvent
 	}
 	sender := senderJID(payload)
-	if strings.HasSuffix(sender, "@lid") {
-		return result, ErrUnresolvedLIDSender
+	from := ""
+	// An @lid sender without SenderAlt has no phone. The LID is never turned into one: it goes on as the participant id only
+	// (participantChatPattern below) and the intake resolves it through a participant already bound to a contact on this
+	// connection, or answers domain.ErrUnresolvedSender.
+	if !strings.HasSuffix(sender, "@lid") {
+		var err error
+		if from, err = normalizeSender(sender); err != nil {
+			return ParsedWebhook{}, err
+		}
+	} else if !participantChatPattern.MatchString(payload.From) {
+		return ParsedWebhook{}, ErrMalformedWebhook
 	}
-	from, err := normalizeSender(sender)
-	if err != nil {
-		return ParsedWebhook{}, err
-	}
+	var contentKind domain.ContentKind
+	text := payload.Body
 	if payload.Body == "" && !payload.HasMedia {
-		return result, ErrUnsupportedContent
+		kind, special, err := specialContentOf(payload)
+		if err != nil {
+			if errors.Is(err, ErrReaction) {
+				specialContent.Inc("reaction")
+			} else {
+				specialContent.Inc("protocol")
+			}
+			return result, err
+		}
+		specialContent.Inc(string(kind))
+		contentKind, text = kind, special
 	}
 	senderName := ""
 	if payload.Data != nil && payload.Data.Info != nil {
@@ -235,7 +435,8 @@ func (p *WahaProvider) ParseWebhook(conn domain.ChannelConnection, body []byte) 
 		FromE164:          from,
 		SenderName:        senderName,
 		ProviderChatID:    payload.From,
-		Text:              payload.Body,
+		Text:              text,
+		ContentKind:       contentKind,
 		Timestamp:         time.Unix(int64(payload.Timestamp), int64((payload.Timestamp-float64(int64(payload.Timestamp)))*1e9)).UTC(),
 	}
 	if payload.Timestamp <= 0 {
@@ -485,10 +686,10 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if parseErr != nil && !errors.Is(parseErr, ErrIgnoredWebhookMessage) {
 		if errors.Is(parseErr, ErrUnsupportedWebhookEvent) {
 			switch {
-			case errors.Is(parseErr, ErrUnresolvedLIDSender):
-				h.addMetric(r.Context(), h.webhook, "unresolved_lid_sender")
-			case errors.Is(parseErr, ErrUnsupportedContent):
-				h.addMetric(r.Context(), h.webhook, "unsupported_content")
+			case errors.Is(parseErr, ErrReaction):
+				h.addMetric(r.Context(), h.webhook, "reaction")
+			case errors.Is(parseErr, ErrProtocolMessage):
+				h.addMetric(r.Context(), h.webhook, "protocol_message")
 			}
 			h.reject(r.Context(), w, http.StatusAccepted, "event ignored")
 			return
@@ -523,9 +724,22 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.Intake != nil {
 		duplicate, err := h.Intake.ProcessWebhook(r.Context(), *conn, parsed.DeduplicationKey, parsed.Event, digestHex, parsed.Message, parsed.DeliveryStatus)
+		lidWithoutAlt := parsed.Message != nil && parsed.Message.FromE164 == ""
+		if errors.Is(err, domain.ErrUnresolvedSender) {
+			// No retry can resolve it: the intake kept the event (dedup + a recoverable record) and the alert fires on the
+			// counter. Logged with the connection only; the LID and the message id stay out of the log.
+			unresolvedSender.Inc("unresolved")
+			h.addMetric(r.Context(), h.webhook, "unresolved_lid_sender")
+			slog.Warn("waha: private message from an @lid sender without SenderAlt and no known participant; not ingested", "connection_id", conn.ID)
+			h.reject(r.Context(), w, http.StatusAccepted, "event ignored")
+			return
+		}
 		if err != nil {
 			h.reject(r.Context(), w, http.StatusServiceUnavailable, "webhook intake unavailable")
 			return
+		}
+		if lidWithoutAlt && !duplicate {
+			unresolvedSender.Inc("resolved")
 		}
 		if duplicate {
 			h.addMetric(r.Context(), h.webhook, "duplicate")

@@ -136,10 +136,56 @@ type ParticipantRecorder interface {
 	RecordInbound(ctx context.Context, in ParticipantInput) error
 }
 
+// ParticipantContactLookup answers which contact phone a provider participant of ONE connection is already bound to (by an
+// earlier message that came with a real phone). "" when none. A recorder that implements it lets a sender known only by
+// an opaque id (WhatsApp "@lid" without SenderAlt) be ingested as that contact.
+type ParticipantContactLookup interface {
+	ContactPhoneForParticipant(ctx context.Context, connectionID uuid.UUID, provider, externalID string) (string, error)
+}
+
 // WithParticipants enables participant and reply tracking (ADR-0017). Without it ingestion is exactly as before.
 func (s *InboundService) WithParticipants(r ParticipantRecorder) *InboundService {
 	s.participants = r
 	return s
+}
+
+// SenderResolvable reports whether Ingest can identify the sender of a message that came without a phone: a verified
+// internal identity for the participant, or a participant of this connection already bound to a contact. A message with
+// a phone is always resolvable. It only reads.
+func (s *InboundService) SenderResolvable(ctx context.Context, connection channeldomain.ChannelConnection, inbound channeldomain.InboundMessage) (bool, error) {
+	if inbound.FromE164 != "" {
+		return true, nil
+	}
+	if s.identity != nil && s.internal != nil && inbound.ParticipantID != "" {
+		sender, err := s.identity.ResolveSender(ctx, connection, "", inbound.ParticipantID)
+		if err != nil {
+			return false, err
+		}
+		if sender.Internal && sender.UserID != uuid.Nil {
+			return true, nil
+		}
+	}
+	phone, err := s.participantPhone(ctx, connection, inbound.ParticipantID)
+	return phone != "", err
+}
+
+func (s *InboundService) participantPhone(ctx context.Context, connection channeldomain.ChannelConnection, participantID string) (string, error) {
+	lookup, ok := s.participants.(ParticipantContactLookup)
+	if !ok || participantID == "" {
+		return "", nil
+	}
+	return lookup.ContactPhoneForParticipant(ctx, connection.ID, string(connection.Provider), participantID)
+}
+
+// storedType maps the canonical content to the message row's type, media reference and size.
+func storedType(inbound channeldomain.InboundMessage) (messageType, mediaRef, mimeType string, sizeBytes int64) {
+	switch {
+	case inbound.Media != nil:
+		return string(inbound.Media.Kind), inbound.Media.MediaRef, inbound.Media.MimeType, inbound.Media.SizeBytes
+	case inbound.ContentKind != "":
+		return string(inbound.ContentKind), "", "", 0
+	}
+	return "text", "", "", 0
 }
 
 // WithFlows enables the Flow Builder hook (OMNIRA_FLOWS_ENABLED). Without it ingestion is exactly as before.
@@ -209,7 +255,7 @@ func (s *InboundService) Ingest(ctx context.Context, connection channeldomain.Ch
 	if connection.ID == uuid.Nil || connection.TenantID != tc.TenantID || inbound.ConnectionID != connection.ID.String() {
 		return nil, errors.New("inbox: trusted connection mismatch")
 	}
-	if inbound.ProviderMessageID == "" || inbound.FromE164 == "" {
+	if inbound.ProviderMessageID == "" || (inbound.FromE164 == "" && inbound.ParticipantID == "") {
 		return nil, errors.New("inbox: inbound message identity is required")
 	}
 	// ADR-0018 resolver order: a VERIFIED internal identity first (never a name, a guessed phone or an AI), then the
@@ -222,6 +268,18 @@ func (s *InboundService) Ingest(ctx context.Context, connection channeldomain.Ch
 		if sender.Internal && sender.UserID != uuid.Nil {
 			return s.ingestInternal(ctx, tc.TenantID, connection, inbound, sender.UserID)
 		}
+	}
+	if inbound.FromE164 == "" {
+		// Known only by an opaque provider id: the contact is the one this participant is already bound to on THIS
+		// connection, never a phone made up from the id. Nothing has been written yet when it is refused.
+		phone, err := s.participantPhone(ctx, connection, inbound.ParticipantID)
+		if err != nil {
+			return nil, fmt.Errorf("inbox: resolve participant: %w", err)
+		}
+		if phone == "" {
+			return nil, channeldomain.ErrUnresolvedSender
+		}
+		inbound.FromE164 = phone
 	}
 	contact, err := contactdomain.NewContact(tc.TenantID, inbound.FromE164, inbound.SenderName)
 	if err != nil {
@@ -281,11 +339,7 @@ func (s *InboundService) Ingest(ctx context.Context, connection channeldomain.Ch
 			}
 		}
 	}
-	messageType, mediaRef, mimeType, sizeBytes := "text", "", "", int64(0)
-	if inbound.Media != nil {
-		messageType = string(inbound.Media.Kind)
-		mediaRef, mimeType, sizeBytes = inbound.Media.MediaRef, inbound.Media.MimeType, inbound.Media.SizeBytes
-	}
+	messageType, mediaRef, mimeType, sizeBytes := storedType(inbound)
 	message, err := messagedomain.NewMessage(tc.TenantID, conversation.ID, messagedomain.DirectionInbound, messageType, inbound.Text, mediaRef, mimeType, sizeBytes, inbound.ProviderMessageID)
 	if err != nil {
 		return nil, err
@@ -350,11 +404,7 @@ func (s *InboundService) ingestInternal(ctx context.Context, tenantID uuid.UUID,
 			return nil, fmt.Errorf("inbox: store internal conversation: %w", err)
 		}
 	}
-	messageType, mediaRef, mimeType, sizeBytes := "text", "", "", int64(0)
-	if inbound.Media != nil {
-		messageType = string(inbound.Media.Kind)
-		mediaRef, mimeType, sizeBytes = inbound.Media.MediaRef, inbound.Media.MimeType, inbound.Media.SizeBytes
-	}
+	messageType, mediaRef, mimeType, sizeBytes := storedType(inbound)
 	message, err := messagedomain.NewMessage(tenantID, conversation.ID, messagedomain.DirectionInbound, messageType, inbound.Text, mediaRef, mimeType, sizeBytes, inbound.ProviderMessageID)
 	if err != nil {
 		return nil, err

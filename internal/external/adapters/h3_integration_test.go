@@ -1003,3 +1003,31 @@ func TestReadAPIListTemplatesIsApprovedOnlyAllowlistedAndTenantScoped(t *testing
 		t.Errorf("without template.read = %d, want 403", code)
 	}
 }
+
+// Migration 000224: a location / shared contact / poll / "unsupported" placeholder is served to a v1 application as "text"
+// (its body is the readable representation), so the v1 closed set of message types holds; the internal API keeps the real type.
+func TestReadAPIServesTheNewContentTypesAsTextInV1(t *testing.T) {
+	e := newEnv(t)
+	e.readAPI(nil)
+	a := e.tenant()
+	app := e.install(e.member(a, "tenant_admin"), a, "CRM", readScopes...)
+	conv, _ := e.conv(a, convOpts{})
+	for _, typ := range []string{"location", "contact", "poll", "unsupported"} {
+		e.exec(`INSERT INTO messages(id,tenant_id,conversation_id,direction,message_type,body,status) VALUES($1,$2,$3,'inbound',$4,$5,'received')`, uuid.New(), a, conv, typ, "corpo "+typ)
+	}
+	code, body, _ := e.callExt(http.MethodGet, "/api/v1/external/conversations/"+conv.String()+"/messages?limit=50", app.Credential.Token, nil)
+	var page struct {
+		Items []struct {
+			Type string `json:"type"`
+			Body string `json:"body"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(body, &page); err != nil || code != 200 || len(page.Items) != 4 {
+		t.Fatalf("messages = %d %s", code, body)
+	}
+	for _, m := range page.Items {
+		if m.Type != "text" || !strings.HasPrefix(m.Body, "corpo ") {
+			t.Fatalf("v1 message type %q body %q, want text with the body kept", m.Type, m.Body)
+		}
+	}
+}
