@@ -21,7 +21,7 @@ import (
 )
 
 // ImportCipher seals the raw of an import with AES-256-GCM (ADR-0009), under a key DERIVED from the credentials key with HKDF and a purpose label:
-// the import files never share a key with the stored credentials, and rotating one does not require touching the other.
+// the import files use a distinct derived key. Rotating the master key requires re-encrypting both credentials and import blobs.
 type ImportCipher struct{ c *crypto.AESGCM }
 
 var _ application.Cipher = (*ImportCipher)(nil)

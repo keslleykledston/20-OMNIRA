@@ -169,3 +169,40 @@ Atualizar este runbook com hostnames/IPs (não credenciais), data, commit, vers�
 - Checksums de mídia/volumes, issuer OIDC, rotas públicas e dry-run ACME foram validados. Falta aceite interativo de login/callback/logout com conta de teste autorizada. Não foram feitos envios reais de e-mail ou WhatsApp.
 - Validar a montagem persistente de `/opt/omnira` após reboot em janela apropriada, mantendo `/opt/omnira.pre-lv` até lá.
 - Rodar os gates e observar um ciclo dos backups/alertas no destino antes de declarar concluído.
+
+### Preparação de rotação após exposição — auditoria 2026-12-07
+
+O Compose chamado `prod` no repositório descreve laboratório com autenticação mock e
+continha chave WAHA e chave mestra de credenciais fixas. A remoção da chave WAHA do
+arquivo não a revoga no serviço existente. Não foi verificado se esses valores
+continuam em uso no host implantado; comparação deve ocorrer no ambiente autorizado,
+sem imprimir valores, hashes de segredos ou conteúdo de `.env`.
+
+A chave mestra tem consumidores além de `channel_credentials`: integrações de IA
+(`tenant_ai_integrations.secret_ciphertext`), segredos atuais/anteriores de webhooks
+externos e blobs de importação de grupos. Estes últimos usam HKDF da mesma chave
+(`internal/groupai/adapters/aux.go`); derivação separa propósitos, mas não elimina
+dependência da chave mestra. Inventário ainda deve ser fechado com os consumidores
+API/worker antes de implementar uma ferramenta de rotação.
+
+Procedimento de preparação, ainda não validado como drill:
+
+1. Inventariar colunas e objetos cifrados por todos os consumidores da chave e
+   mapear ambiente/volume/backup, sem decifrar para logs. Diferenciar credenciais
+   de provedores (revogáveis) de chaves de proteção de dados.
+2. Restaurar backup em ambiente descartável com chave antiga protegida; confirmar
+   leitura de todas as categorias, contagens e autorização sob runtime sem BYPASSRLS.
+3. Preparar recriptografia autenticada por categoria, usando os ciphers existentes
+   e a derivação correta para imports. Validar plaintext em memória e roundtrip
+   com chave nova; nunca gravar plaintext ou valores de chaves em argumentos/logs.
+4. Ensaiar interrupção e recuperação. Escolher janela sem escritores, backup
+   consistente e fronteira atômica entre dados e configuração; não publicar chave
+   nova com dados parcialmente convertidos. Retomar API e workers juntos.
+5. Comparar contagens, integridade, leitura, envio e assinatura de webhooks no
+   ambiente de teste. Recuperação deve restaurar conjuntamente dados e chave
+   anteriores. Manter chave antiga protegida enquanto backups dependerem dela.
+6. Somente após drill e autorização de produção executar a rotação real e revogar
+   credenciais expostas nos provedores. Nenhuma execução de produção foi realizada.
+
+Não há ferramenta nem migração de rotação completa validada neste ponto. Não usar
+esta preparação como instrução para simplesmente trocar `OMNIRA_CREDENTIALS_KEY`.
