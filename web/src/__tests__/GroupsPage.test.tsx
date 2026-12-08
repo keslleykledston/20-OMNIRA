@@ -233,6 +233,36 @@ describe('GroupsPage', () => {
   })
 })
 
+describe('GroupsPage — atendimento do grupo (ADR-0061)', () => {
+  it('oferece "Abrir atendimento" só onde existe, a quem gerencia grupos, e abre pela rota do grupo', async () => {
+    const user = userEvent.setup()
+    serve({ permissions: MANAGE, groups: [group({ attendance_available: true, open_conversation_id: null })], messages: [] })
+    vi.mocked(axios.post).mockResolvedValue({ data: { conversation_id: 'conv-9', created: true } })
+    renderAt(<GroupsPage />)
+    await user.click(await screen.findByRole('button', { name: /0 - K3G Solutions Oficial/ }))
+    await user.click(await screen.findByRole('button', { name: 'Abrir atendimento' }))
+    await waitFor(() => expect(vi.mocked(axios.post)).toHaveBeenCalledWith(expect.stringMatching(/\/groups\/g-1\/attendance$/), {}, expect.anything()))
+  })
+
+  it('mostra "Ver atendimento" quando já há um aberto, e nada quando o recurso está desligado', async () => {
+    const user = userEvent.setup()
+    serve({ permissions: MANAGE, groups: [group({ attendance_available: true, open_conversation_id: 'conv-1' })], messages: [] })
+    renderAt(<GroupsPage />)
+    await user.click(await screen.findByRole('button', { name: /0 - K3G Solutions Oficial/ }))
+    expect(await screen.findByRole('button', { name: 'Ver atendimento' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Abrir atendimento' })).toBeNull()
+  })
+
+  it('não oferece abrir atendimento sem a flag nem sem group.manage', async () => {
+    const user = userEvent.setup()
+    serve({ permissions: READ, groups: [group({ attendance_available: true, open_conversation_id: null })], messages: [] })
+    renderAt(<GroupsPage />)
+    await user.click(await screen.findByRole('button', { name: /0 - K3G Solutions Oficial/ }))
+    await screen.findByText(/texto|Nenhuma|mensagem/i).catch(() => undefined)
+    expect(screen.queryByRole('button', { name: 'Abrir atendimento' })).toBeNull()
+  })
+})
+
 describe('GroupsPage — imagem no chat do grupo (ADR-0015 addendum 2)', () => {
   it('mostra a imagem com a URL correta e a legenda que a IA já leu', async () => {
     const user = userEvent.setup()

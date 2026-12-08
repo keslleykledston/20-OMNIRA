@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useMutation, useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
 import { Badge, Button, ConfirmDialog, Icon } from '../primitives'
 import { GroupCopilot } from './GroupCopilot'
@@ -41,6 +42,17 @@ export function GroupThread({ group, canManage, onBack }: Props) {
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [editingParticipant, setEditingParticipant] = useState<string | null>(null)
+  const navigate = useNavigate()
+
+  // ADR-0061: the group as a channel of the normal inbox (queue, owner, finalize). Opening is idempotent.
+  const openAttendance = useMutation({
+    mutationFn: () => groupsAPI.openAttendance(group.id),
+    onSuccess: (a) => {
+      void queryClient.invalidateQueries({ queryKey: ['groups-list', tenantId] })
+      navigate(`/inbox?conversation_id=${encodeURIComponent(a.conversation_id)}`)
+    },
+    onError: (err) => setError(groupErrorMessage(err)),
+  })
 
   const setPurpose = useMutation({
     mutationFn: (purpose: GroupPurpose) => groupsAPI.setPurpose(group.id, purpose),
@@ -174,6 +186,22 @@ export function GroupThread({ group, canManage, onBack }: Props) {
               </label>
             )
           })()}
+          {group.attendance_available && group.open_conversation_id && (
+            <Button size="sm" variant="secondary" onClick={() => navigate(`/inbox?conversation_id=${encodeURIComponent(group.open_conversation_id!)}`)}>
+              Ver atendimento
+            </Button>
+          )}
+          {group.attendance_available && !group.open_conversation_id && canManage && (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => openAttendance.mutate()}
+              disabled={openAttendance.isPending || !group.enabled}
+              title={group.enabled ? 'Coloca o grupo na caixa de conversas, com fila e responsável' : 'Ative a leitura do grupo para atendê-lo'}
+            >
+              Abrir atendimento
+            </Button>
+          )}
           {/* renders nothing unless the group copilot exists for this tenant and person (ADR-0060) */}
           <GroupCopilot group={group} />
           {canManage && (
