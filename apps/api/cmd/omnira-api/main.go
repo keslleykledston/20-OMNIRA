@@ -569,7 +569,7 @@ func main() {
 			ticketsadapters.NewAttemptStore(dbPool),
 			ticketsadapters.NewLocalTicketStore(dbPool),
 			ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials),
-		)
+		).WithCompanyScope(ticketsadapters.NewLocalTicketStore(dbPool)) // K3G-CRM-INTEGRATION.md: a group's ticket targets the group's company
 		// ADR-0018: the ticket targets the OMNIRA account of the company the directory validated.
 		if identityFlags.CustomerAccountsEnabled {
 			externalTicketService = externalTicketService.WithAccounts(accountsadapters.NewTicketAccountResolver(dbPool))

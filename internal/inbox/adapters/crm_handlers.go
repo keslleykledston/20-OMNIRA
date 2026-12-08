@@ -589,6 +589,8 @@ type externalTicketCreateRequest struct {
 	SelectedCustomerExternalID string `json:"selected_customer_external_id"`
 	Subject                    string `json:"subject"`
 	Description                string `json:"description"`
+	// ServiceCaseID (optional) opens the ticket of ONE demand of the conversation (K3G-CRM-INTEGRATION.md): same flow, its own local ticket.
+	ServiceCaseID string `json:"service_case_id,omitempty"`
 }
 
 // externalTicketCreateResponse is the smallest provider-neutral success
@@ -681,12 +683,22 @@ func (h *CRMHandlers) CreateTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var caseID *uuid.UUID
+	if strings.TrimSpace(req.ServiceCaseID) != "" {
+		id, perr := uuid.Parse(strings.TrimSpace(req.ServiceCaseID))
+		if perr != nil {
+			http.Error(w, "invalid service_case_id", http.StatusBadRequest)
+			return
+		}
+		caseID = &id
+	}
 	result, err := h.externalTicketService.CreateExternalTicket(ctx, ticketsapplication.CreateExternalTicketCommand{
 		TenantID: tid, ConversationID: cid, ActorUserID: tc.ActorID,
 		SelectedCustomerExternalID: req.SelectedCustomerExternalID,
 		Subject:                    req.Subject,
 		Description:                req.Description,
 		IdempotencyKey:             r.Header.Get("Idempotency-Key"),
+		ServiceCaseID:              caseID,
 	})
 	if err != nil {
 		failExternalTicketCreate(w, err)
@@ -812,10 +824,22 @@ func failExternalTicketCreate(w http.ResponseWriter, err error) {
 		http.Error(w, "Idempotency-Key was already used with a different request", http.StatusUnprocessableEntity)
 	case errors.Is(err, ticketsapplication.ErrInvalidCommand), errors.Is(err, ticketsapplication.ErrInvalidIdempotencyKey), errors.Is(err, ticketsapplication.ErrInvalidCompany):
 		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, ticketsapplication.ErrCompanyNotLinked):
+		writeProblem(w, http.StatusUnprocessableEntity, "the selected company is not the company this group is linked to", "COMPANY_NOT_LINKED_TO_GROUP")
+	case errors.Is(err, ticketsapplication.ErrCaseNotInConversation):
+		writeProblem(w, http.StatusNotFound, "the demand does not belong to this conversation", "CASE_NOT_IN_CONVERSATION")
+	case errors.Is(err, ticketsapplication.ErrCaseTicketsUnsupported):
+		ticketingUnavailable(w)
 	default:
 		log.Printf("tickets create external: %v", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 	}
+}
+
+func writeProblem(w http.ResponseWriter, status int, msg, code string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(externalTicketProblemResponse{Error: msg, Code: code})
 }
 
 // writeExternalTicketResult maps every non-error Result.Outcome to its HTTP

@@ -626,7 +626,7 @@ func TestCreateExternalTicketInFlightReplayNeverPosts(t *testing.T) {
 	h.conversation.assignedTo = &cmd.ActorUserID
 	ctx := withTenantContext(cmd.TenantID, cmd.ActorUserID)
 
-	hash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, cmd.Subject, cmd.Description)
+	hash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, cmd.Subject, cmd.Description, nil)
 	if _, _, err := h.attempts.Acquire(ctx, cmd.ConversationID, h.localTickets.candidate.ID, cmd.ActorUserID, cmd.IdempotencyKey, hash); err != nil {
 		t.Fatalf("seed acquire: %v", err)
 	}
@@ -648,7 +648,7 @@ func TestCreateExternalTicketOutcomeUnknownReplayNeverPosts(t *testing.T) {
 	h.conversation.assignedTo = &cmd.ActorUserID
 	ctx := withTenantContext(cmd.TenantID, cmd.ActorUserID)
 
-	hash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, cmd.Subject, cmd.Description)
+	hash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, cmd.Subject, cmd.Description, nil)
 	attempt, _, err := h.attempts.Acquire(ctx, cmd.ConversationID, h.localTickets.candidate.ID, cmd.ActorUserID, cmd.IdempotencyKey, hash)
 	if err != nil {
 		t.Fatalf("seed acquire: %v", err)
@@ -674,7 +674,7 @@ func TestCreateExternalTicketConfirmedFailureReplayNeverPosts(t *testing.T) {
 	h.conversation.assignedTo = &cmd.ActorUserID
 	ctx := withTenantContext(cmd.TenantID, cmd.ActorUserID)
 
-	hash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, cmd.Subject, cmd.Description)
+	hash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, cmd.Subject, cmd.Description, nil)
 	attempt, _, err := h.attempts.Acquire(ctx, cmd.ConversationID, h.localTickets.candidate.ID, cmd.ActorUserID, cmd.IdempotencyKey, hash)
 	if err != nil {
 		t.Fatalf("seed acquire: %v", err)
@@ -929,7 +929,7 @@ func TestCreateExternalTicketDifferentKeyBlockedByInFlightAttemptNeverPosts(t *t
 	ctx := withTenantContext(cmd.TenantID, cmd.ActorUserID)
 
 	// Seed an in_flight attempt under a DIFFERENT key for the same local ticket.
-	otherHash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, "different subject", cmd.Description)
+	otherHash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, "different subject", cmd.Description, nil)
 	if _, _, err := h.attempts.Acquire(ctx, cmd.ConversationID, h.localTickets.candidate.ID, cmd.ActorUserID, "other-key-0001", otherHash); err != nil {
 		t.Fatalf("seed acquire: %v", err)
 	}
@@ -1052,7 +1052,7 @@ func TestCreateExternalTicketProjectionFailureKeepsConfirmedSuccessNoSecondPOST(
 		t.Fatalf("result = %+v, want reconciliation_required", res)
 	}
 	// attempt row must remain confirmed_success durably.
-	hash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, cmd.Subject, cmd.Description)
+	hash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, cmd.Subject, cmd.Description, nil)
 	attempt, acquired, err := h.attempts.Acquire(ctx, cmd.ConversationID, h.localTickets.candidate.ID, cmd.ActorUserID, cmd.IdempotencyKey, hash)
 	if err != nil || acquired {
 		t.Fatalf("Acquire replay: attempt=%+v acquired=%v err=%v", attempt, acquired, err)
