@@ -67,6 +67,18 @@ func TestHubAuthorizationAgreesWithRLS(t *testing.T) {
 		{"empty allowlist", func(w *world, u uuid.UUID) { setScope(w, `{"queue_ids":[]}`) }, "A", "A", "q1"},
 		{"malformed scope", func(w *world, u uuid.UUID) { setScope(w, `{"queue_ids":"all"}`) }, "A", "A", "q1"},
 		{"null scope value", func(w *world, u uuid.UUID) { setScope(w, `{"queue_ids":null}`) }, "A", "A", "q1"},
+		// migration 000216: the explicit modes; Go (ParseQueueScope) and SQL (hub_scope_all_queues) must agree on each
+		{"explicit all: q2 conversation", func(w *world, u uuid.UUID) { setScope(w, `{"queues":"all"}`) }, "A", "A2", "q2"},
+		{"explicit all: queue-less conversation", func(w *world, u uuid.UUID) { setScope(w, `{"queues":"all"}`) }, "A", "A0", ""},
+		{"explicit none", func(w *world, u uuid.UUID) { setScope(w, `{"queues":"none"}`) }, "A", "A", "q1"},
+		{"explicit none: queue-less conversation", func(w *world, u uuid.UUID) { setScope(w, `{"queues":"none"}`) }, "A", "A0", ""},
+		{"no marker, no list (the new default) is none", func(w *world, u uuid.UUID) { setScope(w, `{}`) }, "A", "A", "q1"},
+		{"listed q1: q1 conversation", func(w *world, u uuid.UUID) {
+			setScope(w, fmt.Sprintf(`{"queues":"listed","queue_ids":["%s"]}`, w.queue1["A"]))
+		}, "A", "A", "q1"},
+		{"listed q1: queue-less conversation", func(w *world, u uuid.UUID) {
+			setScope(w, fmt.Sprintf(`{"queues":"listed","queue_ids":["%s"]}`, w.queue1["A"]))
+		}, "A", "A0", ""},
 	}
 	var allowed, denied int
 	for _, c := range cases {

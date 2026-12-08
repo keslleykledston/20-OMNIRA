@@ -64,7 +64,18 @@ INSERT INTO contacts(id, tenant_id, display_name, phone_e164) VALUES ('55555555-
 INSERT INTO conversations(id, tenant_id, contact_id, channel_connection_id, status) VALUES ('66666666-6666-6666-6666-666666666666','$T','55555555-5555-5555-5555-555555555555','$C','open');
 INSERT INTO messages(tenant_id, conversation_id, direction, message_type, body, provider_message_id)
   SELECT '$T','66666666-6666-6666-6666-666666666666','inbound','text','oi '||g,'pm'||g FROM generate_series(1,20) g;
+-- Hub contracts in every shape of the old encoding (000216 must keep each one's access and mark it)
+INSERT INTO queues(id, tenant_id, name) VALUES ('88888888-8888-8888-8888-888888888801','$T','Seq q1');
+INSERT INTO service_hubs(id, name) VALUES ('99999999-9999-9999-9999-999999999999','Seq hub');
+INSERT INTO tenants(id, legal_name, status) VALUES
+  ('11111111-1111-1111-1111-111111111112','Seq2','active'), ('11111111-1111-1111-1111-111111111113','Seq3','active'), ('11111111-1111-1111-1111-111111111114','Seq4','active');
+INSERT INTO hub_tenant_service_contracts(hub_id, tenant_id, service_scope) VALUES
+  ('99999999-9999-9999-9999-999999999999','$T','{}'),
+  ('99999999-9999-9999-9999-999999999999','11111111-1111-1111-1111-111111111112','{"queue_ids":["88888888-8888-8888-8888-888888888801"]}'),
+  ('99999999-9999-9999-9999-999999999999','11111111-1111-1111-1111-111111111113','{"queue_ids":[]}'),
+  ('99999999-9999-9999-9999-999999999999','11111111-1111-1111-1111-111111111114','{"queue_ids":"x"}');
 SQL
+SCOPES_BEFORE=$(sql -c "SELECT string_agg(service_scope::text, ' | ' ORDER BY tenant_id) FROM hub_tenant_service_contracts")
 BEFORE=$(counts); echo "   counts groups/group_messages/conversations/messages/audit = $BEFORE"
 
 echo "== upgrade: $BASE -> $(echo "$NEWER" | tail -1)"
@@ -74,6 +85,9 @@ got=$(sql -c "SELECT string_agg(name||'='||reading_state, ', ' ORDER BY provider
 want="Ligado=enabled, Desligado pelo admin=excluded, Desligado (auditoria)=excluded, Nunca decidido=pending"
 [ "$got" = "$want" ] || fail "000208 backfill: $got (want $want)"
 echo "   backfill OK: $got"
+got=$(sql -c "SELECT string_agg(COALESCE(service_scope->>'queues','-'), ',' ORDER BY tenant_id) FROM hub_tenant_service_contracts")
+[ "$got" = "legacy_all,listed,none,-" ] || fail "000216 markers: $got (want legacy_all,listed,none,-)"
+echo "   000216 markers OK: $got (no list = legacy_all, kept every queue; malformed untouched, still denies)"
 
 echo "== a group conversation with attendance history"
 sql <<SQL
@@ -104,6 +118,8 @@ if ! diff -q "$WORK/baseline.sql" "$WORK/after.sql" >/dev/null; then
 fi
 AFTER=$(counts)
 [ "$AFTER" = "$BEFORE" ] || fail "data after rolling back differs: $BEFORE -> $AFTER"
+SCOPES_AFTER=$(sql -c "SELECT string_agg(service_scope::text, ' | ' ORDER BY tenant_id) FROM hub_tenant_service_contracts")
+[ "$SCOPES_AFTER" = "$SCOPES_BEFORE" ] || fail "contract scopes after rolling back: $SCOPES_BEFORE -> $SCOPES_AFTER"
 echo "   back at $BASE: identical schema, data intact ($AFTER)"
 
 echo "== clean install (every migration on an empty database)"

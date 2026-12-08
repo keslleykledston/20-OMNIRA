@@ -121,7 +121,7 @@ func TestDelegatedHistorySearchThroughTheRealRoute(t *testing.T) {
 	t.Run("a grant scoped to other queues finds nothing of the conversations out of its scope", func(t *testing.T) {
 		w.queueScope("A", w.queue1["A"]) // only queue 1: the conversation being looked at; A2 (queue 2) is outside
 		t.Cleanup(func() {
-			w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}'::jsonb WHERE id = $1`, w.contract["A"])
+			w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}'::jsonb WHERE id = $1`, w.contract["A"])
 		})
 		code, body := search("A", "A", "boleto", reader, hub)
 		if code != 200 {

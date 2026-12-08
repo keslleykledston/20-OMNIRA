@@ -87,6 +87,27 @@ describe('CompaniesPanel', () => {
     expect(within(b).queryByRole('link', { name: 'Abrir canais e integrações' })).toBeNull();
   });
 
+  it('shows the queue scope, flags a legacy contract for review, and sends an explicit choice (migration 000216)', async () => {
+    companies = [
+      company('A', { queue_scope: { mode: 'legacy_all', queue_ids: [], needs_review: true } }),
+      company('B', { queue_scope: { mode: 'none', queue_ids: [], needs_review: false } }),
+    ];
+    serve();
+    vi.mocked(axios.patch).mockResolvedValue({ data: company('A') });
+    renderAt(<CompaniesPanel hubId="hub-1" />);
+    const a = await screen.findByRole('region', { name: 'Instância Instância A' });
+    expect(within(a).getByRole('status')).toHaveTextContent(/Revise/);
+    expect(within(a).getByLabelText(/Todas as filas/)).not.toBeChecked();
+    expect(within(a).getByLabelText(/Nenhuma fila/)).not.toBeChecked();
+    const b = screen.getByRole('region', { name: 'Instância Instância B' });
+    expect(within(b).getByLabelText(/Nenhuma fila/)).toBeChecked();
+    expect(within(b).queryByRole('status')).toBeNull();
+    await userEvent.click(within(a).getByLabelText(/Todas as filas/));
+    await waitFor(() => expect(axios.patch).toHaveBeenCalledTimes(1));
+    expect(String(vi.mocked(axios.patch).mock.calls[0][0])).toMatch(/\/hubs\/hub-1\/companies\/A$/);
+    expect(vi.mocked(axios.patch).mock.calls[0][1]).toEqual({ queue_scope: { mode: 'all' } });
+  });
+
   it('suspending asks first and says what happens; cancelling changes nothing', async () => {
     renderAt(<CompaniesPanel hubId="hub-1" />);
     const a = await screen.findByRole('region', { name: 'Instância Instância A' });

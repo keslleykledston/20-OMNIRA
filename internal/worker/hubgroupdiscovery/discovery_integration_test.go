@@ -83,8 +83,8 @@ func (f *fx) tenant(name string, groupsScoped bool) tenantFx {
 	if groupsScoped {
 		scopes = []string{"groups"}
 	}
-	f.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from, management_scopes)
-	        VALUES ($1, $2, $3, now() - interval '1 day', $4)`, tf.contract, f.hub, tf.id, scopes)
+	f.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from, management_scopes, service_scope)
+	        VALUES ($1, $2, $3, now() - interval '1 day', $4, '{"queues":"all"}')`, tf.contract, f.hub, tf.id, scopes)
 	return tf
 }
 

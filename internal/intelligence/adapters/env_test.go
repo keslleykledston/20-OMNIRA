@@ -244,7 +244,7 @@ func (e *env) delegatedSession(tenant, user uuid.UUID, permissions []string, fn 
 		e.t.Fatal(err)
 	}
 	e.exec(`INSERT INTO hub_memberships(hub_id,user_id,role_id) VALUES($1,$2,$3)`, hub, user, hubAgentRole)
-	e.exec(`INSERT INTO hub_tenant_service_contracts(id,hub_id,tenant_id,valid_from,delegable_permissions) VALUES($1,$2,$3,now()-interval '1 day',$4)`,
+	e.exec(`INSERT INTO hub_tenant_service_contracts(id,hub_id,tenant_id,valid_from,delegable_permissions, service_scope) VALUES($1,$2,$3,now()-interval '1 day',$4, '{"queues":"all"}')`,
 		contract, hub, tenant, []string{"conversation.read", "topic.read"})
 	e.exec(`INSERT INTO effective_access_grants(id,hub_id,user_id,tenant_id,service_contract_id,valid_from,permissions) VALUES($1,$2,$3,$4,$5,now()-interval '1 day',$6)`,
 		grant, hub, user, tenant, contract, permissions)

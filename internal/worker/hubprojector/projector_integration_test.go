@@ -80,7 +80,7 @@ func (f *fx) tenant(name string, hubID uuid.UUID) tenantFx {
 	f.exec(`INSERT INTO channel_connections (id, tenant_id, channel, provider, provider_kind, external_number_id) VALUES ($1, $2, 'whatsapp', 'waha', 'unofficial', $3)`, t.conn, t.id, "n-"+t.conn.String())
 	if hubID != uuid.Nil {
 		f.pairs = append(f.pairs, [2]uuid.UUID{hubID, t.id})
-		f.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from) VALUES ($1, $2, $3, now() - interval '1 day')`, t.contract, hubID, t.id)
+		f.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from, service_scope) VALUES ($1, $2, $3, now() - interval '1 day', '{"queues":"all"}')`, t.contract, hubID, t.id)
 	}
 	return t
 }
@@ -297,7 +297,7 @@ func TestProjector_RelationshipLifecycle(t *testing.T) {
 		t.Error("orphaned rows survived the deletion of their contract")
 	}
 	// and a deleted conversation disappears with it
-	f.exec(`INSERT INTO hub_tenant_service_contracts (hub_id, tenant_id, valid_from) VALUES ($1, $2, now() - interval '1 day')`, f.hub, a.id)
+	f.exec(`INSERT INTO hub_tenant_service_contracts (hub_id, tenant_id, valid_from, service_scope) VALUES ($1, $2, now() - interval '1 day', '{"queues":"all"}')`, f.hub, a.id)
 	f.reconcile()
 	f.exec(`DELETE FROM messages WHERE conversation_id = $1`, conv)
 	f.exec(`DELETE FROM conversations WHERE id = $1`, conv)

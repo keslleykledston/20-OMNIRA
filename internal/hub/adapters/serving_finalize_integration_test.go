@@ -167,7 +167,7 @@ func TestDelegatedFinalizeThroughTheRealAttendanceRoutes(t *testing.T) {
 		hold("A2", &agent)
 		w.queueScope("A", w.queue1["A"])
 		t.Cleanup(func() {
-			w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}'::jsonb WHERE id = $1`, w.contract["A"])
+			w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}'::jsonb WHERE id = $1`, w.contract["A"])
 		})
 		if code, _ := post(agent, "A", "A2", body, hub); code != 404 {
 			t.Errorf("a conversation outside the queues: %d, want 404", code)
@@ -180,7 +180,7 @@ func TestDelegatedFinalizeThroughTheRealAttendanceRoutes(t *testing.T) {
 		if rec.Code != 404 {
 			t.Errorf("another instance's conversation under this URL: %d, want 404", rec.Code)
 		}
-		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}'::jsonb WHERE id = $1`, w.contract["A"])
+		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}'::jsonb WHERE id = $1`, w.contract["A"])
 		w.exec(`UPDATE effective_access_grants SET can_reply = false WHERE id = $1`, g)
 		if code, _ := post(agent, "A", "A2", body, hub); code != 403 {
 			t.Errorf("without the reply capability: %d, want 403", code)

@@ -66,7 +66,7 @@ func TestTheCheapPoliciesOfTheDelegatedContextAnswerLikeTheOriginalPredicate(t *
 		}
 	}
 	reset := func() {
-		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}'::jsonb, status = 'active', valid_from = now() - interval '1 day', valid_until = NULL WHERE id = $1`, w.contract["A"])
+		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}'::jsonb, status = 'active', valid_from = now() - interval '1 day', valid_until = NULL WHERE id = $1`, w.contract["A"])
 		w.exec(`UPDATE effective_access_grants SET status = 'active', valid_from = now() - interval '1 day', valid_until = NULL WHERE id = $1`, g)
 		w.exec(`UPDATE service_hubs SET status = 'active' WHERE id = $1`, w.hub)
 		w.exec(`UPDATE tenants SET status = 'active' WHERE id = $1`, w.tenant["A"])
@@ -78,8 +78,12 @@ func TestTheCheapPoliciesOfTheDelegatedContextAnswerLikeTheOriginalPredicate(t *
 		// the number of conversations the person must see (of A, A2 in queue 2, A0 without queue) when the context can be entered; -1 = cannot enter
 		want int
 	}{
-		{"no scope at all ({})", scope(`{}`), 3},
-		{"scope with other keys only", scope(`{"x": 1}`), 3},
+		{"every queue, explicit", scope(`{"queues": "all"}`), 3},
+		{"every queue, explicit, with other keys", scope(`{"queues": "all", "x": 1}`), 3},
+		{"no scope at all ({}) is none since 000216", scope(`{}`), 0},
+		{"scope with other keys only is none since 000216", scope(`{"x": 1}`), 0},
+		{"explicit none", scope(`{"queues": "none"}`), 0},
+		{"listed, explicit", scope(`{"queues": "listed", "queue_ids": ["` + q1 + `"]}`), 1},
 		{"one queue", scope(`{"queue_ids": ["` + q1 + `"]}`), 1},
 		{"two queues", scope(`{"queue_ids": ["` + q1 + `","` + q2 + `"]}`), 2},
 		{"empty list", scope(`{"queue_ids": []}`), 0},
@@ -138,7 +142,7 @@ func TestTheCheapPoliciesOfTheDelegatedContextAnswerLikeTheOriginalPredicate(t *
 		hub2 := uuid.New()
 		w.exec(`INSERT INTO service_hubs (id, name) VALUES ($1, 'Outro Hub')`, hub2)
 		contract2 := uuid.New()
-		w.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from) VALUES ($1, $2, $3, now() - interval '1 day')`, contract2, hub2, w.tenant["A"])
+		w.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from, service_scope) VALUES ($1, $2, $3, now() - interval '1 day', '{"queues":"all"}')`, contract2, hub2, w.tenant["A"])
 		w.exec(`INSERT INTO hub_memberships (hub_id, user_id, role_id) VALUES ($1, $2, $3)`, hub2, agent, w.roleHubAgent)
 		w.exec(`INSERT INTO effective_access_grants (hub_id, user_id, tenant_id, service_contract_id, valid_from, can_reply) VALUES ($1, $2, $3, $4, now() - interval '1 day', true)`, hub2, agent, w.tenant["A"], contract2)
 		t.Cleanup(func() { w.exec(`DELETE FROM hub_memberships WHERE hub_id = $1`, hub2) })

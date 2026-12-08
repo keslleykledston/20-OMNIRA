@@ -62,7 +62,7 @@ func newWorld(t *testing.T) *world {
 		w.queue[k] = uuid.New()
 		w.exec(`INSERT INTO queues (id, tenant_id, name) VALUES ($1, $2, 'q')`, w.queue[k], id)
 		w.contract[k] = uuid.New()
-		w.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from) VALUES ($1, $2, $3, now() - interval '1 day')`, w.contract[k], w.hub, id)
+		w.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from, service_scope) VALUES ($1, $2, $3, now() - interval '1 day', '{"queues":"all"}')`, w.contract[k], w.hub, id)
 	}
 	w.admin = w.person("admin", w.roleAdmin)
 	return w
@@ -345,7 +345,7 @@ func TestDistribute_NeverTouchesWhatItShouldNot(t *testing.T) {
 	// a contract limited to some queues: a conversation outside them is not for this member
 	w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = jsonb_build_object('queue_ids', '[]'::jsonb) WHERE id = $1`, w.contract["A"])
 	try("a queue outside the contract's scope", c, i, false)
-	w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}' WHERE id = $1`, w.contract["A"])
+	w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}' WHERE id = $1`, w.contract["A"])
 	try("everything restored: it works", c, i, true)
 	// idempotent: asking again does not move it
 	first := *w.holder(c)
