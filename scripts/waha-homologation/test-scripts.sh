@@ -20,6 +20,10 @@ check() { # name expected-rc actual-rc [output] [must-contain]
 # run "snippet": a fresh bash that sources lib.sh and runs the snippet; prints output, returns its rc (FAIL lines -> rc 1)
 run() { bash -c ". '$HERE/lib.sh'; set +e; $1; [ \"\$HOMOLOG_FAILS\" -eq 0 ]" 2>&1; }
 
+# ---- every helper the scripts call is defined by lib.sh
+fns=$(grep -ohE '\b(require_vars|waha_get|sql|load_env|svc_env|allowlist_check|service_db_check|check_file_safe|host_of|is_production_host|evidence_dir|mask|dbident_bin)\b' "$HERE"/*.sh | sort -u | tr '\n' ' ')
+out=$(run "for f in $fns; do declare -F \$f >/dev/null || bad \"lib.sh does not define \$f\"; done"); check "lib.sh defines every helper the scripts call" 0 $? "$out"
+
 G=120363000000000077@g.us; A=+5511988880001; B=+5511988880002
 
 # ---- allowlist: same rules as channels/application.ParseRecipientAllowlist

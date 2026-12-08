@@ -189,6 +189,28 @@ service_db_check() {
   else bad "$svc database (host:$hosts, database ${ident#*$'\t'}) is not the homologation database the scripts read (cluster or database differs)"; fi
 }
 
+require_vars() {
+  local v missing=0
+  for v in "$@"; do
+    if [ -z "${!v:-}" ]; then bad "variable $v is not set in the env file"; missing=1; fi
+  done
+  return $missing
+}
+
+# waha_get PATH: GET on WAHA with the key sent through curl's stdin config (never argv). Prints the body; non-zero on HTTP error.
+waha_get() {
+  local path=$1
+  printf 'header = "X-Api-Key: %s"\n' "$HOMOLOG_WAHA_API_KEY" |
+    curl -sS --fail --max-time "${HOMOLOG_HTTP_TIMEOUT:-10}" -K - "${HOMOLOG_WAHA_URL%/}$path"
+}
+
+# sql FILE [psql -v args...]: read-only query (PGOPTIONS above), unaligned, no psqlrc. Values go in as psql variables (:'name'), never
+# interpolated into the SQL text.
+sql() {
+  local file=$1; shift
+  psql -X -q -t -v ON_ERROR_STOP=1 -A -F $'\t' "$@" -f "$file"
+}
+
 # host_of URL -> lowercase host
 host_of() { printf '%s' "$1" | sed -E 's#^[a-zA-Z]+://([^/@]*@)?([^/:]+).*$#\2#' | tr 'A-Z' 'a-z'; }
 
