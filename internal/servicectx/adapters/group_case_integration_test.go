@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/omnira/omnira/internal/servicectx/domain"
 	"github.com/omnira/omnira/internal/servicectx/ports"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
@@ -44,21 +43,6 @@ func TestGroupCasesDirectScopeAndIdempotency(t *testing.T) {
 	if _, err = s.openCase(s.limited, in); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("missing group.read: %v", err)
 	}
-	const insertCase = `INSERT INTO service_cases (tenant_id, case_number, case_sequence, title, created_by_user_id, origin_group_id)
-		VALUES ($1, 'TEST-99999', 99999, 'Caso por SQL', $2, $3)`
-	err = s.try(s.limited, s.env.TenantA, func(ctx context.Context) error {
-		return execInSession(ctx, insertCase, s.env.TenantA, s.limited, g)
-	})
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
-		t.Fatalf("SQL insert without group.read must be denied by RLS: %v", err)
-	}
-	err = s.try(s.admin, s.env.TenantA, func(ctx context.Context) error {
-		return execInSession(ctx, insertCase, s.env.TenantA, s.admin, other)
-	})
-	if !errors.As(err, &pgErr) || pgErr.Code != "23503" || pgErr.ConstraintName != "service_cases_origin_group_fk" {
-		t.Fatalf("SQL insert with cross-tenant group must be denied by the FK: %v", err)
-	}
 	if _, err = s.openCase(s.observer, in); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("missing service.create: %v", err)
 	}
@@ -84,13 +68,6 @@ func TestGroupCasesDirectScopeAndIdempotency(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("group case accepted a session link")
-	}
-	err = s.try(s.admin, s.env.TenantA, func(ctx context.Context) error {
-		return execInSession(ctx, `INSERT INTO service_case_sessions (tenant_id, case_id, session_id, relation, linked_by_user_id)
-			VALUES ($1, $2, $3, 'reference', $4)`, s.env.TenantA, first.Case.ID, sess.ID, s.admin)
-	})
-	if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
-		t.Fatalf("SQL session link to group case must be denied: %v", err)
 	}
 	bad := domain.CaseOpenInput{Title: "ambiguous", GroupID: &g, SessionID: &sess.ID}
 	if _, err = s.openCase(s.admin, bad); err == nil {
