@@ -200,7 +200,7 @@ func (s *Service) applyTo(ctx context.Context, q platformdb.Querier, creator, hu
 			}
 			return skipped, err
 		}
-		_, err := s.prov.Grant(pctx, provisioning.GrantSpec{Hub: hub, Tenant: a.TenantID, User: user, CanReply: a.Mode == "reply", Renew: true})
+		_, err := s.prov.Grant(pctx, provisioning.GrantSpec{Hub: hub, Tenant: a.TenantID, User: user, CanReply: a.Mode == "reply", Renew: true, ServingMode: a.Mode})
 		if err == nil {
 			continue
 		}

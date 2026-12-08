@@ -586,6 +586,7 @@ func (s *Server) RegisterHubHandlers(dbPool *pgxpool.Pool, adminAPI, accessAPI, 
 			s.mux.Handle("DELETE /api/v1/hubs/{hub_id}/access/agents/{user_id}", authnMiddleware(userSession(http.HandlerFunc(a.RemoveAgent))))
 			s.mux.Handle("PUT /api/v1/hubs/{hub_id}/access/agents/{user_id}/instances/{tenant_id}", authnMiddleware(userSession(http.HandlerFunc(a.SetAccess))))
 			s.mux.Handle("PUT /api/v1/hubs/{hub_id}/access/agents/{user_id}/instances/{tenant_id}/management", authnMiddleware(userSession(http.HandlerFunc(a.SetManage))))
+			s.mux.Handle("POST /api/v1/hubs/{hub_id}/access/agents/{user_id}/instances/{tenant_id}/review/keep", authnMiddleware(userSession(http.HandlerFunc(a.KeepReviewed))))
 			// ADR-0038 phase 4: work pools (who answers for which instance, and automatic distribution). Hub admins only.
 			pools := hubadapters.NewPoolsHandler(dbPool)
 			// ADR-0038 §6: who changed what in the instances of this hub (read-only, hub admins only).

@@ -3643,6 +3643,10 @@ paths:
       operationId: setHubAgentAccess
       tags: [Hub]
       summary: Set what an agent may do in one instance - none, read, or read and reply (audited, effective at once)
+      description: |
+        read writes the keys of preset leitura (conversations, their files, the contact card) and reply those of atendimento (also take and
+        answer), always inside the contract's ceiling and its queues; keys chosen before by hubctl are kept by reply and cut to their reading
+        part by read. Choosing a mode also answers a review left by migration 000226.
       parameters:
         - { name: hub_id, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: user_id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -3664,6 +3668,21 @@ paths:
         '401': { $ref: '#/components/responses/Text401' }
         '404': { $ref: '#/components/responses/Text404' }
         '422': { description: Unknown mode, validity in the past, the person is not an agent of the hub, or the instance is not active }
+  /hubs/{hub_id}/access/agents/{user_id}/instances/{tenant_id}/review/keep:
+    post:
+      operationId: keepHubGrantReviewed
+      tags: [Hub]
+      summary: Keep a grant marked by migration 000226 exactly as it is (hub admin, audited)
+      description: Clears the review mark; the keys stay what the Hub inbox already gave. Choosing the mode again (PUT .../instances/{tenant_id}) is the other answer.
+      parameters:
+        - { name: hub_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: user_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Kept (also when there was nothing to review) }
+        '401': { $ref: '#/components/responses/Text401' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '422': { description: The grant is not live }
   /hubs/{hub_id}/access/instances/{tenant_id}/admins:
     post:
       operationId: addInstanceAdmin
@@ -6907,6 +6926,21 @@ components:
               direct_agents: { type: integer, description: Active members of the company who are not administrators }
               hub_agents: { type: integer, description: People with a live grant through this hub }
               management_scopes: { type: array, items: { type: string, enum: [channels, integrations, groups] }, description: What the contract delegates the hub to MANAGE here (empty = nothing) }
+              queue_scope:
+                type: object
+                description: Which queues of the company the contract lets the hub serve (migration 000216); what "read"/"reply" reach.
+                properties:
+                  mode: { type: string, enum: [all, listed, none, legacy_all] }
+                  queue_ids: { type: array, items: { type: string, format: uuid } }
+                  needs_review: { type: boolean }
+              queues:
+                type: array
+                description: Names of the queues a listed scope names
+                items: { type: object, properties: { id: { type: string, format: uuid }, name: { type: string } } }
+              ceiling_missing:
+                type: array
+                items: { type: string }
+                description: Keys of the panel's modes (presets leitura / atendimento) that the contract's ceiling does not delegate; a mode is written only inside the ceiling (raising it is hubctl's)
         agents:
           type: array
           items:
@@ -6926,6 +6960,9 @@ components:
                         mode: { type: string, enum: [read, reply] }
                         can_manage: { type: boolean, description: May manage the scopes the contract delegates (never implied by the mode) }
                         valid_until: { type: string, format: date-time }
+                        keys: { type: array, items: { type: string }, description: The grant's permission keys (always cut again by the contract's ceiling) }
+                        review_pending: { type: boolean, description: 'Migration 000226 gave this old grant only what the Hub inbox already let it do; an administrator decides (keep, or choose the mode again)' }
+                        review_withheld: { type: array, items: { type: string }, description: Keys of the mode NOT given by the migration (new resources or outside the ceiling) }
                   direct_instances: { type: array, items: { type: string, format: uuid }, description: Companies where the person is an active member in their own right }
                   instances: { type: integer, description: Distinct companies the person works in (grants plus direct memberships) }
     HubGroupDiscoveredItem:
@@ -7231,6 +7268,10 @@ components:
             mode: { type: string, enum: [all, listed, none, legacy_all] }
             queue_ids: { type: array, items: { type: string, format: uuid } }
             needs_review: { type: boolean }
+        queues:
+          type: array
+          description: Every queue of the company (to choose specific queues and to name the listed ones)
+          items: { type: object, properties: { id: { type: string, format: uuid }, name: { type: string } } }
         created_at: { type: string, format: date-time }
     HubInboxItem:
       type: object

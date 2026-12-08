@@ -56,6 +56,7 @@ func newAccessAPI(t *testing.T, w *world) *accessAPI {
 	mux.Handle("DELETE /api/v1/hubs/{hub_id}/access/invitations/{invitation_id}", shim(session(http.HandlerFunc(a.RevokeInvitation))))
 	mux.Handle("DELETE /api/v1/hubs/{hub_id}/access/agents/{user_id}", shim(session(http.HandlerFunc(a.RemoveAgent))))
 	mux.Handle("PUT /api/v1/hubs/{hub_id}/access/agents/{user_id}/instances/{tenant_id}", shim(session(http.HandlerFunc(a.SetAccess))))
+	mux.Handle("POST /api/v1/hubs/{hub_id}/access/agents/{user_id}/instances/{tenant_id}/review/keep", shim(session(http.HandlerFunc(a.KeepReviewed))))
 	mux.Handle("POST /api/v1/hubs/{hub_id}/access/instances/{tenant_id}/admins", shim(session(http.HandlerFunc(a.AddInstanceAdmin))))
 	mux.Handle("DELETE /api/v1/hubs/{hub_id}/access/instances/{tenant_id}/admins/{user_id}", shim(session(http.HandlerFunc(a.RemoveInstanceAdmin))))
 	srv := httptest.NewServer(mux)
