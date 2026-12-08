@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -159,6 +160,78 @@ func (c *K3GTicketingConnector) GetTicket(ctx context.Context, externalTicketID 
 		return nil, &TicketingError{Code: TicketingUnknownProviderError, Message: "malformed get response", Err: err}
 	}
 	return resp.Ticket.toExternalTicket()
+}
+
+// k3gOpenStatusCodes are the codes of the official vocabulary (PRODUCT.6-O2A2) that mean "still open": 1 Novo, 2 Em atendimento,
+// 3 Planejado, 4 Pendente. 5 Resolvido and 6 Encerrado are closed.
+var k3gOpenStatusCodes = []string{"1", "2", "3", "4"}
+
+// k3gListPageSize bounds one list read. The CRM's ordering of the list is NOT VERIFIED, so a company with more open tickets than this
+// is reported as Truncated (the agent is told there is more in the CRM), never silently cut.
+const k3gListPageSize = 50
+
+// ListTickets implements TicketLister on GET /api/support/tickets (path in the CRM's OpenAPI 1.61.1; companyId and status filters and the
+// page/pageSize/total/totalPages paging confirmed real by PRODUCT.6-C1, ADR-0013). The list key "tickets" is NOT VERIFIED (the OpenAPI body is
+// an untyped JsonValue): an answer without it is an unknown shape and fails closed, never "no tickets". OpenOnly asks once per open code,
+// because the only status filter proven real takes one code.
+func (c *K3GTicketingConnector) ListTickets(ctx context.Context, filter TicketListFilter) (*TicketPage, error) {
+	company := strings.TrimSpace(filter.CustomerExternalID)
+	if company == "" {
+		return nil, &TicketingError{Code: TicketingValidationError, Message: "a customer is required to list tickets"}
+	}
+	statuses := []string{""}
+	if filter.OpenOnly {
+		statuses = k3gOpenStatusCodes
+	}
+	out := &TicketPage{Tickets: []ExternalTicket{}}
+	for _, st := range statuses {
+		q := url.Values{}
+		q.Set("companyId", company)
+		q.Set("page", "1")
+		q.Set("pageSize", strconv.Itoa(k3gListPageSize))
+		if st != "" {
+			q.Set("status", st)
+		}
+		body, err := c.doOnce(ctx, http.MethodGet, "/api/support/tickets?"+q.Encode(), nil, false)
+		if err != nil {
+			return nil, err
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(body, &raw); err != nil {
+			return nil, &TicketingError{Code: TicketingUnknownProviderError, Message: "malformed list response", Err: err}
+		}
+		list, ok := raw["tickets"]
+		if !ok {
+			return nil, &TicketingError{Code: TicketingUnknownProviderError, Message: "list response has no tickets key (unrecognized shape)"}
+		}
+		var items []struct {
+			k3gTicketWire
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(list, &items); err != nil {
+			return nil, &TicketingError{Code: TicketingUnknownProviderError, Message: "malformed tickets list", Err: err}
+		}
+		var total int
+		if t, ok := raw["total"]; ok {
+			_ = json.Unmarshal(t, &total)
+		}
+		for _, it := range items {
+			tk, err := it.k3gTicketWire.toExternalTicket()
+			if err != nil {
+				continue // an item without a usable id cannot be shown nor linked
+			}
+			tk.Title = strings.TrimSpace(it.Name)
+			out.Tickets = append(out.Tickets, *tk)
+		}
+		if total > len(items) {
+			out.Truncated = true
+		}
+		if total < len(items) {
+			total = len(items)
+		}
+		out.Total += total
+	}
+	return out, nil
 }
 
 // k3gStatusCodes is the official K3G ticket status vocabulary confirmed by
