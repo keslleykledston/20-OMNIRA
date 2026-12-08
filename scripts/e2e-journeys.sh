@@ -42,8 +42,9 @@ APIPORT=$(free_port); WEBPORT=$(free_port); KCPORT=$(free_port); WAHAPORT=$(free
 PIDS=()
 cleanup() {
   local rc=$?
-  if [ "$KEEP" = 1 ]; then echo "--keep: stack $RUN left running (rc=$rc). env: $WORK/env.sh. stop: docker rm -fv \$(docker ps -aq -f name=$RUN-); docker network rm $RUN-net; kill ${PIDS[*]}; rm -rf $WORK"; return; fi
+  if [ "$KEEP" = 1 ]; then echo "--keep: stack $RUN left running (rc=$rc). env: $WORK/env.sh. stop: docker rm -fv \$(docker ps -aq -f name=$RUN-); docker network rm $RUN-net; kill ${PIDS[*]} \$(pgrep -f '$WORK/(bin|dist)'); rm -rf $WORK"; return; fi
   for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
+  for p in $(pgrep -f -- "vite preview --outDir $WORK/dist|$WORK/bin/" || true); do kill "$p" 2>/dev/null || true; done   # npx starts vite as a grandchild
   docker ps -aq --filter "name=$RUN-" | xargs -r docker rm -fv >/dev/null 2>&1 || true
   docker network rm "$RUN-net" >/dev/null 2>&1 || true
   shred -u "$WORK"/realm.json 2>/dev/null || true
@@ -163,14 +164,18 @@ HUB=$(ctl hub create --name "Hub E2E" | awk '{print $NF}')
 ctl member add --hub "$HUB" --email "${MAIL_OF[hubagent]}" >/dev/null
 ctl member add --hub "$HUB" --email "${MAIL_OF[operator]}" --role hub_admin >/dev/null
 ctl platform-operator add --email "${MAIL_OF[operator]}" >/dev/null
-ctl contract create --hub "$HUB" --tenant "$TA" >/dev/null
+# every queue of A, an explicit choice (000216); a tree without --queues (before 000216) covered every queue by default
+ctl contract create --hub "$HUB" --tenant "$TA" --queues all >/dev/null 2>&1 || ctl contract create --hub "$HUB" --tenant "$TA" >/dev/null
 ctl grant add --hub "$HUB" --tenant "$TA" --email "${MAIL_OF[hubagent]}" --reply >/dev/null
+# ADR-0040: the delegated serving (the person works INSIDE company A through the Hub: the operation in the Workspace, X-Omnira-Acting-As)
+ctl serving ceiling --hub "$HUB" --tenant "$TA" --preset atendimento >/dev/null
+ctl serving grant --hub "$HUB" --tenant "$TA" --email "${MAIL_OF[hubagent]}" --preset atendimento >/dev/null
 ctl reconcile >/dev/null
 
 echo "== simulated providers (WAHA, CRM, clamd)"
 WAHA_KEY=$(rnd 24); CRM_TOKEN=$(rnd 24)
 FAKE_WAHA_PORT=$WAHAPORT FAKE_CRM_PORT=$CRMPORT FAKE_AV_PORT=$AVPORT FAKE_CTL_PORT=$CTLPORT FAKE_WAHA_KEY=$WAHA_KEY FAKE_CRM_TOKEN=$CRM_TOKEN \
-  node "$SRC/web/e2e-journeys/fake-providers.mjs" >"$OUT/fake-providers.log" 2>&1 &
+  FAKE_SESSIONS_FILE="$WORK/fake-sessions.json" node "$SRC/web/e2e-journeys/fake-providers.mjs" >"$OUT/fake-providers.log" 2>&1 &
 PIDS+=($!)
 for i in $(seq 1 40); do curl -sf --max-time 2 "http://127.0.0.1:$CTLPORT/health" >/dev/null 2>&1 && break; sleep 0.25; done
 

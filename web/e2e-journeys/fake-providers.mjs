@@ -23,8 +23,13 @@ if (!WAHA_PORT || !CRM_PORT || !AV_PORT || !CTL_PORT || !WAHA_KEY || !CRM_TOKEN)
   process.exit(2);
 }
 
+// FAKE_SESSIONS_FILE (optional): the WAHA sessions survive a restart of this simulator (a --keep re-run with a new simulator build)
+const SESSIONS_FILE = process.env.FAKE_SESSIONS_FILE ?? '';
+import fs from 'node:fs';
+const loadSessions = () => { try { return new Map(Object.entries(JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8')))); } catch { return new Map(); } };
+const saveSessions = () => { if (SESSIONS_FILE) fs.writeFileSync(SESSIONS_FILE, JSON.stringify(Object.fromEntries(state.sessions)), { mode: 0o600 }); };
 const state = {
-  sessions: new Map(), // name -> { webhookUrl, hmacKey, status }
+  sessions: SESSIONS_FILE ? loadSessions() : new Map(), // name -> { webhookUrl, hmacKey, status }
   sends: [], // every send request WAHA received
   groups: new Map(), // session -> [{ id, subject }]
   files: new Map(), // file name -> { bytes, mime }
@@ -60,6 +65,7 @@ const wahaServer = http.createServer(async (req, res) => {
     const r = JSON.parse(body.toString() || '{}');
     const hook = r.config?.webhooks?.[0];
     state.sessions.set(r.name, { webhookUrl: hook?.url ?? '', hmacKey: hook?.hmac?.key ?? '', status: r.start ? 'WORKING' : 'STOPPED' });
+    saveSessions();
     log('waha: session created', r.name, hook?.url);
     return json(res, 201, { name: r.name, status: 'STOPPED', engine: { engine: 'GOWS' } });
   }
@@ -73,12 +79,13 @@ const wahaServer = http.createServer(async (req, res) => {
     const s = state.sessions.get(name) ?? { webhookUrl: '', hmacKey: '' };
     s.status = m[2] === 'stop' ? 'STOPPED' : 'WORKING';
     state.sessions.set(name, s);
+    saveSessions();
     return json(res, 201, { name, status: s.status, engine: { engine: 'GOWS' } });
   }
   if ((m = p.match(/^\/api\/sessions\/([^/]+)\/me$/))) return json(res, 200, { id: '5511900000000@c.us', pushName: 'Linha E2E (fake)' });
   if ((m = p.match(/^\/api\/([^/]+)\/auth\/qr$/))) return json(res, 200, { mimetype: 'image/png', data: 'ZmFrZS1xcg==' });
   if ((m = p.match(/^\/api\/([^/]+)\/new-message-id$/))) return json(res, 200, { id: `fake-reserved-${++state.seq}` });
-  if ((m = p.match(/^\/api\/([^/]+)\/groups$/))) return json(res, 200, (state.groups.get(decodeURIComponent(m[1])) ?? []).map((g) => ({ id: g.id, subject: g.subject, name: g.subject })));
+  if ((m = p.match(/^\/api\/([^/]+)\/groups$/))) return json(res, 200, (state.groups.get(decodeURIComponent(m[1])) ?? []).map((g) => ({ JID: g.id, Name: g.subject, ParticipantCount: 3 }))); // GOWS engine shape (client.go ListGroups)
   if ((m = p.match(/^\/api\/(sendText|sendImage|sendFile|sendVideo|sendVoice)$/)) && req.method === 'POST') {
     const r = JSON.parse(body.toString() || '{}');
     if (state.waha.failStatus) return json(res, state.waha.failStatus, { error: 'fake rejection' });
