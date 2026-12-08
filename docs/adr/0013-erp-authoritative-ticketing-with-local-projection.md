@@ -286,3 +286,11 @@ Decisão (migration 000223, `internal/tickets/adapters/reconciliation_resolve.go
 - Risco aceito: se um processo vivo ainda tentar gravar o desfecho de uma tentativa já reconciliada, a transição é recusada
   (`ErrAttemptInvalidTransition`) e o resultado sai `Severe` — nunca sobrescreve o que a pessoa registrou.
 - Métricas e alerta: `docs/ops/TICKET-RECONCILIATION.md`.
+
+## Adendo (2026-12-08): K3G CRM P0 — chamado da demanda, contexto e polling
+
+Detalhe em `docs/architecture/K3G-CRM-INTEGRATION.md`. (1) Uma demanda (`service_cases`) pode ter o seu próprio chamado: ticket `topic_scoped` com
+`tickets.service_case_id` (migration 000230), aberto pelo **mesmo** fluxo idempotente desta ADR (`service_case_id` em `POST …/ticket`); o pedido de OS
+do servicectx foi removido. (2) Grupo ligado a empresa só abre chamado para os vínculos CRM ativos da empresa do grupo. (3) `GET …/crm/context` lê a
+empresa e os chamados abertos (`GET /api/support/tickets?companyId=&status=`; filtros desta ADR, chave `tickets` NOT VERIFIED). (4) Sem webhook no
+CRM (OpenAPI v1.61.1): o worker faz polling por id e grava `ticket_external_status_events`, mostrado na timeline; desligado por padrão.

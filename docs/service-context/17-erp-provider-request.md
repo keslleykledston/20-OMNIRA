@@ -1,5 +1,7 @@
 # 17 — Pedido ao fornecedor do ERP/CRM da K3G: o que precisamos para criar Ordem de Serviço pelo OMNIRA
 
+> **Substituído (2026-12-08)** por `docs/architecture/K3G-CRM-INTEGRATION.md`: o pedido de Ordem de Serviço ao ERP (`external-service-orders`, `external-requests`, `OMNIRA_SERVICE_EXTERNAL_ORDERS_ENABLED`) foi removido sem nunca ter sido ligado; registrar no CRM é o fluxo de chamados (com `service_case_id` para a demanda). Mantido como histórico.
+
 Para enviar à equipe do CRM/ERP (K3G). Responder item a item; "não existe" é uma resposta válida. Detalhes técnicos do nosso lado: `16-erp-provider-contract.md`.
 
 **Contexto em uma frase:** hoje o OMNIRA cria **chamados** (`/api/support/tickets`) e lê a lista de empresas. Para criar **Ordem de Serviço (OS)** a partir de um atendimento, sem duplicar OS quando a rede falhar, precisamos dos itens abaixo. Regra nossa: o ERP só recebe registro quando há tarefa, ocorrência ou OS; um atendimento sozinho nunca cria nada lá.
