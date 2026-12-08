@@ -1455,6 +1455,11 @@ func (a sessionStreamAuthorizer) ConversationVisibleServing(ctx context.Context,
 	return tenancyadapters.ServingConversationVisible(ctx, a.pool, userID, tenantID, hubID, conversationID)
 }
 
+// GroupsReadableServing: the delegated face of GroupsReadable (ADR-0061 G4).
+func (a sessionStreamAuthorizer) GroupsReadableServing(ctx context.Context, userID, tenantID, hubID uuid.UUID) (bool, error) {
+	return tenancyadapters.ServingGroupsReadable(ctx, a.pool, userID, tenantID, hubID)
+}
+
 func (a sessionStreamAuthorizer) ScopeUnrestricted(ctx context.Context, userID, tenantID, hubID uuid.UUID) (bool, error) {
 	return tenancyadapters.ServingScopeUnrestricted(ctx, a.pool, userID, tenantID, hubID)
 }

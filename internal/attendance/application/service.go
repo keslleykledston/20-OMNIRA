@@ -362,7 +362,10 @@ func (s *Service) FinalizeAsHubAgent(ctx context.Context, agent uuid.UUID, raw d
 	if err != nil {
 		return FinalizeResult{}, err
 	}
-	if facts.ContactID == nil || facts.Kind == "internal" {
+	// ADR-0061 G4: a WhatsApp group's conversation is finalized by the agent who holds it, like a person's (attendance.Finalize): the caller proved
+	// group.read through the hub inside this transaction. Nothing is sent to the group, nothing is remembered about a contact.
+	group := facts.Kind == KindGroup
+	if !group && (facts.ContactID == nil || facts.Kind == "internal") {
 		return FinalizeResult{}, domain.ErrNotAContact
 	}
 	if facts.AssignedTo == nil || *facts.AssignedTo != agent {
@@ -381,6 +384,9 @@ func (s *Service) FinalizeAsHubAgent(ctx context.Context, agent uuid.UUID, raw d
 		}
 		return res, nil
 	}
+	if group && len(in.FollowUps) > 0 {
+		return FinalizeResult{}, errors.Join(domain.ErrInvalid, errors.New("a group attendance has no contact to keep follow-ups for"))
+	}
 	for _, f := range in.FollowUps {
 		if f.OwnerUserID == nil {
 			continue
@@ -394,7 +400,7 @@ func (s *Service) FinalizeAsHubAgent(ctx context.Context, agent uuid.UUID, raw d
 		}
 	}
 	// the protocol notice goes first (the farewell is the last word); for a Hub agent only when the key conversation.reply was proven by the caller
-	if s.sessionNotice != nil && mayNotify && in.WantsProtocolNotice() {
+	if !group && s.sessionNotice != nil && mayNotify && in.WantsProtocolNotice() {
 		s.sessionNotice(ctx, in.ConversationID, agent, true, in.Reason)
 	}
 	farewell := domain.FarewellNotRequested
@@ -402,7 +408,7 @@ func (s *Service) FinalizeAsHubAgent(ctx context.Context, agent uuid.UUID, raw d
 		farewell = domain.FarewellUnavailable
 		if !mayNotify {
 			farewell = domain.FarewellNotAllowed // the key conversation.reply is proven by the caller in the delegated session (a system session cannot see delegated keys)
-		} else if s.agentNotice != nil {
+		} else if !group && s.agentNotice != nil { // a group gets no farewell (unavailable), like a person's finalize
 			if farewell, err = s.agentNotice(ctx, agent, in.ConversationID, in.Farewell, farewellKey(in.ConversationID)); err != nil {
 				return FinalizeResult{}, err
 			}
@@ -417,8 +423,12 @@ func (s *Service) FinalizeAsHubAgent(ctx context.Context, agent uuid.UUID, raw d
 	}
 	by := agent
 	now := s.now()
+	contact := uuid.Nil // a group's closure names no contact (the repository stores NULL)
+	if facts.ContactID != nil {
+		contact = *facts.ContactID
+	}
 	closure := &domain.Closure{
-		ID: uuid.New(), TenantID: tc.TenantID, ConversationID: in.ConversationID, ContactID: *facts.ContactID, ClosedBy: &by,
+		ID: uuid.New(), TenantID: tc.TenantID, ConversationID: in.ConversationID, ContactID: contact, ClosedBy: &by,
 		Source: domain.SourceAgent, Reason: in.Reason, Note: in.Note, Summary: in.Summary, SummaryTruth: in.SummaryTruth,
 		LocalTicketsClosed: closed, TicketsKept: kept, CreatedAt: now,
 	}
@@ -430,7 +440,7 @@ func (s *Service) FinalizeAsHubAgent(ctx context.Context, agent uuid.UUID, raw d
 	for _, f := range in.FollowUps {
 		cid := closure.ID
 		items = append(items, domain.FollowUp{
-			ID: uuid.New(), TenantID: tc.TenantID, ContactID: *facts.ContactID, ConversationID: in.ConversationID, ClosureID: &cid,
+			ID: uuid.New(), TenantID: tc.TenantID, ContactID: contact, ConversationID: in.ConversationID, ClosureID: &cid,
 			Kind: f.Kind, Text: f.Text, OwnerUserID: f.OwnerUserID, DueAt: f.DueAt, Status: domain.StatusOpen,
 			Truth: domain.TruthAgentConfirmed, CreatedBy: &by, CreatedAt: now,
 		})

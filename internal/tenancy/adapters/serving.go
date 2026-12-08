@@ -290,3 +290,23 @@ func ServingScopeUnrestricted(ctx context.Context, pool *pgxpool.Pool, userID, t
 	}
 	return open, err
 }
+
+// ServingGroupsReadable — whether the person, in the delegated context, may read the instance's WhatsApp group conversations (ADR-0061 G4): the same
+// database rule as the RLS guard (group_conversation_readable: group.read in the live grant AND the contract's ceiling), in a short delegated transaction.
+// The contract's queue scope is not part of this answer: the instance stream filters every event by conversation visibility when the scope lists queues.
+func ServingGroupsReadable(ctx context.Context, pool *pgxpool.Pool, userID, tenantID, hubID uuid.UUID) (bool, error) {
+	if !delegatedServing.Load() {
+		return false, nil
+	}
+	var readable bool
+	err := platformdb.WithTenantSession(ctx, pool, userID, false, func(c context.Context) error {
+		if _, err := resolveServeContext(c, pool, hubID, tenantID, userID); err != nil {
+			return err
+		}
+		return platformdb.QuerierFromContext(c, pool).QueryRow(c, `SELECT group_conversation_readable($1)`, tenantID).Scan(&readable)
+	})
+	if errors.Is(err, errServeDenied) {
+		return false, nil
+	}
+	return readable, err
+}

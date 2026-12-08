@@ -149,15 +149,16 @@ func (s *Service) WithMetrics(m Metrics) *Service {
 const KindGroup = "group"
 
 // mayOpenOn says whether this caller may hold a service session on the conversation. A conversation with a customer (a contact): anyone the module
-// already lets in. A WhatsApp group's conversation (no contact, ADR-0061 "Demandas no grupo"): only a person acting as themself (a direct member); a flow,
-// the system, an external application or a Hub delegate never opens or keeps one there (the database refuses the Hub and anyone without group.read anyway).
+// already lets in. A WhatsApp group's conversation (no contact, ADR-0061 "Demandas no grupo"): only a person, acting as themself (a direct member) or,
+// since G4, attending the company through a Hub grant (the database lets the delegate see the group only with group.read through the hub and inside the
+// contract's queue scope); a flow, the system (the Hub's claim hook included) or an external application never opens or keeps one there.
 // An internal (staff) conversation: nobody.
 func (c caller) mayOpenOn(f *ports.ConversationFacts) bool {
 	switch {
 	case f.Kind == "internal":
 		return false
 	case f.Kind == KindGroup:
-		return !c.system && c.tc.Source == tenancydomain.AccessSourceDirect && c.tc.ActorID != uuid.Nil
+		return !c.system && (c.tc.Source == tenancydomain.AccessSourceDirect || c.tc.Source == tenancydomain.AccessSourceHubServe) && c.tc.ActorID != uuid.Nil
 	default:
 		return f.ContactID != nil
 	}
@@ -941,7 +942,7 @@ func (s *Service) CloseForFinalize(ctx context.Context, conversationID uuid.UUID
 	if err != nil {
 		return err
 	}
-	// a group's attendance is finalized only by a person (attendance.Finalize; the Hub, system and external paths refuse it), so the group gets the same
+	// a group's attendance is finalized only by a person (attendance.Finalize, or a Hub agent holding it since G4; system and external paths refuse it), so the group gets the same
 	// protocol rule as a private conversation; the notice is never sent to a group (announce, and attendance.Finalize skips it)
 	if facts.Kind == "internal" || (facts.ContactID == nil && facts.Kind != KindGroup) {
 		return nil
