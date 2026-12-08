@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -473,14 +474,22 @@ func (h *OIDCHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		h.failCallback(w, r, fmt.Sprintf("identity provisioning failed: %v", err))
 		return
 	}
-	// Administrators sign in with a second factor (oidc_admin_mfa.go). Without it (enforce): one fresh sign-in, which Keycloak now
-	// completes with the code; a second refusal ends at the login screen instead of looping.
+	// Administrators sign in with a second factor (oidc_admin_mfa.go). Without it (enforce): a fresh sign-in, which Keycloak now completes
+	// with the code. Two at most: an administrator with no authenticator yet registers it in the first (Keycloak's CONFIGURE_TOTP, which
+	// does not count as a code in amr) and types it in the second. After that, the login screen instead of a loop.
 	if !h.adminMFAPasses(r.Context(), userID, claims) {
-		if _, err := r.Cookie(oidcStepUpCookie); err == nil {
-			h.failCallback(w, r, fmt.Sprintf("administrator %s signed in without a second factor even after a fresh sign-in; is the realm's browser flow omnira-browser-mfa (deploy/keycloak/configure-2fa.sh enforce)?", userID))
+		round := 0
+		if c, err := r.Cookie(oidcStepUpCookie); err == nil {
+			round, _ = strconv.Atoi(c.Value)
+			if round < 1 {
+				round = maxStepUps // unreadable mark: no more rounds
+			}
+		}
+		if round >= maxStepUps {
+			h.failCallback(w, r, fmt.Sprintf("administrator %s signed in without a second factor even after %d fresh sign-ins; is the realm's browser flow omnira-browser-mfa (deploy/keycloak/configure-2fa.sh enforce)?", userID, maxStepUps))
 			return
 		}
-		http.SetCookie(w, h.cookie(oidcStepUpCookie, "1", 1800))
+		http.SetCookie(w, h.cookie(oidcStepUpCookie, strconv.Itoa(round+1), 1800))
 		h.redirectToIdP(w, r, "", url.Values{"prompt": {"login"}})
 		return
 	}

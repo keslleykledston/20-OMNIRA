@@ -35,12 +35,17 @@ segurança/biometria) não foi ligado nesta fatia: o fluxo aceita uma etapa com 
   confere o token). Exige `OMNIRA_AUTH_MODE=oidc` e o provisionador (`OMNIRA_INVITE_PROVISION_LOGIN=true`); senão a api não sobe.
 - **Decisão sobre `amr`/`acr` (rotas administrativas).** O OMNIRA não lê o token a cada requisição: o token só existe no callback, que cria a
   sessão opaca. Por isso a conferência é **no callback**, uma vez por login, e não por rota. Em `enforce`, um administrador cujo token não
-  traz `otp` em `amr` não ganha sessão: o navegador é mandado **uma** vez de volta ao Keycloak com `prompt=login` (agora o fluxo pede o
-  código, porque a conta acabou de entrar no grupo); se ainda vier sem código (realm sem o fluxo, por exemplo), volta à tela de login com
-  log `administrator ... signed in without a second factor even after a fresh sign-in` — sem laço. Se o OMNIRA não conseguir saber se a
+  traz `otp` em `amr` não ganha sessão: o navegador é mandado de volta ao Keycloak com `prompt=login` (agora o fluxo pede o código, porque a
+  conta acabou de entrar no grupo), **no máximo duas vezes**: cadastrar o autenticador (`CONFIGURE_TOTP`, uma ação obrigatória) não põe
+  `otp` no `amr` no Keycloak 25, então quem ainda não tinha autenticador digita o primeiro código na segunda volta. Se ainda vier sem código
+  (realm sem o fluxo, por exemplo), volta à tela de login com log `administrator ... signed in without a second factor even after 2 fresh
+  sign-ins` — sem laço. Por isso a implantação liga o fluxo no Keycloak (passo 7) **antes** do `enforce` do OMNIRA (passo 8): quem já
+  cadastrou não vê volta nenhuma. Se o OMNIRA não conseguir saber se a
   pessoa é administradora (erro de banco), `enforce` recusa login sem código (falha fechada); um token com `otp` passa sempre.
   `acr` não foi usado: o Keycloak devolve `acr=0` em login por cookie SSO, o que forçaria novo login a cada entrada; `amr` (mapeador AMR,
-  com as referências `pwd`/`otp` gravadas nas etapas do fluxo) é preservado no SSO (provado).
+  com as referências `pwd`/`otp` gravadas nas etapas do fluxo) é preservado no SSO (provado). Armadilha achada no teste: sem
+  `default.reference.maxAge` nas etapas, o Keycloak 25 só conta a etapa feita no mesmo segundo do token (o `amr` vinha vazio ou só com
+  `otp`); o script grava o máximo da sessão SSO do realm (36000 s) e corrige um fluxo antigo ao rodar de novo.
 - **Lacuna conhecida.** Quem vira administrador com uma sessão do OMNIRA já aberta continua nela até ela acabar (no máximo
   `OMNIRA_SESSION_MAX_LIFETIME`, hoje 10 h) ou ser revogada; o código passa a ser pedido no login seguinte. Para cortar na hora: revogar
   sessões (abaixo).
@@ -168,5 +173,6 @@ Preenchida com os resultados reais das execuções; ver a entrega da fatia.
 - A sincronização com o grupo depende do provisionador; em `sync`, uma falha só gera log e é refeita no próximo login.
 - `enforce` com o realm sem o fluxo (`rollback` feito mas a api ainda em `enforce`) faz administradores voltarem à tela de login: o rollback é
   sempre nos dois lados (script e variável), na ordem: primeiro `OMNIRA_AUTH_ADMIN_MFA=sync/off`, depois `configure-2fa.sh rollback`.
-- Contas criadas por convite com senha temporária: o primeiro acesso de um novo administrador é senha nova e, logo em seguida (o OMNIRA o
-  põe no grupo nesse callback), um segundo login curto que registra o autenticador. Provado; é um passo a mais, esperado.
+- Contas criadas por convite com senha temporária, com o OMNIRA em `enforce`: o primeiro acesso de um novo administrador é senha nova, depois
+  um login que cadastra o autenticador e outro que pede o primeiro código (três vezes a senha). Provado; seguro, mas cansativo. Com o OMNIRA
+  em `sync` (e o fluxo ligado no Keycloak) o primeiro acesso é só senha nova e, no login seguinte, senha + cadastro do autenticador.

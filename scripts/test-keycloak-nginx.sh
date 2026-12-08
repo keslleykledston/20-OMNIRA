@@ -69,9 +69,11 @@ expect "health" 404 "$B/health/ready"
 expect "metrics" 404 "$B/metrics"
 expect "dot segments to admin" 404 --path-as-is "$B/realms/omnira/protocol/openid-connect/../../../../admin/master/console/"
 expect "encoded dot segments to admin" 404 --path-as-is "$B/realms/omnira/protocol/openid-connect/%2e%2e/%2e%2e/%2e%2e/%2e%2e/admin/"
-expect "encoded dots to master (stays in an open prefix)" 400 --path-as-is "$B/realms/omnira/protocol/openid-connect/%2e%2e/%2e%2e/%2e%2e/master/protocol/openid-connect/auth/x/y/z/w"
+# nginx normalizes before matching: these resolve inside an open prefix, so only the raw-URI guard (keycloak-proxy-params.conf) stops them
+expect "encoded dots that resolve inside an open prefix" 400 --path-as-is "$B/realms/omnira/protocol/openid-connect/x/%2e%2e/auth"
 expect "matrix parameter trick" 400 --path-as-is "$B/realms/omnira/login-actions/..;/..;/..;/realms/master/"
-expect "encoded slash" 400 --path-as-is "$B/realms/omnira/protocol/openid-connect/auth%2F..%2F..%2F..%2Fmaster"
+expect "encoded slash inside an open prefix" 400 --path-as-is "$B/realms/omnira/protocol/openid-connect/auth%2Fx"
+expect "encoded slash climbing out of it (normalized to /realms/master)" 404 --path-as-is "$B/realms/omnira/protocol/openid-connect/auth%2F..%2F..%2F..%2Fmaster"
 expect "root goes to the account console" 302 "$B/"
 
 echo "== administration only on the tunnel port"

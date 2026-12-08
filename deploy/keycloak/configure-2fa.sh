@@ -59,7 +59,12 @@ def kc(*args, body=None):
     cmd = ["docker", "exec", "-i", container, "/opt/keycloak/bin/kcadm.sh", *args, "-r", realm, "--config", cfg]
     if body is not None:
         cmd += ["-f", "-"]
-    res = subprocess.run(cmd, input=json.dumps(body) if body is not None else None, capture_output=True, text=True)
+    for attempt in range(3):
+        res = subprocess.run(cmd, input=json.dumps(body) if body is not None else None, capture_output=True, text=True)
+        # the master admin token lives 60 s; on a slow host it can expire between kcadm's own check and the server: kcadm refreshes it
+        # on the next call. Only a 401 is retried (every write here is idempotent or checked first).
+        if res.returncode == 0 or "401 Unauthorized" not in res.stderr + res.stdout:
+            break
     if res.returncode != 0:
         print("STOP: kcadm " + " ".join(args[:2]) + " failed: " + (res.stderr.strip() or res.stdout.strip())[:400])
         sys.exit(1)
@@ -100,6 +105,9 @@ EXPECTED = [
     (2, "auth-otp-form", "REQUIRED", None),
 ]
 AMR = {"auth-username-password-form": "pwd", "auth-otp-form": "otp"}
+# How long a step counts in amr after it was done. Keycloak 25 treats a missing/0 max age as "only in this very second", which drops
+# "pwd" (and "otp" on a slower sign-in) from the token: use the realm's SSO maximum, the life of the Keycloak session (set below).
+AMR_MAX_AGE_DEFAULT = 36000
 
 
 def flow_exists(alias):
@@ -146,6 +154,32 @@ def add_subflow(parent, alias, requirement, description):
     set_requirement(new["id"], requirement)
 
 
+def amr_max_age():
+    return str(get(f"realms/{realm}").get("ssoSessionMaxLifespan") or AMR_MAX_AGE_DEFAULT)
+
+
+def amr_config(ref):
+    return {"default.reference.value": ref, "default.reference.maxAge": amr_max_age()}
+
+
+def ensure_amr_configs():
+    """The pwd/otp steps carry their amr reference and max age (also fixes a flow built by an older version of this script)."""
+    for e in executions():
+        ref = AMR.get(e.get("providerId"))
+        if not ref:
+            continue
+        want = amr_config(ref)
+        if not e.get("authenticationConfig"):
+            create(f"authentication/executions/{e['id']}/config", {"alias": f"omnira-mfa-amr-{ref}-{e['id'][:8]}", "config": want})
+            print(f"amr reference {ref}: added")
+            continue
+        c = get(f"authentication/config/{e['authenticationConfig']}")
+        if any(c.get("config", {}).get(k) != v for k, v in want.items()):
+            c.setdefault("config", {}).update(want)
+            update(f"authentication/config/{c['id']}", c)
+            print(f"amr reference {ref}: max age {want['default.reference.maxAge']} s")
+
+
 def build_flow():
     for alias in (FORMS, REQUIRED_SUB, OPTIONAL_SUB):
         if flow_exists(alias):
@@ -155,14 +189,14 @@ def build_flow():
     add_execution(FLOW, "auth-cookie", "ALTERNATIVE")
     add_execution(FLOW, "identity-provider-redirector", "ALTERNATIVE")
     add_subflow(FLOW, FORMS, "ALTERNATIVE", "username, password and the second step")
-    add_execution(FORMS, "auth-username-password-form", "REQUIRED", {"default.reference.value": "pwd"}, "omnira-mfa-amr-pwd")
+    add_execution(FORMS, "auth-username-password-form", "REQUIRED", amr_config("pwd"), "omnira-mfa-amr-pwd")
     add_subflow(FORMS, REQUIRED_SUB, "CONDITIONAL", "administrators: code always (registers one on first use)")
     add_execution(REQUIRED_SUB, "conditional-user-role", "REQUIRED", {"condUserRole": ROLE, "negate": "false"}, "omnira-mfa-is-admin")
-    add_execution(REQUIRED_SUB, "auth-otp-form", "REQUIRED", {"default.reference.value": "otp"}, "omnira-mfa-amr-otp-admin")
+    add_execution(REQUIRED_SUB, "auth-otp-form", "REQUIRED", amr_config("otp"), "omnira-mfa-amr-otp-admin")
     add_subflow(FORMS, OPTIONAL_SUB, "CONDITIONAL", "everybody else: code only when they registered one")
     add_execution(OPTIONAL_SUB, "conditional-user-role", "REQUIRED", {"condUserRole": ROLE, "negate": "true"}, "omnira-mfa-not-admin")
     add_execution(OPTIONAL_SUB, "conditional-user-configured", "REQUIRED")
-    add_execution(OPTIONAL_SUB, "auth-otp-form", "REQUIRED", {"default.reference.value": "otp"}, "omnira-mfa-amr-otp-optional")
+    add_execution(OPTIONAL_SUB, "auth-otp-form", "REQUIRED", amr_config("otp"), "omnira-mfa-amr-otp-optional")
 
 
 def ensure_role_and_group():
@@ -235,12 +269,18 @@ if action == "rollback":
 ensure_role_and_group()
 ensure_totp()
 ensure_amr()
+if flow_exists(FLOW) and signature() != EXPECTED and get(f"realms/{realm}").get("browserFlow") != FLOW:
+    # not in use (a run that stopped half way, or an older shape): nobody signs in through it, so it is rebuilt
+    fid = next(f["id"] for f in get("authentication/flows") if f["alias"] == FLOW)
+    kc("delete", f"authentication/flows/{fid}")
+    print(f"flow {FLOW}: unused and incomplete/different - removed to be rebuilt")
 if not flow_exists(FLOW):
     build_flow()
     print(f"flow {FLOW}: created (not bound)")
 if signature() != EXPECTED:
-    stop(f"flow {FLOW} differs from what this script builds; if it is not bound, delete it (and its sub-flows) in the console and run again\n"
+    stop(f"flow {FLOW} is the realm's browser flow and differs from what this script builds; run rollback, then prepare again\n"
          + json.dumps(signature(), indent=1))
+ensure_amr_configs()
 print(f"flow {FLOW}: structure ok")
 if action == "enforce" and get(f"realms/{realm}").get("browserFlow") != FLOW:
     update(f"realms/{realm}", {"browserFlow": FLOW})

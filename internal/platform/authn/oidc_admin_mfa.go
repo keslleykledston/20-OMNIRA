@@ -18,7 +18,8 @@ import (
 //	sync     at every sign-in of an administrator their Keycloak account is put in the group; Keycloak asks the code from the next
 //	         sign-in on. Never blocks a sign-in.
 //	enforce  sync, and an administrator's sign-in whose token does not carry a second factor (amr "otp") gets no session: the browser is
-//	         sent once through a fresh sign-in (prompt=login), which now asks the code; still without it, back to the login screen.
+//	         sent through a fresh sign-in (prompt=login), which now asks the code - at most twice (registering an authenticator with
+//	         CONFIGURE_TOTP does not put "otp" in amr, so a new one types its first code in the second); then the login screen.
 type AdminMFAMode string
 
 const (
@@ -28,6 +29,8 @@ const (
 
 	// oidcStepUpCookie marks the one fresh sign-in enforce asks for, so a realm that still does not ask the code cannot loop the browser.
 	oidcStepUpCookie = "omnira_oidc_stepup"
+	// maxStepUps: fresh sign-ins enforce asks before giving up (one to register the authenticator, one to type its code).
+	maxStepUps = 2
 )
 
 // ParseAdminMFAMode reads OMNIRA_AUTH_ADMIN_MFA ("" = off).

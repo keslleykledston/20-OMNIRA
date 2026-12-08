@@ -198,29 +198,41 @@ func TestAdminMFAEnforceSendsAnAdministratorWithoutASecondFactorThroughAFreshSig
 		t.Fatalf("enforce: the step-up is marked (stepUp=%v) and the invitation return is kept (cleared=%v)", stepUp, returnTo)
 	}
 
-	// The identity provider still says no second factor (realm not enforcing, account not in the group): refused, no loop.
-	var carried []*http.Cookie
-	for _, ck := range first.Result().Cookies() {
-		if ck.MaxAge > 0 {
-			carried = append(carried, ck)
+	carry := func(rec *httptest.ResponseRecorder) []*http.Cookie {
+		var out []*http.Cookie
+		for _, ck := range rec.Result().Cookies() {
+			if ck.MaxAge > 0 {
+				out = append(out, ck)
+			}
 		}
+		return append(out, &http.Cookie{Name: oidcReturnToCookie, Value: "/invite/abcdefghijklmnop1234"})
 	}
-	carried = append(carried, &http.Cookie{Name: oidcReturnToCookie, Value: "/invite/abcdefghijklmnop1234"})
-	second := c.callback(t, carried)
-	if sessionSet(second) || second.Header().Get("Location") != "/login?oidc=complete" {
-		t.Fatalf("enforce: after the step-up still no second factor -> back to the login screen, no session; got %d %q", second.Code, second.Header().Get("Location"))
+	// Second round: the first fresh sign-in registered the authenticator (CONFIGURE_TOTP: no "otp" in amr yet) -> one more fresh sign-in.
+	second := c.callback(t, carry(first))
+	if sessionSet(second) || !strings.HasPrefix(second.Header().Get("Location"), c.idp.issuer+"/authorize") {
+		t.Fatalf("enforce: a second fresh sign-in is allowed (to type the new code); got %d %q", second.Code, second.Header().Get("Location"))
 	}
-	for _, ck := range second.Result().Cookies() {
+	// The identity provider still says no second factor (realm not enforcing): refused, no loop.
+	third := c.callback(t, carry(second))
+	if sessionSet(third) || third.Header().Get("Location") != "/login?oidc=complete" {
+		t.Fatalf("enforce: after two step-ups still no second factor -> back to the login screen, no session; got %d %q", third.Code, third.Header().Get("Location"))
+	}
+	for _, ck := range third.Result().Cookies() {
 		if ck.Name == oidcStepUpCookie && ck.MaxAge > 0 {
 			t.Fatal("the step-up mark must be cleared after the refusal")
 		}
 	}
+	forged := c.callback(t, append(carry(first), &http.Cookie{Name: oidcStepUpCookie, Value: "x"}))
+	if sessionSet(forged) || forged.Header().Get("Location") != "/login?oidc=complete" {
+		t.Fatalf("an unreadable step-up mark ends the rounds; got %q", forged.Header().Get("Location"))
+	}
+	carried := carry(first)
 
 	// With the code: signed in, back to the invitation.
 	c.idp.amr = []string{"pwd", "otp"}
-	third := c.callback(t, carried)
-	if !sessionSet(third) || third.Header().Get("Location") != "/invite/abcdefghijklmnop1234" {
-		t.Fatalf("enforce: with otp in amr the administrator is signed in and returns to the invitation; got %d %q", third.Code, third.Header().Get("Location"))
+	done := c.callback(t, carried)
+	if !sessionSet(done) || done.Header().Get("Location") != "/invite/abcdefghijklmnop1234" {
+		t.Fatalf("enforce: with otp in amr the administrator is signed in and returns to the invitation; got %d %q", done.Code, done.Header().Get("Location"))
 	}
 }
 

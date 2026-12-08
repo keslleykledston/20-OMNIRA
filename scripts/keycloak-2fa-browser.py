@@ -50,6 +50,9 @@ class _Form(html.parser.HTMLParser):
             self.text.append(data.strip())
 
 
+USED_COUNTERS = set()
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):
         return None
@@ -59,14 +62,14 @@ class Browser:
     def __init__(self):
         self.jar = http.cookiejar.CookieJar()
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar), _NoRedirect)
-        self.used_counters = set()  # Keycloak refuses a code twice: wait for the next one
+        self.used_counters = USED_COUNTERS  # Keycloak refuses a code twice (any browser): wait for the next one
         self.pages = []
 
     def request(self, url, data=None):
         body = urllib.parse.urlencode(data).encode() if data is not None else None
         req = urllib.request.Request(url, data=body)
         try:
-            res = self.opener.open(req, timeout=30)
+            res = self.opener.open(req, timeout=120)
             return res.status, res.headers, res.read().decode("utf-8", "replace"), res.geturl()
         except urllib.error.HTTPError as e:
             return e.code, e.headers, e.read().decode("utf-8", "replace"), url

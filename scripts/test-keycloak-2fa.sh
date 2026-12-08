@@ -72,7 +72,7 @@ if [ "${E2E:-1}" = 1 ]; then
     export OMNIRA_VALKEY_URL= OMNIRA_OTEL_ENDPOINT=
     export OMNIRA_AUTH_MODE=oidc OMNIRA_AUTH_ISSUER="http://localhost:$PORT/realms/omnira" OMNIRA_AUTH_AUDIENCE=omnira-web OMNIRA_AUTH_CLIENT_ID=omnira-web
     OMNIRA_AUTH_CLIENT_SECRET="$(cat "$WORK/web.secret")"; export OMNIRA_AUTH_CLIENT_SECRET
-    export OMNIRA_AUTH_REDIRECT_URL="http://localhost:$APIPORT/api/v1/auth/oidc/callback" OMNIRA_AUTH_POST_LOGIN_URL="http://localhost:3000/login?oidc=complete"
+    export OMNIRA_AUTH_REDIRECT_URL="http://localhost:$APIPORT/api/v1/auth/oidc/callback" OMNIRA_AUTH_POST_LOGIN_URL="/login?oidc=complete"
     export OMNIRA_WEB_BASE_URL="http://localhost:3000" OMNIRA_INVITE_PROVISION_LOGIN=true OMNIRA_KEYCLOAK_ADMIN_URL="http://localhost:$PORT"
     OMNIRA_KEYCLOAK_PROVISIONER_SECRET=$(grep '^OMNIRA_KEYCLOAK_PROVISIONER_SECRET=' "$WORK/env" | cut -d= -f2-); export OMNIRA_KEYCLOAK_PROVISIONER_SECRET
     export OMNIRA_AUTH_ADMIN_MFA=enforce
