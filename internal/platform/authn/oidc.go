@@ -93,6 +93,8 @@ type oidcClaims struct {
 	Azp        string `json:"azp,omitempty"`
 	GivenName  string `json:"given_name,omitempty"`
 	FamilyName string `json:"family_name,omitempty"`
+	// AMR: how the person authenticated (Keycloak's AMR mapper with the references deploy/keycloak/configure-2fa.sh sets: "pwd", "otp").
+	AMR []string `json:"amr,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -303,6 +305,9 @@ type OIDCHandler struct {
 	secureCookie bool
 	sessionTTL   time.Duration
 	sessionMax   time.Duration
+	mfaMode      AdminMFAMode
+	mfaPolicy    AdminMFAPolicy
+	mfaEnroller  MFAEnroller
 }
 
 func NewOIDCHandler(auth *OIDCAuthenticator, discovery OIDCDiscovery, resolver OIDCIdentityResolver, sessionStore SessionStore, issuer, clientID, clientSecret, redirectURL, postLoginURL string, secureCookie bool) *OIDCHandler {
@@ -344,6 +349,22 @@ func (h *OIDCHandler) cookie(name, value string, maxAge int) *http.Cookie {
 }
 
 func (h *OIDCHandler) Start(w http.ResponseWriter, r *http.Request) {
+	extra := url.Values{}
+	// "Trocar senha" (/settings/password): the password lives only in Keycloak, so the screen sends the person through this same sign-in
+	// with Keycloak's UPDATE_PASSWORD action (application initiated action). "Verificação em duas etapas": CONFIGURE_TOTP, the same way.
+	// Only these values are accepted; nothing else from the request reaches the identity provider.
+	switch r.URL.Query().Get("action") {
+	case "password":
+		extra.Set("kc_action", "UPDATE_PASSWORD")
+	case "totp":
+		extra.Set("kc_action", "CONFIGURE_TOTP")
+	}
+	h.redirectToIdP(w, r, sanitizeOIDCReturnTo(r.URL.Query().Get("return_to")), extra)
+}
+
+// redirectToIdP starts an authorization code + PKCE sign-in: fresh state, verifier and nonce cookies, then the identity provider. returnTo
+// (already sanitized) is cookied when not empty; an earlier one is left alone. extra holds only server-chosen parameters.
+func (h *OIDCHandler) redirectToIdP(w http.ResponseWriter, r *http.Request, returnTo string, extra url.Values) {
 	state, err := randomURLSafe(32)
 	if err != nil {
 		http.Error(w, "authentication unavailable", http.StatusServiceUnavailable)
@@ -368,7 +389,7 @@ func (h *OIDCHandler) Start(w http.ResponseWriter, r *http.Request) {
 	for _, cookie := range []*http.Cookie{h.cookie(oidcStateCookie, state, oidcFlowCookieTTL), h.cookie(oidcVerifierCookie, verifier, oidcFlowCookieTTL), h.cookie(oidcNonceCookie, nonce, oidcFlowCookieTTL)} {
 		http.SetCookie(w, cookie)
 	}
-	if returnTo := sanitizeOIDCReturnTo(r.URL.Query().Get("return_to")); returnTo != "" {
+	if returnTo != "" {
 		http.SetCookie(w, h.cookie(oidcReturnToCookie, returnTo, oidcFlowCookieTTL))
 	}
 	params := url.Values{
@@ -376,10 +397,8 @@ func (h *OIDCHandler) Start(w http.ResponseWriter, r *http.Request) {
 		"scope": {"openid email profile"}, "state": {state}, "nonce": {nonce},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}, "code_challenge_method": {"S256"},
 	}
-	// "Trocar senha" (/settings/password): the password lives only in Keycloak, so the screen sends the person through this same sign-in
-	// with Keycloak's UPDATE_PASSWORD action (application initiated action). Only this one value is accepted; it adds nothing else.
-	if r.URL.Query().Get("action") == "password" {
-		params.Set("kc_action", "UPDATE_PASSWORD")
+	for k, v := range extra {
+		params[k] = v
 	}
 	http.Redirect(w, r, h.discovery.AuthorizationEndpoint+"?"+params.Encode(), http.StatusFound)
 }
@@ -394,7 +413,7 @@ func (h *OIDCHandler) failCallback(w http.ResponseWriter, r *http.Request, logMs
 	if logMsg != "" {
 		log.Printf("oidc callback: %s", logMsg)
 	}
-	for _, name := range []string{oidcStateCookie, oidcVerifierCookie, oidcNonceCookie, oidcReturnToCookie} {
+	for _, name := range []string{oidcStateCookie, oidcVerifierCookie, oidcNonceCookie, oidcReturnToCookie, oidcStepUpCookie} {
 		http.SetCookie(w, h.cookie(name, "", -1))
 	}
 	http.Redirect(w, r, h.postLoginURL, http.StatusFound)
@@ -454,6 +473,17 @@ func (h *OIDCHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		h.failCallback(w, r, fmt.Sprintf("identity provisioning failed: %v", err))
 		return
 	}
+	// Administrators sign in with a second factor (oidc_admin_mfa.go). Without it (enforce): one fresh sign-in, which Keycloak now
+	// completes with the code; a second refusal ends at the login screen instead of looping.
+	if !h.adminMFAPasses(r.Context(), userID, claims) {
+		if _, err := r.Cookie(oidcStepUpCookie); err == nil {
+			h.failCallback(w, r, fmt.Sprintf("administrator %s signed in without a second factor even after a fresh sign-in; is the realm's browser flow omnira-browser-mfa (deploy/keycloak/configure-2fa.sh enforce)?", userID))
+			return
+		}
+		http.SetCookie(w, h.cookie(oidcStepUpCookie, "1", 1800))
+		h.redirectToIdP(w, r, "", url.Values{"prompt": {"login"}})
+		return
+	}
 
 	// Create server-side session (opaque session ID, not ID Token)
 	sessionID, err := h.sessionStore.CreateSession(r.Context(), userID, "oidc", h.sessionTTL)
@@ -472,7 +502,7 @@ func (h *OIDCHandler) Callback(w http.ResponseWriter, r *http.Request) {
 			redirectTo = sanitized
 		}
 	}
-	for _, name := range []string{oidcStateCookie, oidcVerifierCookie, oidcNonceCookie, oidcReturnToCookie} {
+	for _, name := range []string{oidcStateCookie, oidcVerifierCookie, oidcNonceCookie, oidcReturnToCookie, oidcStepUpCookie} {
 		http.SetCookie(w, h.cookie(name, "", -1))
 	}
 	http.Redirect(w, r, redirectTo, http.StatusFound)

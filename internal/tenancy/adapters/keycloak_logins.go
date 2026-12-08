@@ -31,6 +31,8 @@ type KeycloakLogins struct {
 	mu         sync.Mutex
 	token      string
 	tokenUntil time.Time
+	// mfaGroupIDCache: id of the group omnira-mfa-required (keycloak_mfa.go), looked up once.
+	mfaGroupIDCache string
 }
 
 const (
