@@ -439,6 +439,32 @@ func TestGroupConversationSessionFlagCannotBeForged(t *testing.T) {
 	if flag(loose) {
 		t.Fatal("a session without a conversation was stored as a group session")
 	}
+	// Codex LOW: a person WITH group.read who inserts a session of a GROUP conversation claiming it is not a group one gets the derived flag,
+	// so a member without group.read still cannot read it
+	group2 := g.waGroup("A", g.conn, "120363000000000093@g.us", "Outro grupo", true)
+	conv2, forged := uuid.New(), uuid.New()
+	g.sys(func(ctx context.Context, q platformdb.Querier) {
+		_, err := q.Exec(ctx, `INSERT INTO conversations (id, tenant_id, wa_group_id, channel_connection_id, conversation_kind, title, status, automation_mode)
+			VALUES ($1,$2,$3,$4,'group','Outro grupo','open','none')`, conv2, g.tenant["A"], group2, g.conn)
+		g.must(err)
+	})
+	if err := platformdb.WithTenantSession(g.ctx, g.app, supervisor, false, func(c context.Context) error {
+		_, err := platformdb.QuerierFromContext(c, g.app).Exec(c, `INSERT INTO service_sessions (id, tenant_id, protocol, protocol_sequence, conversation_id,
+			opened_source, opened_by_user_id, in_group_conversation) VALUES ($1,$2,'GC-4',4,$3,'operator',$4,false)`, forged, g.tenant["A"], conv2, supervisor)
+		return err
+	}); err != nil {
+		t.Fatalf("supervisor inserting a group session: %v", err)
+	}
+	if !flag(forged) {
+		t.Fatal("a group conversation's session was stored with a forged false flag")
+	}
+	var leaked int
+	_ = platformdb.WithTenantSession(g.ctx, g.app, agent, false, func(c context.Context) error {
+		return platformdb.QuerierFromContext(c, g.app).QueryRow(c, `SELECT count(*) FROM service_sessions WHERE id = $1`, forged).Scan(&leaked)
+	})
+	if leaked != 0 {
+		t.Fatal("a member without group.read reads a group session inserted with a forged flag")
+	}
 	// and the stored flag agrees with the conversation for every session of the tenant
 	var disagree int
 	g.sys(func(ctx context.Context, q platformdb.Querier) {

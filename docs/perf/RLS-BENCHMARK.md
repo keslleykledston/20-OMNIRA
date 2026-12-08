@@ -125,3 +125,20 @@ Result: count open service sessions 3 425 ms -> 53.6 ms (main 48.6 ms); group me
 - Per-table cost of the group guards on cases, tasks, links, events, requests, receipts, episodes, media (not seeded).
 - The origin/main plan for the inbox list (no auto_explain on the main runs).
 - The mechanism behind cause 1 is inferred from measurements, not read in the PostgreSQL source.
+
+## Final tree (integration branch, 000213 + inbox JIT off), 2026-12-08
+
+Load 5.6–7.0. Same benchmark, app role, enforce.
+
+| Measurement | Result |
+|---|---|
+| HTTP inbox list, supervisor, first page (p50 / p95) | 820 ms / 1950 ms |
+| HTTP inbox list, member without group.read (p50) | 786 ms |
+| HTTP inbox list, supervisor, status=open (p50) | 789 ms |
+| HTTP inbox list, agent, first page (p50) | 1912 ms — measured FIRST in the run (cold cache); not isolated, not concluded |
+| SQL count open service sessions | 50.5 ms (owner 1.1 ms; origin/main 48.6 ms) |
+| SQL messages page, group conversation | 2.2 ms |
+| SQL message search ILIKE | 596 ms (pre-existing, same on origin/main) |
+
+Codex review of 000213: no CRITICAL/HIGH/MEDIUM; the LOW (forged-false INSERT on a group conversation) is covered by
+`TestGroupConversationSessionFlagCannotBeForged`.
