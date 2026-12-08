@@ -24,7 +24,7 @@ x-runtime: &runtime
   OMNIRA_CREDENTIALS_KEY: TUlSds2/+c+9Kx7mPNm5E5sZPf9nc0u6zW50k/c5YgE=
   OMNIRA_WAHA_ENABLED: "true"
   OMNIRA_WAHA_BASE_URL: http://waha:3000
-  OMNIRA_WAHA_API_KEY: omnira-waha-local
+  OMNIRA_WAHA_API_KEY: ${OMNIRA_WAHA_API_KEY:?Set OMNIRA_WAHA_API_KEY}
   OMNIRA_WAHA_ENGINE: GOWS
   OMNIRA_PUBLIC_BASE_URL: http://api:8080
 
@@ -62,7 +62,7 @@ services:
     image: devlikeapro/waha:gows-2026.8.2
     environment:
       WHATSAPP_DEFAULT_ENGINE: GOWS
-      WAHA_API_KEY: omnira-waha-local
+      WAHA_API_KEY: ${WAHA_API_KEY:?Set WAHA_API_KEY to the hash of the API key}
       WAHA_DASHBOARD_ENABLED: "false"
       WHATSAPP_SWAGGER_ENABLED: "false"
     volumes:
