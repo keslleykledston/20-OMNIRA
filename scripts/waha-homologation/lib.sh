@@ -65,7 +65,7 @@ waha_get() {
 # interpolated into the SQL text.
 sql() {
   local file=$1; shift
-  psql -X -q -v ON_ERROR_STOP=1 -A -F $'\t' -P footer=off "$@" -f "$file"
+  psql -X -q -t -v ON_ERROR_STOP=1 -A -F $'\t' "$@" -f "$file"
 }
 
 # host_of URL -> lowercase host

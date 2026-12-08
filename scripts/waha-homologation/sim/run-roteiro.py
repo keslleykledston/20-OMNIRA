@@ -243,7 +243,9 @@ before = evidence("00-before")
 # ------------------------------------------------------------------------------------------------------------------- 1
 r1 = inbound(chat=GROUP, participant=A_JID, push_name="Participante A", body="Olá, preciso de ajuda (simulado)")
 CONV = wait(open_group_conversation)
-author = one("SELECT coalesce(sender_name,'') FROM messages WHERE conversation_id = :'a0' AND direction='inbound' ORDER BY created_at DESC LIMIT 1", CONV) if CONV else None
+AUTHOR_SQL = ("SELECT coalesce(nullif(p.display_name,''),'(sem nome)') FROM messages m LEFT JOIN channel_participants p ON p.tenant_id=m.tenant_id "
+              "AND p.id=m.sender_channel_participant_id WHERE m.conversation_id = :'a0' AND m.direction='inbound' ")
+author = one(AUTHOR_SQL + "ORDER BY m.created_at DESC LIMIT 1", CONV) if CONV else None
 e1 = evidence("01-inbound-text")
 ok1 = CONV and e1.get("contacts.total") == before.get("contacts.total") and e1.get("messages.inbound.received", e1.get("messages.inbound.delivered")) is not None
 record("1", "SIM_PASS" if CONV and e1.get("contacts.total") == before.get("contacts.total") else "SIM_FAIL",
@@ -298,7 +300,7 @@ def media6():
     st = [r[0] for r in rows]
     return st if len(st) >= 3 and all(s in ("clean", "rejected", "failed", "infected", "source_gone") for s in st) else None
 st6 = wait(media6, 60) or [r[0] for r in db("SELECT mm.status FROM messages m JOIN message_media mm ON mm.tenant_id=m.tenant_id AND mm.message_id=m.id WHERE m.tenant_id=:'a0' AND m.conversation_id=:'a1' AND m.direction='inbound'", TENANT, CONV)]
-names6 = db("SELECT DISTINCT coalesce(sender_name,'') FROM messages WHERE conversation_id=:'a0' AND direction='inbound' AND created_at > now()-interval '2 minutes' AND message_type <> 'text'", CONV)
+names6 = db(AUTHOR_SQL + "AND m.created_at > now()-interval '2 minutes' AND m.message_type <> 'text' GROUP BY 1", CONV)
 record("6", "SIM_PASS" if st6 and len(st6) >= 3 and all(s == "clean" for s in st6) else ("SIM_PARTIAL" if st6 else "SIM_FAIL"),
        "mídia recebida de B (imagem, áudio, PDF): estados do pipeline=%s (antivírus SIMULADO); remetentes=%s" % (st6, [x[0] for x in names6]))
 
