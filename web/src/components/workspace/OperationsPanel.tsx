@@ -5,6 +5,7 @@ import { useRealtimeEvents } from '../../hooks/useRealtimeEvents';
 import { inboxTimeLabel, previewText } from '../../lib/inboxModel';
 import {
   OPS_INBOX_KEY,
+  OPS_KEY,
   OPS_POLL_MS,
   fetchOperationWaiting,
   isCurrentOperation,
@@ -88,6 +89,15 @@ export default function OperationsPanel({ operations, current, onOpen, all }: Pr
     queryClient.removeQueries({ predicate: (q) => q.queryKey[0] === OPS_INBOX_KEY && !live.has(String(q.queryKey[1])) });
   }, [keys, queryClient]);
 
+  // access lost (403/404) for an operation: drop its cached list and re-read the operations, so the row itself goes away
+  const denied = operations
+    .filter((_, i) => [403, 404].includes((lists[i]?.error as { response?: { status?: number } } | null)?.response?.status ?? 0))
+    .map((op) => op.key)
+    .join('|');
+  useEffect(() => {
+    if (denied) void queryClient.invalidateQueries({ queryKey: [OPS_KEY] }); // the row leaves with the next list; its cache then goes (effect above)
+  }, [denied, queryClient]);
+
   const toggle = (key: string) =>
     setExpanded((prev) => {
       const next = new Set(prev);
@@ -119,7 +129,8 @@ export default function OperationsPanel({ operations, current, onOpen, all }: Pr
         const active = isCurrentOperation(op, current.tenantId, current.actingHub) && !all?.active;
         const count = waitingLabel(q?.data);
         const status = (q?.error as { response?: { status?: number } } | null)?.response?.status;
-        const items = q?.data?.items ?? [];
+        // an operation that can no longer be read shows no cached conversation (Codex MEDIUM): the error replaces its content
+        const items = q?.isError ? [] : (q?.data?.items ?? []);
         return (
           <section key={op.key} aria-label={op.tenant_name + (isDelegated(op) ? ` via ${op.hub_name ?? 'Hub'}` : '')} className="mx-2 mb-1">
             <div className={clsx('flex items-center gap-1 rounded-control', active ? 'bg-accent-primary-soft' : 'hover:bg-surface-muted')}>

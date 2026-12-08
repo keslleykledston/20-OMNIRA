@@ -19,8 +19,21 @@ import (
 // operationsOf calls GET /api/v1/me/operations as the user, in the same request transaction UserSessionMiddleware opens.
 func (w *world) operationsOf(user uuid.UUID) []string {
 	w.t.Helper()
+	acting := w.operationActing(user)
+	keys := make([]string, 0, len(acting))
+	for k := range acting {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// operationActing: key -> the acting value GET /me/operations returns for it, after checking key, tenant and acting (hub included) describe
+// the same operation (Codex LOW: a delegated operation naming the wrong Hub must fail here).
+func (w *world) operationActing(user uuid.UUID) map[string]string {
+	w.t.Helper()
 	h := hubadapters.NewHTTPHandler(w.app)
-	var keys []string
+	out := map[string]string{}
 	w.inSession(user, func(ctx context.Context, _ platformdb.Querier) {
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/me/operations", nil).
@@ -39,11 +52,16 @@ func (w *world) operationsOf(user uuid.UUID) []string {
 			if (op.Acting == "member") != strings.HasPrefix(op.Key, "m:") || !strings.HasSuffix(op.Key, op.TenantID.String()) {
 				w.t.Fatalf("incoherent operation %+v", op)
 			}
-			keys = append(keys, op.Key)
+			if op.Acting != "member" {
+				parts := strings.Split(op.Key, ":") // h:<hub>:<tenant>
+				if len(parts) != 3 || op.Acting != "hub:"+parts[1] {
+					w.t.Fatalf("delegated operation names another Hub: %+v", op)
+				}
+			}
+			out[op.Key] = op.Acting
 		}
 	})
-	sort.Strings(keys)
-	return keys
+	return out
 }
 
 func TestMyOperationsListsOwnAndDelegatedSeparately(t *testing.T) {

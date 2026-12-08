@@ -10,6 +10,7 @@ import {
   fetchOperationWaiting,
   isCurrentOperation,
   liveOperations,
+  OPS_KEY,
   opsInboxKey,
   openOperation,
   operationUrl,
@@ -235,6 +236,26 @@ describe('switching operation', () => {
     renderPanel([opA, opB], { tenantId: A, actingHub: '' })
     expect(await screen.findByText('sem acesso')).toBeInTheDocument()
     expect(screen.getByLabelText('2 esperando resposta')).toBeInTheDocument()
+  })
+
+  it('an operation whose access is revoked stops showing its cached conversations and re-reads the operations (Codex MEDIUM)', async () => {
+    stubStreams()
+    let revoked = false
+    axios.defaults.adapter = (config) => {
+      const url = String(config.url)
+      if (url.includes(`/tenants/${B}/`) && revoked) return Promise.reject(Object.assign(new Error('denied'), { response: { status: 403 }, config }))
+      const items = url.includes(`/tenants/${B}/`) ? [conv('b-secret')] : [conv('a1')]
+      return Promise.resolve({ data: { items, has_more: false }, status: 200, statusText: 'OK', headers: {}, config })
+    }
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    renderPanel([opA, opB], { tenantId: A, actingHub: '' })
+    fireEvent.click(await screen.findByLabelText('Expandir ISP Beta'))
+    expect(await screen.findByText('Cliente b-secret')).toBeInTheDocument()
+    revoked = true
+    await queryClient.invalidateQueries({ queryKey: opsInboxKey(opB), exact: true })
+    expect(await screen.findByText('sem acesso')).toBeInTheDocument()
+    expect(screen.queryByText('Cliente b-secret')).not.toBeInTheDocument()
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: [OPS_KEY] }))
   })
 
   it('an operation that leaves the list is dropped from the cache', async () => {

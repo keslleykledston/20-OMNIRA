@@ -25,6 +25,8 @@ import (
 	tenancyapplication "github.com/omnira/omnira/internal/tenancy/application"
 )
 
+// Scope (Codex LOW): fan-out AUTHORIZATION through the inbox handler + middleware only; the flag-off route mounting and UI are proven by
+// web/src/__tests__/ConversationsTabs.test.tsx and web/e2e/workspace-ops.mock.spec.ts ("flag off shows today's tabs").
 func TestWorkspaceFanOutReadsEachOperationOnlyInItsOwnContext(t *testing.T) {
 	g := newGroupConvWorld(t) // tenant A has a group conversation (queue 1) besides its 1:1 ones
 	w := g.world
@@ -83,14 +85,15 @@ func TestWorkspaceFanOutReadsEachOperationOnlyInItsOwnContext(t *testing.T) {
 	opHub := "h:" + w.hub.String() + ":" + w.tenant["A"].String()
 
 	t.Run("each listed operation answers with its own acting value and only its tenant", func(t *testing.T) {
-		if got := strings.Join(w.operationsOf(person), ","); !strings.Contains(got, opMember) || !strings.Contains(got, opHub) {
-			t.Fatalf("operations %s, want %s and %s", got, opMember, opHub)
+		acting := w.operationActing(person) // the requests use the acting values the server returned (Codex LOW), not hard-coded ones
+		if acting[opMember] != "member" || acting[opHub] != hub {
+			t.Fatalf("operations %v, want %s=member and %s=%s", acting, opMember, opHub, hub)
 		}
-		code, body := list(person, "B", "member")
+		code, body := list(person, "B", acting[opMember])
 		if code != 200 || !has(body, w.conv["B"], groupConvB) || !none(body, w.conv["A"], w.conv["A2"], w.conv["C"], g.conv) {
 			t.Errorf("member operation B: %d %s", code, body)
 		}
-		code, body = list(person, "A", hub)
+		code, body = list(person, "A", acting[opHub])
 		if code != 200 || !has(body, w.conv["A"]) || !none(body, w.conv["B"], groupConvB, w.conv["C"]) {
 			t.Errorf("hub operation A: %d %s", code, body)
 		}
