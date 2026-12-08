@@ -19,11 +19,37 @@ export interface WorkspaceOperation {
   acting: string // member | hub:<hub_id>
   hub_id?: string
   hub_name?: string
+  /** An instance reached through the Hub without the full context: only the Hub's text view of it opens (W5/W6). Never streamed nor listed here. */
+  limited?: boolean
+  /** What waits for an answer, counted by the server (delegated and limited operations; absent for a member operation). */
+  waiting?: number
 }
 
 export const workspaceOpsAPI = {
-  list: () => axios.get<WorkspaceOperation[]>(`${API_BASE}/me/operations`, { headers: authHeaders() }).then((r) => r.data ?? []),
+  list: () =>
+    axios
+      .get<WorkspaceOperation[]>(`${API_BASE}/me/operations`, { params: { include: 'waiting,limited' }, headers: authHeaders() })
+      .then((r) => r.data ?? []),
 }
+
+/**
+ * What waits across the person's operations, as the server counted it (the badge of "Conversas"): the same instance reached by two Hubs counts once,
+ * member operations carry no count (their list is the instance's own).
+ */
+export function waitingAcrossOperations(ops: WorkspaceOperation[] | undefined): number {
+  const seen = new Set<string>()
+  let total = 0
+  for (const op of ops ?? []) {
+    if (op.waiting === undefined || seen.has(op.tenant_id)) continue
+    seen.add(op.tenant_id)
+    total += op.waiting
+  }
+  return total
+}
+
+/** The count shown for an operation: the server's when it gave one, otherwise the length of the operation's own waiting list. */
+export const operationCountLabel = (op: WorkspaceOperation, w: OperationWaiting | undefined): string =>
+  op.waiting !== undefined ? (op.waiting > 0 ? String(op.waiting) : '') : waitingLabel(w)
 
 export const OPS_KEY = 'workspace-operations'
 /** Cache key of one operation's list: prefixed by the operation (whose key already carries the acting dimension). */
@@ -70,18 +96,20 @@ export const waitingLabel = (w: OperationWaiting | undefined): string => (!w ? '
 
 /** The operation the tab works in now (tenant + acting hub of the tab). */
 export function isCurrentOperation(op: WorkspaceOperation, tenantId: string, actingHub: string): boolean {
+  if (op.limited) return false // a limited operation is never the tab's session (the Hub's text view runs outside the delegated context)
   return op.tenant_id === tenantId && op.acting === (actingHub ? `hub:${actingHub}` : 'member')
 }
 
 /** Which operations get a live stream: up to MAX_LIVE_STREAMS, never the tab's own (the InboxWorkspace already streams it). */
 export function liveOperations(ops: WorkspaceOperation[], tenantId: string, actingHub: string, max = MAX_LIVE_STREAMS): WorkspaceOperation[] {
-  return ops.filter((op) => !isCurrentOperation(op, tenantId, actingHub)).slice(0, Math.max(0, max))
+  return ops.filter((op) => !op.limited && !isCurrentOperation(op, tenantId, actingHub)).slice(0, Math.max(0, max))
 }
 
 /** Where an operation (and optionally one of its conversations) opens in "Conversas". A delegated operation names its hub. */
 export function operationUrl(op: WorkspaceOperation, conversationId?: string): string {
   const q = new URLSearchParams({ instancia: op.tenant_id })
-  if (isDelegated(op) && op.hub_id) q.set('hub', op.hub_id)
+  // only a full delegated operation names its hub: a limited one opens the Hub's text view of the instance (ConversationsEntry)
+  if (isDelegated(op) && op.hub_id && !op.limited) q.set('hub', op.hub_id)
   if (conversationId) q.set('conversation_id', conversationId)
   return `/inbox?${q.toString()}`
 }
@@ -98,7 +126,8 @@ export function openOperation(
   sameOperation: (path: string) => void,
 ): void {
   const url = operationUrl(op, conversationId)
-  if (isCurrentOperation(op, current.tenantId, current.actingHub)) {
+  // a limited operation only changes the in-app location: "Conversas" then leaves any delegated context and shows the Hub's text view
+  if (op.limited || isCurrentOperation(op, current.tenantId, current.actingHub)) {
     sameOperation(url)
     return
   }

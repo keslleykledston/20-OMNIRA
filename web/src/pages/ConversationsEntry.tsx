@@ -16,22 +16,23 @@ import OperationsPanel from '../components/workspace/OperationsPanel';
 import { OPS_KEY, openOperation, workspaceOpsAPI } from '../lib/workspaceOps';
 
 // "Conversas" (ADR-0039, ADR-0040). A person who serves ONE company keeps the full workspace of that company, unchanged. A person who can serve TWO OR
-// MORE instances (their own memberships plus whatever the Hub authorized) gets one tab per instance and, when a Hub serves them in 2+ instances, an
-// "Todas" tab with every instance's conversations in one inbox. Which instances those are is decided by the server from live access, never by this
+// MORE instances (their own memberships plus whatever the Hub authorized) gets one tab per instance (W5/W6: the Hub's aggregated "Todas" tab is
+// retired; the operations panel says what waits in each operation). Which instances those are is decided by the server from live access, never by this
 // page, and the lists are re-read every few seconds: an instance that disappears from them while its tab is open is replaced by a notice and its cached
 // data is dropped.
 //   - An instance the person belongs to opens the full workspace of that instance (a full navigation, the way the instance switcher works).
 //   - An instance reached only through the Hub opens, when the server says the full context is available (full_context, ADR-0040), the SAME workspace
-//     acting as a Hub agent (a full navigation that also marks the session as acting for that hub); otherwise the Hub's text view of that instance.
+//     acting as a Hub agent (a full navigation that also marks the session as acting for that hub); otherwise the Hub's text view of that instance
+//     (HubInboxPage pinned to it: a grant without serving keys, e.g. the Access panel's read/reply, or delegated serving off).
 // If the Hub is off or anything about it fails, the classic workspace is shown: this entry can never make "Conversas" unavailable.
 // `?modo=empresa` asks for the classic, single-company workspace (kept for old links).
 // Workspace operations (W3/W4, OMNIRA_WORKSPACE_OPS_ENABLED): with 2+ operations (GET /me/operations) the tabs give way, on wide screens, to the
 // operations panel (components/workspace/OperationsPanel.tsx), and `?hub=<id>` names the delegated operation of an instance, so a person who is a
 // member AND a delegate of the same instance has two operations here too. Flag off (route absent): `hub` is ignored and nothing below changes.
 const REFRESH_MS = 15_000;
-const ALL = 'all';
 // One automatic navigation per target: if storage refuses it the page would otherwise reload forever.
 const NAV_TRIED = 'omnira.conversas.navTried';
+const LIMITED_NOTICE = 'Você acessa esta instância pelo Hub: aqui há conversas e resposta por texto. Mídia, dados do cliente e chamado no ERP chegam na próxima etapa.';
 const targetUrl = (id: string) => `/inbox?instancia=${encodeURIComponent(id)}`;
 
 interface Instance {
@@ -40,7 +41,7 @@ interface Instance {
   member: boolean;
   hubId?: string;
   fullContext?: boolean;
-  /** Conversations of this instance waiting for an answer (the badge of its tab); display only, from the Hub's own list. */
+  /** Conversations of this instance waiting for an answer (the badge of its tab); display only, as the server counted them. */
   unanswered?: number;
 }
 
@@ -68,7 +69,8 @@ export default function ConversationsEntry() {
     queries: list.map((h) => ({
       queryKey: ['hub-companies-probe', h.id],
       enabled: !wantsClassic,
-      queryFn: () => hubAPI.inbox(h.id, undefined, [], 1, undefined, '', 'company_counts'),
+      // the counters come from /me/operations where the server offers it (W5/W6); the probe asks for them only where it does not
+      queryFn: () => hubAPI.inbox(h.id, undefined, [], 1, undefined, '', opsOn ? undefined : 'company_counts'),
       staleTime: 10_000,
       refetchInterval: REFRESH_MS,
       retry: false,
@@ -79,13 +81,12 @@ export default function ConversationsEntry() {
   // "Lost" is only ever concluded from lists that were read successfully: a failed read is not evidence of anything.
   const listsTrusted = !hubs.isError && !mine.isError && probes.every((p) => !p.isError);
 
-  const { instances, hubWithMany } = useMemo(() => {
+  const operations = useMemo(() => (opsOn && !ops.isError ? (ops.data ?? []) : []), [opsOn, ops.isError, ops.data]);
+  const instances = useMemo(() => {
     const byId = new Map<string, Instance>();
     for (const t of mine.data ?? []) byId.set(t.id, { id: t.id, name: tenantDisplayName(t), member: true });
-    let many = '';
     list.forEach((h, i) => {
       const companies: HubCompanyOption[] = probes[i]?.data?.companies ?? [];
-      if (!many && companies.length >= 2) many = h.id;
       for (const c of companies) {
         const known = byId.get(c.id);
         if (known) {
@@ -97,8 +98,12 @@ export default function ConversationsEntry() {
         }
       }
     });
-    return { instances: [...byId.values()], hubWithMany: many };
-  }, [mine.data, list, probes]);
+    // with the operations route, the number of each tab is what the server counted per operation (the first Hub's, like above)
+    if (opsOn) {
+      for (const inst of byId.values()) inst.unanswered = operations.find((op) => op.tenant_id === inst.id && op.waiting !== undefined)?.waiting;
+    }
+    return [...byId.values()];
+  }, [mine.data, list, probes, opsOn, operations]);
   // (hub, instance) pairs the Hub opens with the full context: the only delegated operations `?hub=` may name.
   const delegable = useMemo(() => {
     const out = new Set<string>();
@@ -110,19 +115,17 @@ export default function ConversationsEntry() {
   const current = getTenantId();
   const acting = isActing();
   const actingHub = getActingHub();
-  const hasAllTab = !!hubWithMany;
-  const fallbackTab = hasAllTab ? ALL : instances.some((i) => i.id === current) ? current : (instances[0]?.id ?? ALL);
+  const fallbackTab = instances.some((i) => i.id === current) ? current : (instances[0]?.id ?? '');
   const active = requested || fallbackTab;
-  const activeInstance = active === ALL ? undefined : instances.find((i) => i.id === active);
+  const activeInstance = instances.find((i) => i.id === active);
   const wantedHub = opsOn ? (params.get('hub') ?? '') : '';
   const hubOp = !!wantedHub && !!activeInstance && delegable.has(`${wantedHub}:${active}`);
   // a delegated operation named in the URL that the Hub no longer opens is lost too (never silently replaced by the member operation)
   const hubLost = !!wantedHub && !hubOp && !loading && listsTrusted;
-  const lost = (!loading && listsTrusted && active !== ALL && !activeInstance) || hubLost;
+  const lost = (!loading && listsTrusted && !!active && !activeInstance) || hubLost;
   const asMember = !!activeInstance?.member && !hubOp;
   const delegated = hubOp || (!!activeInstance && !activeInstance.member && !!activeInstance.fullContext && !!activeInstance.hubId);
   const delegatedHub = hubOp ? wantedHub : activeInstance?.hubId;
-  const operations = opsOn && !ops.isError ? (ops.data ?? []) : [];
   const panelShown = !wantsClassic && !loading && operations.length >= 2;
 
   // What the session has to be, for the tab on screen, and the one navigation that gets it there (see the header of this file).
@@ -183,18 +186,14 @@ export default function ConversationsEntry() {
   // One instance (or none the Hub knows): no tabs. This is the behaviour before the tabs existed.
   // (unless the person is looking at an instance they just lost: then the notice must be seen, even if one instance is all that is left)
   if (!tabsShown && !lost) {
-    const needed = (mine.data?.length ?? 0) === 0 ? 1 : 2;
-    const winner = list.findIndex((_, i) => (probes[i]?.data?.companies?.length ?? 0) >= needed);
     if (acting) return <div className="p-6"><LoadingState message="Voltando ao seu ambiente…" /></div>;
-    return winner >= 0 ? <HubInboxPage hubId={list[winner].id} /> : <InboxWorkspace />;
+    // the only instance is one reached through the Hub without the full context: the Hub's text view of it
+    const only = instances.length === 1 && !instances[0]!.member ? instances[0]! : undefined;
+    return only?.hubId ? <HubInboxPage key={`${only.id}:${only.hubId}`} hubId={only.hubId} onlyCompany={only.id} notice={LIMITED_NOTICE} /> : <InboxWorkspace />;
   }
 
-  // What waits for an answer, per tab (the tab of an instance, and "Todas" for the instances of the Hub that gathers them).
-  const allUnanswered = (probes[list.findIndex((h) => h.id === hubWithMany)]?.data?.companies ?? []).reduce((sum, c) => sum + (c.unanswered ?? 0), 0);
-  const items = [
-    ...(hasAllTab ? [{ id: ALL, label: 'Todas', count: allUnanswered }] : []),
-    ...instances.map((i) => ({ id: i.id, label: i.name, count: i.unanswered })),
-  ];
+  // What waits for an answer, per tab.
+  const items = instances.map((i) => ({ id: i.id, label: i.name, count: i.unanswered }));
   const select = (id: string) => {
     const target = instances.find((i) => i.id === id);
     if (target?.member && (id !== current || acting)) {
@@ -206,7 +205,7 @@ export default function ConversationsEntry() {
       enterDelegatedInstance(id, target.hubId, target.name);
       return;
     }
-    setParams(id === ALL ? {} : { instancia: id });
+    setParams({ instancia: id });
   };
 
   const stuck = (
@@ -221,8 +220,6 @@ export default function ConversationsEntry() {
   let body: React.ReactNode;
   if (lost) {
     body = <AccessLostNotice />;
-  } else if (active === ALL) {
-    body = nav ? <LoadingState message="Voltando ao seu ambiente…" /> : <HubInboxPage key={`all:${hubWithMany}`} hubId={hubWithMany} embedded />;
   } else if (asMember) {
     body = !nav ? <InboxWorkspace key={active} /> : navBlocked ? stuck : <LoadingState message="Abrindo a instância…" />;
   } else if (delegated) {
@@ -234,9 +231,8 @@ export default function ConversationsEntry() {
       <HubInboxPage
         key={`${active}:${activeInstance.hubId}`}
         hubId={activeInstance.hubId}
-        embedded
         onlyCompany={active}
-        notice="Você acessa esta instância pelo Hub: aqui há conversas e resposta por texto. Mídia, dados do cliente e chamado no ERP chegam na próxima etapa."
+        notice={LIMITED_NOTICE}
       />
     );
   }
@@ -258,9 +254,9 @@ export default function ConversationsEntry() {
       <div className="hidden lg:flex">
         <OperationsPanel
           operations={operations}
-          current={active === ALL ? { tenantId: '', actingHub: '' } : here}
+          current={here}
           onOpen={(op, conversationId) => openOperation(op, conversationId, here, (path) => navigate(path))}
-          all={hasAllTab ? { label: 'Todas', count: allUnanswered, active: active === ALL, onSelect: () => select(ALL) } : undefined}
+          activeLimited={activeInstance && !activeInstance.member && !delegated ? activeInstance.id : undefined}
         />
       </div>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">

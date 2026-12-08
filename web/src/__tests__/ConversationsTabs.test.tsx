@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import ConversationsEntry from '../pages/ConversationsEntry';
@@ -17,9 +17,9 @@ vi.mock('../lib/tenants', async (orig) => ({ ...(await orig<typeof import('../li
 // The two screens the tabs host are tested on their own; here they are markers.
 vi.mock('../pages/InboxWorkspace', () => ({ default: () => <div>Caixa completa da instância</div> }));
 vi.mock('../pages/HubInboxPage', () => ({
-  default: (p: { hubId: string; embedded?: boolean; onlyCompany?: string; notice?: string }) => (
+  default: (p: { hubId: string; onlyCompany: string; notice?: string }) => (
     <div data-testid="hub-inbox">
-      hub:{p.hubId} embedded:{String(!!p.embedded)} only:{p.onlyCompany ?? ''}
+      hub:{p.hubId} only:{p.onlyCompany}
       {p.notice && <p>{p.notice}</p>}
     </div>
   ),
@@ -91,21 +91,30 @@ describe('Conversas tabs', () => {
     expect(screen.getByText('Caixa completa da instância')).toBeInTheDocument();
   });
 
-  it('a Hub serving two or more instances adds "Todas", opened first, as the embedded unified inbox', async () => {
+  it('W5/W6: a Hub serving two or more instances adds no "Todas" tab: one tab per instance, the session\'s own open', async () => {
     mine = [T1];
-    companies = [{ id: 'T1', name: 'Alfa' }, { id: 'B', name: 'Beta Hub' }];
+    companies = [{ id: 'T1', name: 'Alfa' }, { id: 'B', name: 'Beta Hub' }, { id: 'C', name: 'Gama Hub' }];
     renderAt(<ConversationsEntry />);
-    await waitFor(() => expect(tabs()).toEqual(['Todas', 'Alfa', 'Beta Hub']));
-    expect(screen.getByRole('tab', { name: 'Todas' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByTestId('hub-inbox')).toHaveTextContent('hub:hub-1 embedded:true only:');
+    await waitFor(() => expect(tabs()).toEqual(['Alfa', 'Beta Hub', 'Gama Hub']));
+    expect(screen.getByRole('tab', { name: 'Alfa' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('Caixa completa da instância')).toBeInTheDocument();
+    expect(screen.queryByTestId('hub-inbox')).toBeNull();
   });
 
-  it('each tab carries what waits for an answer there ("Todas" the sum), and nothing when nothing waits', async () => {
+  it('a Hub-only person with several instances opens the first one, never an aggregated inbox', async () => {
+    mine = [];
+    localStorage.removeItem('tenantId');
+    companies = [{ id: 'B', name: 'Beta Hub' }, { id: 'C', name: 'Gama Hub' }];
+    renderAt(<ConversationsEntry />);
+    expect(await screen.findByTestId('hub-inbox')).toHaveTextContent('hub:hub-1 only:B');
+    expect(tabs()).toEqual(['Beta Hub', 'Gama Hub']);
+  });
+
+  it('each tab carries what waits for an answer there, and nothing when nothing waits', async () => {
     mine = [T1];
     companies = [{ id: 'T1', name: 'Alfa', unanswered: 2 }, { id: 'B', name: 'Beta Hub', unanswered: 1 }, { id: 'C', name: 'Gama Hub', unanswered: 0 }];
     renderAt(<ConversationsEntry />);
-    expect(await screen.findByRole('tab', { name: 'Todas (3)' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Alfa (2)' })).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'Alfa (2)' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Beta Hub (1)' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Gama Hub' })).toBeInTheDocument();
   });
@@ -115,7 +124,7 @@ describe('Conversas tabs', () => {
     companies = [{ id: 'T1', name: 'Alfa', unanswered: 150 }, { id: 'B', name: 'Beta Hub', unanswered: 3 }];
     renderAt(<ConversationsEntry />);
     expect(await screen.findByRole('tab', { name: 'Alfa (99+)' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Todas (99+)' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Beta Hub (3)' })).toBeInTheDocument();
   });
 
   it('an instance served by two hubs keeps the way in and the number of the first (never summed: they are the same conversations)', async () => {
@@ -135,7 +144,7 @@ describe('Conversas tabs', () => {
     mine = [T1];
     companies = [{ id: 'B', name: 'Beta Hub' }];
     renderAt(<ConversationsEntry />, '/inbox?instancia=B');
-    expect(await screen.findByTestId('hub-inbox')).toHaveTextContent('hub:hub-1 embedded:true only:B');
+    expect(await screen.findByTestId('hub-inbox')).toHaveTextContent('hub:hub-1 only:B');
     expect(screen.getByText(/Mídia, dados do cliente e chamado no ERP chegam na próxima etapa/)).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Beta Hub' })).toHaveAttribute('aria-selected', 'true');
   });
@@ -303,7 +312,7 @@ describe('Conversas tabs', () => {
       expect(switchTenant.mock.calls[0][0]).toBe('T1');
     });
 
-    it('while acting, leaving for "Todas" or a text-only instance drops the acting context once', async () => {
+    it('while acting, leaving for a text-only instance drops the acting context once', async () => {
       companies = [{ id: 'T1', name: 'Alfa' }, { id: 'B', name: 'Beta Hub', full_context: true }, { id: 'C', name: 'Gama', full_context: false }];
       localStorage.setItem('tenantId', 'B');
       localStorage.setItem('actingHub', hubName);
@@ -354,6 +363,44 @@ describe('Conversas tabs', () => {
       await waitFor(() => expect(screen.queryByText('Caixa completa da instância')).toBeNull());
       expect(enterDelegatedInstance).not.toHaveBeenCalled();
       expect(switchTenant).not.toHaveBeenCalled();
+    });
+
+    it('on (W5/W6): the tabs count what the SERVER counted per operation (/me/operations?include=waiting,limited); the probe asks no counters', async () => {
+      setSoftSwitch(true);
+      companies = [{ id: 'T1', name: 'Alfa', full_context: true, unanswered: 40 }, { id: 'B', name: 'Beta Hub', full_context: false, unanswered: 40 }];
+      operations = [
+        { key: 'm:T1', tenant_id: 'T1', tenant_name: 'Alfa', acting: 'member' },
+        { key: 'h:hub-1:T1', tenant_id: 'T1', tenant_name: 'Alfa', acting: 'hub:hub-1', hub_id: 'hub-1', hub_name: 'K3G', waiting: 2 },
+        { key: 'h:hub-1:B', tenant_id: 'B', tenant_name: 'Beta Hub', acting: 'hub:hub-1', hub_id: 'hub-1', hub_name: 'K3G', limited: true, waiting: 5 },
+      ];
+      vi.mocked(axios.get).mockClear();
+      renderAt(<ConversationsEntry />);
+      expect(await screen.findByRole('tab', { name: 'Alfa (2)' })).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: 'Beta Hub (5)' })).toBeInTheDocument();
+      const opsCall = vi.mocked(axios.get).mock.calls.find((c) => String(c[0]).endsWith('/me/operations'))!;
+      expect((opsCall[1] as { params: Record<string, string> }).params.include).toBe('waiting,limited');
+      const probes = vi.mocked(axios.get).mock.calls.filter((c) => /\/hubs\/[^/]+\/inbox$/.test(String(c[0])));
+      expect(probes.length).toBeGreaterThan(0);
+      expect(probes.every((c) => !(c[1] as { params?: Record<string, string> })?.params?.include)).toBe(true);
+    });
+
+    it('on (W5/W6): a limited operation is in the panel with its count, opens the Hub text view of that instance and never enters the delegated context', async () => {
+      setSoftSwitch(true);
+      companies = [{ id: 'B', name: 'Beta Hub', full_context: false }];
+      operations = [
+        { key: 'm:T1', tenant_id: 'T1', tenant_name: 'Alfa', acting: 'member' },
+        { key: 'h:hub-1:B', tenant_id: 'B', tenant_name: 'Beta Hub', acting: 'hub:hub-1', hub_id: 'hub-1', hub_name: 'K3G', limited: true, waiting: 3 },
+      ];
+      renderAt(<ConversationsEntry />);
+      const panel = await screen.findByRole('navigation', { name: 'Operações' });
+      const limited = await within(panel).findByRole('region', { name: 'Beta Hub via K3G' });
+      expect(within(limited).getByLabelText('3 esperando resposta')).toBeInTheDocument();
+      expect(within(limited).getByText(/só texto/)).toBeInTheDocument();
+      await userEvent.click(within(limited).getAllByRole('button').find((b) => !b.hasAttribute('aria-expanded'))!);
+      expect(await screen.findByTestId('hub-inbox')).toHaveTextContent('hub:hub-1 only:B');
+      expect(enterDelegatedInstance).not.toHaveBeenCalled();
+      // the limited operation is never read through the tenant routes (it would be refused): no list request for B
+      expect(vi.mocked(axios.get).mock.calls.some((c) => String(c[0]).includes('/tenants/B/'))).toBe(false);
     });
 
     it('off: ?hub= is ignored, no panel, the screen asks nothing new (today behaviour)', async () => {

@@ -1,6 +1,8 @@
 import { useMemo } from 'react'
-import { useQueries } from '@tanstack/react-query'
+import { useQueries, useQuery } from '@tanstack/react-query'
 import { hubAPI, type HubCompanyOption, type HubSummary } from '../lib/hub'
+import { softSwitchEnabled } from '../lib/workspaceContext'
+import { OPS_KEY, waitingAcrossOperations, workspaceOpsAPI } from '../lib/workspaceOps'
 
 const REFRESH_MS = 60_000
 
@@ -21,11 +23,21 @@ export function waitingAcross(perHub: (HubCompanyOption[] | undefined)[]): numbe
   return total
 }
 
+// W5/W6: where the server offers the Workspace operations (GET /me/operations), the number is what IT counted per operation (include=waiting), the same
+// cache entry as the operations of "Conversas"; the per-Hub probe below is only the fallback of an environment without that route.
 export function useHubWaiting(hubs: HubSummary[], enabled = true): number {
+  const opsOn = softSwitchEnabled()
+  const ops = useQuery({
+    queryKey: [OPS_KEY],
+    queryFn: workspaceOpsAPI.list,
+    enabled: enabled && opsOn,
+    refetchInterval: REFRESH_MS,
+    retry: false,
+  })
   const probes = useQueries({
     queries: hubs.map((h) => ({
       queryKey: ['hub-companies-probe', h.id],
-      enabled,
+      enabled: enabled && !opsOn,
       queryFn: () => hubAPI.inbox(h.id, undefined, [], 1, undefined, '', 'company_counts'),
       staleTime: 10_000,
       refetchInterval: REFRESH_MS,
@@ -37,5 +49,7 @@ export function useHubWaiting(hubs: HubSummary[], enabled = true): number {
   const data = probes.map((p) => (enabled && !p.isError ? p.data?.companies : undefined))
   const key = JSON.stringify(data.map((d) => (d ?? []).map((c) => [c.id, c.unanswered ?? 0])))
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useMemo(() => waitingAcross(data), [key])
+  const fromProbes = useMemo(() => waitingAcross(data), [key])
+  if (opsOn) return enabled && !ops.isError ? waitingAcrossOperations(ops.data) : 0
+  return fromProbes
 }

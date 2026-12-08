@@ -90,7 +90,7 @@ flowchart LR
 | P7 | Custo RLS medido; guardas de 000209 e JIT da lista corrigidos | Feito (000213, `docs/perf/RLS-BENCHMARK.md`) |
 | G3 | Uma cópia de mídia/análise para mensagem de grupo em atendimento | Parcial e integrado; G3b (FKs de `wa_group_messages`) a fazer |
 | W3/W4 | Painel de operações na tela Conversas (agrupado por operação, contagem do que espera, lista expansível, troca sem reload); fan-out no cliente sobre as rotas existentes; SSE existente por operação (até 3) + poll de rede | Feito em `simp/workspace-w3` (escopo §5.1): Postgres real `TestWorkspaceFanOutReadsEachOperationOnlyInItsOwnContext`, Vitest (corridas troca×carregamento e evento SSE antigo), Playwright mock 3/3; sem endpoint novo |
-| W5/W6 | `/inbox` aponta para o Workspace; remover pilha Hub inbox e autorização Go duplicada | Após paridade |
+| W5/W6 | `/inbox` aponta para o Workspace; remover pilha Hub inbox e autorização Go duplicada | Parcial em `simp/w5w6`: contador por operação em `/me/operations` (Postgres A/B), aba "Todas"/caixa agregada retiradas, painel recolhível; a visão de texto do Hub e suas rotas Go **ficam** para instâncias sem `full_context` (grant do painel de Acessos sem chaves): decisão do dono pendente (`docs/product/W5-W6-PARITY.md`) |
 
 ### 5.1 Escopo de W3/W4 (item 8 do dono: "Workspace unificado, agrupamento tipo comunidade por operação; não crie um terceiro Workspace")
 

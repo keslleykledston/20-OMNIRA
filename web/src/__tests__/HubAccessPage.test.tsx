@@ -1,12 +1,9 @@
-import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import HubAccessPage, { instanceLabel } from '../pages/HubAccessPage';
-import CompanyFilter, { filterSummary } from '../components/hub/CompanyFilter';
 import ConversationsEntry from '../pages/ConversationsEntry';
-import { render } from '@testing-library/react';
 import { renderAt, setSession } from './testUtils';
 import type { AccessOverview } from '../lib/hub';
 
@@ -307,36 +304,6 @@ describe('HubAccessPage: ficha da pessoa (ADR-0047)', () => {
   });
 });
 
-describe('CompanyFilter', () => {
-  const cos = [{ id: 'A', name: 'Alfa' }, { id: 'B', name: 'Beta' }, { id: 'C', name: 'Gama' }];
-
-  it('summarises: all by default, one by name, several by count', () => {
-    expect(filterSummary(cos, [])).toBe('Todas as instâncias');
-    expect(filterSummary(cos, ['B'])).toBe('Beta');
-    expect(filterSummary(cos, ['A', 'C'])).toBe('2 instâncias');
-    expect(filterSummary(cos, ['A', 'B', 'C'])).toBe('Todas as instâncias');
-    expect(filterSummary(cos, ['zzz'])).toBe('Todas as instâncias'); // an id the person no longer serves narrows nothing
-  });
-
-  it('picks one, then more, and goes back to all', async () => {
-    const calls: string[][] = [];
-    function Host() {
-      const [v, setV] = useState<string[]>([]);
-      return <CompanyFilter companies={cos} value={v} onChange={(ids) => { calls.push(ids); setV(ids); }} />;
-    }
-    render(<Host />);
-    await userEvent.click(screen.getByRole('button', { name: 'Filtrar por instância' }));
-    expect(screen.getByLabelText('Todas as instâncias')).toBeChecked();
-    await userEvent.click(screen.getByLabelText('Beta'));
-    await userEvent.click(screen.getByLabelText('Gama'));
-    expect(calls).toEqual([['B'], ['B', 'C']]);
-    expect(screen.getByLabelText('Todas as instâncias')).not.toBeChecked();
-    await userEvent.click(screen.getByLabelText('Todas as instâncias'));
-    expect(calls[2]).toEqual([]);
-    expect(screen.getByRole('button', { name: 'Filtrar por instância' })).toHaveTextContent('Todas as instâncias');
-  });
-});
-
 describe('ConversationsEntry', () => {
   // the person's OWN instances (memberships); empty means a Hub-only person
   let mine: object[] = [{ id: 'T1', legal_name: 'Minha instância' }];
@@ -378,68 +345,26 @@ describe('ConversationsEntry', () => {
     expect(await screen.findByText('Caixa completa da instância')).toBeInTheDocument();
   });
 
-  it('a person with NO instance of their own and ONE authorized instance still gets the Hub inbox (no empty classic workspace)', async () => {
+  it('a person with NO instance of their own and ONE authorized instance still gets the Hub text view of it (no empty classic workspace)', async () => {
     mine = [];
     inbox([{ id: 'A', name: 'Alfa' }]);
     renderAt(<ConversationsEntry />);
-    expect(await screen.findByRole('heading', { name: 'Conversas' })).toBeInTheDocument();
+    expect(await screen.findByText(/Você acessa esta instância pelo Hub/)).toBeInTheDocument();
     expect(screen.queryByText('Caixa completa da instância')).toBeNull();
-  });
-
-  it('shows every company in one inbox, with the company filter, for someone who serves two or more', async () => {
-    inbox([{ id: 'A', name: 'Alfa' }, { id: 'B', name: 'Beta' }]);
-    renderAt(<ConversationsEntry />);
-    expect(await screen.findByRole('heading', { name: 'Conversas' })).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: 'Filtrar por instância' })).toHaveTextContent('Todas as instâncias');
-    expect(screen.queryByText('Caixa completa da instância')).toBeNull();
-    // the default request carries NO company filter: everything the server authorizes
-    const inboxCalls = vi.mocked(axios.get).mock.calls.filter((c) => String(c[0]).includes('/inbox'));
-    expect(inboxCalls.every((c) => !('companies' in ((c[1] as { params: object }).params)))).toBe(true);
-  });
-
-  it('narrows the server request when companies are picked', async () => {
-    inbox([{ id: 'A', name: 'Alfa' }, { id: 'B', name: 'Beta' }]);
-    renderAt(<ConversationsEntry />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Filtrar por instância' }));
-    await userEvent.click(screen.getByLabelText('Beta'));
+    // the list is narrowed to that instance (a screen filter: the server still decides what is readable)
     await waitFor(() => {
-      const last = vi.mocked(axios.get).mock.calls.filter((c) => String(c[0]).includes('/inbox')).at(-1)!;
-      expect((last[1] as { params: Record<string, string> }).params.companies).toBe('B');
+      const lists = vi.mocked(axios.get).mock.calls.filter((c) => String(c[0]).includes('/inbox') && (c[1] as { params: Record<string, unknown> }).params.limit === 30);
+      expect(lists.length).toBeGreaterThan(0);
+      expect(lists.every((c) => (c[1] as { params: Record<string, string> }).params.companies === 'A')).toBe(true);
     });
   });
 
-  it('keeps the filter on screen while the narrower request is still loading', async () => {
-    let release: () => void = () => undefined;
-    const gate = new Promise<void>((r) => { release = r; });
-    vi.mocked(axios.get).mockImplementation(async (url: string, cfg?: unknown) => {
-      if (String(url).endsWith('/hubs')) return { data: { items: hubs } };
-      if (tenants(url)) return tenants(url);
-      const params = (cfg as { params?: Record<string, string> })?.params ?? {};
-      if (params.companies) await gate; // the filtered request hangs
-      return { data: { items: [], companies: [{ id: 'A', name: 'Alfa' }, { id: 'B', name: 'Beta' }], has_more: false, count: 0, limit: 30 } };
-    });
+  it('W5/W6: two or more instances never open an aggregated inbox nor a company filter', async () => {
+    inbox([{ id: 'A', name: 'Alfa' }, { id: 'B', name: 'Beta' }]);
     renderAt(<ConversationsEntry />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Filtrar por instância' }));
-    await userEvent.click(screen.getByLabelText('Beta'));
-    // still there, still open, and the choice is shown as made
-    expect(screen.getByRole('button', { name: 'Filtrar por instância' })).toHaveTextContent('Beta');
-    expect(screen.getByLabelText('Beta')).toBeChecked();
-    release();
-  });
-
-  it('with two hubs, the one that serves two or more companies is used (not just the first)', async () => {
-    hubs = [{ id: 'hub-1', name: 'Primeiro', role: 'hub_agent' }, { id: 'hub-2', name: 'Segundo', role: 'hub_agent' }];
-    vi.mocked(axios.get).mockImplementation(async (url: string) => {
-      if (String(url).endsWith('/hubs')) return { data: { items: hubs } };
-      if (tenants(url)) return tenants(url);
-      if (String(url).includes('/hubs/hub-2/inbox')) return { data: { items: [], companies: [{ id: 'A', name: 'Alfa' }, { id: 'B', name: 'Beta' }], has_more: false, count: 0, limit: 30 } };
-      if (String(url).includes('/hubs/hub-1/inbox')) return { data: { items: [], companies: [{ id: 'Z', name: 'Zeta' }], has_more: false, count: 0, limit: 30 } };
-      return Promise.reject({ response: { status: 404 } });
-    });
-    renderAt(<ConversationsEntry />);
-    expect(await screen.findByRole('button', { name: 'Filtrar por instância' })).toBeInTheDocument();
-    expect(screen.getByLabelText('Trocar de Hub')).toHaveValue('hub-2');
-    expect(screen.queryByText('Caixa completa da instância')).toBeNull();
+    expect(await screen.findByRole('tab', { name: 'Alfa' })).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /^Todas/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Filtrar por instância' })).toBeNull();
   });
 
   it('?modo=empresa asks for the classic workspace and never probes the Hub', async () => {

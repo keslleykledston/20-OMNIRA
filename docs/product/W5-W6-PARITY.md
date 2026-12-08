@@ -1,5 +1,21 @@
 # W5/W6: retirar o inbox legado do Hub em favor do Workspace único
 
+## Estado (branch `simp/w5w6`, 2026-12-08)
+- **Feito.** Passo 1: `GET /me/operations?include=waiting,limited` (`waiting` por operação delegada/limitada, projeção do Hub sob a RLS da
+  pessoa e escopo de fila do contrato; `limited` = instância só pelo Hub sem `full_context`, omitida se a pessoa é membro dela; sem `include`
+  a resposta é a de antes). Badge do menu, números das abas e do painel leem dali quando a rota existe (sem ela: probe do Hub, como antes).
+  Passo 3 parcial: aba "Todas" e caixa agregada retiradas (`ConversationsEntry`, `HubInboxPage` só visão de uma instância, `CompanyFilter`
+  removido); painel de operações recolhível (lembrado por aba do navegador, `sessionStorage`) e mostra a operação limitada (sem lista nem
+  stream; abre a visão de texto).
+- **Mantido (ambiguidade de negócio, passo 2).** Instância alcançada pelo Hub sem `full_context` só tem a visão de texto do Hub. Isso não é
+  só legado: o painel de Acessos (`access.Service.SetAccess`, modos ler/responder) grava `can_reply` e **nunca** chaves de atendimento
+  (`permissions`); só o `omnira-hubctl` grava presets (todos com `conversation.read`). Retirar a visão de texto deixaria sem atendimento
+  quem foi liberado pelo painel. Ficam: `HubInboxPage` (uma instância), `HubInboxList/HubItemView/HubInboxToolbar/HubContextPane/
+  HubOpenTabs/TransferDialog`, `useHubEvents`, `lib/hubTabs.ts`, `hubWriteAPI` e no Go `GET /hubs/{h}/inbox` (`ListInbox`,
+  `companiesOf`), as rotas de item, `media_http` (anexos/canal) e `events.go`. Caminho para fechar (decisão do dono): o painel passa a
+  gravar presets (ler → `leitura`, responder → `atendimento`, dentro do teto do contrato) + backfill dos grants vivos sem chaves;
+  depois disso os passos 3–5 abaixo removem o resto.
+
 Levantamento somente-leitura em `b66dc376` (2026-12-08). Linhas de arquivo valem para esse commit.
 
 ## Premissas corrigidas
