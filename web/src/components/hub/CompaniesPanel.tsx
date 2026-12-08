@@ -9,7 +9,7 @@ import { Button, ConfirmDialog, EmptyState, ErrorState, Input, LoadingState, Mod
 // them on and off, issue or withdraw their capabilities. Everything shown and done here is decided by the server for the
 // signed-in operator; this panel never chooses a tenant by itself, and the caller only mounts it when the server says the
 // person may manage companies. `extra` lets the Access panel put each company's administrators inside the same card.
-export default function CompaniesPanel({ hubId, extra }: { hubId: string; extra?: (tenantId: string) => ReactNode }) {
+export default function CompaniesPanel({ hubId, hubName, extra }: { hubId: string; hubName?: string; extra?: (tenantId: string) => ReactNode }) {
   const qc = useQueryClient();
   const [creating, setCreating] = useState(false);
   const [confirm, setConfirm] = useState<HubCompany | null>(null);
@@ -48,6 +48,7 @@ export default function CompaniesPanel({ hubId, extra }: { hubId: string; extra?
       {list.isLoading && <LoadingState message="Carregando instâncias…" />}
       {list.isError && !isUnauthorized(list.error) && <ErrorState message={describeHubAdminError(list.error)} action={{ label: 'Tentar novamente', onClick: () => void list.refetch() }} />}
       {list.data && items.length === 0 && <EmptyState title="Nenhuma instância" description="Crie a primeira instância deste Hub." />}
+      <ScopeReview items={items} hubName={hubName} />
       {items.map((c) => (
         <CompanyCard key={c.id} company={c} caps={caps} busy={update.isPending} extra={extra?.(c.id)} hubId={hubId}
           onToggleScope={(scope, on) => {
@@ -56,7 +57,7 @@ export default function CompaniesPanel({ hubId, extra }: { hubId: string; extra?
             update.mutate({ id: c.id, body: { management_scopes: [...now] } });
           }}
           onToggleCap={(key, on) => update.mutate({ id: c.id, body: { capabilities: { [key]: on } } })}
-          onQueueScope={(mode) => update.mutate({ id: c.id, body: { queue_scope: { mode } } })}
+          onQueueScope={(choice) => update.mutate({ id: c.id, body: { queue_scope: choice } })}
           onStatus={() => (c.status === 'active' ? setConfirm(c) : update.mutate({ id: c.id, body: { status: 'active' } }))} />
       ))}
       <NewCompanyModal open={creating} hubId={hubId} onClose={() => setCreating(false)}
@@ -84,11 +85,25 @@ function CompanyCard({ company: c, caps, busy, extra, hubId, onToggleCap, onTogg
   hubId: string;
   onToggleCap: (key: string, on: boolean) => void;
   onToggleScope: (scope: ManagementScope, on: boolean) => void;
-  onQueueScope: (mode: 'all' | 'none') => void;
+  onQueueScope: (choice: HubQueueScopeChoice) => void;
   onStatus: () => void;
 }) {
   const suspended = c.status !== 'active';
   const qs = c.queue_scope;
+  const [choice, setChoice] = useState<'all' | 'listed' | 'none' | ''>('');
+  const [picked, setPicked] = useState<string[]>([]);
+  const [confirming, setConfirming] = useState(false);
+  useEffect(() => {
+    // the form starts from what the contract says now; legacy_all starts with no choice (nothing changes until someone confirms)
+    setChoice(qs && qs.mode !== 'legacy_all' ? qs.mode : '');
+    setPicked(qs?.mode === 'listed' ? qs.queue_ids : []);
+  }, [qs?.mode, qs?.queue_ids?.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
+  const queueName = new Map((c.queues ?? []).map((q) => [q.id, q.name]));
+  const changed = !!choice && (choice !== qs?.mode || (choice === 'listed' && [...picked].sort().join(',') !== [...(qs?.queue_ids ?? [])].sort().join(',')));
+  const valid = choice === 'all' || choice === 'none' || (choice === 'listed' && picked.length > 0);
+  const effect = choice === 'all' ? 'Os atendentes do Hub passam a ver todas as filas desta instância, inclusive conversas sem fila.'
+    : choice === 'none' ? 'Os atendentes do Hub deixam de ver qualquer conversa desta instância (o acesso deles continua cadastrado).'
+    : `Os atendentes do Hub passam a ver só: ${picked.map((id) => queueName.get(id) ?? id).join(', ')}. Conversas sem fila e de outras filas saem do alcance deles.`;
   return (
     <section aria-label={`Instância ${c.display_name}`} className="rounded-sheet border border-border-subtle bg-surface p-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -126,21 +141,42 @@ function CompanyCard({ company: c, caps, busy, extra, hubId, onToggleCap, onTogg
       {qs && (
         <fieldset className="mt-4" disabled={busy}>
           <legend className="text-sm font-medium text-text-primary">Filas atendidas pelo Hub</legend>
-          <p className="text-xs text-text-tertiary">Quais conversas desta instância os atendentes do Hub podem ver e atender. Uma instância nova começa sem nenhuma fila.</p>
+          <p className="text-xs text-text-tertiary">Quais conversas desta instância os atendentes do Hub podem ver e atender. Uma instância nova começa sem nenhuma fila. Toda troca fica na auditoria.</p>
           {qs.needs_review && (
-            <p role="status" className="mt-2 text-sm text-status-warning">Contrato anterior à escolha explícita: hoje cobre todas as filas. Revise e escolha abaixo.</p>
+            <p role="status" className="mt-2 text-sm text-status-warning">Revisão pendente: contrato anterior à escolha explícita. Hoje cobre todas as filas e continua assim até alguém confirmar uma opção abaixo.</p>
           )}
           <div className="mt-2 flex flex-wrap gap-4">
-            <label className="flex items-center gap-2 text-sm">
-              <input type="radio" name={`queue-scope-${c.id}`} checked={qs.mode === 'all'} onChange={() => onQueueScope('all')} aria-label={`Todas as filas — ${c.display_name}`} />
-              <span>Todas as filas (inclui conversas sem fila)</span>
-            </label>
-            <label className="flex items-center gap-2 text-sm">
-              <input type="radio" name={`queue-scope-${c.id}`} checked={qs.mode === 'none'} onChange={() => onQueueScope('none')} aria-label={`Nenhuma fila — ${c.display_name}`} />
-              <span>Nenhuma fila</span>
-            </label>
-            {qs.mode === 'listed' && <span className="text-sm text-text-secondary">Filas específicas: {qs.queue_ids.length} (definidas pelo hubctl)</span>}
+            {([['all', 'Todas as filas (inclui conversas sem fila)'], ['listed', 'Filas específicas'], ['none', 'Nenhuma fila']] as const).map(([mode, label]) => (
+              <label key={mode} className="flex items-center gap-2 text-sm">
+                <input type="radio" name={`queue-scope-${c.id}`} checked={choice === mode} onChange={() => setChoice(mode)} aria-label={`${label} — ${c.display_name}`} />
+                <span>{label}</span>
+              </label>
+            ))}
           </div>
+          {choice === 'listed' && (
+            <div className="mt-2 grid gap-1 sm:grid-cols-3" aria-label={`Filas de ${c.display_name}`}>
+              {(c.queues ?? []).length === 0 && <p className="text-sm text-text-secondary">Esta instância não tem filas.</p>}
+              {(c.queues ?? []).map((q) => (
+                <label key={q.id} className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={picked.includes(q.id)} aria-label={`Fila ${q.name} — ${c.display_name}`}
+                    onChange={(e) => setPicked((p) => (e.target.checked ? [...p, q.id] : p.filter((x) => x !== q.id)))} />
+                  <span>{q.name}</span>
+                </label>
+              ))}
+            </div>
+          )}
+          {changed && (
+            <div className="mt-2">
+              <Button size="sm" disabled={!valid} onClick={() => setConfirming(true)}>Confirmar filas</Button>
+            </div>
+          )}
+          <ConfirmDialog open={confirming} title={`Confirmar as filas de ${c.display_name}?`} isPending={busy} confirmLabel="Confirmar"
+            message={effect} onCancel={() => setConfirming(false)}
+            onConfirm={() => {
+              setConfirming(false);
+              if (choice === 'listed') onQueueScope({ mode: 'listed', queue_ids: picked });
+              else if (choice === 'all' || choice === 'none') onQueueScope({ mode: choice });
+            }} />
         </fieldset>
       )}
       <fieldset className="mt-4" disabled={busy}>
@@ -159,6 +195,55 @@ function CompanyCard({ company: c, caps, busy, extra, hubId, onToggleCap, onTogg
         </div>
       </fieldset>
       {extra}
+    </section>
+  );
+}
+
+// The contracts still at legacy_all (migration 000216), in one table: nothing changes until an operator confirms a choice in the company's card.
+function scopeLabel(c: HubCompany): string {
+  const qs = c.queue_scope;
+  if (!qs) return '';
+  if (qs.mode === 'legacy_all') return 'Todas as filas (antigo, sem escolha)';
+  if (qs.mode === 'all') return 'Todas as filas';
+  if (qs.mode === 'none') return 'Nenhuma fila';
+  return `${qs.queue_ids.length} filas específicas`;
+}
+
+function ScopeReview({ items, hubName }: { items: HubCompany[]; hubName?: string }) {
+  const pending = items.filter((c) => c.queue_scope?.needs_review);
+  if (pending.length === 0) return null;
+  return (
+    <section aria-label="Contratos para revisar" className="rounded-sheet border border-status-warning-border bg-surface p-4">
+      <h2 className="text-base font-semibold text-text-primary">Contratos para revisar ({pending.length})</h2>
+      <p className="text-xs text-text-tertiary">Contratos criados antes da escolha explícita de filas. Hoje cobrem todas as filas e assim continuam até a confirmação no cartão da instância (abaixo).</p>
+      <div className="mt-2 overflow-x-auto">
+        <table className="w-full min-w-[40rem] text-sm">
+          <thead>
+            <tr className="border-b border-border-subtle text-left text-text-secondary">
+              <th scope="col" className="px-2 py-1 font-medium">Empresa titular</th>
+              <th scope="col" className="px-2 py-1 font-medium">Hub contratado</th>
+              <th scope="col" className="px-2 py-1 font-medium">Operação</th>
+              <th scope="col" className="px-2 py-1 font-medium">Escopo atual</th>
+              <th scope="col" className="px-2 py-1 font-medium">Filas da instância</th>
+              <th scope="col" className="px-2 py-1 font-medium">Atendentes autorizados</th>
+              <th scope="col" className="px-2 py-1 font-medium">Revisão</th>
+            </tr>
+          </thead>
+          <tbody>
+            {pending.map((c) => (
+              <tr key={c.id} className="border-b border-border-subtle last:border-0">
+                <td className="px-2 py-1">{c.display_name}{c.legal_name !== c.display_name ? <span className="block text-xs text-text-tertiary">{c.legal_name}</span> : null}</td>
+                <td className="px-2 py-1">{hubName ?? ''}</td>
+                <td className="px-2 py-1">{c.status === 'active' && c.contract_status === 'active' ? 'Ativa' : `Instância ${c.status === 'active' ? 'ativa' : 'suspensa'}, contrato ${c.contract_status}`}</td>
+                <td className="px-2 py-1">{scopeLabel(c)}</td>
+                <td className="px-2 py-1">{(c.queues ?? []).map((q) => q.name).join(', ') || '—'}</td>
+                <td className="px-2 py-1">{c.agents}</td>
+                <td className="px-2 py-1"><StatusBadge status="warning">Pendente</StatusBadge></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }
