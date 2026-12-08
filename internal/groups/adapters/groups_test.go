@@ -98,6 +98,24 @@ func (e *env) member(tenant uuid.UUID, role, status string) uuid.UUID {
 	return u
 }
 
+// memberWithoutGroups (ADR-0061 "Agentes"): the system tenant_agent holds group.read since migration 000211, so "a member who may not read
+// groups" is a tenant custom role with the plain agent's keys minus every group.* key.
+func (e *env) memberWithoutGroups(tenant uuid.UUID) uuid.UUID {
+	e.t.Helper()
+	role := uuid.New()
+	e.exec(`INSERT INTO roles(id,tenant_id,key,name) VALUES($1,$2,$3,'Agente sem grupos')`, role, tenant, "agent-no-groups-"+role.String())
+	e.exec(`INSERT INTO role_permissions(role_id,permission_key) SELECT $1, rp.permission_key FROM role_permissions rp JOIN roles r ON r.id=rp.role_id
+		WHERE r.tenant_id IS NULL AND r.key='tenant_agent' AND rp.permission_key NOT LIKE 'group.%'`, role)
+	u := uuid.New()
+	e.exec(`INSERT INTO users(id,external_subject,email,status) VALUES($1,$2,$3,'active')`, u, u, u.String()+"@invalid")
+	e.t.Cleanup(func() {
+		_, _ = e.seed.Exec(context.Background(), `DELETE FROM users WHERE id=$1`, u)
+		_, _ = e.seed.Exec(context.Background(), `DELETE FROM roles WHERE id=$1`, role)
+	})
+	e.exec(`INSERT INTO memberships(tenant_id,user_id,role_id,status) VALUES($1,$2,$3,'active')`, tenant, u, role)
+	return u
+}
+
 func (e *env) group(tenant uuid.UUID, conn channeldomain.ChannelConnection, jid, name string, enabled bool) uuid.UUID {
 	id := uuid.New()
 	e.exec(`INSERT INTO wa_groups(id,tenant_id,channel_connection_id,provider_group_id,name,enabled) VALUES($1,$2,$3,$4,$5,$6)`, id, tenant, conn.ID, jid, name, enabled)
@@ -275,7 +293,8 @@ func TestGroupAPIPermissionsEnableDisableCursorAndDeleteAreTenantScoped(t *testi
 	tenantB, connB := e.tenant()
 	admin := e.member(tenantA, "tenant_admin", "active")
 	supervisor := e.member(tenantA, "tenant_supervisor", "active")
-	agent := e.member(tenantA, "tenant_agent", "active")
+	agent := e.member(tenantA, "tenant_agent", "active") // group.read (000211), never group.manage
+	noGroups := e.memberWithoutGroups(tenantA)
 	revoked := e.member(tenantA, "tenant_admin", "revoked")
 	adminB := e.member(tenantB, "tenant_admin", "active")
 
@@ -296,15 +315,20 @@ func TestGroupAPIPermissionsEnableDisableCursorAndDeleteAreTenantScoped(t *testi
 		return e.count(`SELECT count(*) FROM audit_events WHERE tenant_id=$1 AND action=$2`, tenantA, action)
 	}
 
-	// Permissions: the plain agent has neither; a revoked admin has nothing; supervisor and admin have both.
-	for name, u := range map[string]uuid.UUID{"agent": agent, "revoked": revoked} {
+	// Permissions: a member without group keys and a revoked admin have nothing; the plain agent reads (group.read, 000211) but never
+	// manages; supervisor and admin have both.
+	for name, u := range map[string]uuid.UUID{"no group keys": noGroups, "revoked": revoked, "agent": agent} {
 		for label, rec := range map[string]*httptest.ResponseRecorder{
 			"list":      as(tenantA, u, http.MethodGet, "/", "", nil, h.List),
 			"available": as(tenantA, u, http.MethodGet, "/", "", nil, h.Available),
 			"enable":    as(tenantA, u, http.MethodPost, "/", `{"provider_group_id":"`+jid1+`"}`, nil, h.Enable),
 		} {
-			if rec.Code != http.StatusForbidden {
-				t.Errorf("%s/%s = %d, want 403", name, label, rec.Code)
+			want := http.StatusForbidden
+			if u == agent && label == "list" {
+				want = http.StatusOK
+			}
+			if rec.Code != want {
+				t.Errorf("%s/%s = %d, want %d", name, label, rec.Code, want)
 			}
 		}
 	}

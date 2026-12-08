@@ -55,13 +55,17 @@ func TestGroupConversationMessagesAreOnlyForWhoMayReadGroups(t *testing.T) {
 	}
 
 	supervisor := g.tenantMember("A", "tenant_supervisor", "active")
-	agent := g.tenantMember("A", "tenant_agent", "active")
+	agent := g.memberWithoutGroups("A")                         // custom role without group keys
+	plainAgent := g.tenantMember("A", "tenant_agent", "active") // group.read since 000211
 	outsider := g.tenantMember("B", "tenant_admin", "active")
 	if s := seen(supervisor, false); s != (groupMessagesSeen{1, 1, 1, 1}) {
 		t.Fatalf("supervisor (group.read): %+v", s)
 	}
 	if s := seen(agent, false); s != (groupMessagesSeen{plainMessages: 1}) {
 		t.Fatalf("agent without group.read: %+v", s)
+	}
+	if s := seen(plainAgent, false); s != (groupMessagesSeen{1, 1, 1, 1}) {
+		t.Fatalf("tenant_agent (group.read): %+v", s)
 	}
 	if s := seen(outsider, false); s != (groupMessagesSeen{}) {
 		t.Fatalf("tenant B's admin: %+v", s)

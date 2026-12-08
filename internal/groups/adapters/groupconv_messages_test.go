@@ -357,7 +357,8 @@ func TestG2GroupMessagesAreOnlyForWhoMayReadGroups(t *testing.T) {
 	conv := g.openConversations(group)[0]
 
 	supervisor := g.member(g.tenant, "tenant_supervisor", "active")
-	agent := g.member(g.tenant, "tenant_agent", "active")
+	agent := g.memberWithoutGroups(g.tenant)                   // a custom role without group keys
+	plainAgent := g.member(g.tenant, "tenant_agent", "active") // group.read since 000211 (ADR-0061 "Agentes")
 	tenantB, _ := g.env.tenant()
 	outsider := g.member(tenantB, "tenant_admin", "active")
 
@@ -377,6 +378,9 @@ func TestG2GroupMessagesAreOnlyForWhoMayReadGroups(t *testing.T) {
 	}
 	if msgs, media := seen(g.tenant, agent); msgs != 0 || media != 0 {
 		t.Fatalf("agent without group.read: %d messages, %d media", msgs, media)
+	}
+	if msgs, media := seen(g.tenant, plainAgent); msgs != 2 || media != 1 {
+		t.Fatalf("tenant_agent (group.read): %d messages, %d media", msgs, media)
 	}
 	if msgs, media := seen(tenantB, outsider); msgs != 0 || media != 0 {
 		t.Fatalf("tenant B: %d messages, %d media", msgs, media)
@@ -436,5 +440,9 @@ func TestG2GroupMessagesAreOnlyForWhoMayReadGroups(t *testing.T) {
 	}
 	if code, _, msgs := list(agent); code != http.StatusNotFound || len(msgs) != 0 {
 		t.Fatalf("agent DTO: %d, %d messages", code, len(msgs))
+	}
+	// the plain agent attends the group like a private conversation: same DTO, author identity included
+	if code, c, msgs := list(plainAgent); code != http.StatusOK || c["conversation_kind"] != "group" || len(msgs) != 2 {
+		t.Fatalf("tenant_agent DTO: %d %v, %d messages", code, c, len(msgs))
 	}
 }

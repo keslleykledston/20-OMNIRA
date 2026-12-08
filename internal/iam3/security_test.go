@@ -43,7 +43,8 @@ var systemRolePermissions = map[string][]string{
 	// tenant_agent — it is a support/admin operational-visibility
 	// capability, not an operating-agent one.
 	// ADR-0049: an attendant reads, opens, classifies, closes and links ERP records, but does not assign work to others nor ask the ERP to create anything.
-	"tenant_agent": {"account.read", "contact.classify", "conversation.claim", "service.close", "service.create", "service.link_external", "service.read", "service.update", "tenant.read", "ticket.create", "ticket.update", "topic.manage", "topic.read"},
+	// ADR-0061 (migration 000211): group.read, to attend WhatsApp groups under the same queue/sector scope; never group.manage.
+	"tenant_agent": {"account.read", "contact.classify", "conversation.claim", "group.read", "service.close", "service.create", "service.link_external", "service.read", "service.update", "tenant.read", "ticket.create", "ticket.update", "topic.manage", "topic.read"},
 	"hub_admin":    {"hub.manage", "hub.read"},
 }
 

@@ -259,12 +259,12 @@ func TestGroupMediaReaderOpenReportsLifecycleAndIsTenantScoped(t *testing.T) {
 }
 
 // The HTTP handler maps the lifecycle to the right status codes and requires group.read (ADR-0015: granted by
-// default to tenant_admin/tenant_supervisor, never tenant_agent).
+// default to tenant_admin/tenant_supervisor; tenant_agent since migration 000211, ADR-0061 "Agentes").
 func TestGroupMediaHandlerRequiresPermissionAndMapsLifecycleStatus(t *testing.T) {
 	e := newEnv(t)
 	tenantA, connA := e.tenant()
 	admin := e.member(tenantA, "tenant_admin", "active")
-	agent := e.member(tenantA, "tenant_agent", "active") // no group.read
+	agent := e.memberWithoutGroups(tenantA) // no group.read
 	gidA := e.group(tenantA, connA, jid1, "Oficial", true)
 	mA := e.groupMediaMessage(tenantA, gidA, "/api/files/a.jpg", "image/jpeg")
 
