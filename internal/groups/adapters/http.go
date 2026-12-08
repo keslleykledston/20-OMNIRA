@@ -1078,13 +1078,14 @@ func (h *Handler) ListMessages(w http.ResponseWriter, r *http.Request) {
 	rows, err := q.Query(r.Context(), `
 		SELECT m.id, COALESCE(NULLIF(cp.alias, ''), NULLIF(ct.alias, ''), m.author_name), m.from_me, m.message_type, m.body, m.sent_at,
 		       s.category, s.summary, s.suggested_action, s.confidence,
-		       cp.id, ca.name, cp.company_role, cp.is_downstream_client, van.body
+		       cp.id, ca.name, cp.company_role, cp.is_downstream_client, COALESCE(van.body, tw.body)
 		FROM wa_group_messages m
 		LEFT JOIN channel_participants cp ON cp.tenant_id = m.tenant_id AND cp.id = m.sender_channel_participant_id
 		LEFT JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
 		LEFT JOIN customer_accounts ca ON ca.tenant_id = cp.tenant_id AND ca.id = cp.company_account_id
 		LEFT JOIN wa_group_message_suggestions s ON s.tenant_id = m.tenant_id AND s.group_message_id = m.id
 		LEFT JOIN wa_group_message_analysis van ON van.tenant_id = m.tenant_id AND van.group_message_id = m.id AND van.status = 'done'
+		`+groupTwinCaptionJoin("m", "tw")+` -- ADR-0061 G3: the caption of an attended message is its conversation copy's
 		WHERE `+where+` ORDER BY m.sent_at DESC, m.id DESC LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		http.Error(w, "failed to list messages", http.StatusInternalServerError)

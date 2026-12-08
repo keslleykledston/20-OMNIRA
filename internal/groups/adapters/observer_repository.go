@@ -47,16 +47,17 @@ func (r *PostgresObserverRepository) Claim(ctx context.Context, limit int) ([]gr
 		rows, err := q.Query(ctx, `
 			SELECT m.id, m.tenant_id, m.group_id, m.sent_at,
 			       COALESCE(NULLIF(cp.alias, ''), NULLIF(ct.alias, ''), m.author_name),
-			       m.body, COALESCE(a.body, '')
+			       m.body, COALESCE(a.body, tw.body, '')
 			FROM wa_group_messages m
 			JOIN wa_groups g ON g.tenant_id = m.tenant_id AND g.id = m.group_id
 			JOIN tenants t ON t.id = m.tenant_id AND t.status = 'active'
 			LEFT JOIN wa_group_message_suggestions s ON s.tenant_id = m.tenant_id AND s.group_message_id = m.id
 			LEFT JOIN wa_group_message_analysis a ON a.tenant_id = m.tenant_id AND a.group_message_id = m.id AND a.status = 'done'
+			`+groupTwinCaptionJoin("m", "tw")+` -- ADR-0061 G3: an attended image's analysis is its conversation copy's
 			LEFT JOIN channel_participants cp ON cp.tenant_id = m.tenant_id AND cp.id = m.sender_channel_participant_id
 			LEFT JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
 			WHERE g.enabled AND g.ai_observer_enabled AND NOT m.from_me AND s.id IS NULL
-			  AND (length(trim(m.body)) > 0 OR length(trim(COALESCE(a.body, ''))) > 0)
+			  AND (length(trim(m.body)) > 0 OR length(trim(COALESCE(a.body, tw.body, ''))) > 0)
 			ORDER BY m.tenant_id, m.group_id, m.sent_at
 			LIMIT $1`, limit)
 		if err != nil {
@@ -87,12 +88,13 @@ func (r *PostgresObserverRepository) Context(ctx context.Context, tenantID, grou
 	err := r.system(ctx, func(ctx context.Context, q platformdb.Querier) error {
 		rows, err := q.Query(ctx, `
 			SELECT COALESCE(NULLIF(cp.alias, ''), NULLIF(ct.alias, ''), m.author_name),
-			       CASE WHEN length(trim(m.body)) > 0 THEN m.body WHEN a.body <> '' THEN '[imagem] ' || a.body ELSE '' END,
+			       CASE WHEN length(trim(m.body)) > 0 THEN m.body WHEN COALESCE(a.body, tw.body) <> '' THEN '[imagem] ' || COALESCE(a.body, tw.body) ELSE '' END,
 			       m.sent_at
 			FROM wa_group_messages m
 			LEFT JOIN channel_participants cp ON cp.tenant_id = m.tenant_id AND cp.id = m.sender_channel_participant_id
 			LEFT JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
 			LEFT JOIN wa_group_message_analysis a ON a.tenant_id = m.tenant_id AND a.group_message_id = m.id AND a.status = 'done'
+			`+groupTwinCaptionJoin("m", "tw")+`
 			WHERE m.tenant_id = $1 AND m.group_id = $2 AND m.id <> $3 AND m.sent_at < $4 AND m.sent_at >= $5
 			ORDER BY m.sent_at DESC
 			LIMIT $6`, tenantID, groupID, excludeMessageID, before, since, limit)

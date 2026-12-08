@@ -875,6 +875,8 @@ paths:
         `X-Media-Status` header reporting the lifecycle (`pending`/`quarantined`/`infected`/`rejected`/
         `failed`/`source_gone`/`purged` answer with a status code and no body; only `clean` serves the file).
         A raster image or PDF is served inline; the response is otherwise identical in shape.
+        ADR-0061 G3: for a message in a group attendance the file is the one the inbox pipeline downloaded for the conversation's copy (one
+        copy, same lifecycle statuses); the shape is unchanged.
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
         - { $ref: '#/components/parameters/GroupId' }
@@ -7736,7 +7738,7 @@ components:
         company_name: { type: string, nullable: true, description: 'The author''s linked company (channel_participants.company_account_id), when set.' }
         company_role: { type: string, nullable: true, enum: [employee, owner, technical_contact, billing_contact, administrative_contact, representative, contractor, other] }
         is_downstream_client: { type: boolean, nullable: true, description: 'ADR-0015 addendum 3: the linked company is itself a client of the Client the group represents (ex.: Uplink, cliente da 4WNET), not the Client''s own staff. Null exactly when company_name is null.' }
-        image_caption: { type: string, nullable: true, description: 'ADR-0015 addendum 2: the vision step''s already-done description of this message''s own image/PDF (the tenant''s own Gemini key/budget, ADR-0016). Null while pending, on a text message, or when analysis never completed — never guessed.' }
+        image_caption: { type: string, nullable: true, description: 'ADR-0015 addendum 2: the vision step''s already-done description of this message''s own image/PDF (the tenant''s own Gemini key/budget, ADR-0016). Null while pending, on a text message, or when analysis never completed — never guessed. ADR-0061 G3: for a message in a group attendance, the analysis of the conversation''s copy (one analysis).' }
     GroupParticipant:
       type: object
       description: 'ADR-0015 addendum. Identified WITHOUT a phone: author_jid is often an opaque @lid. The external_participant_id (the provider''s raw JID) is never served.'
