@@ -18,7 +18,8 @@ func TestOnlyAPersonOrThePhoneWritesOutboundIntoAGroupConversation(t *testing.T)
 	g := newGroupConvWorld(t)
 	a := g.tenant["A"]
 	supervisor := g.tenantMember("A", "tenant_supervisor", "active")
-	agent := g.tenantMember("A", "tenant_agent", "active")
+	agent := g.memberWithoutGroups("A") // custom role without group.read (tenant_agent holds it since 000211)
+	plainAgent := g.tenantMember("A", "tenant_agent", "active")
 	outsider := g.tenantMember("B", "tenant_admin", "active")
 
 	asUser := func(user uuid.UUID, acting bool, sql string, args ...any) error {
@@ -46,6 +47,9 @@ func TestOnlyAPersonOrThePhoneWritesOutboundIntoAGroupConversation(t *testing.T)
 	}
 	if err := asUser(agent, false, person, a, g.conv, g.conn, agent, "g2b-person-2"); err == nil {
 		t.Fatal("an agent without group.read wrote into a group conversation")
+	}
+	if err := asUser(plainAgent, false, person, a, g.conv, g.conn, plainAgent, "g2b-person-4"); err != nil {
+		t.Fatalf("a tenant_agent (group.read since 000211) answers the group: %v", err)
 	}
 	if err := asUser(outsider, false, person, a, g.conv, g.conn, outsider, "g2b-person-3"); err == nil {
 		t.Fatal("tenant B's admin wrote into tenant A's group conversation")
@@ -84,7 +88,7 @@ func TestOnlyAPersonOrThePhoneWritesOutboundIntoAGroupConversation(t *testing.T)
 
 	var n int
 	g.must(g.owner.QueryRow(g.ctx, `SELECT count(*) FROM messages WHERE tenant_id=$1 AND conversation_id=$2 AND direction='outbound'`, a, g.conv).Scan(&n))
-	if n != 2 {
-		t.Fatalf("outbound rows in the group conversation: %d, want 2 (the person's and the device copy)", n)
+	if n != 3 {
+		t.Fatalf("outbound rows in the group conversation: %d, want 3 (the supervisor's, the tenant_agent's and the device copy)", n)
 	}
 }
