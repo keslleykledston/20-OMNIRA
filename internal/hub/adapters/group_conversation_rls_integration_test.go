@@ -394,3 +394,64 @@ func TestHubDelegateGetsNothingOfAGroupsDemandsThroughTheServiceModule(t *testin
 		t.Fatalf("as a member: %d demands", seen)
 	}
 }
+
+// Migration 000213: service_sessions.in_group_conversation is what the group guard reads, so nobody may set it. It is derived from the
+// conversation by a BEFORE trigger on every write that names it; an attempt to clear it (to expose a group session) or to set it (to hide an
+// ordinary one) leaves it as the conversation says, and the guard keeps hiding the group session from a member without group.read.
+func TestGroupConversationSessionFlagCannotBeForged(t *testing.T) {
+	g := newGroupConvWorld(t)
+	supervisor := g.tenantMember("A", "tenant_supervisor", "active") // group.read + service.update
+	agent := g.memberWithoutGroups("A")                              // service.update, no group.read
+	flag := func(id uuid.UUID) (v bool) {
+		g.sys(func(ctx context.Context, q platformdb.Querier) {
+			g.must(q.QueryRow(ctx, `SELECT in_group_conversation FROM service_sessions WHERE id = $1`, id).Scan(&v))
+		})
+		return v
+	}
+	if !flag(g.session) || flag(g.plainSession) {
+		t.Fatalf("flags after insert: group=%v plain=%v, want true/false", flag(g.session), flag(g.plainSession))
+	}
+	// a write that names the column, by each person; an error (refused) and a silent recompute are both acceptable, a changed flag is not
+	attempt := func(user uuid.UUID, sql string, args ...any) {
+		_ = platformdb.WithTenantSession(g.ctx, g.app, user, false, func(c context.Context) error {
+			_, err := platformdb.QuerierFromContext(c, g.app).Exec(c, sql, args...)
+			return err
+		})
+	}
+	attempt(supervisor, `UPDATE service_sessions SET in_group_conversation = false WHERE id = $1`, g.session)
+	attempt(agent, `UPDATE service_sessions SET in_group_conversation = false WHERE id = $1`, g.session)
+	attempt(agent, `UPDATE service_sessions SET in_group_conversation = true WHERE id = $1`, g.plainSession)
+	attempt(supervisor, `UPDATE service_sessions SET in_group_conversation = true WHERE id = $1`, g.plainSession)
+	g.sys(func(ctx context.Context, q platformdb.Querier) { // even the system session cannot set it by hand
+		_, err := q.Exec(ctx, `UPDATE service_sessions SET in_group_conversation = false WHERE id = $1`, g.session)
+		g.must(err)
+	})
+	if !flag(g.session) || flag(g.plainSession) {
+		t.Fatalf("flags after forging attempts: group=%v plain=%v, want true/false", flag(g.session), flag(g.plainSession))
+	}
+	// an insert that claims a value gets the derived one (no conversation: never a group session)
+	loose := uuid.New()
+	g.sys(func(ctx context.Context, q platformdb.Querier) {
+		_, err := q.Exec(ctx, `INSERT INTO service_sessions (id, tenant_id, protocol, protocol_sequence, opened_source, in_group_conversation)
+			VALUES ($1,$2,'GC-3',3,'system',true)`, loose, g.tenant["A"])
+		g.must(err)
+	})
+	if flag(loose) {
+		t.Fatal("a session without a conversation was stored as a group session")
+	}
+	// and the stored flag agrees with the conversation for every session of the tenant
+	var disagree int
+	g.sys(func(ctx context.Context, q platformdb.Querier) {
+		g.must(q.QueryRow(ctx, `SELECT count(*) FROM service_sessions s WHERE s.tenant_id = $1
+			AND s.in_group_conversation <> conversation_is_group(s.tenant_id, s.conversation_id)`, g.tenant["A"]).Scan(&disagree))
+	})
+	if disagree != 0 {
+		t.Fatalf("%d sessions whose flag disagrees with their conversation", disagree)
+	}
+	if s := g.seen(agent, false); s.sessions != 0 || s.plainSessions != 1 {
+		t.Fatalf("member without group.read sees group session=%d plain session=%d, want 0/1", s.sessions, s.plainSessions)
+	}
+	if s := g.seen(supervisor, false); s.sessions != 1 || s.plainSessions != 1 {
+		t.Fatalf("supervisor sees group session=%d plain session=%d, want 1/1", s.sessions, s.plainSessions)
+	}
+}
