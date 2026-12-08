@@ -21,6 +21,7 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 - `6afb5813` teste instável do webhook externo corrigido. Vitest completo 1358/1358.
 - Meta: mensagem de grupo (`messages[].group_id`, Groups API) agora é reconhecida e descartada com métrica `omnira_meta_group_messages_skipped_total`, em vez de virar conversa 1:1 com o participante.
 - Outbox em quarentena: métrica `omnira_outbox_quarantined_total`, log com id/motivo e alerta `OutboxQuarantined` (docs/ops/HUB-ALERTS.md).
+- Integração em Postgres real na árvore `5a8f93d0` (antes da G2): groups, intelligence, inbox, waha, routing/engine, worker/delivery, servicectx, flows, external, outbox, platform/httpserver ok; hub/adapters ok isolado (256 s, carga ~15; estoura o timeout de 10 min no conjunto sob carga ~40 — `TIMEOUT=40m scripts/test-integration-one.sh`).
 - Mock Playwright: 10 specs falham iguais antes e depois desta branch (pré-existente, não investigado).
 
 ## Pendências e riscos conhecidos
