@@ -41,6 +41,8 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 - G3 parcial (merge `simp/g3-consolidate` + `b8536b22`): mídia e análise de imagem de mensagem de grupo em atendimento têm uma cópia só (a do inbox); aba Grupos e observador leem essa cópia; análise de imagem de grupo exige o consentimento do grupo (antes o do 1:1 bastava). Parar de gravar `wa_group_messages` para grupo ligado (passo 2 da ADR) adiado para G3b: 6 tabelas têm FK para ela e o evento de IA de grupo nasce dela. Codex: 1 MEDIUM (id do provedor repetido entre grupos da mesma linha) corrigido com teste que falha sem a correção.
 - **Gate na árvore `b8536b22`:** integração completa 47/47.
 
+- W3/W4 Workspace unificado (branch `simp/workspace-w3`, item 8 do dono, PRODUCT-RECOVERY §5.1): painel de operações na tela Conversas (não é workspace novo), fan-out no cliente pela rota existente com o acting de cada operação, streams existentes por operação (até 3) + poll 30 s, troca pelo mecanismo W2 com `?hub=` para membro+delegado do mesmo tenant. Flag `OMNIRA_WORKSPACE_OPS_ENABLED` (off = tela de hoje). Postgres real (fan-out, revogação), Vitest (corridas), Playwright mock 53/53. Sem endpoint novo.
+
 ## Pendências e riscos conhecidos
 
 - Chave de criptografia do Compose lab exposta no histórico: rotação exige plano de recriptografia; não rotacionar produção sem ordem.
@@ -51,6 +53,6 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 
 1. Validar com WAHA real num grupo de homologação (id do eco, `reply_to` em mídia, acks, envio pelo composer) — exige o dono e um ambiente de teste.
 2. G3b: mover as FKs de `wa_group_messages` (jobs de inteligência, tópicos, sugestões do observador, mídia/análise de grupo, lotes de arquivo) para `messages` com script de contagem, e só então parar a dupla gravação.
-3. W3/W4: Workspace agregado (`/me/inbox`, SSE por usuário), W5/W6 retirada da pilha `/hubs/{hub}/inbox`; G4 grupo delegável ao Hub.
+3. W5/W6 retirada da pilha `/hubs/{hub}/inbox` (W3/W4 feitos sem `/me/inbox` nem SSE por usuário); G4 grupo delegável ao Hub.
 4. Escopo original restante: autenticação, onboarding, automações, admin SaaS, instalação/atualização/recuperação.
 5. Publicar a branch só com revisão de segredos e destino autorizado pelo dono.

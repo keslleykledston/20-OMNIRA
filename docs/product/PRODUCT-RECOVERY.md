@@ -89,8 +89,19 @@ flowchart LR
 | D9 | Várias demandas por grupo (protocolo, tarefas, casos, manuais) | Feito e integrado (sem migration) |
 | P7 | Custo RLS medido; guardas de 000209 e JIT da lista corrigidos | Feito (000213, `docs/perf/RLS-BENCHMARK.md`) |
 | G3 | Uma cópia de mídia/análise para mensagem de grupo em atendimento | Parcial e integrado; G3b (FKs de `wa_group_messages`) a fazer |
-| W3/W4 | `/me/inbox` agregada (fan-out por operação, nunca transação cross-tenant) e SSE por usuário | Depois de W2 |
+| W3/W4 | Painel de operações na tela Conversas (agrupado por operação, contagem do que espera, lista expansível, troca sem reload); fan-out no cliente sobre as rotas existentes; SSE existente por operação (até 3) + poll de rede | Feito em `simp/workspace-w3` (escopo §5.1): Postgres real `TestWorkspaceFanOutReadsEachOperationOnlyInItsOwnContext`, Vitest (corridas troca×carregamento e evento SSE antigo), Playwright mock 3/3; sem endpoint novo |
 | W5/W6 | `/inbox` aponta para o Workspace; remover pilha Hub inbox e autorização Go duplicada | Após paridade |
+
+### 5.1 Escopo de W3/W4 (item 8 do dono: "Workspace unificado, agrupamento tipo comunidade por operação; não crie um terceiro Workspace")
+
+- **Não há página nova.** Na tela Conversas (`ConversationsEntry`), com `OMNIRA_WORKSPACE_OPS_ENABLED` ligada e 2+ operações em `/me/operations`, a faixa de abas de instância vira um **painel de operações** à esquerda: uma seção por operação (nome, "via Hub X" quando delegada, quantas conversas esperam resposta, erro próprio), expansível com as conversas que esperam. O corpo continua sendo o `InboxWorkspace` (ou o `HubInboxPage` onde é hoje). Flag desligada ou uma operação só: exatamente a tela de hoje (abas).
+- **W3 = fan-out no cliente, sem endpoint novo.** Cada operação é lida pela rota que já existe, `GET /tenants/{t}/inbox/conversations?waiting=true&limit=50`, com `X-Omnira-Acting-As` **explícito da própria operação** (`member` ou `hub:<id>`, nunca o da aba). Uma requisição = uma sessão de tenant no servidor (middleware + RLS); não existe consulta nem transação que atravesse tenants. Falha de uma operação mostra erro só nela. Chave de cache `['workspace-ops-inbox', <op.key>]` (a chave da operação já contém o acting). O número é o tamanho da lista filtrada pelo servidor (máx. "50+"), não uma soma no navegador. Por que não `/me/inbox`: faria o mesmo fan-out no servidor com mais superfície (transações por tenant dentro de uma requisição, erro parcial no contrato) e sem ganho de isolamento.
+- **W4 = streams existentes.** Até 3 operações (fora a da aba, que já tem o stream do `InboxWorkspace`) abrem `GET /tenants/{t}/inbox/events` com o acting da operação; as demais e qualquer stream recusado ficam no poll de 30 s. Um evento só invalida a operação de onde veio. A da aba se atualiza quando a lista do `InboxWorkspace` é atualizada. Nenhum stream por usuário novo: o isolamento continua sendo o do stream por tenant (testado), e revogação encerra o stream no servidor (recheck) e tira a operação da lista em até 30 s.
+- **Troca:** clicar numa conversa da operação X usa o mecanismo de W2 (`switchTenant`/`enterDelegatedInstance` + `goToContext`, sem reload) e abre `/inbox?instancia=X&conversation_id=…` (deep link que já existe); operação delegada leva `hub=<id>` na URL para que membro e delegado do mesmo tenant sejam duas operações também na tela. Testado: troca durante o carregamento e evento SSE da operação antiga depois da troca.
+- **Grupos:** aparecem como qualquer conversa da operação (o servidor decide). Operações via Hub nunca mostram grupo (G4 não feito): o servidor já recusa, e o painel descarta `kind='group'` de operação delegada como segunda barreira.
+- **Fora:** W5/W6 (aposentar `/hubs/{hub}/inbox` e `HubInboxPage`), contagem "não lidas" (o modelo não tem), busca agregada.
+- **Conexões (medido no Playwright mock, 2 operações):** streams abertos = 1 do `InboxWorkspace` (operação da aba) + 1 do painel (a outra operação); com N operações, 1 + min(N−1, 3), mais o stream da conversa aberta. O servidor limita 10 streams por pessoa somando abas do navegador (`MaxPerUser`): duas abas com 4+ operações chegam a ~10; recusa vira poll de 30 s (o painel não depende do stream). Em HTTP/1.1 o navegador abre até 6 conexões por host; produção usa HTTP/2 (`listen 443 ssl http2`). Cada troca de operação limpa o cache (W2) e refaz N leituras `waiting=true&limit=50`; latência por leitura = a da lista do inbox (ver `docs/perf/RLS-BENCHMARK.md`), não medida para o fan-out.
+
 
 ## 6. Evidências (Codex, confirmadas ou atualizadas)
 
@@ -123,7 +134,7 @@ Inventário dos testes que existem (2026-12-08). "Rodado nesta missão" = execut
 | 4 | Identifica grupo, remetente, empresa | groups_test (alias, vínculo de empresa) | Postgres | sim | sem tela integrada |
 | 5 | Grupo pendente autorizado | `groups/adapters/reading_state_test.go`; intelligence pending jobs | Postgres | sim | — |
 | 6 | Contato de duas empresas | `contacts/adapters/classification_test.go` | Postgres | não | sem escolha de empresa no atendimento |
-| 7 | Operações no mesmo Workspace | `hub/adapters/operations_integration_test.go`; `web/e2e/workspace-switch.mock.spec.ts` | Postgres; Playwright mock | sim | sem Playwright real |
+| 7 | Operações no mesmo Workspace | `hub/adapters/operations_integration_test.go`, `workspace_fanout_integration_test.go`; `web/e2e/workspace-switch.mock.spec.ts`, `workspace-ops.mock.spec.ts` | Postgres; Playwright mock | sim | sem Playwright real |
 | 8 | Acessa mídias | `media/adapters/repository_test.go`; group_media_test | Postgres | groups (sim) | sem HTTP/E2E de download |
 | 9 | Consulta CRM | `tool/connectors/k3gcrm_test.go` | unit (HTTP falso) | não | sem CRM real |
 | 10 | Abre chamado | `inbox/adapters/crm_handlers_evidence_test.go`; tickets store | HTTP com fakes; Postgres | inbox (sim) | Playwright não cria chamado |
