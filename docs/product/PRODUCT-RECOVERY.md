@@ -106,3 +106,32 @@ flowchart LR
 ## 7. Benchmark — conclusão para o produto
 
 Nenhum dos nove concorrentes documenta atendimento de clientes **dentro de grupos de WhatsApp**, nem várias operações/ISPs num só workspace, nem contato ligado a várias empresas. Os "só oficial" (ChatMix, SZ.chat, Mundiale) não conseguem atender grupos B2B comuns (a Groups API da Meta é por convite, até 8 participantes). O diferencial do OMNIRA é real e depende do núcleo de grupos (G0–G2) e do Workspace único (W1–W5). Table stakes H1/H2 e "onde vencer" estão no benchmark.
+
+## 8. Jornadas (seção 21 da missão) — cobertura automatizada
+
+Inventário dos testes que existem (2026-12-08). "Rodado nesta missão" = executado nesta branch em Postgres real ou Vitest/Playwright. Nenhuma jornada foi validada com WhatsApp, CRM ou ERP reais.
+
+| # | Jornada | Teste principal | Nível | Rodado nesta missão | Lacuna |
+|---|---|---|---|---|---|
+| 1 | Cliente inicia conversa privada | `internal/e2e/vertical_test.go` TestVerticalWhatsAppInboxFlow; `inbox/adapters/meta_e2e_test.go` | HTTP + Postgres | inbox (sim) | WhatsApp real só via `scripts/w3-smoke.sh` |
+| 2 | Agente recebe e responde | vertical_test passos 3–6; `web/e2e/inbox.spec.ts` | HTTP + Postgres; Playwright real | — | — |
+| 3 | Cliente escreve em grupo | `groups/adapters/groups_test.go` TestIntakeStoresOnlyEnabledGroups… | Postgres | sim | sem ponta a ponta webhook→inbox (G2) |
+| 4 | Identifica grupo, remetente, empresa | groups_test (alias, vínculo de empresa) | Postgres | sim | sem tela integrada |
+| 5 | Grupo pendente autorizado | `groups/adapters/reading_state_test.go`; intelligence pending jobs | Postgres | sim | — |
+| 6 | Contato de duas empresas | `contacts/adapters/classification_test.go` | Postgres | não | sem escolha de empresa no atendimento |
+| 7 | Operações no mesmo Workspace | `hub/adapters/operations_integration_test.go`; `web/e2e/workspace-switch.mock.spec.ts` | Postgres; Playwright mock | sim | sem Playwright real |
+| 8 | Acessa mídias | `media/adapters/repository_test.go`; group_media_test | Postgres | groups (sim) | sem HTTP/E2E de download |
+| 9 | Consulta CRM | `tool/connectors/k3gcrm_test.go` | unit (HTTP falso) | não | sem CRM real |
+| 10 | Abre chamado | `inbox/adapters/crm_handlers_evidence_test.go`; tickets store | HTTP com fakes; Postgres | inbox (sim) | Playwright não cria chamado |
+| 11 | Ocorrência sem OS | `servicectx/adapters/cases_tasks_integration_test.go` | Postgres | sim | sem HTTP/UI |
+| 12 | Encerra sem perder histórico | `attendance/adapters/*integration_test.go`; `attendance.mock.spec.ts` | Postgres; HTTP; mock | não | — |
+| 13 | Nova demanda no grupo após encerrar | attendance TestTheNextMessageAfterFinalizing… (privado) | Postgres | não | versão de grupo depende de G2 |
+| 14 | Demandas simultâneas no grupo | servicectx sessions (várias por conversa); intelligence routing | Postgres; unit | sim | sem ponta a ponta em grupo |
+| 15 | IA desligada e atendimento funciona | `ai/adapters/http_security_test.go`; tenancy ai_integration | HTTP; Postgres | não | sem atendimento completo com IA off |
+| 16 | Integração externa indisponível | connectors (erro de transporte); vertical passo 8 | unit; HTTP | não | sem WAHA timeout nem ERP |
+| 17 | Webhook duplicado | vertical passos 2/7; meta_e2e; `worker/flows` redelivery | HTTP + Postgres | parcial | duplicidade em grupo: idempotência por provider id (groups_test) |
+| 18 | Dois agentes no mesmo atendimento | vertical passo 4; `routing/engine` concorrência; hub distribution | Postgres | routing (sim) | — |
+| 19 | Acesso não autorizado | vertical passo 9; attendance isolation; attendance_http_test (revogado) | HTTP + Postgres | sim | — |
+| 20 | Concessão delegada revogada | `hub/adapters/reply_integration_test.go`; operations_integration_test (revogação) | Postgres | operations (sim); hub completo: ver handoff | sem UI |
+| 21 | Integridade após migration | `scripts/test-migration-roundtrip.sh` (000208, 000209); `scripts/release/test-upgrade-n1.sh` | script | 208/209 roundtrip (sim) | roundtrip compara schema, não dados |
+| 22 | Instalação/atualização isolada | `scripts/cleanroom-compose.sh`; `scripts/release/test-update-agent-compose.sh` | script | não | não executado nesta missão |
