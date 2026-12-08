@@ -10,7 +10,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 KEEP=0; [ "${1:-}" = "--keep" ] && KEEP=1
-P=omnira-cr
+P="${CR_PROJECT:-omnira-cr}"   # CR_PROJECT: a unique project name when several clean rooms may run at once (scripts/e2e-journeys.sh)
 free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
 WEB_PORT=$(free_port); API_PORT=$(free_port)
 rand() { head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24; }
@@ -34,7 +34,7 @@ YML
 DC=(docker compose -p $P -f docker-compose.yml -f "$OVR" --profile dev --profile whatsapp-unofficial)
 cleanup() {
   [ "$KEEP" = 1 ] && { echo "--keep: project $P left running (web :$WEB_PORT, api :$API_PORT)"; return; }
-  "${DC[@]}" down -v --remove-orphans >/dev/null 2>&1; rm -f "$OVR"
+  "${DC[@]}" down -v --remove-orphans >/dev/null 2>&1; rm -f "$OVR" "$OVR.up.log"
 }
 trap cleanup EXIT
 die() { echo "ERROR: $*" >&2; "${DC[@]}" ps -a 2>&1 | tail -12; "${DC[@]}" logs --tail 15 api worker migrate 2>&1 | tail -40; exit 1; }
@@ -42,7 +42,7 @@ die() { echo "ERROR: $*" >&2; "${DC[@]}" ps -a 2>&1 | tail -12; "${DC[@]}" logs 
 docker image inspect devlikeapro/waha:gows-2026.8.2 >/dev/null 2>&1 || docker pull -q devlikeapro/waha:gows-2026.8.2 >/dev/null || die "cannot get the WAHA image"
 
 echo "== compose up (postgres, nats, migrate, api, worker, web, waha)"
-"${DC[@]}" up -d --build --wait --wait-timeout 240 api worker web waha >/tmp/cleanroom-up.log 2>&1 || { tail -20 /tmp/cleanroom-up.log; die "compose up"; }
+"${DC[@]}" up -d --build --wait --wait-timeout 240 api worker web waha >"$OVR.up.log" 2>&1 || { tail -20 "$OVR.up.log"; die "compose up"; }
 echo "== migrations applied by the migrate service"
 "${DC[@]}" logs migrate 2>&1 | grep -E "applying 000027|up to date" | tail -2
 PGC=$("${DC[@]}" ps -q postgres)
