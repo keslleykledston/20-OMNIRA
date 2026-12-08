@@ -50,6 +50,19 @@ revisão dos contratos `legacy_all` na gestão existente, preparação WAHA (sem
 agregada em produção só com papel somente leitura (não existe: SQL preparado para o administrador), OS externa → chamados, nó HTTP, retirada
 do roteamento antigo após paridade, Compose de produção, teto de custo de IA, visão agregada no Workspace, 22 jornadas executadas.
 
+## Rodada 2 — estado das fatias (2026-12-08, sessão interrompida por limite de uso)
+
+Mescladas na integradora: `simp/ixc` (P2, 83a87059), `simp/aggregate` (Todas as operações, 3eff1e02; Codex aprovou). Go build + tsc ok.
+Em worktree `/data/cafegpt/tmp/wt-simp-<nome>`, NÃO mescladas (retomar: ler commits do branch, rodar testes, revisão Codex, merge):
+- `access-perms` (Acessos → presets sem ampliar, revisão `legacy_all`, SQL somente leitura `docs/ops/HUB-GRANTS-PROD-COUNT.sql`; mig 000226) — em teste.
+- `k3gcrm` (P0; contrato oficial K3G CRM API 1.61.1 em `https://api.k3gsolutions.com.br/openapi.json`, cópia em scratchpad `k3gapi/openapi.json` sha256 54d767f6…; OS externa → chamados; mig 000230) — em teste.
+- `compose-prod`, `keycloak-2fa`, `journeys`, `routing` (mig 000232 se precisar), `mig-locks` — em andamento.
+- `waha-prep` — Codex rodada 2 BLOQUEOU: preflight deve comparar `system_identifier`/`current_database()` conectando com a URL do serviço; env duplicada; participantes distintos (correção pedida).
+- `ai-cost` (mig 000228) — Codex: 2 HIGH (custo arredondado a 6 casas → arredondar para cima/unidade inteira; Settle falho libera orçamento → reserva expirada conta como consumo) + MEDIUM snapshot de preço (correção pedida).
+- `flow-http` (mig 000229) — Codex: MEDIUM 6to4/Teredo no netpolicy, limite por minuto estrito; + tela de destinos em Configurações > Integrações (pedida).
+Migrations reservadas: 226 access, 227 livre (IXC não usou), 228 ai-cost, 229 flow-http, 230 k3gcrm, 231 aggregate (não usou), 232 routing, 233 mig-locks.
+Dono: limite global + preços de modelos de IA; faixas privadas por empresa e limite 60/min do nó HTTP; homologação K3G CRM (token de teste com escopo mínimo, empresa/chamado de teste); WAHA (pedido único no doc).
+
 ## Pendências
 
 - **Dono:** (1) instâncias atendidas pelo Hub sem `conversation.read` (liberadas pela tela de Acessos, que grava só `can_reply`) ainda usam a
