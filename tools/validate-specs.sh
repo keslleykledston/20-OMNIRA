@@ -57,6 +57,15 @@ else
     ((ERRORS++))
 fi
 
+# Every contract must parse (not only the two above): a broken file still "passes" line-based tests.
+for f in $(find contracts -name '*.yaml' -o -name '*.yml' | sort); do
+    validate_yaml "$f" "contract"
+done
+for f in $(find contracts -name '*.json' | sort); do
+    echo -n "Validating JSON ($f)... "
+    if python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$f" 2>/dev/null; then echo -e "${GREEN}OK${NC}"; else echo -e "${RED}FAILED${NC}"; ((ERRORS++)); fi
+done
+
 # Validate documentation
 echo -n "Checking docs/API.md... "
 if [ -f "docs/API.md" ] && grep -q "OpenAPI" "docs/API.md"; then

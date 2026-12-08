@@ -192,7 +192,7 @@ paths:
       operationId: listGroupImports
       tags: [GroupCopilot]
       summary: The conversation exports imported into the group, with their coverage
-      description: Requires `group.ai.read`. Metadata only: the raw is never returned by any route.
+      description: 'Requires `group.ai.read`. Metadata only: the raw is never returned by any route.'
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
         - { $ref: '#/components/parameters/GroupId' }
@@ -344,7 +344,7 @@ paths:
     post:
       operationId: approveGroupProposal
       tags: [GroupCopilot]
-      summary: Approve: create the case or the task
+      summary: 'Approve: create the case or the task'
       description: |
         Requires `group.ai.manage`. Creates the service case or task (ADR-0049) under the APPROVING person's own session, so the service module asks that
         person's `service.create` (`403` when missing, and the proposal stays pending): the AI and the proposal hold no permission of their own. No
