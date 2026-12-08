@@ -46,10 +46,10 @@ IAM5 (Identity & Agents) adds **local password support** for:
 
 ### Configuration
 - [ ] OMNIRA_SMTP_* set for production (or verified as optional)
-- [ ] Email templates tested (invitation + password reset)
+- [ ] Email templates tested (invitation; password reset is Keycloak's own e-mail, see docs/ops/KEYCLOAK-RECUPERACAO-DE-SENHA.md)
 - [ ] Auth mode confirmed (OIDC for production, not dev)
 - [ ] OMNIRA_DEV_AUTH_ENABLED = false (never enabled in prod)
-- [ ] Rate limiting configured (password-reset-request endpoint)
+- [ ] Keycloak brute-force protection on (there is no local password-reset endpoint since 2026-12-08)
 
 ### Secrets & Security
 - [ ] No hardcoded passwords in code ✅
@@ -158,15 +158,8 @@ IAM5 (Identity & Agents) adds **local password support** for:
    ```
 
 2. **Password Reset Email**
-   ```bash
-   # From curl or UI:
-   curl -X POST http://localhost:8080/api/v1/auth/password-reset-request \
-     -H "Content-Type: application/json" \
-     -d '{"email": "test@company.com"}'
-   
-   # Check email service logs
-   docker logs api 2>&1 | grep -i "password.*reset\|email.*sent"
-   ```
+   Removed from OMNIRA on 2026-12-08: the password lives only in Keycloak ("Esqueceu sua senha?" on its login page; "Trocar senha"
+   in OMNIRA sends to Keycloak's UPDATE_PASSWORD). See docs/ops/KEYCLOAK-RECUPERACAO-DE-SENHA.md.
 
 3. **Check Logs for Errors**
    ```bash

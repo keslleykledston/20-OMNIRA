@@ -896,12 +896,13 @@ func (h *InvitationsHandler) AcceptInvitation(w http.ResponseWriter, r *http.Req
 			if err != nil {
 				return err
 			}
-			// password_expires_at não nulo = força troca de senha no login
+			// password_expires_at is no longer written: the password lives only in Keycloak, whose UPDATE_PASSWORD on the account the
+			// invitation created is the forced change (the local change screen it used to send people to no longer exists)
 			if _, err := q.Exec(ctx, `
 				UPDATE users
-				SET password_hash=$2, password_expires_at=$3, updated_at=now()
+				SET password_hash=$2, updated_at=now()
 				WHERE id=$1`,
-				principal.UserID, passwordHash, password.ExpiresAt()); err != nil {
+				principal.UserID, passwordHash); err != nil {
 				return err
 			}
 		}

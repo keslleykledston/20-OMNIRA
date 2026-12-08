@@ -16,7 +16,7 @@ import (
 // TestAcceptInvitationWithPassword valida o fluxo completo:
 // 1. CreateInvitation gera e guarda hash de senha temporária
 // 2. AcceptInvitation exige password correto no body
-// 3. Se válido: cria/atualiza user com password_hash + password_expires_at
+// 3. Se válido: atualiza user com password_hash (password_expires_at não é mais gravado: a senha vive no Keycloak)
 func TestAcceptInvitationWithPassword(t *testing.T) {
 	// Setup: usar o mesmo test database que IAM2C
 	// Este é um exemplo de estrutura; a implementação real roda contra um DB real
@@ -47,7 +47,7 @@ func TestAcceptInvitationWithPassword(t *testing.T) {
 		bodyBytes, _ := json.Marshal(body)
 		_ = bodyBytes
 
-		// ASSERT: user deve ter password_hash e password_expires_at setados
+		// ASSERT: user deve ter password_hash (password_expires_at não é mais gravado)
 		_ = tempPasswordHash
 	})
 

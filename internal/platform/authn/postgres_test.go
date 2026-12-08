@@ -57,8 +57,13 @@ func TestPostgresIdentityResolverCrossesRLSOnlyForProvisionedIdentity(t *testing
 	if _, err := resolver.ResolveUserID(ctx, "https://other-idp.test/realms/x", subject); err == nil {
 		t.Fatal("subject from a different issuer was accepted")
 	}
+	// a leftover password_expires_at (written by the old invitation accept) no longer sends the person to a local password change:
+	// the password lives only in Keycloak
+	if _, err := owner.Exec(ctx, `UPDATE users SET password_expires_at = now() + interval '1 day' WHERE id = $1`, userID); err != nil {
+		t.Fatal(err)
+	}
 	profile, err := resolver.SessionProfile(ctx, userID)
-	if err != nil || profile.User.ID != userID.String() || profile.Tenant.ID != tenantID.String() {
+	if err != nil || profile.User.ID != userID.String() || profile.Tenant.ID != tenantID.String() || profile.User.PasswordExpiresAt != nil {
 		t.Fatalf("profile=%#v err=%v", profile, err)
 	}
 	if _, err := resolver.ResolveUserID(ctx, issuer, "unprovisioned-"+uuid.NewString()); err == nil {

@@ -246,11 +246,8 @@ func (s *Server) RegisterAuthHandlers(dbPool *pgxpool.Pool, devAuthEnabled bool,
 	s.mux.HandleFunc("GET /api/v1/auth/health", authHandler.HealthCheck)
 	s.mux.HandleFunc("POST /api/v1/auth/logout", authHandler.Logout)
 
-	// Password reset handlers
-	passwordHandler := authn.NewPasswordHandler(dbPool, nil) // emailSender nil por enquanto (será wired depois)
-	s.mux.HandleFunc("POST /api/v1/auth/password-reset-request", passwordHandler.PasswordResetRequest)
-	s.mux.HandleFunc("POST /api/v1/auth/password-reset", passwordHandler.PasswordReset)
-	s.mux.Handle("POST /api/v1/auth/password-change", authn.WebMiddleware(s.authenticator, sessionStore)(http.HandlerFunc(passwordHandler.PasswordChange)))
+	// No local password routes (reset, reset-request, change): the password lives only in Keycloak (its "forgot password" and the account's
+	// UPDATE_PASSWORD action, GET /api/v1/auth/oidc/start?action=password). The old routes wrote users.password_hash, which sign-in never reads.
 
 	mode := "unavailable"
 	if devAuthEnabled {

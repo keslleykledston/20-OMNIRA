@@ -11,15 +11,15 @@ Somente leitura em `45e2c481`. Testes Postgres citados existem; não foram rodad
 | Convites (TTL 72 h, reenvio, revogação, conta no Keycloak) | `invitations_http.go` | KEEP |
 | `email_verified` estrito, sem autocadastro | `oidc.go:100` | KEEP |
 | Recuperação de senha pelo Keycloak | ligada desde 2026-10-18 | KEEP |
-| Reset de senha local (`/auth/password-reset*`, sem remetente; grava hash que o login não usa) | `server.go:247-249` | REMOVE |
-| "Trocar senha" grava hash local | `password_handler.go:228-257` | FIX → troca no Keycloak |
+| Reset de senha local (`/auth/password-reset*`, sem remetente; grava hash que o login não usa) | `server.go:247-249` | REMOVE — feito 2026-12-08 (404) |
+| "Trocar senha" grava hash local | `password_handler.go:228-257` | FIX → troca no Keycloak — feito 2026-12-08 (`oidc/start?action=password`) |
 | Revogação por empresa (imediata, SSE rechecado) | `team_http.go`, `sse.go:548` | KEEP |
-| Desligar da plataforma (users.status, sessões, Keycloak) | não existe | FIX |
+| Desligar da plataforma (users.status, sessões, Keycloak) | não existe | FIX — feito 2026-12-08 (`/platform/people/*`, hubctl `person`) |
 | Pessoas | implantado | KEEP |
 | Papéis fixos; customizados sem rota | `rbac/application/service.go:48` | KEEP / DEFER |
 | 2FA; console Keycloak e realm `master` expostos | não existe | FIX (configuração; exige ordem do dono e backup do realm) |
 | Criar organização pelo console | `companies/service.go:247-345` | KEEP; bootstrap do operador/hub_admin em script |
-| Primeiro administrador de empresa nova (exige conta existente; autocadastro fechado) | `companies/service.go:303-311` | FIX (maior trava) |
+| Primeiro administrador de empresa nova (exige conta existente; autocadastro fechado) | `companies/service.go:303-311` | FIX (maior trava) — feito 2026-12-08 (convite `tenant_admin`, migration 000222) |
 | Fluxo guiado de configuração (8–10 telas soltas) | não existe | SIMPLIFY: checklist calculado |
 | Setores/filas padrão, assistente WAHA | implantados | KEEP |
 | Conector ERP/IXC | sem validação real | FIX só o do piloto |
