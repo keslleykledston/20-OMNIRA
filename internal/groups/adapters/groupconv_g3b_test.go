@@ -329,3 +329,51 @@ func TestG3bASuggestionWithoutConfidenceIsListed(t *testing.T) {
 		t.Fatalf("list with a suggestion without confidence: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// A person who is a member of A (with group.read) AND acts for a Hub delegated by A with group.read is not told the group kind while acting
+// for the Hub: the delegated context has a queue scope the tenant-level kind cannot honour.
+func TestG3bTheGroupKindIsNotToldInsideAHubDelegation(t *testing.T) {
+	g := newG2(t, true)
+	group := g.group(g.tenant, g.conn, jid1, "Grupo NOC", true)
+	g.process("k1", groupMsg(g.conn, jid1, "false_"+jid1+"_K1_1@lid", "o link caiu", time.Now().UTC()))
+	person := g.member(g.tenant, "tenant_admin", "active")
+	hub, contract, grant := uuid.New(), uuid.New(), uuid.New()
+	g.exec(`INSERT INTO service_hubs(id,name) VALUES($1,$2)`, hub, "hub-"+hub.String()[:8])
+	g.exec(`INSERT INTO hub_memberships(hub_id,user_id,role_id) SELECT $1,$2,id FROM roles WHERE tenant_id IS NULL AND key='hub_agent'`, hub, person)
+	g.exec(`INSERT INTO hub_tenant_service_contracts(id,hub_id,tenant_id,valid_from,delegable_permissions) VALUES($1,$2,$3,now()-interval '1 day',$4)`,
+		contract, hub, g.tenant, []string{"conversation.read", "group.read"})
+	g.exec(`INSERT INTO effective_access_grants(id,hub_id,user_id,tenant_id,service_contract_id,valid_from,permissions) VALUES($1,$2,$3,$4,$5,now()-interval '1 day',$6)`,
+		grant, hub, person, g.tenant, contract, []string{"conversation.read", "group.read"})
+	t.Cleanup(func() {
+		bg := context.Background()
+		_, _ = g.seed.Exec(bg, `DELETE FROM effective_access_grants WHERE id=$1`, grant)
+		_, _ = g.seed.Exec(bg, `DELETE FROM hub_tenant_service_contracts WHERE id=$1`, contract)
+		_, _ = g.seed.Exec(bg, `DELETE FROM hub_memberships WHERE hub_id=$1`, hub)
+		_, _ = g.seed.Exec(bg, `DELETE FROM service_hubs WHERE id=$1`, hub)
+	})
+	var asMember, asHub *string
+	if err := platformdb.WithTenantSession(g.ctx, g.app, person, false, func(c context.Context) error {
+		return platformdb.QuerierFromContext(c, g.app).QueryRow(c, `SELECT recompute_group_kind($1,$2)`, g.tenant, group).Scan(&asMember)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if asMember == nil {
+		t.Fatal("as a member with group.read the person must get the kind")
+	}
+	if err := platformdb.WithTenantSession(g.ctx, g.app, person, false, func(c context.Context) error {
+		q := platformdb.QuerierFromContext(c, g.app)
+		var locked *bool
+		if err := q.QueryRow(c, `SELECT lock_served_tenant($1,$2,$3)`, g.tenant, person, hub).Scan(&locked); err != nil {
+			return err
+		}
+		if locked == nil || !*locked {
+			t.Fatal("setup: lock_served_tenant refused the delegated context")
+		}
+		return q.QueryRow(c, `SELECT recompute_group_kind($1,$2)`, g.tenant, group).Scan(&asHub)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if asHub != nil {
+		t.Fatalf("acting for the Hub the person was told the group kind: %s", *asHub)
+	}
+}

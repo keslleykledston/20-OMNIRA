@@ -314,8 +314,8 @@ Fim da gravação dupla. Toda mensagem de grupo é gravada **uma vez**. Nada é 
 - **Tipo do grupo.** `recompute_group_kind`/`recompute_groups_for_contact` são SECURITY DEFINER (search_path fixo) e contam os remetentes da
   captura e do atendimento, para que a reclassificação feita por quem não tem `group.read` não calcule com metade dos participantes. Nenhum id
   de participante ou de grupo sai. Atualizam a linha só para quem pode alterá-la (política de UPDATE de `wa_groups`: membro ativo ou sessão de
-  sistema; login superuser/BYPASSRLS de operador); devolvem o tipo só a quem lê grupos (`group_conversation_readable`) ou a esse login. Os demais,
-  inclusive membro sem `group.read` e sessão atuando pelo Hub, recebem NULL.
+  sistema; login superuser/BYPASSRLS de operador); devolvem o tipo só a sessão de sistema, a esse login ou a membro com `group.read` agindo por
+  si. Dentro de delegação do Hub sempre NULL (o escopo de fila do contrato não cabe num tipo por tenant); membro sem `group.read` também NULL.
 - **Chaves (as 8 FKs para `wa_group_messages`).** `intelligence_jobs`, `routing_decisions`, `ambiguity_cases`: usam o `message_id` que já tinham
   (mensagem de conversa de grupo = tipo `group`, decidido por `messages.in_group_conversation`). `group_message_topic_links` e
   `wa_group_message_suggestions`: ganham `message_id`, exatamente uma das duas referências, unicidade por `message_ref`. Ficam na captura:
@@ -338,8 +338,9 @@ Fim da gravação dupla. Toda mensagem de grupo é gravada **uma vez**. Nada é 
   id do provedor). O arquivo continua o da cópia (o leitor anterior o acha pelo gêmeo, G3); só mídia sem arquivo na cópia ganha a linha do
   pipeline do grupo. Devolve as dependentes à captura e **recusa** com mensagem, sem perder nada, se alguma mensagem não couber inteira na captura
   (sem id do provedor, id com mais de 300 caracteres, texto com mais de 20000, referência de mídia/tipo/id citado longos demais, tipo
-  desconhecido, id já ocupado), se citar mensagem do grupo sem linha na captura, ou se alguma linha de IA não puder voltar (ex.: job numa
-  mensagem apagada do arquivo). Provado campo a campo em `scripts/test-migration-sequence.sh`.
+  desconhecido, id já ocupado), se a citação ligada pela conversa (`reply_to_message_id`, que decide sozinha quando existe; o id externo só
+  vale sem ela) for de outro grupo/conversa ou não tiver linha na captura, ou se alguma linha de IA não puder voltar (ex.: job numa mensagem
+  apagada do arquivo). Provado campo a campo em `scripts/test-migration-sequence.sh`.
 - **Locks e janela.** A migration altera `wa_groups`, `wa_group_messages`, `wa_group_message_suggestions` e `group_message_topic_links`
   (colunas, colunas geradas STORED que reescrevem a tabela, troca de PK/unique, índices sem CONCURRENTLY) e promove em um UPDATE por grupo, tudo
   numa transação com ACCESS EXCLUSIVE nessas tabelas. Antes de aplicar: medir `pg_total_relation_size` e contagem dessas tabelas e de `messages`
