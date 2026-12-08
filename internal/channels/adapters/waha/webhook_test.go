@@ -603,3 +603,58 @@ func TestParseWebhookKeepsReplyAndParticipantMetadata(t *testing.T) {
 		t.Errorf("an unrecognised sender format must not become a participant id: %q", odd.Message.ParticipantID)
 	}
 }
+
+// A private message no retry can ever make usable must not be a 400 (WAHA retried those until it gave up): an @lid
+// sender without SenderAlt (no phone to identify the contact; the LID is never turned into one) and a message with
+// neither text nor media (location, vCard, poll, reaction) are acknowledged with 202 and counted, never stored.
+func TestWebhookAcknowledgesUnresolvableLIDAndUnsupportedContentWith202(t *testing.T) {
+	conn := webhookConnection()
+	conn.SecretRef = "credential-a"
+	provider := newProvider(t, "hmac-secret")
+	path := "/webhooks/v1/whatsapp/waha/" + conn.ID.String()
+	intake := &countingIntake{}
+	handler := waha.NewWebhookHandler(provider, wahaResolver{conn: &conn}).UseIntake(intake)
+
+	for name, tc := range map[string]struct {
+		payload string
+		want    error
+	}{
+		"lid without SenderAlt":         {`{"id":"lid-1","timestamp":1710000000,"from":"175222334484588@lid","fromMe":false,"body":"oi"}`, waha.ErrUnresolvedLIDSender},
+		"lid with empty SenderAlt":      {`{"id":"lid-2","timestamp":1710000000,"from":"175222334484588@lid","fromMe":false,"body":"oi","_data":{"Info":{"SenderAlt":""}}}`, waha.ErrUnresolvedLIDSender},
+		"location (no text, no media)":  {`{"id":"loc-1","timestamp":1710000000,"from":"5511999999999@c.us","fromMe":false,"body":""}`, waha.ErrUnsupportedContent},
+		"reaction via lid+alt, no text": {`{"id":"rx-1","timestamp":1710000000,"from":"175222334484588@lid","fromMe":false,"_data":{"Info":{"SenderAlt":"559291740090@s.whatsapp.net"}}}`, waha.ErrUnsupportedContent},
+	} {
+		body := []byte(`{"id":"evt-` + name + `","event":"message.any","session":"` + sessionName(conn) + `","payload":` + tc.payload + `}`)
+		if _, err := provider.ParseWebhook(conn, body); !errors.Is(err, tc.want) || !errors.Is(err, waha.ErrUnsupportedWebhookEvent) {
+			t.Errorf("%s: parse error %v, want %v (an unsupported event)", name, err, tc.want)
+		}
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(body)))
+		req.Header.Set("X-Webhook-Hmac", hmacSignature(body, "hmac-secret"))
+		req.Header.Set("X-Webhook-Hmac-Algorithm", "sha512")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != http.StatusAccepted {
+			t.Errorf("%s: status %d, want 202", name, res.Code)
+		}
+	}
+	if intake.calls != 0 {
+		t.Fatalf("an unusable private message reached the intake %d times", intake.calls)
+	}
+	// A truly malformed private sender is still a 400.
+	bad := []byte(`{"id":"evt-bad","event":"message.any","session":"` + sessionName(conn) + `","payload":{"id":"b1","timestamp":1710000000,"from":"abc@c.us","body":"oi"}}`)
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(bad)))
+	req.Header.Set("X-Webhook-Hmac", hmacSignature(bad, "hmac-secret"))
+	req.Header.Set("X-Webhook-Hmac-Algorithm", "sha512")
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusBadRequest {
+		t.Fatalf("malformed sender: %d, want 400", res.Code)
+	}
+}
+
+type countingIntake struct{ calls int }
+
+func (c *countingIntake) ProcessWebhook(context.Context, domain.ChannelConnection, string, string, string, *domain.InboundMessage, *domain.DeliveryStatusUpdate) (bool, error) {
+	c.calls++
+	return false, nil
+}
