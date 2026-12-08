@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"sort"
 	"strings"
@@ -65,6 +66,8 @@ type Company struct {
 	// contract that predates the explicit choice. A new company starts with none.
 	QueueScope hubdomain.QueueScope `json:"queue_scope"`
 	CreatedAt  time.Time            `json:"created_at"`
+	// InitialAdmin is set only in the answer of a creation that named a first administrator: always InitialAdminRequested.
+	InitialAdmin string `json:"initial_admin,omitempty"`
 }
 
 type CreateInput struct {
@@ -94,10 +97,29 @@ type QueueScopeInput struct {
 var ManageableScopes = []string{"channels", "integrations", "groups"}
 
 type Service struct {
-	pool *pgxpool.Pool
+	pool    *pgxpool.Pool
+	inviter FirstAdminInviter
 }
 
 func New(pool *pgxpool.Pool) *Service { return &Service{pool: pool} }
+
+// FirstAdminInviter issues the tenant_admin invitation of a company whose first administrator has no account yet, inside the given system
+// transaction, in the operator's name (tenancy's InvitationsHandler: the Team screen's own flow). Only a database error is an error;
+// outcome says what happened to the delivery (sent, login_failed, delivery_failed, not_sent).
+type FirstAdminInviter interface {
+	IssueFirstAdminInvitation(ctx context.Context, q platformdb.Querier, tenant, operator uuid.UUID, email string) (invitation uuid.UUID, outcome string, err error)
+}
+
+// WithFirstAdminInviter lets a new company's first administrator be somebody with no account yet. Without it such an e-mail gets no
+// invitation (the answer is the same; the server logs it).
+func (s *Service) WithFirstAdminInviter(i FirstAdminInviter) *Service {
+	s.inviter = i
+	return s
+}
+
+// InitialAdminRequested is the one answer about the first administrator, whether the e-mail had an account (made administrator at once) or
+// not (invited by e-mail): the control plane must not be a probe for which e-mails have an account (Codex L-01).
+const InitialAdminRequested = "requested"
 
 func (s *Service) tx(ctx context.Context, fn func(c context.Context, q platformdb.Querier) error) error {
 	return platformdb.WithTenantSession(ctx, s.pool, uuid.Nil, true, func(c context.Context) error {
@@ -299,22 +321,6 @@ func (s *Service) Create(ctx context.Context, operator, hub uuid.UUID, in Create
 		case !errors.Is(perr, pgx.ErrNoRows):
 			return perr
 		}
-		var adminID *uuid.UUID
-		if in.InitialAdminEmail != "" {
-			// unknown, ambiguous and inactive are one and the same answer: this must not be a probe for which e-mails exist (Codex L-01)
-			var id uuid.UUID
-			var n int
-			if err := q.QueryRow(c, `SELECT count(*) FROM users WHERE lower(email) = lower($1) AND status = 'active'`, in.InitialAdminEmail).Scan(&n); err != nil {
-				return err
-			}
-			if n != 1 {
-				return invalid("initial_admin_email has no eligible account (the person must already have an OMNIRA account; invite new people from inside the company afterwards)")
-			}
-			if err := q.QueryRow(c, `SELECT id FROM users WHERE lower(email) = lower($1) AND status = 'active'`, in.InitialAdminEmail).Scan(&id); err != nil {
-				return err
-			}
-			adminID = &id
-		}
 		tenant := uuid.New()
 		if _, err := q.Exec(c, `INSERT INTO tenants (id, legal_name, trade_name, tax_id, status) VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, ''), 'active')`,
 			tenant, in.LegalName, in.TradeName, in.TaxID); err != nil {
@@ -331,19 +337,19 @@ func (s *Service) Create(ctx context.Context, operator, hub uuid.UUID, in Create
 		if _, err := q.Exec(c, `INSERT INTO hub_tenant_service_contracts (hub_id, tenant_id) VALUES ($1, $2)`, hub, tenant); err != nil {
 			return err
 		}
-		if adminID != nil {
-			if _, err := q.Exec(c, `INSERT INTO memberships (tenant_id, user_id, role_id, status)
-			                        SELECT $1, $2, id, 'active' FROM roles WHERE key = 'tenant_admin' AND tenant_id IS NULL`, tenant, *adminID); err != nil {
-				return err
-			}
-		}
 		if _, err := q.Exec(c, `INSERT INTO company_creation_requests (operator_id, idempotency_key, request_hash, created_tenant_id) VALUES ($1, $2, $3, $4)`,
 			operator, key, hash, tenant); err != nil {
 			return err
 		}
 		meta := map[string]any{"hub_id": hub, "legal_name": in.LegalName, "via": "hub-admin-api"}
-		if adminID != nil {
-			meta["initial_admin_user_id"] = *adminID
+		if in.InitialAdminEmail != "" {
+			first, err := s.firstAdmin(c, q, tenant, operator, in.InitialAdminEmail)
+			if err != nil {
+				return err
+			}
+			for k, v := range first {
+				meta[k] = v
+			}
 		}
 		if err := audit(c, q, tenant, operator, "platform.company.created", meta); err != nil {
 			return err
@@ -354,7 +360,86 @@ func (s *Service) Create(ctx context.Context, operator, hub uuid.UUID, in Create
 	if err != nil {
 		return Company{}, false, err
 	}
+	if in.InitialAdminEmail != "" {
+		co.InitialAdmin = InitialAdminRequested
+	}
 	return co, replayed, nil
+}
+
+// firstAdmin gives the company its first administrator: the one active account with this exact e-mail becomes tenant_admin at once;
+// otherwise (no account, several, or an inactive one) the e-mail gets a tenant_admin invitation. The caller answers the same either way;
+// what happened goes to the audit trail (meta).
+func (s *Service) firstAdmin(c context.Context, q platformdb.Querier, tenant, operator uuid.UUID, email string) (map[string]any, error) {
+	rows, err := q.Query(c, `SELECT id FROM users WHERE lower(email) = lower($1) AND status = 'active' LIMIT 2`, email)
+	if err != nil {
+		return nil, err
+	}
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(ids) == 1 {
+		if _, err := q.Exec(c, `INSERT INTO memberships (tenant_id, user_id, role_id, status)
+		                        SELECT $1, $2, id, 'active' FROM roles WHERE key = 'tenant_admin' AND tenant_id IS NULL
+		                        ON CONFLICT (tenant_id, user_id) DO UPDATE SET role_id = EXCLUDED.role_id, status = 'active', updated_at = now()`, tenant, ids[0]); err != nil {
+			return nil, err
+		}
+		return map[string]any{"initial_admin": "member", "initial_admin_user_id": ids[0]}, nil
+	}
+	if s.inviter == nil {
+		log.Printf("companies: first administrator of %s not invited: invitations are not configured", tenant)
+		return map[string]any{"initial_admin": "not_invited"}, nil
+	}
+	invitation, outcome, err := s.inviter.IssueFirstAdminInvitation(c, q, tenant, operator, email)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"initial_admin": "invited", "initial_admin_invitation_id": invitation, "initial_admin_delivery": outcome}, nil
+}
+
+// InviteInitialAdmin names (again) the first administrator of a company of this hub that has none yet: the same rule and the same answer as
+// at creation. Sending it again to the same e-mail replaces the pending invitation (the earlier link stops working). Once the company has
+// an active administrator, the next people come from its own Team screen.
+func (s *Service) InviteInitialAdmin(ctx context.Context, operator, hub, tenant uuid.UUID, email string) error {
+	email = strings.TrimSpace(email)
+	if len(email) > 254 || !strings.Contains(email, "@") {
+		return invalid("email is not an e-mail address")
+	}
+	return s.tx(ctx, func(c context.Context, q platformdb.Querier) error {
+		if err := authorize(c, q, operator, hub); err != nil {
+			return err
+		}
+		if _, err := requireContract(c, q, hub, tenant); err != nil {
+			return err
+		}
+		// one first administrator at a time per company (the same key PATCH /team and the Access panel take for "the admins of this tenant")
+		if _, err := q.Exec(c, `SELECT pg_advisory_xact_lock(hashtextextended('omnira.tenant-admins:' || $1::text, 0))`, tenant); err != nil {
+			return err
+		}
+		var has bool
+		if err := q.QueryRow(c, `SELECT EXISTS (SELECT 1 FROM memberships m JOIN roles r ON r.id = m.role_id
+		                         WHERE m.tenant_id = $1 AND m.status = 'active' AND r.key = 'tenant_admin')`, tenant).Scan(&has); err != nil {
+			return err
+		}
+		if has {
+			return invalid("the company already has an administrator; they invite the next people from its Team screen")
+		}
+		meta, err := s.firstAdmin(c, q, tenant, operator, email)
+		if err != nil {
+			return err
+		}
+		meta["hub_id"] = hub
+		return audit(c, q, tenant, operator, "platform.company.initial_admin_requested", meta)
+	})
 }
 
 // Update changes the company's status and/or its capability switches in one transaction.

@@ -68,12 +68,14 @@ const (
 )
 
 type Server struct {
-	srv           *http.Server
-	mux           *http.ServeMux
-	addr          string
-	ln            net.Listener
-	closed        chan struct{}
-	closedOnce    bool
+	srv        *http.Server
+	mux        *http.ServeMux
+	addr       string
+	ln         net.Listener
+	closed     chan struct{}
+	closedOnce bool
+	// invitations is the tenant invitation flow, kept for the control plane's first-administrator invitation (set by RegisterInvitationHandlers).
+	invitations   *tenancyadapters.InvitationsHandler
 	health        *health.HealthCheck
 	rateLimiter   *ratelimit.Limiter
 	privateKey    *rsa.PrivateKey
@@ -611,9 +613,13 @@ func (s *Server) RegisterHubHandlers(dbPool *pgxpool.Pool, adminAPI, accessAPI, 
 	if adminAPI {
 		// Control plane (ADR-0038 phase 1): only an active platform operator who administers the hub gets past the handler.
 		a := hubadapters.NewAdminHandler(dbPool)
+		if s.invitations != nil {
+			a.WithFirstAdminInviter(s.invitations)
+		}
 		s.mux.Handle("GET /api/v1/hubs/{hub_id}/companies", authnMiddleware(userSession(http.HandlerFunc(a.ListCompanies))))
 		s.mux.Handle("POST /api/v1/hubs/{hub_id}/companies", authnMiddleware(userSession(http.HandlerFunc(a.CreateCompany))))
 		s.mux.Handle("PATCH /api/v1/hubs/{hub_id}/companies/{tenant_id}", authnMiddleware(userSession(http.HandlerFunc(a.UpdateCompany))))
+		s.mux.Handle("POST /api/v1/hubs/{hub_id}/companies/{tenant_id}/initial-admin", authnMiddleware(userSession(http.HandlerFunc(a.InviteInitialAdmin))))
 	}
 }
 
@@ -789,6 +795,8 @@ func (s *Server) RegisterInvitationHandlers(dbPool *pgxpool.Pool, devExposeInvit
 	if logins != nil {
 		h.WithLoginPreparer(logins)
 	}
+	// the control plane invites a new company's first administrator through this same flow (RegisterHubHandlers runs after this)
+	s.invitations = h
 
 	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/team/invitations", authnMiddleware(tenantSession(http.HandlerFunc(h.CreateInvitation))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/team/invitations", authnMiddleware(tenantSession(http.HandlerFunc(h.ListInvitations))))

@@ -12,9 +12,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
+	auditadapters "github.com/omnira/omnira/internal/audit/adapters"
 	"github.com/omnira/omnira/internal/entitlements"
 	"github.com/omnira/omnira/internal/hub/adapters"
 	"github.com/omnira/omnira/internal/hub/companies"
@@ -26,12 +28,50 @@ import (
 type adminAPI struct {
 	w   *world
 	srv *httptest.Server
+	// the first-administrator invitation of a new company goes through the real tenant invitation flow, with fakes for Keycloak and e-mail
+	sender *fakeInviteSender
+	logins *fakeInviteLogins
 }
+
+type fakeInviteSender struct {
+	mu   sync.Mutex
+	sent []tenancyadapters.InvitationMessage
+}
+
+func (f *fakeInviteSender) Send(_ context.Context, m tenancyadapters.InvitationMessage) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, m)
+	return nil
+}
+
+func (f *fakeInviteSender) all() []tenancyadapters.InvitationMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]tenancyadapters.InvitationMessage{}, f.sent...)
+}
+
+type fakeInviteLogins struct {
+	mu       sync.Mutex
+	prepared []tenancyadapters.LoginInvitation
+	err      error
+}
+
+func (f *fakeInviteLogins) Prepare(_ context.Context, inv tenancyadapters.LoginInvitation) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.prepared = append(f.prepared, inv)
+	return f.err == nil, f.err
+}
+
+func (f *fakeInviteLogins) Disable(context.Context, string, string) (bool, error) { return false, nil }
 
 func newAdminAPI(t *testing.T, w *world) *adminAPI {
 	t.Helper()
 	h := adapters.NewHTTPHandler(w.app).WithAdminAPI(true)
-	a := adapters.NewAdminHandler(w.app)
+	sender, logins := &fakeInviteSender{}, &fakeInviteLogins{}
+	inv := tenancyadapters.NewInvitationsHandler(w.app, auditadapters.NewPostgresAuditEventRepository(w.app), sender, false, "https://app.test").WithLoginPreparer(logins)
+	a := adapters.NewAdminHandler(w.app).WithFirstAdminInviter(inv)
 	shim := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 			if raw := r.Header.Get("X-Test-User"); raw != "" {
@@ -50,10 +90,12 @@ func newAdminAPI(t *testing.T, w *world) *adminAPI {
 	mux.Handle("GET /api/v1/hubs/{hub_id}/companies", shim(session(http.HandlerFunc(a.ListCompanies))))
 	mux.Handle("POST /api/v1/hubs/{hub_id}/companies", shim(session(http.HandlerFunc(a.CreateCompany))))
 	mux.Handle("PATCH /api/v1/hubs/{hub_id}/companies/{tenant_id}", shim(session(http.HandlerFunc(a.UpdateCompany))))
+	mux.Handle("POST /api/v1/hubs/{hub_id}/companies/{tenant_id}/initial-admin", shim(session(http.HandlerFunc(a.InviteInitialAdmin))))
+	mux.Handle("POST /api/v1/invitations/{token}/accept", shim(http.HandlerFunc(inv.AcceptInvitation)))
 	mux.Handle("GET /api/v1/hubs/{hub_id}/inbox", shim(session(http.HandlerFunc(h.ListInbox))))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return &adminAPI{w: w, srv: srv}
+	return &adminAPI{w: w, srv: srv, sender: sender, logins: logins}
 }
 
 func (a *adminAPI) call(method, path string, user uuid.UUID, body any, hdr map[string]string) (int, string, http.Header) {
@@ -273,7 +315,6 @@ func TestHubAdmin_CreateCompany(t *testing.T) {
 			"unknown field":         {map[string]any{"legal_name": "Valid Name", "status": "suspended"}, map[string]string{"Idempotency-Key": "valid-key-0001"}, 400},
 			"tenant id from client": {map[string]any{"legal_name": "Valid Name", "id": uuid.NewString()}, map[string]string{"Idempotency-Key": "valid-key-0002"}, 400},
 			"name too short":        {map[string]any{"legal_name": "x"}, map[string]string{"Idempotency-Key": "valid-key-0003"}, 422},
-			"admin does not exist":  {map[string]any{"legal_name": "Valid Name", "initial_admin_email": "nobody-at-all@example.test"}, map[string]string{"Idempotency-Key": "valid-key-0004"}, 422},
 			"admin is not an email": {map[string]any{"legal_name": "Valid Name", "initial_admin_email": "nope"}, map[string]string{"Idempotency-Key": "valid-key-0005"}, 422},
 		}
 		for name, c := range cases {

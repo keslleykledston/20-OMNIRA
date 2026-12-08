@@ -1,0 +1,1 @@
+DROP POLICY IF EXISTS membership_invitations_insert_system ON membership_invitations;

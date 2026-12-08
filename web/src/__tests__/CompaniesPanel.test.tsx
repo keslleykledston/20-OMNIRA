@@ -174,15 +174,29 @@ describe('CompaniesPanel', () => {
     expect(key(2)).not.toBe(key(0));
   });
 
-  it('shows the server message when the administrator e-mail is not an existing user', async () => {
-    vi.mocked(axios.post).mockRejectedValue({ response: { status: 422, data: 'companies: invalid request: initial_admin_email must match exactly one existing user' } });
+  it('naming a first administrator says an invitation was sent, without telling whether the e-mail had an account', async () => {
+    vi.mocked(axios.post).mockResolvedValue({ data: company('N', { display_name: 'Com Admin', legal_name: 'Com Admin', initial_admin: 'requested' }) });
+    renderAt(<CompaniesPanel hubId="hub-1" />);
+    await screen.findByRole('region', { name: 'Instância Instância A' });
+    await userEvent.click(screen.getByRole('button', { name: 'Nova instância' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Nova instância' });
+    expect(within(dialog).getByText(/Quem ainda não tem conta recebe um convite por e-mail/)).toBeInTheDocument();
+    await userEvent.type(within(dialog).getByLabelText(/Razão social/), 'Com Admin');
+    await userEvent.type(within(dialog).getByLabelText(/primeiro administrador/), 'ninguem@example.test');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Criar instância' }));
+    const notice = await screen.findByText(/Convite de administrador enviado para ninguem@example.test/);
+    expect(notice).toHaveTextContent('se a pessoa já tem conta, já administra a instância')
+  });
+
+  it('a refused administrator e-mail shows the server message', async () => {
+    vi.mocked(axios.post).mockRejectedValue({ response: { status: 422, data: 'companies: invalid request: initial_admin_email is not an e-mail address' } });
     renderAt(<CompaniesPanel hubId="hub-1" />);
     await screen.findByRole('region', { name: 'Instância Instância A' });
     await userEvent.click(screen.getByRole('button', { name: 'Nova instância' }));
     const dialog = await screen.findByRole('dialog', { name: 'Nova instância' });
     await userEvent.type(within(dialog).getByLabelText(/Razão social/), 'Com Admin');
-    await userEvent.type(within(dialog).getByLabelText(/primeiro administrador/), 'ninguem@example.test');
+    await userEvent.type(within(dialog).getByLabelText(/primeiro administrador/), 'x@y');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Criar instância' }));
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('exactly one existing user');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('is not an e-mail address');
   });
 });
