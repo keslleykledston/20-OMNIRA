@@ -87,10 +87,12 @@ class Browser:
     def sign_in(self, url, username, password, *, secret=None, new_password=None, stop_prefix, wrong_code=False, max_steps=25):
         """Runs a sign-in from url until a redirect starts with stop_prefix. Returns dict(final=url, pages=[...], secret=...)."""
         pages, data, method_url = [], None, url
+        posted_login = False  # the page answering a login POST directly (no redirect) is the login form again only when refused
         for _ in range(max_steps):
             status, headers, body, _ = self.request(method_url, data)
             data = None
             if status in (301, 302, 303, 307, 308):
+                posted_login = False
                 loc = urllib.parse.urljoin(method_url, headers["Location"])
                 if loc.startswith(stop_prefix):
                     self.pages = pages
@@ -126,17 +128,21 @@ class Browser:
                 fields["password-new"] = fields["password-confirm"] = new_password
                 password = new_password
             elif "username" in fields or "password" in fields:
-                if pages and pages[-1] in ("login", "relogin"):  # the login form again right after sending it: refused
+                if posted_login:  # the login form again as the direct answer to sending it: refused
                     pages.append("login-refused")
                     self.pages = pages
                     return {"final": None, "pages": pages, "secret": secret, "text": text[:400]}
                 pages.append("login" if "username" in fields else "relogin")
                 fields["username"] = username
                 fields["password"] = password
+                posted_login = True
+                data, method_url = fields, action
+                continue
             else:
                 pages.append("unknown-form:" + form["id"])
                 self.pages = pages
                 return {"final": None, "pages": pages, "secret": secret, "text": text[:400]}
+            posted_login = False
             data, method_url = fields, action
         self.pages = pages
         return {"final": None, "pages": pages, "secret": secret, "text": "too many steps"}
