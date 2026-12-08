@@ -63,6 +63,35 @@ Adotar um banco já migrado à mão: `OMNIRA_MIGRATE_BASELINE=<último prefixo a
 - **Migration falhou** → é atômica (nada parcial); corrija e reexecute o `migrate`.
 - **Mensagem `queued` para sempre** → worker parado, `OMNIRA_WAHA_ENABLED` falso no worker, ou NATS fora.
 
+## Conteúdo sem texto nem mídia e remetente `@lid` (migration 000224)
+Nada do cliente some calado (auditoria "Perdas silenciosas"):
+
+| Chega | Vira | Sinal |
+|---|---|---|
+| Localização (`location` normalizado do WAHA ou `_data.Message.locationMessage`/`liveLocationMessage`) | mensagem `message_type=location`: nome, endereço, `lat,long`, link do Google Maps | `omnira_waha_inbound_special_content_total{type="location"}` |
+| Cartão de contato (`vCards` ou `contactMessage`/`contactsArrayMessage`) | `contact`: nome + "Telefone: …" (até 10 contatos, 5 telefones cada) | `{type="contact"}` |
+| Enquete (`pollCreationMessage[V2/V3]`) | `poll`: pergunta + "• opção" | `{type="poll"}` |
+| Qualquer outra coisa sem texto nem mídia | `unsupported`: "O cliente enviou um conteúdo não suportado — veja no celular." | `{type="unsupported"}` |
+| Reação (`reactionMessage`) | **nada** (não há campo para reação na mensagem; virar mensagem seria ruído) — 202 | `{type="reaction"}`, `channel_webhook_total{status="reaction"}` |
+| Apagar/editar/voto de enquete (`protocolMessage`, `pollUpdateMessage`) | nada — 202 | `{type="protocol"}` |
+
+A UI mostra "O cliente enviou uma localização/um contato/uma enquete" acima do texto; só o link de mapa que o próprio servidor escreve vira link. A API externa v1 serve esses tipos como `text` (contrato fechado). Mesma deduplicação (`provider_message_id`), mesma conversa/atendimento. Grupos (ADR-0061) não mudaram.
+
+**Remetente `@lid` sem `_data.Info.SenderAlt`.** O LID é opaco (não é telefone) e `contacts` exige telefone, então ele nunca vira contato novo. A mensagem entra se o **mesmo LID, na mesma conexão**, já está ligado a um contato em `channel_participants` (ligação feita por uma mensagem anterior que veio com `SenderAlt`, ou identidade interna verificada ADR-0018). Senão: 202, nada na conversa, evento guardado (dedup) com `event_type` `…:unresolved_sender`, log `waha: private message from an @lid sender without SenderAlt…` (só `connection_id`) e `omnira_waha_lid_sender_total{outcome="unresolved"}` (`resolved` quando entrou pela ligação). O conteúdo não é guardado (o OMNIRA não guarda payload bruto): veja no celular. Listar as perdas:
+```sql
+SELECT received_at, connection_id, provider_event_id FROM channel_webhook_events
+ WHERE event_type LIKE '%:unresolved_sender' ORDER BY received_at DESC LIMIT 50;   -- como owner, só leitura
+```
+Alerta (Prometheus, mesma pilha de `HUB-ALERTS.md`):
+```yaml
+- alert: WahaLidSenderUnresolved      # mensagem de cliente não entrou: ver no celular e responder por lá
+  expr: increase(omnira_waha_lid_sender_total{outcome="unresolved"}[15m]) > 0
+  labels: {severity: warning}
+- alert: InboundUnsupportedContentJumped
+  expr: sum(increase(omnira_waha_inbound_special_content_total{type="unsupported"}[1h])) + sum(increase(omnira_meta_inbound_special_content_total{type=~"unsupported|other|interactive|media_without_id"}[1h])) > 20
+  labels: {severity: info}
+```
+
 ## Retenção do OMNIRA_JOBS (JetStream) — PILOT.4D3-C1
 
 **Fonte única da política**: `internal/worker/jobsstream.Config()`. Nenhum outro

@@ -27,9 +27,9 @@ Somente leitura em `b6d73f50`. Testes Postgres citados existem; não foram rodad
 ## Perdas silenciosas
 | Onde | Hoje |
 |---|---|
-| Meta `location`/`contacts`/`reaction`/tipos novos (`channels/meta/inbound.go:126`) | descartado sem log nem métrica |
-| WAHA sem texto nem mídia (localização, vCard, enquete, reação) | 202 + métrica; nada na conversa |
-| WAHA `@lid` não resolvido | 202 + métrica; mensagem do cliente some |
+| Meta `location`/`contacts`/`reaction`/tipos novos (`channels/meta/inbound.go:126`) | ~~descartado sem log nem métrica~~ CORRIGIDO (simp/unsupported-msgs): localização/contato visíveis, resto placeholder; reação só log+métrica |
+| WAHA sem texto nem mídia (localização, vCard, enquete, reação) | ~~202 + métrica; nada na conversa~~ CORRIGIDO: localização/contato/enquete visíveis, desconhecido = placeholder; reação só log+métrica |
+| WAHA `@lid` não resolvido | ENTRA se o LID já está ligado a um contato na mesma conexão; senão 202 + métrica + alerta + evento consultável (conteúdo não guardado) — `RUNBOOK-INBOX-WAHA.md` |
 | Grupo `pending` com captura desligada | descartado por design, sem aviso |
 
 ## Prioridade
