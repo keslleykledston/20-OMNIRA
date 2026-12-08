@@ -211,10 +211,10 @@ type groupItem struct {
 // suggestionItem is the AI observer's suggestion for one message (ADR-0055) — never anything acted on, just
 // shown to whoever already has group.read so a human can review it.
 type suggestionItem struct {
-	Category        string  `json:"category"`
-	Summary         string  `json:"summary"`
-	SuggestedAction string  `json:"suggested_action"`
-	Confidence      float64 `json:"confidence"`
+	Category        string   `json:"category"`
+	Summary         string   `json:"summary"`
+	SuggestedAction string   `json:"suggested_action"`
+	Confidence      *float64 `json:"confidence"`
 }
 
 type availableItem struct {
@@ -438,7 +438,7 @@ const groupSelect = `
 	LEFT JOIN channel_connections cc ON cc.tenant_id = g.tenant_id AND cc.id = g.channel_connection_id
 	LEFT JOIN LATERAL (
 	  -- the author shows under the team's alias when the participant is a known contact
-	  SELECT COALESCE(NULLIF(ct.alias, ''), m.author_name) AS author_name, m.from_me, m.message_type, m.body FROM wa_group_messages m
+	  SELECT COALESCE(NULLIF(ct.alias, ''), m.author_name) AS author_name, m.from_me, m.message_type, m.body FROM group_message_log m
 	  LEFT JOIN channel_participants cp ON cp.tenant_id = m.tenant_id AND cp.id = m.sender_channel_participant_id
 	  LEFT JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
 	  WHERE m.tenant_id = g.tenant_id AND m.group_id = g.id
@@ -1078,14 +1078,13 @@ func (h *Handler) ListMessages(w http.ResponseWriter, r *http.Request) {
 	rows, err := q.Query(r.Context(), `
 		SELECT m.id, COALESCE(NULLIF(cp.alias, ''), NULLIF(ct.alias, ''), m.author_name), m.from_me, m.message_type, m.body, m.sent_at,
 		       s.category, s.summary, s.suggested_action, s.confidence,
-		       cp.id, ca.name, cp.company_role, cp.is_downstream_client, COALESCE(van.body, tw.body)
-		FROM wa_group_messages m
+		       cp.id, ca.name, cp.company_role, cp.is_downstream_client, cap.body
+		FROM group_message_log m -- ADR-0061 G3b: one row per message, whichever table holds it
 		LEFT JOIN channel_participants cp ON cp.tenant_id = m.tenant_id AND cp.id = m.sender_channel_participant_id
 		LEFT JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
 		LEFT JOIN customer_accounts ca ON ca.tenant_id = cp.tenant_id AND ca.id = cp.company_account_id
-		LEFT JOIN wa_group_message_suggestions s ON s.tenant_id = m.tenant_id AND s.group_message_id = m.id
-		LEFT JOIN wa_group_message_analysis van ON van.tenant_id = m.tenant_id AND van.group_message_id = m.id AND van.status = 'done'
-		`+groupTwinCaptionJoin("m", "tw")+` -- ADR-0061 G3: the caption of an attended message is its conversation copy's
+		LEFT JOIN wa_group_message_suggestions s ON s.tenant_id = m.tenant_id AND s.message_ref = m.id
+		`+groupCaptionJoin("m", "cap")+`
 		WHERE `+where+` ORDER BY m.sent_at DESC, m.id DESC LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		http.Error(w, "failed to list messages", http.StatusInternalServerError)
@@ -1110,7 +1109,7 @@ func (h *Handler) ListMessages(w http.ResponseWriter, r *http.Request) {
 			if suggestedAction != nil {
 				action = *suggestedAction
 			}
-			last.Suggestion = &suggestionItem{Category: *category, Summary: *summary, SuggestedAction: action, Confidence: *confidence}
+			last.Suggestion = &suggestionItem{Category: *category, Summary: *summary, SuggestedAction: action, Confidence: confidence}
 		}
 		items = append(items, last)
 	}
@@ -1125,7 +1124,10 @@ func (h *Handler) ListMessages(w http.ResponseWriter, r *http.Request) {
 
 // DeleteHistory removes every stored message of a group (an explicit, audited action, separate from
 // disabling) and requests the removal of its archived files. The group keeps its enabled state. Backups
-// already taken still contain the messages until they expire.
+// already taken still contain the messages until they expire. ADR-0061 G3b: it empties the GROUP ARCHIVE up to now: the capture rows
+// (wa_group_messages) are deleted, and the messages of the group's attendances stop being shown as the group's (Groups tab, external API,
+// group AI) through the archive mark wa_groups.history_cleared_at; their group AI rows are deleted like the capture's cascade did. The
+// attendance's messages themselves are the conversation's history: they are never deleted here and follow the conversations' retention.
 func (h *Handler) DeleteHistory(w http.ResponseWriter, r *http.Request) {
 	tc, ok := h.session(w, r, permManage)
 	if !ok {
@@ -1136,22 +1138,34 @@ func (h *Handler) DeleteHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := platformdb.QuerierFromContext(r.Context(), h.pool)
-	var exists bool
-	if err := q.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM wa_groups WHERE tenant_id = $1 AND id = $2)`, tc.TenantID, id).Scan(&exists); err != nil {
-		http.Error(w, "failed to read group", http.StatusInternalServerError)
-		return
-	}
-	if !exists {
+	// The mark first; also ask the archive job (it alone can reach the external disk) to remove this group's cold files.
+	var mark time.Time
+	err := q.QueryRow(r.Context(), `UPDATE wa_groups SET last_message_at = NULL, archive_purge_requested_at = now(), history_cleared_at = now(), updated_at = now()
+		WHERE tenant_id = $1 AND id = $2 RETURNING history_cleared_at`, tc.TenantID, id).Scan(&mark)
+	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, "group not found", http.StatusNotFound)
 		return
 	}
-	tag, err := q.Exec(r.Context(), `DELETE FROM wa_group_messages WHERE tenant_id = $1 AND group_id = $2`, tc.TenantID, id)
 	if err != nil {
 		http.Error(w, "failed to delete history", http.StatusInternalServerError)
 		return
 	}
-	// Also ask the archive job (it alone can reach the external disk) to remove this group's cold files.
-	if _, err := q.Exec(r.Context(), `UPDATE wa_groups SET last_message_at = NULL, archive_purge_requested_at = now(), updated_at = now() WHERE tenant_id = $1 AND id = $2`, tc.TenantID, id); err != nil {
+	// the group AI rows of the attendance's messages now out of the archive (the capture's own go with it, ON DELETE CASCADE)
+	const archived = `SELECT m.id FROM messages m JOIN conversations c ON c.tenant_id = m.tenant_id AND c.id = m.conversation_id
+		WHERE c.tenant_id = $1 AND c.wa_group_id = $2 AND m.in_group_conversation AND m.created_at <= $3`
+	for _, table := range []string{"wa_group_message_suggestions", "group_message_topic_links", "routing_decisions", "ambiguity_cases"} {
+		if _, err := q.Exec(r.Context(), `DELETE FROM `+table+` WHERE tenant_id = $1 AND message_id IN (`+archived+`)`, tc.TenantID, id, mark); err != nil {
+			http.Error(w, "failed to delete history", http.StatusInternalServerError)
+			return
+		}
+	}
+	var fromAttendance int64
+	if err := q.QueryRow(r.Context(), `SELECT count(*) FROM (`+archived+` AND NOT m.private) x`, tc.TenantID, id, mark).Scan(&fromAttendance); err != nil {
+		http.Error(w, "failed to delete history", http.StatusInternalServerError)
+		return
+	}
+	tag, err := q.Exec(r.Context(), `DELETE FROM wa_group_messages WHERE tenant_id = $1 AND group_id = $2`, tc.TenantID, id)
+	if err != nil {
 		http.Error(w, "failed to delete history", http.StatusInternalServerError)
 		return
 	}
@@ -1161,7 +1175,7 @@ func (h *Handler) DeleteHistory(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	h.record(r, tc, id, auditdomain.ActionGroupHistoryDeleted, map[string]any{"deleted": tag.RowsAffected()})
+	h.record(r, tc, id, auditdomain.ActionGroupHistoryDeleted, map[string]any{"deleted": tag.RowsAffected(), "hidden_from_attendance": fromAttendance})
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": tag.RowsAffected()})
 }
 
@@ -1631,7 +1645,7 @@ func (h *Handler) Participants(w http.ResponseWriter, r *http.Request) {
 	rows, err := q.Query(r.Context(), `
 		SELECT cp.id, cp.display_name, cp.alias, cp.company_account_id, ca.name, cp.company_role, cp.is_downstream_client,
 		       count(*), max(gm.sent_at)
-		FROM wa_group_messages gm
+		FROM group_message_log gm
 		JOIN channel_participants cp ON cp.tenant_id = gm.tenant_id AND cp.id = gm.sender_channel_participant_id
 		LEFT JOIN customer_accounts ca ON ca.tenant_id = cp.tenant_id AND ca.id = cp.company_account_id
 		WHERE gm.tenant_id = $1 AND gm.group_id = $2
@@ -1662,7 +1676,7 @@ func (h *Handler) scanParticipant(ctx context.Context, q platformdb.Querier, ten
 	var it groupParticipantItem
 	err := q.QueryRow(ctx, `
 		SELECT cp.id, cp.display_name, cp.alias, cp.company_account_id, ca.name, cp.company_role, cp.is_downstream_client,
-		       COALESCE((SELECT count(*) FROM wa_group_messages m WHERE m.tenant_id = cp.tenant_id AND m.sender_channel_participant_id = cp.id), 0),
+		       COALESCE((SELECT count(*) FROM group_message_log m WHERE m.tenant_id = cp.tenant_id AND m.sender_channel_participant_id = cp.id), 0),
 		       COALESCE(cp.last_seen_at, cp.created_at)
 		FROM channel_participants cp
 		LEFT JOIN customer_accounts ca ON ca.tenant_id = cp.tenant_id AND ca.id = cp.company_account_id
@@ -1875,7 +1889,7 @@ func (h *Handler) Media(w http.ResponseWriter, r *http.Request) {
 	// (pending without group.manage, or outside the person's conversation scope: 404, same as missing media).
 	var state string
 	if err := platformdb.QuerierFromContext(r.Context(), h.pool).QueryRow(r.Context(), `
-		SELECT g.reading_state FROM wa_group_messages m JOIN wa_groups g ON g.tenant_id = m.tenant_id AND g.id = m.group_id
+		SELECT g.reading_state FROM group_message_log m JOIN wa_groups g ON g.tenant_id = m.tenant_id AND g.id = m.group_id
 		WHERE m.tenant_id = $1 AND m.id = $2 AND m.group_id = $3`, tc.TenantID, messageID, gid).Scan(&state); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.Error(w, "media not found", http.StatusNotFound)

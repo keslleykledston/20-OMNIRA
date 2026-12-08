@@ -75,9 +75,9 @@ func (r *PostgresRestructureRepository) Merge(ctx context.Context, tenantID, sou
 		return res, err
 	}
 	if res.GroupMsgs, err = exec(`
-		INSERT INTO group_message_topic_links (tenant_id, group_message_id, topic_thread_id, relation, confidence, decision_source)
-		SELECT tenant_id, group_message_id, $3, relation, confidence, 'agent' FROM group_message_topic_links WHERE tenant_id=$1 AND topic_thread_id=$2
-		ON CONFLICT (tenant_id, group_message_id, topic_thread_id) DO NOTHING`, tenantID, sourceID, targetID); err != nil {
+		INSERT INTO group_message_topic_links (tenant_id, group_message_id, message_id, topic_thread_id, relation, confidence, decision_source)
+		SELECT tenant_id, group_message_id, message_id, $3, relation, confidence, 'agent' FROM group_message_topic_links WHERE tenant_id=$1 AND topic_thread_id=$2
+		ON CONFLICT (tenant_id, message_ref, topic_thread_id) DO NOTHING`, tenantID, sourceID, targetID); err != nil {
 		return res, err
 	}
 	for _, sql := range []string{
@@ -127,9 +127,11 @@ func (r *PostgresRestructureRepository) Merge(ctx context.Context, tenantID, sou
 	return res, nil
 }
 
+// linkTable: where a message's topic links live and the column that finds them (a group message's link references whichever table holds
+// it, ADR-0061 G3b: message_ref covers both). Inserting needs the real column: refCol.
 func linkTable(k ports.MessageKind) (table, col string) {
 	if k == ports.KindGroup {
-		return "group_message_topic_links", "group_message_id"
+		return "group_message_topic_links", "message_ref"
 	}
 	return "message_topic_links", "message_id"
 }
@@ -175,16 +177,20 @@ func (r *PostgresRestructureRepository) Split(ctx context.Context, tenantID, sou
 	}
 	for _, m := range messages {
 		table, col := linkTable(m.Kind)
+		ref, err := refCol(ctx, r.q(ctx), tenantID, m)
+		if err != nil {
+			return res, err
+		}
 		// the placement is now a person's decision: the router's earlier decision for this message is superseded
 		if _, err := r.q(ctx).Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id=$1 AND topic_thread_id=$2 AND %s=$3`, table, col), tenantID, sourceID, m.ID); err != nil {
 			return res, err
 		}
 		if _, err := r.q(ctx).Exec(ctx, fmt.Sprintf(`
 			INSERT INTO %s (tenant_id, %s, topic_thread_id, relation, decision_source, confidence) VALUES ($1,$2,$3,'primary','agent',1)
-			ON CONFLICT DO NOTHING`, table, col), tenantID, m.ID, nt.ID); err != nil {
+			ON CONFLICT DO NOTHING`, table, ref), tenantID, m.ID, nt.ID); err != nil {
 			return res, mapError(err)
 		}
-		if _, err := r.q(ctx).Exec(ctx, fmt.Sprintf(`UPDATE routing_decisions SET overridden_at=now(), overridden_by_user_id=$3 WHERE tenant_id=$1 AND %s=$2 AND applied AND overridden_at IS NULL`, map[bool]string{false: "message_id", true: "group_message_id"}[m.Kind == ports.KindGroup]), tenantID, m.ID, by); err != nil {
+		if _, err := r.q(ctx).Exec(ctx, fmt.Sprintf(`UPDATE routing_decisions SET overridden_at=now(), overridden_by_user_id=$3 WHERE tenant_id=$1 AND %s=$2 AND applied AND overridden_at IS NULL`, ref), tenantID, m.ID, by); err != nil {
 			return res, err
 		}
 		if m.Kind == ports.KindGroup {
@@ -202,7 +208,7 @@ func (r *PostgresRestructureRepository) Split(ctx context.Context, tenantID, sou
 	}
 	if _, err := r.q(ctx).Exec(ctx, `
 		INSERT INTO topic_group_links (tenant_id, topic_thread_id, group_id)
-		SELECT DISTINCT g.tenant_id, $2::uuid, g.group_id FROM group_message_topic_links l JOIN wa_group_messages g ON g.tenant_id=l.tenant_id AND g.id=l.group_message_id
+		SELECT DISTINCT g.tenant_id, $2::uuid, g.group_id FROM group_message_topic_links l JOIN group_message_log g ON g.tenant_id=l.tenant_id AND g.id=l.message_ref
 		WHERE l.tenant_id=$1 AND l.topic_thread_id=$2 ON CONFLICT DO NOTHING`, tenantID, nt.ID); err != nil {
 		return res, mapError(err)
 	}
@@ -217,7 +223,7 @@ func (r *PostgresRestructureRepository) MessageTexts(ctx context.Context, tenant
 		var text string
 		var err error
 		if m.Kind == ports.KindGroup {
-			err = r.q(ctx).QueryRow(ctx, `SELECT body FROM wa_group_messages WHERE tenant_id=$1 AND id=$2`, tenantID, m.ID).Scan(&text)
+			err = r.q(ctx).QueryRow(ctx, `SELECT body FROM group_message_log WHERE tenant_id=$1 AND id=$2`, tenantID, m.ID).Scan(&text)
 		} else {
 			err = r.q(ctx).QueryRow(ctx, `SELECT body FROM messages WHERE tenant_id=$1 AND id=$2`, tenantID, m.ID).Scan(&text)
 		}

@@ -72,7 +72,7 @@ export interface GroupMessageSuggestion {
   category: GroupSuggestionCategory
   summary: string
   suggested_action: string
-  confidence: number
+  confidence: number | null
 }
 
 export interface AvailableGroup {

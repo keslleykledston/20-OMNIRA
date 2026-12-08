@@ -1,35 +1,36 @@
 package adapters
 
-// ADR-0061 G3: one copy of a group message's media and of its analysis.
+// ADR-0061 G3/G3b: one row per group message, one copy of its media and of its analysis.
 //
-// Since G2 (OMNIRA_GROUP_CONVERSATIONS_ENABLED on) a message of an ENABLED group that is in attendance has two rows: its group record in
-// wa_group_messages and its operational copy in `messages` (same transaction, same provider id). The file is downloaded ONCE, by the inbox
-// pipeline (message_media), and the vision step runs ONCE, on that copy (message_media_analysis, internal/media/adapters.EnqueueVision, under
-// the same group consent the group pipeline uses). The group pipeline's own rows (wa_group_message_media/_analysis) exist only for messages
-// that never got a conversation copy with a file: pending capture, history before the attendance (the backfill copies text, not files),
-// the flag off, and phone ("device") messages, whose media the inbox pipeline does not download.
+// A group message is stored once (G3b, migration 000219): in `messages` when it went into a group conversation, else in wa_group_messages (the
+// capture: pending group, flag off, history from before the attendance, a phone message while no attendance is open). When a conversation is
+// opened the recent capture is copied into it and the copied capture rows are PROMOTED (wa_group_messages.message_id): the copy is the message
+// from then on. Every group reader goes through the view group_message_log: the capture rows that were not promoted, plus the group
+// conversation messages a group would have seen (no private notes, no unsent sends). Its id is the message's identity for the group AI
+// (suggestions, topic links, routing decisions, ambiguity cases, intelligence jobs), and `source` says which table holds it.
 //
-// Every group reader therefore resolves a message's media and caption as: the group pipeline's row when it exists, else the conversation
-// copy's ("twin"). Exactly one of the two exists for any message, so nothing is counted twice and nothing is lost. The twin is found by the
-// same key the dedup uses: tenant + the group's connection + provider message id, restricted to messages of a conversation of THE SAME group
-// (a provider id is not proven unique across groups of one line; Codex MEDIUM). The lookups run
-// in the caller's session: a person needs group.read to see the copy (RLS of migration 000210), the same permission the archive already
-// requires; the observer and the vision step run as system.
+// Media: the file of a message written into `messages` is downloaded ONCE, by the inbox pipeline (message_media), and analysed ONCE, on that row
+// (message_media_analysis, under the group consent). The group pipeline (wa_group_message_media/_analysis) only ever holds capture rows, a
+// promoted one included: that is where the file of history copied into a conversation stays (the backfill never downloads again).
 //
-// What wa_group_messages remains for: the group's complete record (every message the provider delivered for a captured group: pending
-// capture, history before any attendance, our own sends' echoes, phone messages), the key the group AI hangs off (intelligence jobs, topic
-// links, observer suggestions, archive batches) and the "delete history" target. It is never a second operational copy of media or analysis.
+// The view is security_invoker: a person needs group.read to see the conversation rows (RLS of migration 000210), the same permission the
+// archive already requires; the observer, the vision step, the external API and the intelligence worker run as system.
 
-// groupTwinCaptionJoin is a LEFT JOIN LATERAL exposing <out>.body: the finished description/PDF text of the conversation copy of the
-// wa_group_messages row aliased gm, when that row has media. Callers COALESCE it after the group pipeline's own analysis.
-func groupTwinCaptionJoin(gm, out string) string {
+// groupCaptionJoin is a LEFT JOIN LATERAL exposing <out>.body: the finished image description / PDF text of the group_message_log row aliased
+// v. A capture row: its group pipeline analysis. A conversation message: the inbox pipeline analysis of the message, else (history copied into
+// the conversation, whose file stayed with the group pipeline) the analysis of its promoted capture row.
+func groupCaptionJoin(v, out string) string {
 	return `LEFT JOIN LATERAL (
-	    SELECT ma.body FROM wa_groups twg
-	    JOIN messages tm ON tm.tenant_id = twg.tenant_id AND tm.channel_connection_id = twg.channel_connection_id
-	                    AND tm.provider_message_id = ` + gm + `.provider_message_id AND tm.in_group_conversation
-	    JOIN conversations tc ON tc.tenant_id = tm.tenant_id AND tc.id = tm.conversation_id AND tc.wa_group_id = twg.id
-	    JOIN message_media_analysis ma ON ma.tenant_id = tm.tenant_id AND ma.message_id = tm.id AND ma.status = 'done'
-	                                  AND ma.kind IN ('description', 'document_text')
-	    WHERE ` + gm + `.media_ref <> '' AND twg.tenant_id = ` + gm + `.tenant_id AND twg.id = ` + gm + `.group_id
-	    LIMIT 1) ` + out + ` ON true`
+	    SELECT x.body FROM (
+	      SELECT a.body, 1 AS pref FROM wa_group_message_analysis a
+	       WHERE ` + v + `.source = 'capture' AND a.tenant_id = ` + v + `.tenant_id AND a.group_message_id = ` + v + `.id AND a.status = 'done'
+	      UNION ALL
+	      SELECT ma.body, 2 FROM message_media_analysis ma
+	       WHERE ` + v + `.source = 'conversation' AND ma.tenant_id = ` + v + `.tenant_id AND ma.message_id = ` + v + `.id AND ma.status = 'done'
+	         AND ma.kind IN ('description', 'document_text')
+	      UNION ALL
+	      SELECT a.body, 3 FROM wa_group_messages p
+	        JOIN wa_group_message_analysis a ON a.tenant_id = p.tenant_id AND a.group_message_id = p.id AND a.status = 'done'
+	       WHERE ` + v + `.source = 'conversation' AND p.tenant_id = ` + v + `.tenant_id AND p.message_id = ` + v + `.id
+	    ) x ORDER BY x.pref LIMIT 1) ` + out + ` ON true`
 }

@@ -147,21 +147,29 @@ func TestG2EnabledGroupMessageReachesItsConversationOnceWithAuthorAndReply(t *te
 	if n := g.count(`SELECT count(*) FROM outbox_events WHERE tenant_id=$1 AND aggregate_id=$2`, g.tenant, conv.String()); n != 0 {
 		t.Fatalf("jobs queued for the group conversation: %d", n)
 	}
-	if n := g.count(`SELECT count(*) FROM outbox_events o JOIN messages m ON m.id::text = o.aggregate_id WHERE m.conversation_id=$1`, conv); n != 0 {
-		t.Fatalf("intelligence/context events for the copies: %d (the group message already emits one as kind group)", n)
+	if n := g.count(`SELECT count(*) FROM outbox_events o JOIN messages m ON m.id::text = o.aggregate_id WHERE m.conversation_id=$1 AND o.payload->>'kind' <> 'group'`, conv); n != 0 {
+		t.Fatalf("1:1 intelligence/context events for group messages: %d", n)
 	}
-	if n := g.count(`SELECT count(*) FROM outbox_events o JOIN wa_group_messages w ON w.id::text = o.aggregate_id WHERE w.group_id=$1 AND o.payload->>'kind'='group'`, group); n != 2 {
+	// G3b: the group AI event comes from the one stored row (kind group, the group as container), and nothing is written to the capture
+	if n := g.count(`SELECT count(*) FROM outbox_events o JOIN messages m ON m.id::text = o.aggregate_id
+		WHERE m.conversation_id=$1 AND o.payload->>'kind'='group' AND o.payload->>'container_id'=$2::text`, conv, group); n != 2 {
 		t.Fatalf("one group event per group message, got %d", n)
+	}
+	if n := g.count(`SELECT count(*) FROM wa_group_messages WHERE group_id=$1`, group); n != 0 {
+		t.Fatalf("G3b: a message in the conversation must not also be written to the capture, got %d", n)
 	}
 	if n := g.count(`SELECT count(*) FROM tickets WHERE conversation_id=$1`, conv); n != 0 {
 		t.Fatalf("tickets for the group conversation: %d", n)
 	}
 
-	// a from-me message typed on the phone (no OMNIRA send matches it) is copied as a "device" outbound message (G2b), and stays in the group store
+	// a from-me message typed on the phone (no OMNIRA send matches it) goes in as a "device" outbound message (G2b), only there (G3b)
 	mine := groupMsg(g.conn, jid1, "true_"+jid1+"_CCC", "nós respondemos pelo celular", now.Add(2*time.Second))
 	mine.FromMe = true
 	if ing, _ := g.process("k3", mine); !ing {
-		t.Fatal("from-me group message not stored in the group store")
+		t.Fatal("from-me group message not stored")
+	}
+	if n := g.count(`SELECT count(*) FROM wa_group_messages WHERE group_id=$1`, group); n != 0 {
+		t.Fatalf("G3b: the phone message must not also be captured, got %d", n)
 	}
 	if n := g.count(`SELECT count(*) FROM messages WHERE conversation_id=$1 AND provider_message_id=$2 AND direction='outbound' AND status='sent'
 		AND sent_by_user_id IS NULL AND sent_by_installation_id IS NULL AND idempotency_key IS NULL`, conv, mine.ProviderMessageID); n != 1 {
@@ -221,8 +229,8 @@ func TestG2MediaIsDownloadedOnceByTheInboxPipeline(t *testing.T) {
 	if n := g.count(`SELECT count(*) FROM wa_group_message_media mm JOIN wa_group_messages w ON w.id=mm.group_message_id WHERE w.group_id=$1`, group); n != 0 {
 		t.Fatalf("the group pipeline would download it a second time: %d", n)
 	}
-	if n := g.count(`SELECT count(*) FROM wa_group_messages WHERE group_id=$1 AND media_ref<>''`, group); n != 1 {
-		t.Fatal("the group store keeps the reference")
+	if n := g.count(`SELECT count(*) FROM wa_group_messages WHERE group_id=$1`, group); n != 0 {
+		t.Fatalf("G3b: the message is stored once, in the conversation; the capture got %d rows", n)
 	}
 }
 
@@ -454,8 +462,9 @@ func TestG2GroupMessagesAreOnlyForWhoMayReadGroups(t *testing.T) {
 
 // G2b: WAHA echoes what OMNIRA sends to a group as a from-me group message. The message is stored ONCE (by the send path, with its author):
 // the echo matches the reserved id (text, before or after the send's answer) or the stored provider id; a file's echo that beats the send's
-// answer is a "device" row until the delivery worker names the id and removes it. The raw echo always stays in wa_group_messages. A message
-// typed on the phone itself appears as "device", the kind the inbox already shows, and the inbox reads it so.
+// answer is a "device" row until the delivery worker names the id and removes it. G3b: the raw echo is not stored anywhere else either. A
+// message typed on the phone itself appears as "device", the kind the inbox already shows, and the inbox reads it so; with no attendance open
+// it is captured.
 func TestG2bTheEchoOfOurSendIsStoredOnceAndPhoneMessagesAreDevice(t *testing.T) {
 	g := newG2(t, true)
 	group := g.group(g.tenant, g.conn, jid1, "Grupo NOC", true)
@@ -466,7 +475,7 @@ func TestG2bTheEchoOfOurSendIsStoredOnceAndPhoneMessagesAreDevice(t *testing.T) 
 		m := groupMsg(g.conn, jid1, id, body, time.Now().UTC())
 		m.FromMe, m.AuthorJID = true, "5511900000000@c.us"
 		if ing, dup := g.process(key, m); !ing && !dup {
-			t.Fatalf("%s: the echo must be kept in the group store", key)
+			t.Fatalf("%s: the echo must be recognized (stored or a duplicate)", key)
 		}
 	}
 	rows := func() int { return g.count(`SELECT count(*) FROM messages WHERE conversation_id=$1`, conv) }
@@ -508,8 +517,8 @@ func TestG2bTheEchoOfOurSendIsStoredOnceAndPhoneMessagesAreDevice(t *testing.T) 
 	if n := rows(); n != 3 {
 		t.Fatalf("after the file: %d rows, want 3 (inbound, text, file)", n)
 	}
-	if n := g.count(`SELECT count(*) FROM wa_group_messages WHERE group_id=$1 AND from_me`, group); n != 3 {
-		t.Fatalf("the raw echoes must stay in the group store: %d", n)
+	if n := g.count(`SELECT count(*) FROM wa_group_messages WHERE group_id=$1`, group); n != 0 {
+		t.Fatalf("G3b: echoes of our sends are not captured: %d", n)
 	}
 
 	// typed on the phone: a device message, read by the inbox as sender_kind "device"
@@ -546,6 +555,9 @@ func TestG2bTheEchoOfOurSendIsStoredOnceAndPhoneMessagesAreDevice(t *testing.T) 
 	echo("e4", "true_"+jid1+"_PHN78_5511900000000@c.us", "depois de encerrar")
 	if n := g.count(`SELECT count(*) FROM conversations WHERE tenant_id=$1 AND wa_group_id=$2`, g.tenant, group); n != 1 {
 		t.Fatalf("a phone message opened an attendance: %d conversations", n)
+	}
+	if n := g.count(`SELECT count(*) FROM wa_group_messages WHERE group_id=$1 AND from_me AND provider_message_id LIKE '%PHN78%'`, group); n != 1 {
+		t.Fatalf("G3b: a phone message with no attendance open is captured, got %d", n)
 	}
 }
 

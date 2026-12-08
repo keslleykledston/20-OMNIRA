@@ -827,7 +827,7 @@ func TestGroupMessageSuggestionIncludesSuggestedAction(t *testing.T) {
 		byID[m.ID] = m
 	}
 	got := byID[withSuggestion].Suggestion
-	if got == nil || got.Category != "request" || got.Summary != "Pedido de ajuda" || got.SuggestedAction != "verificar o que o cliente precisa" || got.Confidence != 0.75 {
+	if got == nil || got.Category != "request" || got.Summary != "Pedido de ajuda" || got.SuggestedAction != "verificar o que o cliente precisa" || got.Confidence == nil || *got.Confidence != 0.75 {
 		t.Fatalf("suggestion = %+v", got)
 	}
 	if byID[withoutSuggestion].Suggestion != nil {

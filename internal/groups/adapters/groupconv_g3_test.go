@@ -45,7 +45,7 @@ func newG3(t *testing.T, flag bool, groupMedia bool) *g3 {
 	}
 }
 
-// image ingests a text-less image of the group and returns its wa_group_messages id.
+// image ingests a text-less image of the group and returns its id as the group readers see it (group_message_log, G3b).
 func (g *g3) image(jid, pmid string) uuid.UUID {
 	g.t.Helper()
 	m := groupMsg(g.conn, jid, pmid, "", time.Now().UTC().Add(-time.Minute))
@@ -54,7 +54,7 @@ func (g *g3) image(jid, pmid string) uuid.UUID {
 		g.t.Fatalf("%s not stored", pmid)
 	}
 	var id uuid.UUID
-	if err := g.seed.QueryRow(g.ctx, `SELECT id FROM wa_group_messages WHERE tenant_id=$1 AND provider_message_id=$2`, g.tenant, pmid).Scan(&id); err != nil {
+	if err := g.seed.QueryRow(g.ctx, `SELECT id FROM group_message_log WHERE tenant_id=$1 AND provider_message_id=$2`, g.tenant, pmid).Scan(&id); err != nil {
 		g.t.Fatal(err)
 	}
 	return id
@@ -169,12 +169,15 @@ func TestG3ArchiveServesTheMediaOfAMessageInAttendance(t *testing.T) {
 		t.Fatalf("tenant B reading A's attended media: %d, want 404", rec.Code)
 	}
 
-	// no duplicate rows anywhere: one group record, one conversation copy, one media row (inbox)
-	if n := g.count(`SELECT count(*) FROM wa_group_messages WHERE tenant_id=$1 AND provider_message_id='img-att'`, g.tenant); n != 1 {
-		t.Fatalf("group records: %d", n)
+	// no duplicate rows anywhere (G3b): no capture row, one message, one media row (inbox)
+	if n := g.count(`SELECT count(*) FROM wa_group_messages WHERE tenant_id=$1 AND provider_message_id='img-att'`, g.tenant); n != 0 {
+		t.Fatalf("capture rows: %d, want 0", n)
 	}
 	if n := g.count(`SELECT count(*) FROM messages WHERE tenant_id=$1 AND provider_message_id='img-att'`, g.tenant); n != 1 {
-		t.Fatalf("conversation copies: %d", n)
+		t.Fatalf("conversation messages: %d", n)
+	}
+	if gm != g.copyOf("img-att") {
+		t.Fatal("the group readers must see the message by its id in messages")
 	}
 	if n := g.count(`SELECT (SELECT count(*) FROM message_media WHERE tenant_id=$1) + (SELECT count(*) FROM wa_group_message_media WHERE tenant_id=$1)`, g.tenant); n != 1 {
 		t.Fatalf("media rows across both pipelines: %d, want 1", n)
@@ -182,7 +185,8 @@ func TestG3ArchiveServesTheMediaOfAMessageInAttendance(t *testing.T) {
 }
 
 // History captured before the attendance existed keeps its group-pipeline media; the backfill copies it into the conversation without a
-// file (G2), and the archive still serves the group pipeline's file, not "no media".
+// file (G2) and promotes the capture row (G3b): the archive lists the message once, under its conversation id, and still serves the group
+// pipeline's file and caption through the promoted row, not "no media".
 func TestG3HistoryBeforeTheAttendanceKeepsTheGroupPipeline(t *testing.T) {
 	g := newG3(t, false, true) // the history arrives while the flag is still off
 	old := g.image(jid1, "img-old")
@@ -196,9 +200,34 @@ func TestG3HistoryBeforeTheAttendanceKeepsTheGroupPipeline(t *testing.T) {
 	if n := g.count(`SELECT count(*) FROM messages WHERE tenant_id=$1 AND provider_message_id='img-old' AND media_ref=''`, g.tenant); n != 1 {
 		t.Fatalf("backfilled copy without a file: %d", n)
 	}
-	if code, body := g.media(g.admin, g.group, old); code != http.StatusOK || body != "jpeg-bytes-from-the-group-pipeline" {
+	copyID := g.copyOf("img-old")
+	if n := g.count(`SELECT count(*) FROM wa_group_messages WHERE id=$1 AND message_id=$2`, old, copyID); n != 1 {
+		t.Fatal("the copied capture row must be promoted to its copy")
+	}
+	if code, body := g.media(g.admin, g.group, copyID); code != http.StatusOK || body != "jpeg-bytes-from-the-group-pipeline" {
 		t.Fatalf("archive media of pre-attendance history: %d %q", code, body)
 	}
+	g.exec(`INSERT INTO wa_group_message_analysis(tenant_id, group_message_id, kind, engine, status, body) VALUES($1,$2,'description','gemini','done','foto antiga')`, g.tenant, old)
+	caps := g.captions(g.admin)
+	if c := caps[copyID.String()]; c == nil || *c != "foto antiga" {
+		t.Fatalf("caption of promoted history: %v", c)
+	}
+	if _, listed := caps[old.String()]; listed {
+		t.Fatal("the promoted capture row must not be listed next to its copy")
+	}
+	if code, _ := g.media(g.admin, g.group, old); code != http.StatusNotFound {
+		t.Fatalf("the promoted capture id is no longer a message of the archive: %d, want 404", code)
+	}
+}
+
+// copyOf is the id of the message in `messages` with that provider id.
+func (g *g3) copyOf(pmid string) uuid.UUID {
+	g.t.Helper()
+	var id uuid.UUID
+	if err := g.seed.QueryRow(g.ctx, `SELECT id FROM messages WHERE tenant_id=$1 AND provider_message_id=$2`, g.tenant, pmid).Scan(&id); err != nil {
+		g.t.Fatalf("message %s: %v", pmid, err)
+	}
+	return id
 }
 
 func TestG3VisionAnalysesAnAttendedImageExactlyOnceUnderTheGroupConsent(t *testing.T) {
@@ -230,7 +259,7 @@ func TestG3VisionAnalysesAnAttendedImageExactlyOnceUnderTheGroupConsent(t *testi
 	later := groupMsg(g.conn, jid1, "after-img", "e agora?", time.Now().UTC())
 	g.process("after-img", later)
 	var laterID uuid.UUID
-	if err := g.seed.QueryRow(g.ctx, `SELECT id FROM wa_group_messages WHERE tenant_id=$1 AND provider_message_id='after-img'`, g.tenant).Scan(&laterID); err != nil {
+	if err := g.seed.QueryRow(g.ctx, `SELECT id FROM group_message_log WHERE tenant_id=$1 AND provider_message_id='after-img'`, g.tenant).Scan(&laterID); err != nil {
 		t.Fatal(err)
 	}
 	ctxMsgs, err := NewPostgresObserverRepository(g.app).Context(g.ctx, g.tenant, g.group, laterID, time.Now().Add(time.Minute), time.Now().Add(-time.Hour), 10)
