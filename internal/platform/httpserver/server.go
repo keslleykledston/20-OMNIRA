@@ -895,6 +895,8 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 
 	dashboardHandler := dashboardadapters.NewHandler(dbPool)
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/dashboard/snapshot", authnMiddleware(tenantSession(http.HandlerFunc(dashboardHandler.GetSnapshot))))
+	// "Pronto para atender?" for the company administrator (tenant.manage): read-only aggregate of the setup that already exists.
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/dashboard/readiness", authnMiddleware(tenantSession(http.HandlerFunc(dashboardHandler.GetReadiness))))
 
 	auditRec := routingadapters.NewAuditRecorder(auditadapters.NewPostgresAuditEventRepository(dbPool))
 	assignHandler := routingadapters.NewAssignHandler(routingapplication.NewAssigner(

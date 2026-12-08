@@ -565,6 +565,82 @@ paths:
         '403':
           description: Forbidden
 
+  /api/v1/tenants/{tenant_id}/audit:
+    get:
+      operationId: listTenantAudit
+      summary: Company audit (who changed what), newest first
+      tags:
+        - Tenancy
+      description: |
+        Requires audit.read on an active membership of the tenant (403 otherwise). Each item is a whitelist of facts;
+        the raw metadata of an audit row is never returned.
+      security:
+        - Bearer: []
+      parameters:
+        - {name: tenant_id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: from, in: query, schema: {type: string, format: date-time}, description: inclusive lower bound}
+        - {name: to, in: query, schema: {type: string, format: date-time}, description: exclusive upper bound}
+        - {name: action, in: query, schema: {type: string, maxLength: 80}, description: 'full action ("membership.revoked") or a group ending in "." ("membership.")'}
+        - {name: actor, in: query, schema: {type: string, format: uuid}, description: user who acted}
+        - {name: before, in: query, schema: {type: string}, description: cursor returned as next by the previous page}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: One page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  next: {type: string, description: cursor for older events; absent on the last page}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: string, format: uuid}
+                        at: {type: string, format: date-time}
+                        action: {type: string}
+                        resource_type: {type: string}
+                        outcome: {type: string, enum: [success, failure]}
+                        actor_id: {type: string, format: uuid}
+                        actor_name: {type: string}
+                        via: {type: string, enum: [hub]}
+                        facts: {type: object, additionalProperties: true, description: 'only from, to, status, role, role_key, mode, op, phase, login, account_type, identity_type, resolution, can_manage, can_reply; scalar values'}
+        '400':
+          description: Invalid filter or cursor
+        '403':
+          description: Forbidden
+
+  /api/v1/tenants/{tenant_id}/dashboard/readiness:
+    get:
+      operationId: getDashboardReadiness
+      summary: '"Pronto para atender?" checklist of the company administrator'
+      tags:
+        - Tenancy
+      description: Requires tenant.manage on an active membership (403 otherwise). Read-only aggregate of existing setup.
+      security:
+        - Bearer: []
+      parameters:
+        - {name: tenant_id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Each item done or not
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  channel_active: {type: boolean}
+                  agent_with_queue: {type: boolean}
+                  sector_with_hours: {type: boolean}
+                  default_queue: {type: boolean}
+                  crm_configured: {type: boolean}
+                  crm_tested: {type: boolean}
+                  first_conversation: {type: boolean}
+        '403':
+          description: Forbidden
+
   /internal/health/live:
     get:
       operationId: getLivenessProbe
