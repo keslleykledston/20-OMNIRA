@@ -1,6 +1,7 @@
 // Package adapters implements ADR-0015: read-only WhatsApp group messages, kept apart from
-// contacts/conversations/messages. A group stores messages only while an administrator has
-// enabled it; every other group is dropped before anything is persisted.
+// contacts/conversations/messages. A group stores messages while an administrator has enabled it; a
+// group an administrator excluded is always dropped before anything is persisted, and a group nobody
+// classified yet (pending) is dropped too unless the company opted into pending capture (migration 000208).
 package adapters
 
 import (
@@ -20,6 +21,7 @@ import (
 	channeladapters "github.com/omnira/omnira/internal/channels/adapters"
 	channeldomain "github.com/omnira/omnira/internal/channels/domain"
 	channelports "github.com/omnira/omnira/internal/channels/ports"
+	"github.com/omnira/omnira/internal/entitlements"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 )
 
@@ -80,13 +82,81 @@ func (i *Intake) overLimit(ctx context.Context) bool {
 	return i.over
 }
 
+// Group reading states (wa_groups.reading_state, migration 000208).
+const (
+	readingPending  = "pending"
+	readingEnabled  = "enabled"
+	readingExcluded = "excluded"
+)
+
+// intakeDecision is the whole storage rule for one group message, kept pure so it is unit-tested without a database:
+//   - excluded (an administrator turned the group off): always dropped;
+//   - enabled: stored, media included;
+//   - pending or unknown: dropped, unless the company has group_pending_capture on — then stored as pending, text only.
+func intakeDecision(state string, known, captureOn bool) (store, storeMedia bool) {
+	switch {
+	case known && state == readingExcluded:
+		return false, false
+	case known && state == readingEnabled:
+		return true, true
+	default: // pending, or a group this tenant has never seen
+		return captureOn, false
+	}
+}
+
+// resolveGroup finds (or, with pending capture on, registers as pending) the group a message belongs to and says whether
+// the message is kept. The capture switch is only read for pending/unknown groups, so enabled/excluded traffic costs
+// nothing extra. A group row created here is only ever 'pending' (ON CONFLICT DO NOTHING): it never overrides an
+// administrator's decision taken concurrently, and the state is re-read after the insert.
+func (i *Intake) resolveGroup(ctx context.Context, q platformdb.Querier, conn channeldomain.ChannelConnection, jid string) (id uuid.UUID, storeMedia, keep bool, err error) {
+	lookup := func() (uuid.UUID, string, bool, error) {
+		var id uuid.UUID
+		var state string
+		err := q.QueryRow(ctx, `
+			SELECT id, reading_state FROM wa_groups
+			WHERE tenant_id = $1 AND channel_connection_id = $2 AND provider_group_id = $3`,
+			conn.TenantID, conn.ID, jid).Scan(&id, &state)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, "", false, nil
+		}
+		return id, state, err == nil, err
+	}
+	id, state, known, err := lookup()
+	if err != nil {
+		return uuid.Nil, false, false, err
+	}
+	captureOn := false
+	if !known || state == readingPending {
+		if captureOn, err = entitlements.NewChecker(i.pool).Enabled(ctx, conn.TenantID, entitlements.GroupPendingCapture); err != nil {
+			return uuid.Nil, false, false, err
+		}
+	}
+	keep, storeMedia = intakeDecision(state, known, captureOn)
+	if !keep || known {
+		return id, storeMedia, keep, nil
+	}
+	if _, err := q.Exec(ctx, `
+		INSERT INTO wa_groups (tenant_id, channel_connection_id, provider_group_id, reading_state)
+		VALUES ($1, $2, $3, 'pending')
+		ON CONFLICT (tenant_id, channel_connection_id, provider_group_id) DO NOTHING`, conn.TenantID, conn.ID, jid); err != nil {
+		return uuid.Nil, false, false, err
+	}
+	if id, state, known, err = lookup(); err != nil || !known {
+		return uuid.Nil, false, false, err
+	}
+	keep, storeMedia = intakeDecision(state, true, captureOn)
+	return id, storeMedia, keep, nil
+}
+
 // ProcessGroupMessage returns ingested=true when the message was stored, duplicate=true when the
-// provider event was already seen, and both false when the group is unknown or not enabled
-// (dropped: not even the dedup record is written, so nothing about a group nobody enabled persists).
+// provider event was already seen, and both false when the message was dropped (an excluded group, or a
+// pending/unknown one while the company's group_pending_capture is off): not even the dedup record is
+// written, so nothing about a group nobody enabled persists.
 func (i *Intake) ProcessGroupMessage(ctx context.Context, conn channeldomain.ChannelConnection, dedupKey, eventType, digest string, msg channeldomain.InboundGroupMessage) (ingested, duplicate bool, err error) {
 	if i == nil || i.pool == nil || i.events == nil {
 		return false, false, errors.New("groups: intake is not configured")
 	}
+	var pending bool
 
 	err = platformdb.WithSystemTenantSession(ctx, i.pool, conn.TenantID, func(scoped context.Context) error {
 		q := platformdb.QuerierFromContext(scoped, i.pool)
@@ -96,17 +166,11 @@ func (i *Intake) ProcessGroupMessage(ctx context.Context, conn channeldomain.Cha
 		} else if !active {
 			return nil
 		}
-		var groupID uuid.UUID
-		scanErr := q.QueryRow(scoped, `
-			SELECT id FROM wa_groups
-			WHERE tenant_id = $1 AND channel_connection_id = $2 AND provider_group_id = $3 AND enabled`,
-			conn.TenantID, conn.ID, msg.GroupJID).Scan(&groupID)
-		if errors.Is(scanErr, pgx.ErrNoRows) {
-			return nil
+		groupID, storeMedia, keep, err := i.resolveGroup(scoped, q, conn, msg.GroupJID)
+		if err != nil || !keep {
+			return err
 		}
-		if scanErr != nil {
-			return scanErr
-		}
+		pending = !storeMedia
 		dup, err := i.events.MarkReceived(scoped, conn, dedupKey, eventType, digest)
 		if err != nil {
 			return err
@@ -136,8 +200,10 @@ func (i *Intake) ProcessGroupMessage(ctx context.Context, conn channeldomain.Cha
 		}
 		// Media (ADR-0015 addendum 2): only the opaque reference, never bytes here. Setting it on INSERT is
 		// what the wa_group_messages_media_enqueue trigger (migration 000200) watches for.
+		// A pending group (not yet classified) keeps the message text only: no media reference, so the fetch/antivirus/vision
+		// pipeline (wa_group_messages_media_enqueue trigger) never downloads anything for a group nobody enabled.
 		var mediaRef, mimeType string
-		if msg.Media != nil {
+		if msg.Media != nil && storeMedia {
 			mediaRef, mimeType = msg.Media.MediaRef, msg.Media.MimeType
 		}
 		tag, err := q.Exec(scoped, `
@@ -179,6 +245,8 @@ func (i *Intake) ProcessGroupMessage(ctx context.Context, conn channeldomain.Cha
 			outcome = "error"
 		case duplicate:
 			outcome = "duplicate"
+		case ingested && pending:
+			outcome = "ingested_pending"
 		case ingested:
 			outcome = "ingested"
 		}

@@ -77,6 +77,23 @@ var groupPurposes = map[string]bool{
 	"other":               true,
 }
 
+// nextReadingState is the one rule for how an administrator's action moves a group's reading state (migration 000208):
+// an explicit enabled=true/false always wins (enabled / excluded); otherwise classifying or linking the group
+// (classified=true) promotes only a PENDING group to enabled — a group an administrator excluded is never re-enabled
+// by a side effect.
+func nextReadingState(prev string, explicit *bool, classified bool) string {
+	switch {
+	case explicit != nil && *explicit:
+		return readingEnabled
+	case explicit != nil:
+		return readingExcluded
+	case classified && prev == readingPending:
+		return readingEnabled
+	default:
+		return prev
+	}
+}
+
 // Handler serves the group APIs. Authorization is the role->permission matrix of an ACTIVE
 // membership (never a role name) on top of RLS, which scopes every row to the tenant.
 type Handler struct {
@@ -162,12 +179,15 @@ type accountRef struct {
 }
 
 type groupItem struct {
-	ID          uuid.UUID  `json:"id"`
-	Name        string     `json:"name"`
-	Enabled     bool       `json:"enabled"`
-	Purpose     string     `json:"purpose"`
-	AccountID   *uuid.UUID `json:"account_id"`
-	AccountName *string    `json:"account_name"`
+	ID      uuid.UUID `json:"id"`
+	Name    string    `json:"name"`
+	Enabled bool      `json:"enabled"`
+	// ReadingState (migration 000208): pending (nobody decided yet), enabled, or excluded (an administrator turned it off).
+	// Enabled is kept for compatibility and is always ReadingState == "enabled".
+	ReadingState string     `json:"reading_state"`
+	Purpose      string     `json:"purpose"`
+	AccountID    *uuid.UUID `json:"account_id"`
+	AccountName  *string    `json:"account_name"`
 	// AdditionalAccounts: every OTHER client this group also concerns (ADR-0059 addendum 8, e.g. a
 	// "swap"/peering group between two of the tenant's own clients) — never the primary above, always a
 	// slice (empty, never null) so the frontend never special-cases absence.
@@ -190,11 +210,13 @@ type suggestionItem struct {
 }
 
 type availableItem struct {
-	ProviderGroupID  string     `json:"provider_group_id"`
-	Name             string     `json:"name"`
-	ParticipantCount int        `json:"participant_count"`
-	Enabled          bool       `json:"enabled"`
-	GroupID          *uuid.UUID `json:"group_id"`
+	ProviderGroupID  string `json:"provider_group_id"`
+	Name             string `json:"name"`
+	ParticipantCount int    `json:"participant_count"`
+	Enabled          bool   `json:"enabled"`
+	// ReadingState of the stored group (pending/enabled/excluded); null while the group was never stored.
+	ReadingState *string    `json:"reading_state"`
+	GroupID      *uuid.UUID `json:"group_id"`
 }
 
 type messageItem struct {
@@ -227,13 +249,8 @@ func (h *Handler) session(w http.ResponseWriter, r *http.Request, permission str
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return nil, false
 	}
-	var ok bool
-	if err := platformdb.QuerierFromContext(r.Context(), h.pool).QueryRow(r.Context(), `
-		SELECT EXISTS(
-		  SELECT 1 FROM memberships m
-		  JOIN role_permissions rp ON rp.role_id = m.role_id
-		  WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.status='active' AND rp.permission_key=$3)`,
-		tc.TenantID, tc.ActorID, permission).Scan(&ok); err != nil {
+	ok, err := h.hasPermission(r.Context(), tc, permission)
+	if err != nil {
 		http.Error(w, "failed to check permission", http.StatusInternalServerError)
 		return nil, false
 	}
@@ -242,6 +259,28 @@ func (h *Handler) session(w http.ResponseWriter, r *http.Request, permission str
 		return nil, false
 	}
 	return tc, true
+}
+
+func (h *Handler) hasPermission(ctx context.Context, tc *tenancydomain.TenantContext, permission string) (bool, error) {
+	var ok bool
+	err := platformdb.QuerierFromContext(ctx, h.pool).QueryRow(ctx, `
+		SELECT EXISTS(
+		  SELECT 1 FROM memberships m
+		  JOIN role_permissions rp ON rp.role_id = m.role_id
+		  WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.status='active' AND rp.permission_key=$3)`,
+		tc.TenantID, tc.ActorID, permission).Scan(&ok)
+	return ok, err
+}
+
+// pendingHidden reports whether a group's stored history must be hidden from this caller: the history a PENDING group
+// captured (migration 000208, group_pending_capture) was never opted into per group, so only who can classify the group
+// (group.manage) sees it — group.read alone sees it once the group is enabled. Callers answer 404, same as a missing group.
+func (h *Handler) pendingHidden(ctx context.Context, tc *tenancydomain.TenantContext, state string) (bool, error) {
+	if state != readingPending {
+		return false, nil
+	}
+	canManage, err := h.hasPermission(ctx, tc, permManage)
+	return !canManage, err
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -345,7 +384,7 @@ func directoryError(w http.ResponseWriter, err error) {
 }
 
 const groupSelect = `
-	SELECT g.id, g.name, g.enabled, g.purpose, g.account_id, ca.name, g.channel_connection_id, cc.external_account_id,
+	SELECT g.id, g.name, g.enabled, g.reading_state, g.purpose, g.account_id, ca.name, g.channel_connection_id, cc.external_account_id,
 	       g.ai_observer_enabled, g.is_alert_channel, g.last_message_at, lm.author_name, lm.from_me, lm.message_type, left(lm.body, 160)
 	FROM wa_groups g
 	LEFT JOIN customer_accounts ca ON ca.tenant_id = g.tenant_id AND ca.id = g.account_id
@@ -362,7 +401,7 @@ func scanGroup(row pgx.Row) (groupItem, error) {
 	var it groupItem
 	var author, mtype, preview *string
 	var fromMe *bool
-	if err := row.Scan(&it.ID, &it.Name, &it.Enabled, &it.Purpose, &it.AccountID, &it.AccountName, &it.ConnectionID, &it.ConnectionAccount,
+	if err := row.Scan(&it.ID, &it.Name, &it.Enabled, &it.ReadingState, &it.Purpose, &it.AccountID, &it.AccountName, &it.ConnectionID, &it.ConnectionAccount,
 		&it.AIObserverEnabled, &it.IsAlertChannel, &it.LastMessageAt, &author, &fromMe, &mtype, &preview); err != nil {
 		return it, err
 	}
@@ -581,9 +620,10 @@ func (h *Handler) Available(w http.ResponseWriter, r *http.Request) {
 	stored := map[string]struct {
 		id      uuid.UUID
 		enabled bool
+		state   string
 	}{}
 	rows, err := platformdb.QuerierFromContext(r.Context(), h.pool).Query(r.Context(),
-		`SELECT provider_group_id, id, enabled FROM wa_groups WHERE tenant_id = $1 AND channel_connection_id = $2`, tc.TenantID, conn)
+		`SELECT provider_group_id, id, enabled, reading_state FROM wa_groups WHERE tenant_id = $1 AND channel_connection_id = $2`, tc.TenantID, conn)
 	if err != nil {
 		http.Error(w, "failed to list groups", http.StatusInternalServerError)
 		return
@@ -594,8 +634,9 @@ func (h *Handler) Available(w http.ResponseWriter, r *http.Request) {
 		var s struct {
 			id      uuid.UUID
 			enabled bool
+			state   string
 		}
-		if err := rows.Scan(&pid, &s.id, &s.enabled); err != nil {
+		if err := rows.Scan(&pid, &s.id, &s.enabled, &s.state); err != nil {
 			http.Error(w, "failed to read groups", http.StatusInternalServerError)
 			return
 		}
@@ -608,8 +649,8 @@ func (h *Handler) Available(w http.ResponseWriter, r *http.Request) {
 		}
 		it := availableItem{ProviderGroupID: g.JID, Name: g.Name, ParticipantCount: g.ParticipantCount}
 		if s, ok := stored[g.JID]; ok {
-			id := s.id
-			it.Enabled, it.GroupID = s.enabled, &id
+			id, state := s.id, s.state
+			it.Enabled, it.ReadingState, it.GroupID = s.enabled, &state, &id
 		}
 		matches = append(matches, it)
 	}
@@ -680,7 +721,7 @@ func (h *Handler) Enable(w http.ResponseWriter, r *http.Request) {
 		INSERT INTO wa_groups (tenant_id, channel_connection_id, provider_group_id, name, enabled, enabled_by, enabled_at)
 		VALUES ($1,$2,$3,$4,true,$5,now())
 		ON CONFLICT (tenant_id, channel_connection_id, provider_group_id)
-		DO UPDATE SET enabled = true, name = EXCLUDED.name, enabled_by = EXCLUDED.enabled_by, enabled_at = now(), updated_at = now()
+		DO UPDATE SET enabled = true, reading_state = 'enabled', name = EXCLUDED.name, enabled_by = EXCLUDED.enabled_by, enabled_at = now(), updated_at = now()
 		RETURNING id, (xmax = 0)`, tc.TenantID, conn, *req.ProviderGroupID, name, tc.ActorID).Scan(&id, &created)
 	if err != nil {
 		http.Error(w, "failed to enable group", http.StatusInternalServerError)
@@ -735,10 +776,10 @@ func (h *Handler) SetEnabled(w http.ResponseWriter, r *http.Request) {
 	}
 	q := platformdb.QuerierFromContext(r.Context(), h.pool)
 	var prevEnabled, prevAIObserver, prevAlertChannel bool
-	var prevPurpose string
+	var prevPurpose, prevState string
 	var accountID *uuid.UUID
-	err := q.QueryRow(r.Context(), `SELECT enabled, purpose, ai_observer_enabled, is_alert_channel, account_id FROM wa_groups WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tc.TenantID, id).
-		Scan(&prevEnabled, &prevPurpose, &prevAIObserver, &prevAlertChannel, &accountID)
+	err := q.QueryRow(r.Context(), `SELECT enabled, reading_state, purpose, ai_observer_enabled, is_alert_channel, account_id FROM wa_groups WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tc.TenantID, id).
+		Scan(&prevEnabled, &prevState, &prevPurpose, &prevAIObserver, &prevAlertChannel, &accountID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, "group not found", http.StatusNotFound)
 		return
@@ -747,10 +788,7 @@ func (h *Handler) SetEnabled(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read group", http.StatusInternalServerError)
 		return
 	}
-	newEnabled, newPurpose, newAIObserver, newAlertChannel := prevEnabled, prevPurpose, prevAIObserver, prevAlertChannel
-	if req.Enabled != nil {
-		newEnabled = *req.Enabled
-	}
+	newPurpose, newAIObserver, newAlertChannel := prevPurpose, prevAIObserver, prevAlertChannel
 	if req.Purpose != nil {
 		newPurpose = *req.Purpose
 	}
@@ -767,9 +805,9 @@ func (h *Handler) SetEnabled(w http.ResponseWriter, r *http.Request) {
 	// without a separate "Ativar" click the operator would otherwise have to remember. Never overrides an
 	// enabled value the request sent explicitly in the SAME call (a deliberate "classify but keep off" still
 	// works), and never fires on a purpose value that doesn't actually change anything (purposeChanged below).
-	if req.Purpose != nil && req.Enabled == nil && !prevEnabled && *req.Purpose != prevPurpose {
-		newEnabled = true
-	}
+	// Only a PENDING group is promoted (migration 000208): a group an administrator excluded stays excluded.
+	newState := nextReadingState(prevState, req.Enabled, req.Purpose != nil && *req.Purpose != prevPurpose)
+	newEnabled := newState == readingEnabled
 	if newAIObserver && !newEnabled {
 		http.Error(w, "ai_observer_enabled requires the group to be reading (enabled)", http.StatusBadRequest)
 		return
@@ -793,14 +831,14 @@ func (h *Handler) SetEnabled(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "is_alert_channel requires the group to be classified as Interno · Gestão or Interno · Equipe", http.StatusConflict)
 		return
 	}
-	enabledChanged := newEnabled != prevEnabled
+	stateChanged := newState != prevState
 	purposeChanged := newPurpose != prevPurpose
 	aiObserverChanged := newAIObserver != prevAIObserver
 	alertChannelChanged := newAlertChannel != prevAlertChannel
-	if enabledChanged || purposeChanged || aiObserverChanged || alertChannelChanged {
+	if stateChanged || purposeChanged || aiObserverChanged || alertChannelChanged {
 		updateErr := attempt(r.Context(), q, func() error {
 			_, err := q.Exec(r.Context(), `
-				UPDATE wa_groups SET enabled = $3, purpose = $4, ai_observer_enabled = $8, is_alert_channel = $10, updated_at = now(),
+				UPDATE wa_groups SET enabled = $3, reading_state = $12, purpose = $4, ai_observer_enabled = $8, is_alert_channel = $10, updated_at = now(),
 				  enabled_by = CASE WHEN $3 AND NOT $5 THEN $6::uuid ELSE enabled_by END,
 				  enabled_at = CASE WHEN $3 AND NOT $5 THEN now() ELSE enabled_at END,
 				  purpose_set_by = CASE WHEN $7 THEN $6::uuid ELSE purpose_set_by END,
@@ -811,7 +849,7 @@ func (h *Handler) SetEnabled(w http.ResponseWriter, r *http.Request) {
 				  alert_channel_set_at = CASE WHEN $11 THEN now() ELSE alert_channel_set_at END
 				WHERE tenant_id = $1 AND id = $2`,
 				tc.TenantID, id, newEnabled, newPurpose, prevEnabled, tc.ActorID, purposeChanged, newAIObserver, aiObserverChanged,
-				newAlertChannel, alertChannelChanged)
+				newAlertChannel, alertChannelChanged, newState)
 			return err
 		})
 		if updateErr != nil {
@@ -822,12 +860,12 @@ func (h *Handler) SetEnabled(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to save group", http.StatusInternalServerError)
 			return
 		}
-		if enabledChanged {
+		if stateChanged {
 			action := auditdomain.ActionGroupDisabled
 			if newEnabled {
 				action = auditdomain.ActionGroupEnabled
 			}
-			h.record(r, tc, id, action, map[string]any{"created": false})
+			h.record(r, tc, id, action, map[string]any{"created": false, "from": prevState, "to": newState})
 		}
 		if purposeChanged {
 			h.record(r, tc, id, auditdomain.ActionGroupPurposeSet, map[string]any{"from": prevPurpose, "to": newPurpose})
@@ -933,12 +971,20 @@ func (h *Handler) ListMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	q := platformdb.QuerierFromContext(r.Context(), h.pool)
 	var connectionID uuid.UUID
-	if err := q.QueryRow(r.Context(), `SELECT channel_connection_id FROM wa_groups WHERE tenant_id = $1 AND id = $2`, tc.TenantID, id).Scan(&connectionID); err != nil {
+	var state string
+	if err := q.QueryRow(r.Context(), `SELECT channel_connection_id, reading_state FROM wa_groups WHERE tenant_id = $1 AND id = $2`, tc.TenantID, id).Scan(&connectionID, &state); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.Error(w, "group not found", http.StatusNotFound)
 			return
 		}
 		http.Error(w, "failed to read group", http.StatusInternalServerError)
+		return
+	}
+	if hidden, err := h.pendingHidden(r.Context(), tc, state); err != nil {
+		http.Error(w, "failed to read group", http.StatusInternalServerError)
+		return
+	} else if hidden {
+		http.Error(w, "group not found", http.StatusNotFound)
 		return
 	}
 	mentions, err := participantMentionNames(r.Context(), q, tc.TenantID, connectionID)
@@ -1136,8 +1182,8 @@ func (h *Handler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 
 	q := platformdb.QuerierFromContext(r.Context(), h.pool)
 	var prev *uuid.UUID
-	var prevEnabled bool
-	if err := q.QueryRow(r.Context(), `SELECT account_id, enabled FROM wa_groups WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tc.TenantID, id).Scan(&prev, &prevEnabled); err != nil {
+	var prevState string
+	if err := q.QueryRow(r.Context(), `SELECT account_id, reading_state FROM wa_groups WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tc.TenantID, id).Scan(&prev, &prevState); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.Error(w, "group not found", http.StatusNotFound)
 			return
@@ -1173,9 +1219,9 @@ func (h *Handler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 	// leave a group cataloged and addressable (wa_group_id known) but never enabled, and the Hub
 	// Organizer's "Vincular cliente"/Kanban act on it directly, bypassing the enabled-only List filter —
 	// found live in production: a group fully classified and linked to a client that was still never
-	// actually being read. Never overrides a deliberate disable: only fires when the group isn't already
-	// enabled.
-	enableNeeded := !prevEnabled
+	// actually being read. Never overrides a deliberate disable: only a PENDING group is promoted (migration
+	// 000208); an excluded group stays excluded.
+	enableNeeded := nextReadingState(prevState, nil, true) != prevState
 	if accountChanged || enableNeeded {
 		linkErr := attempt(r.Context(), q, func() error {
 			_, err := q.Exec(r.Context(), `
@@ -1183,6 +1229,7 @@ func (h *Handler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 				  account_set_by = CASE WHEN $5 THEN $4::uuid ELSE account_set_by END,
 				  account_set_at = CASE WHEN $5 THEN now() ELSE account_set_at END,
 				  enabled = CASE WHEN $6 THEN true ELSE enabled END,
+				  reading_state = CASE WHEN $6 THEN 'enabled' ELSE reading_state END,
 				  enabled_by = CASE WHEN $6 THEN $4::uuid ELSE enabled_by END,
 				  enabled_at = CASE WHEN $6 THEN now() ELSE enabled_at END,
 				  updated_at = now()
@@ -1300,8 +1347,8 @@ func (h *Handler) AddAdditionalAccount(w http.ResponseWriter, r *http.Request) {
 
 	q := platformdb.QuerierFromContext(r.Context(), h.pool)
 	var primary *uuid.UUID
-	var prevEnabled bool
-	if err := q.QueryRow(r.Context(), `SELECT account_id, enabled FROM wa_groups WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tc.TenantID, id).Scan(&primary, &prevEnabled); err != nil {
+	var prevState string
+	if err := q.QueryRow(r.Context(), `SELECT account_id, reading_state FROM wa_groups WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tc.TenantID, id).Scan(&primary, &prevState); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.Error(w, "group not found", http.StatusNotFound)
 			return
@@ -1363,11 +1410,11 @@ func (h *Handler) AddAdditionalAccount(w http.ResponseWriter, r *http.Request) {
 		h.record(r, tc, id, auditdomain.ActionGroupAdditionalAccountLinked, meta)
 	}
 	// Same reasoning as LinkAccount: adding a client (even a second one) IS an explicit administrator choice
-	// about this specific group, so a group autodiscovery left disabled starts being read here too.
-	if !prevEnabled {
+	// about this specific group, so a PENDING group (migration 000208) starts being read here too; an excluded one stays excluded.
+	if nextReadingState(prevState, nil, true) != prevState {
 		if err := attempt(r.Context(), q, func() error {
 			_, err := q.Exec(r.Context(), `
-				UPDATE wa_groups SET enabled = true, enabled_by = $3, enabled_at = now(), updated_at = now()
+				UPDATE wa_groups SET enabled = true, reading_state = 'enabled', enabled_by = $3, enabled_at = now(), updated_at = now()
 				WHERE tenant_id = $1 AND id = $2`, tc.TenantID, id, tc.ActorID)
 			return err
 		}); err != nil {
@@ -1493,12 +1540,19 @@ func (h *Handler) Participants(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := platformdb.QuerierFromContext(r.Context(), h.pool)
-	var exists bool
-	if err := q.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM wa_groups WHERE tenant_id = $1 AND id = $2)`, tc.TenantID, id).Scan(&exists); err != nil {
+	var state string
+	if err := q.QueryRow(r.Context(), `SELECT reading_state FROM wa_groups WHERE tenant_id = $1 AND id = $2`, tc.TenantID, id).Scan(&state); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			http.Error(w, "group not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, "failed to read group", http.StatusInternalServerError)
 		return
 	}
-	if !exists {
+	if hidden, err := h.pendingHidden(r.Context(), tc, state); err != nil {
+		http.Error(w, "failed to read group", http.StatusInternalServerError)
+		return
+	} else if hidden {
 		http.Error(w, "group not found", http.StatusNotFound)
 		return
 	}
