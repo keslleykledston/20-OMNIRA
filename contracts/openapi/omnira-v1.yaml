@@ -211,6 +211,36 @@ paths:
         '400': { $ref: '#/components/responses/Text400' }
         '401': { $ref: '#/components/responses/Text401' }
         '429': { description: "Too many attempts from this address", content: { text/plain: { schema: { type: string } } } }
+  /me/operations:
+    get:
+      operationId: listMyOperations
+      tags: [Workspace]
+      summary: Operations the caller can work in from the single Workspace (OMNIRA_WORKSPACE_OPS_ENABLED)
+      description: |
+        One entry per (tenant, acting) pair: own active memberships (`acting=member`) and delegated service through a hub
+        where the live chain hub membership, contract, grant and scope gives `conversation.read` (`acting=hub:<id>`).
+        Member and delegate of the same tenant are two entries, never merged. Descriptive only: each
+        `/tenants/{tenant_id}/...` request is authorized again with `X-Omnira-Acting-As: <acting>`.
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Operations, own first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [key, tenant_id, tenant_name, acting]
+                  properties:
+                    key: { type: string, description: "m:<tenant> or h:<hub>:<tenant>" }
+                    tenant_id: { type: string, format: uuid }
+                    tenant_name: { type: string }
+                    acting: { type: string, description: "member or hub:<hub_id>; value of X-Omnira-Acting-As" }
+                    hub_id: { type: string, format: uuid }
+                    hub_name: { type: string }
+        '401': { $ref: '#/components/responses/Text401' }
   /me/devices:
     get:
       operationId: listMyDevices

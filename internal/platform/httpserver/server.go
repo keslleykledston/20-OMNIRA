@@ -518,6 +518,15 @@ func (s *Server) RegisterTenancyHandlers(dbPool *pgxpool.Pool, invitationDeliver
 // RegisterHubHandlers mounts the read-only Hub API (feature-flagged by the caller). Every route runs behind
 // the authn middleware and UserSessionMiddleware: the caller's own RLS session, never system admin. Tenant
 // authority is never taken from the request; see hubadapters.HTTPHandler.
+// RegisterWorkspaceHandlers mounts the single-Workspace discovery route: which operations (tenant, acting) the caller can work in.
+// Independent of the Hub API being on: a person with only own memberships still gets their member operations.
+func (s *Server) RegisterWorkspaceHandlers(dbPool *pgxpool.Pool) {
+	authnMiddleware := authn.WebMiddleware(s.authenticator, s.sessionStore)
+	userSession := tenancyadapters.UserSessionMiddleware(dbPool)
+	h := hubadapters.NewHTTPHandler(dbPool)
+	s.mux.Handle("GET /api/v1/me/operations", authnMiddleware(userSession(http.HandlerFunc(h.ListMyOperations))))
+}
+
 func (s *Server) RegisterHubHandlers(dbPool *pgxpool.Pool, adminAPI, accessAPI, groupOrganizerAPI bool) {
 	if s.authenticator == nil {
 		return

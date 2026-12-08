@@ -219,6 +219,9 @@ func main() {
 	}
 	srv.RegisterInvitationHandlers(dbPool, cfg.DevAuthActive(), cfg.WebBaseURL, invitationSender, invitationLogins)
 	crmHandler := srv.RegisterInboxHandlers(dbPool, cfg)
+	if cfg.WorkspaceOpsEnabled {
+		srv.RegisterWorkspaceHandlers(dbPool)
+	}
 	if cfg.HubAPIEnabled {
 		srv.RegisterHubHandlers(dbPool, cfg.HubAdminAPIEnabled, cfg.HubAccessAPIEnabled, cfg.GroupOrganizerAPIEnabled)
 	}

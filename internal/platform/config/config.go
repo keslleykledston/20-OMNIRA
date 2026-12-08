@@ -62,6 +62,9 @@ type Config struct {
 	// (same mount point as pools/audit). The schema (migrations 000185/000186) exists and is harmless with this off: no route, no
 	// effect. OFF by default; no contract gets the 'groups' management scope automatically either way.
 	GroupOrganizerAPIEnabled bool
+	// WorkspaceOpsEnabled mounts GET /api/v1/me/operations: the (tenant, acting) pairs a person can work in from the single
+	// Workspace (own memberships + delegated hub service). Read-only, describes only; OFF by default.
+	WorkspaceOpsEnabled bool
 	// HubServeEnabled admits requests that declare `X-Omnira-Acting-As: hub:<id>` on the tenant routes (ADR-0040 phase 02). The data layer
 	// does not accept the delegated context yet (phase 03), so turning it on changes nothing for people today; it exists to be tested.
 	HubServeEnabled             bool
@@ -241,6 +244,7 @@ func Load() *Config {
 		HubAdminAPIEnabled:                   getEnv("OMNIRA_HUB_ADMIN_API_ENABLED", "false") == "true",
 		HubAccessAPIEnabled:                  getEnv("OMNIRA_HUB_ACCESS_API_ENABLED", "false") == "true",
 		GroupOrganizerAPIEnabled:             getEnv("OMNIRA_GROUP_ORGANIZER_ENABLED", "false") == "true",
+		WorkspaceOpsEnabled:                  getEnv("OMNIRA_WORKSPACE_OPS_ENABLED", "false") == "true",
 		HubServeEnabled:                      getEnv("OMNIRA_HUB_SERVE_ENABLED", "false") == "true",
 		HubProjectorIntervalSeconds:          getEnvInt("OMNIRA_HUB_PROJECTOR_INTERVAL_SECONDS", 60),
 		HubDistributorEnabled:                getEnv("OMNIRA_HUB_DISTRIBUTOR_ENABLED", "false") == "true",
