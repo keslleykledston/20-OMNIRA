@@ -38,6 +38,7 @@ Efeito prático: quem erra a senha 5 vezes espera um minuto; um atacante deixa d
 ## Ainda em aberto (recomendações, não feitas)
 - **Eventos de login** do realm: estão em log, mas não há painel; considere guardar `LOGIN_ERROR`, `RESET_PASSWORD` e os bloqueios.
 - **Admin do Keycloak** (`/admin/` e `/realms/master/` no nginx público): continua alcançável de fora (item do dono; o realm `master` também está sem brute force).
+  Snippet versionado e procedimento (2026-12-08, não aplicado): `KEYCLOAK-2FA.md`, seção "Console e realm `master` fora do nginx público".
 
 ## Senha só no Keycloak (2026-12-08)
 - Removidas as rotas locais `POST /api/v1/auth/password-reset-request`, `/password-reset` e `/password-change` (respondem 404). Só
