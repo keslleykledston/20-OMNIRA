@@ -1925,6 +1925,8 @@ paths:
         active member of an active hub. Which tenants and queues appear is decided by the server from the
         caller's live grants and service contracts (enforced again by PostgreSQL RLS); no tenant is ever
         chosen by the client, and a `tenant_id` query parameter is rejected with 400.
+        A WhatsApp group's conversation (ADR-0061 G4) is listed only when the hub's contract with that tenant AND the
+        caller's grant both hold `group.read`, and the contract's queue scope covers the conversation's queue.
       parameters:
         - name: hub_id
           in: path

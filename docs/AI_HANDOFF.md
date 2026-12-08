@@ -30,6 +30,7 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 - Testes instáveis — causa raiz e correção (item 10 do dono): heartbeat do agente de release (margem de 53 ms no lease → 600 ms; 3/3 com GOMAXPROCS=1); eventos do Hub (sleep de 900 ms supondo recheck → espera por recheck completo contado); latência da API externa (plano sem estatísticas após carga em massa → ANALYZE; p95 225 ms → 21–32 ms); FlowEditor (espera de 6 s dentro de limite de 5 s → limite alinhado no arquivo).
 - G2b (merge `simp/group-send`, migration 000212): responder ao grupo pelo composer pelo pipeline do 1:1 (WAHA `@g.us`, `reply_to`, anexos), eco do WAHA sem duplicar, mensagem do celular como "device", Cloud API `422 group_send_unsupported`. Postgres real + WAHA falso (httptest); sem WAHA real. Ver ADR-0061 "G2b".
 - Agentes atendem grupos (merge `simp/agent-groups`, migration 000211, ADR-0061 "Agentes"): `tenant_agent` com `group.read`, mesmo escopo de fila/setor da conversa privada; arquivo da aba Grupos sem `group.manage` limitado pelo mesmo escopo; mídia do arquivo exige o grupo da URL e esconde pendente; Hub ainda fechado (G4).
+- G4 grupos pelo Hub (branch `simp/g4-hub-groups`, migration 000214, ADR-0061 "G4 — grupos pelo Hub"): `group.read` no teto do contrato E na concessão, dentro das filas do contrato; `group.manage`/`group.ai.*` nunca delegáveis; projeção, SSE do Hub e da instância com o mesmo filtro; não implantado.
 - Mock Playwright: 50/50 (merge `simp/e2e-mock`): 3 mocks fora do contrato, 5 specs desatualizados por mudança intencional de UI (commits citados nos specs). Bug achado: Conversas entra em laço de requisições quando `GET /tenants` falha.
 - Revisão Codex de 000211/000212 (3ª rodada): zero CRITICAL/HIGH; 2 MEDIUM tratados em `06b4b719` (eco de arquivo durante a resposta do envio duplicava → trava por conversa nos dois lados, teste falha sem ela; ordem da reversão da 000212 documentada).
 - Laço de requisições em Conversas quando `GET /tenants`/`/me/hubs` falha: corrigido em `1f7f22dd` (`retryOnMount: false`; teste falha sem a correção). Vitest 1366/1366.
@@ -55,6 +56,6 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 
 1. Validar com WAHA real num grupo de homologação (id do eco, `reply_to` em mídia, acks, envio pelo composer) — exige o dono e um ambiente de teste.
 2. G3b: mover as FKs de `wa_group_messages` (jobs de inteligência, tópicos, sugestões do observador, mídia/análise de grupo, lotes de arquivo) para `messages` com script de contagem, e só então parar a dupla gravação.
-3. W5/W6 retirada da pilha `/hubs/{hub}/inbox` (W3/W4 feitos sem `/me/inbox` nem SSE por usuário); G4 grupo delegável ao Hub.
+3. W5/W6 retirada da pilha `/hubs/{hub}/inbox` (W3/W4 feitos sem `/me/inbox` nem SSE por usuário); G4 feito na branch `simp/g4-hub-groups` (falta merge).
 4. Escopo original restante: autenticação, onboarding, automações, admin SaaS, instalação/atualização/recuperação.
 5. Publicar a branch só com revisão de segredos e destino autorizado pelo dono.

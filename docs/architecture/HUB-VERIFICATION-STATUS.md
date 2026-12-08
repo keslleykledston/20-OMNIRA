@@ -16,6 +16,13 @@ Vocabulário (a mesma palavra nunca é usada para um nível acima do que foi pro
 
 Estado desta branch: `fix/integrate-lovable-into-omnira`. **Nada do Hub está implantado**; o banco vivo (`omnira_dev`) está na migration 092.
 
+
+## 2026-12-08 — ADR-0061 G4: grupos de WhatsApp pelo Hub com escopo explícito (migration 000214) — NÃO IMPLANTADO (branch `simp/g4-hub-groups`)
+
+- Revoga, com escopo, a decisão "grupos de WhatsApp ficam só para membros" (2026-10-09): `group.read` no teto E na concessão, dentro das filas do contrato. `group.manage`/`group.ai.*` continuam fora do conjunto delegável. Detalhes: ADR-0061 "G4 — grupos pelo Hub".
+- **POSTGRES VERIFIED / HTTP VERIFIED:** `internal/hub/adapters` inteiro (TIMEOUT=40m), com `TestG4GroupScopeInTheDatabase`, `TestG4DelegateClaimsAnswersAndFinalizesAGroup`, `TestG4DemandsOfAGroupThroughTheServiceModule`, `TestG4DelegateNeverReachesTheGroupAdministration`, `TestHubEvents_SignalAGroupConversationOnlyWithGroupRead`, `TestDelegatedRealtimeGroupEventsFollowGroupRead` e os testes de grupo antigos reescritos para "sem `group.read`, nada". Roundtrip da 000214.
+- **Não verificado:** WhatsApp real (nenhuma mensagem enviada; resposta ao grupo provada pela linha de saída gravada), carga real, UI do Hub com grupo em navegador real.
+
 ## Por camada
 
 | Parte | Classe de código | Estado |
