@@ -16,7 +16,7 @@ func asPortError(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, ErrCRMUnauthorized):
+	case errors.Is(err, ErrCRMUnauthorized), errors.Is(err, ErrIXCUnauthorized):
 		return fmt.Errorf("%w: %v", ports.ErrAuthentication, err)
 	case errors.Is(err, ErrCRMNotConfigured), errors.Is(err, ErrIXCNotConfigured):
 		return fmt.Errorf("%w: %v", ports.ErrNotConfigured, err)

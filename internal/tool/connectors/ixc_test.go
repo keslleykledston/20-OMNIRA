@@ -216,8 +216,8 @@ func TestIXCMapsProviderErrorsToIntent(t *testing.T) {
 		status int
 		want   error
 	}{
-		{"credencial invalida", http.StatusUnauthorized, ErrIXCNotConfigured},
-		{"sem permissao", http.StatusForbidden, ErrIXCNotConfigured},
+		{"credencial invalida", http.StatusUnauthorized, ErrIXCUnauthorized},
+		{"sem permissao", http.StatusForbidden, ErrIXCUnauthorized},
 		{"recurso ausente", http.StatusNotFound, ErrIXCNotFound},
 		{"payload invalido", http.StatusBadRequest, ErrIXCRejected},
 		{"rate limit", http.StatusTooManyRequests, ErrIXCUnavailable},

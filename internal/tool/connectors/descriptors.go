@@ -63,10 +63,14 @@ func IXCDescriptor(enabled bool, unavailableReason string) ports.ProviderDescrip
 			{Key: "base_url", Label: "URL do webservice", Type: "text", Required: true,
 				Help:    "Inclui o caminho do webservice.",
 				Example: "https://ixc.exemplo.com.br/webservice/v1"},
-			{Key: "user", Label: "Usuário da API", Type: "text", Required: true,
-				Help: "Usuário com permissão de consultar cliente e abrir chamado."},
+			// O IXC gera um token "ID:HASH" no cadastro do usuário (Configurações do
+			// sistema → Usuários, "Permite acesso ao webservice"); o Basic é
+			// base64("ID:HASH") — wikiapiprovedor.ixcsoft.com.br, config_webservice.
+			{Key: "user", Label: "ID do usuário da API", Type: "text", Required: true,
+				Help:    "Número antes do \":\" no token gerado pelo IXC para o usuário de webservice.",
+				Example: "6", Pattern: "^[0-9]+$"},
 			{Key: "token", Label: "Token da API", Type: "secret", Required: true, Secret: true,
-				Help: "Gerado no IXC em Configurações → API."},
+				Help: "Parte depois do \":\" no token gerado em Configurações do sistema → Usuários (\"Permite acesso ao webservice\")."},
 		}.toPorts(),
 		Displays: []ports.ProviderDisplayDescriptor{},
 	}
