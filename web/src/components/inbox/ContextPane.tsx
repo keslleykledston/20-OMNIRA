@@ -183,6 +183,8 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
       ? conversation.assigned_to_name ? `${conversation.assigned_to_name} (você)` : 'Você'
       : conversation.assigned_to_name || 'Outro atendente';
   const internal = conversation?.conversation_kind === 'internal';
+  // ADR-0061: a WhatsApp group's conversation has no contact; the pane names the group and its company instead
+  const group = conversation?.conversation_kind === 'group';
   const canAct = conversation?.contact_kind !== 'spam' && !closed;
   const [copied, setCopied] = useState(false);
   const copyPhone = async () => {
@@ -331,10 +333,26 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
 
       {!internal && (
         <CollapsibleSection id="service-session" title="Protocolo e tarefas" icon="tickets" defaultOpen>
-          <ServiceSessionPanel conversationId={conversationId} can={can} conversationClosed={closed} />
+          <ServiceSessionPanel conversationId={conversationId} can={can} conversationClosed={closed} group={group} />
         </CollapsibleSection>
       )}
 
+      {group ? (
+        <CollapsibleSection id="group" title="Grupo" icon="users" defaultOpen>
+          <div className="flex items-start gap-3 px-4 pb-3">
+            <div aria-hidden="true" className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full bg-accent-primary-soft text-accent-primary">
+              <Icon name="users" size={20} />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h5 className="break-words font-semibold text-text-primary">{conversation?.group_name || 'Grupo do WhatsApp'}</h5>
+              <p className="m-0 break-words text-sm text-text-secondary">
+                {conversation?.group_account_name ? `Empresa: ${conversation.group_account_name}` : 'Sem empresa vinculada'}
+              </p>
+              <p className="m-0 text-xs text-text-tertiary">Grupo do WhatsApp. Cada demanda é uma tarefa do protocolo.</p>
+            </div>
+          </div>
+        </CollapsibleSection>
+      ) : (
       <CollapsibleSection id="contact" title="Contato" icon="contacts" defaultOpen>
         {/* PRODUCT.7B1C: the "Ver perfil 360°" link was removed: it pointed crm_contact_id (a K3G identity) at /contacts/:id
             (an OMNIRA-internal contact id), two different identity domains. */}
@@ -376,6 +394,7 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
           />
         )}
       </CollapsibleSection>
+      )}
 
       {conversation?.contact_id && onOpenConversation && otherLines.length > 0 && (
         <CollapsibleSection id="channel" title="Outros canais" icon="channels">
@@ -431,7 +450,7 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
       <FinalizeDialog
         open={showFinalize}
         conversationId={conversationId}
-        contactName={conversation?.contact_name}
+        contactName={group ? conversation?.group_name : conversation?.contact_name}
         onClose={() => setShowFinalize(false)}
         onFinalized={(farewell) => emitInboxNotice(conversationId, finalizedNotice(farewell))}
       />

@@ -18,6 +18,9 @@ type ConversationFacts struct {
 	Kind       string
 	AssignedTo *uuid.UUID
 	Channel    string // provider of the line (whatsapp, ...), "" when unknown
+	// GroupAccountID is, for a WhatsApp group's conversation (Kind "group", ADR-0061), the customer account the group is linked to by an
+	// administrator (wa_groups.account_id, group.manage). nil for any other conversation, an unlinked group or a group row the caller cannot read.
+	GroupAccountID *uuid.UUID
 }
 
 // Receipt scopes (one per kind of record that takes an Idempotency-Key).
