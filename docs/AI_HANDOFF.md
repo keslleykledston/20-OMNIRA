@@ -21,7 +21,8 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 - `6afb5813` teste instável do webhook externo corrigido. Vitest completo 1358/1358.
 - Meta: mensagem de grupo (`messages[].group_id`, Groups API) agora é reconhecida e descartada com métrica `omnira_meta_group_messages_skipped_total`, em vez de virar conversa 1:1 com o participante.
 - Outbox em quarentena: métrica `omnira_outbox_quarantined_total`, log com id/motivo e alerta `OutboxQuarantined` (docs/ops/HUB-ALERTS.md).
-- Integração em Postgres real na árvore `5a8f93d0` (antes da G2): groups, intelligence, inbox, waha, routing/engine, worker/delivery, servicectx, flows, external, outbox, platform/httpserver ok; hub/adapters ok isolado (256 s, carga ~15; estoura o timeout de 10 min no conjunto sob carga ~40 — `TIMEOUT=40m scripts/test-integration-one.sh`).
+- Gate de integração completo (Postgres real) na árvore `55f0d350` (após G2): 46/47 pacotes ok; a única falha, `platformrelease/agent` TestReconcile_HeartbeatKeepsLockAliveDuringLongObservation (tempo, pacote não tocado), passa 3/3 isolada. `hub/adapters` estoura 10 min só sob carga ~40 (`TIMEOUT=40m scripts/test-integration-one.sh`).
+- Revisão Codex (2026-12-08, `3c49dd8d..55f0d350`): zero CRITICAL/HIGH; 1 MEDIUM (corrida exclusão × ingestão de grupo) e 3 LOW corrigidos em `05c6eb8c`. Codex não deu resultado por item para SSE, finalize de grupo, `/me/operations`, Meta e outbox.
 - G2 (merge, migration 000210): mensagens de grupos `enabled` copiadas para `messages` com autor (flag de grupo), backfill de 200, finalizar grupo sem contato, RLS em `messages`/`message_media*`/`conversation_closures`, SSE e sinal do Hub sem eventos de grupo para quem não tem `group.read`. Com a flag ligada, a aba Grupos e a visão de IA de grupo perdem a mídia das mensagens copiadas até G3.
 - Mock Playwright: 10 specs falham iguais antes e depois desta branch (pré-existente, não investigado).
 
@@ -34,7 +35,7 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 
 ## Próximo passo executável
 
-1. Revisão Codex da G2 e retroativa (W2, G0, G1, Meta, outbox).
+1. Revisão Codex focada no que ela não cobriu: SSE/bridge de grupo, finalize sem contato, `/me/operations`, 000208 e downs.
 2. G2b: tela da conversa de grupo na inbox (autor por mensagem, composer bloqueado até o envio) e envio ao grupo.
 3. Gate de integração completo na árvore final (não rodar enquanto a árvore muda: o banco-modelo é migrado no início).
 4. Decisão do dono: `tenant_agent` recebe `group.read`? (hoje só supervisor/admin atendem grupos).
