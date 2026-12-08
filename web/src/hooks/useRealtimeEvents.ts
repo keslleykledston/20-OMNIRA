@@ -12,6 +12,11 @@ interface UseRealtimeEventsOptions {
   onError?: (error: Error) => void;
   /** Called after the stream is re-established following a drop: events may have been missed, refetch. */
   onReconnect?: () => void;
+  /**
+   * The operation's own acting value ("member" or "hub:<id>"), sent as is (Workspace operations panel, W4). Absent: the tab's acting hub is
+   * declared for the tab's tenant only, as before.
+   */
+  acting?: string;
 }
 
 const MAX_BACKOFF_MS = 15000;
@@ -22,7 +27,7 @@ const MAX_BACKOFF_MS = 15000;
  * Authorization header (putting the JWT in the URL would leak it into logs). Reconnects
  * with exponential backoff and does not resubscribe when callback identities change.
  */
-export function useRealtimeEvents({ tenantId, conversationId, onEvent, onError, onReconnect }: UseRealtimeEventsOptions) {
+export function useRealtimeEvents({ tenantId, conversationId, onEvent, onError, onReconnect, acting }: UseRealtimeEventsOptions) {
   const onEventRef = useRef(onEvent);
   const onErrorRef = useRef(onError);
   const onReconnectRef = useRef(onReconnect);
@@ -37,9 +42,11 @@ export function useRealtimeEvents({ tenantId, conversationId, onEvent, onError, 
     // Attending through a Hub (ADR-0040 phase 05) the stream declares the same acting context as every other request for the instance; the server admits it
     // in a short transaction, only tells about conversations the contract lets this person see, and ends it within seconds if the access is withdrawn
     // (the reconnect then gets a 404 and the screen shows the notice). The screens keep a slow poll as a net for a dropped stream.
+    // An explicit acting value (an operation of the Workspace panel) is sent whatever the tab acts in, "member" included, so a stream of one
+    // operation never borrows the tab's acting hub.
     const hub = getActingHub();
-    const declaresActing = !!hub && tenantId === getTenantId();
-    const actingHeaders: Record<string, string> = declaresActing ? { [ACTING_HEADER]: `hub:${hub}` } : {};
+    const declaresActing = acting ? acting.startsWith('hub:') : !!hub && tenantId === getTenantId();
+    const actingHeaders: Record<string, string> = acting ? { [ACTING_HEADER]: acting } : declaresActing ? { [ACTING_HEADER]: `hub:${hub}` } : {};
     const url = conversationId
       ? `${API_BASE}/tenants/${tenantId}/inbox/conversations/${conversationId}/events`
       : `${API_BASE}/tenants/${tenantId}/inbox/events`;
@@ -61,12 +68,14 @@ export function useRealtimeEvents({ tenantId, conversationId, onEvent, onError, 
           }
           // Attending through a Hub: 404/403 means the access was withdrawn (the server answers both the same way); retrying only produces refused requests.
           // The screens' own access check (/me/access, every 15 s) drives re-entry and the notice.
-          if (declaresActing && (res.status === 404 || res.status === 403)) return;
+          // An operation of the Workspace panel stops too: its list (poll) shows the error and /me/operations drops it.
+          if ((declaresActing || !!acting) && (res.status === 404 || res.status === 403)) return;
           if (!res.ok || !res.body) throw new Error(`SSE connection failed (HTTP ${res.status})`);
           attempt = 0;
           if (dropped) onReconnectRef.current?.();
           dropped = true; // any later exit of this loop iteration is a drop
           await readEvents(res.body, (data) => {
+            if (stopped) return; // a frame read after the subscription ended (operation switched, screen left) is never delivered
             try {
               const parsed = JSON.parse(data);
               if (parsed && parsed.error) throw new Error(String(parsed.error));
@@ -90,7 +99,7 @@ export function useRealtimeEvents({ tenantId, conversationId, onEvent, onError, 
       stopped = true;
       controller.abort();
     };
-  }, [tenantId, conversationId]);
+  }, [tenantId, conversationId, acting]);
 }
 
 // Minimal SSE parser: events are separated by a blank line; "data:" lines are joined; ":" lines are comments.
