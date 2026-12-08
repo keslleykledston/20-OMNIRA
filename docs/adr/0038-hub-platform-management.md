@@ -218,7 +218,9 @@ Pergunta do ADR §5: os handlers de canal/integração dependem só do `TenantCo
   tem administrador. **Um primeiro administrador por empresa:** novo pedido revoga qualquer convite `first_admin` pendente (qualquer
   e-mail); índice único parcial garante no máximo um pendente; o aceite toma o lock `omnira.tenant-admins:<tenant>` e recusa (409) e
   revoga o convite se a empresa já tem `tenant_admin` ativo (`first_admin_invitation_taken`, SECURITY DEFINER, só responde a quem lê o
-  convite). Migration 000222: a sessão de sistema só insere convite `first_admin`, papel `tenant_admin`, criado por operador de
+  convite). No aceite vale a regra da antiga promoção direta, não a do ADR-0039: a pessoa tem de ser a única conta ativa com o
+  e-mail (`first_admin_account_eligible`), mas pode já atuar em outras empresas/Hub (ex.: admin da K3G que administra várias).
+  Migration 000222: a sessão de sistema só insere convite `first_admin`, papel `tenant_admin`, criado por operador de
   plataforma ativo; a política de 000135 não muda. Falha do Keycloak/SMTP não desfaz a empresa (auditado em
   `platform.company.created.metadata.initial_admin_delivery`).
 - **Desligar pessoa da plataforma:** `POST /api/v1/platform/people/{deactivate,reactivate}` `{"email"}` (só operador de plataforma; 404

@@ -29,3 +29,18 @@ $$ LANGUAGE SQL STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg
 
 REVOKE EXECUTE ON FUNCTION first_admin_invitation_taken(UUID) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION first_admin_invitation_taken(UUID) TO omnira_app;
+
+-- The rule the direct promotion had, kept for the first-administrator invitation (it replaces the ADR-0039 "works in another instance"
+-- refusal of ordinary invitations, so a person who already administers other companies takes a new one): the caller is the one and only
+-- active account with the invitation's e-mail.
+CREATE OR REPLACE FUNCTION first_admin_account_eligible(p_invitation UUID) RETURNS BOOLEAN AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.membership_invitations i
+    WHERE i.id = p_invitation AND i.first_admin AND public.can_read_invitation(i.tenant_id, i.email)
+      AND (SELECT array_agg(u.id) FROM public.users u WHERE lower(u.email) = lower(i.email) AND u.status = 'active')
+          = ARRAY[public.current_user_id()]
+  );
+$$ LANGUAGE SQL STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp;
+
+REVOKE EXECUTE ON FUNCTION first_admin_account_eligible(UUID) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION first_admin_account_eligible(UUID) TO omnira_app;

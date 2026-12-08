@@ -302,3 +302,61 @@ func TestHubAdmin_FirstAdministratorIsOnePersonEvenWithTwoEmails(t *testing.T) {
 		}
 	})
 }
+
+// The first-administrator invitation keeps the rule the direct promotion had (one active account with this e-mail, no ADR-0039 "works in
+// another instance" refusal): a person who already administers other companies (a K3G admin, say) takes a new one. What the direct
+// promotion refused stays refused: an inactive account, or an e-mail shared by more than one active account.
+func TestHubAdmin_FirstAdministratorMayAlreadyWorkElsewhere(t *testing.T) {
+	w := newWorld(t)
+	api := newAdminAPI(t, w)
+	op := w.operator("op", true, true)
+	admins := `SELECT count(*) FROM memberships m JOIN roles r ON r.id = m.role_id WHERE m.tenant_id = $1 AND m.user_id = $2 AND m.status = 'active' AND r.key = 'tenant_admin'`
+
+	t.Run("a member of another company (and of the hub) accepts", func(t *testing.T) {
+		email := "multi-" + uuid.NewString()[:8] + "@example.test"
+		person := w.verifiedPerson("multi", email)
+		w.exec(`INSERT INTO memberships (tenant_id, user_id, role_id, status) VALUES ($1, $2, $3, 'active')`, w.tenant["A"], person, w.role("tenant_admin"))
+		w.exec(`INSERT INTO hub_memberships (hub_id, user_id, role_id) VALUES ($1, $2, $3)`, w.hub, person, w.roleHubAgent)
+		code, body := api.createCompany(t, op, "Mais Uma Ltda", email, "elsewhere-0001")
+		if code != 201 {
+			t.Fatal(code)
+		}
+		co := body["id"].(string)
+		if c, b, _ := api.call("POST", "/api/v1/invitations/"+acceptToken(sentTo(api, email))+"/accept", person, nil, nil); c != 200 {
+			t.Fatalf("accept: %d %s", c, b)
+		}
+		if w.count(admins, co, person) != 1 || w.count(admins, w.tenant["A"], person) != 1 {
+			t.Error("administrator of the new company, and still of the other one")
+		}
+	})
+	t.Run("an inactive account is refused", func(t *testing.T) {
+		email := "inactive-" + uuid.NewString()[:8] + "@example.test"
+		person := w.verifiedPerson("inactive", email)
+		code, body := api.createCompany(t, op, "Inativa Ltda", email, "elsewhere-0002")
+		if code != 201 {
+			t.Fatal(code)
+		}
+		w.exec(`UPDATE users SET status = 'inactive' WHERE id = $1`, person)
+		if c, _, _ := api.call("POST", "/api/v1/invitations/"+acceptToken(sentTo(api, email))+"/accept", person, nil, nil); c < 400 {
+			t.Errorf("an inactive account accepted: %d", c)
+		}
+		if w.count(`SELECT count(*) FROM memberships WHERE tenant_id = $1`, body["id"].(string)) != 0 {
+			t.Error("an inactive account became administrator")
+		}
+	})
+	t.Run("an e-mail shared by two active accounts is refused", func(t *testing.T) {
+		email := "twin-" + uuid.NewString()[:8] + "@example.test"
+		one := w.verifiedPerson("twin-1", email)
+		w.verifiedPerson("twin-2", email)
+		code, body := api.createCompany(t, op, "Gemeos Ltda", email, "elsewhere-0003")
+		if code != 201 {
+			t.Fatal(code)
+		}
+		if c, _, _ := api.call("POST", "/api/v1/invitations/"+acceptToken(sentTo(api, email))+"/accept", one, nil, nil); c < 400 {
+			t.Errorf("an ambiguous e-mail accepted: %d", c)
+		}
+		if w.count(`SELECT count(*) FROM memberships WHERE tenant_id = $1`, body["id"].(string)) != 0 {
+			t.Error("an ambiguous e-mail became administrator")
+		}
+	})
+}

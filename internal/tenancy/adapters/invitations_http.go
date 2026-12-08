@@ -907,7 +907,17 @@ func (h *InvitationsHandler) AcceptInvitation(w http.ResponseWriter, r *http.Req
 		if err := lockPerson(ctx, q, principal.UserID); err != nil {
 			return err
 		}
-		if h.worksElsewhere(ctx, q, tenantID, email) {
+		// A first-administrator invitation keeps the rule the direct promotion had (one active account with this e-mail, the caller), not
+		// ADR-0039's: someone who already administers other companies takes a new one.
+		if firstAdmin {
+			var eligible bool
+			if err := q.QueryRow(ctx, `SELECT first_admin_account_eligible($1)`, invitationID).Scan(&eligible); err != nil {
+				return err
+			}
+			if !eligible {
+				return errInvitationFirstAdminIneligible
+			}
+		} else if h.worksElsewhere(ctx, q, tenantID, email) {
 			return errInvitationOtherInstance
 		}
 
@@ -995,6 +1005,8 @@ func (h *InvitationsHandler) AcceptInvitation(w http.ResponseWriter, r *http.Req
 		http.Error(w, "invalid temporary password", http.StatusUnauthorized)
 	case errors.Is(err, errInvitationOtherInstance):
 		http.Error(w, errOtherInstanceMessage, http.StatusConflict)
+	case errors.Is(err, errInvitationFirstAdminIneligible):
+		http.Error(w, "this account cannot be the company's first administrator (inactive, or the e-mail belongs to more than one account)", http.StatusConflict)
 	case err != nil:
 		http.Error(w, "failed to accept invitation", http.StatusInternalServerError)
 	default:
@@ -1088,13 +1100,14 @@ func (h *InvitationsHandler) recordPlanApplied(ctx context.Context, tenantID, ac
 }
 
 var (
-	errInvitationNotFound        = errors.New("invitation not found")
-	errInvitationAlreadyUsed     = errors.New("invitation already accepted")
-	errInvitationOtherInstance   = errors.New("person already works in another instance")
-	errInvitationRevoked         = errors.New("invitation revoked")
-	errInvitationExpired         = errors.New("invitation expired")
-	errInvitationEmailUnverified = errors.New("invitation e-mail not verified by the identity provider")
-	errInvitationPasswordInvalid = errors.New("invitation temporary password is invalid")
+	errInvitationNotFound             = errors.New("invitation not found")
+	errInvitationAlreadyUsed          = errors.New("invitation already accepted")
+	errInvitationOtherInstance        = errors.New("person already works in another instance")
+	errInvitationFirstAdminIneligible = errors.New("no eligible account for the first administrator")
+	errInvitationRevoked              = errors.New("invitation revoked")
+	errInvitationExpired              = errors.New("invitation expired")
+	errInvitationEmailUnverified      = errors.New("invitation e-mail not verified by the identity provider")
+	errInvitationPasswordInvalid      = errors.New("invitation temporary password is invalid")
 )
 
 // emailVerified: o e-mail do convite só vale como prova de identidade se o IdP afirmou
