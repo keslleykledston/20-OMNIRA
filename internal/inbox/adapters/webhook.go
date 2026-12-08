@@ -71,15 +71,16 @@ func (i *WebhookIntake) ProcessWebhook(ctx context.Context, connection channeldo
 			return nil
 		}
 		// A sender known only by an opaque id (WhatsApp @lid without SenderAlt) that nothing binds to a contact cannot be
-		// ingested, and no retry will change that. The event is still reserved, under a distinct type, so a redelivery is a
-		// duplicate and the loss stays queryable (channel_webhook_events: connection, message id, time — never the content).
+		// ingested now. The loss is recorded under a DERIVED key (message id + suffix), so a redelivery while still
+		// unresolved is a duplicate and the loss stays queryable (connection, message id, time — never the content), while
+		// the message's own key stays free: once the LID is bound, a redelivery is ingested normally (exactly once).
 		if message != nil && message.FromE164 == "" {
 			ok, err := i.inbound.SenderResolvable(scoped, connection, *message)
 			if err != nil {
 				return err
 			}
 			if !ok {
-				duplicate, err = i.events.MarkReceived(scoped, connection, deduplicationKey, eventType+UnresolvedSenderEventSuffix, payloadDigest)
+				duplicate, err = i.events.MarkReceived(scoped, connection, deduplicationKey+UnresolvedSenderEventSuffix, eventType+UnresolvedSenderEventSuffix, payloadDigest)
 				unresolved = err == nil && !duplicate
 				return err
 			}
@@ -114,6 +115,6 @@ func (i *WebhookIntake) ProcessWebhook(ctx context.Context, connection channeldo
 	return duplicate, err
 }
 
-// UnresolvedSenderEventSuffix marks, in channel_webhook_events.event_type, a message that was not ingested because its
-// sender could not be identified (see ProcessWebhook). docs/ops/RUNBOOK-INBOX-WAHA.md has the query.
+// UnresolvedSenderEventSuffix marks, in channel_webhook_events (both provider_event_id and event_type), a message that was not
+// ingested because its sender could not be identified (see ProcessWebhook). docs/ops/RUNBOOK-INBOX-WAHA.md has the query.
 const UnresolvedSenderEventSuffix = ":unresolved_sender"

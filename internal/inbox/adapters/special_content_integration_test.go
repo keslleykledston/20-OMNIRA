@@ -148,9 +148,12 @@ func TestSpecialContentAndLIDSendersOnRealPostgres(t *testing.T) {
 		t.Fatal("an unresolved sender created a contact")
 	}
 	if n := e.n(`SELECT count(*) FROM channel_webhook_events WHERE tenant_id=$1 AND connection_id=$2 AND provider_event_id=$3 AND event_type=$4`,
-		tenantA, connA.ID, "false_"+lid+"_3EB0LIDA1", "message.any"+inboxadapters.UnresolvedSenderEventSuffix); n != 1 {
+		tenantA, connA.ID, "false_"+lid+"_3EB0LIDA1"+inboxadapters.UnresolvedSenderEventSuffix, "message.any"+inboxadapters.UnresolvedSenderEventSuffix); n != 1 {
 		t.Fatalf("unresolved event records: %d, want 1", n)
 	}
+
+	// 2b. Codex MEDIUM 1: the unresolved event must not consume the message's dedup key. Once the LID is bound (below, step 4)
+	//     a redelivery of THIS message enters exactly once (checked after step 4).
 
 	// 3. The same LID binds to a contact in tenant B (message with SenderAlt there). Tenant A must still not resolve it.
 	withAltB := `{"id":"false_` + lid + `_3EB0LIDB1","timestamp":1765000101,"from":"` + lid + `","fromMe":false,"body":"oi B","_data":{"Info":{"SenderAlt":"5592991740090@s.whatsapp.net"}}}`
@@ -182,6 +185,16 @@ func TestSpecialContentAndLIDSendersOnRealPostgres(t *testing.T) {
 	}
 	if p := e.str(`SELECT ct.phone_e164 FROM messages m JOIN conversations c ON c.tenant_id=m.tenant_id AND c.id=m.conversation_id JOIN contacts ct ON ct.tenant_id=c.tenant_id AND ct.id=c.contact_id WHERE m.tenant_id=$1 AND m.body='sem alt'`, tenantA); p != "+5592991740090" {
 		t.Fatalf("resolved contact phone %q", p)
+	}
+	// the first message, unresolved at the time (step 2), is redelivered now that the LID is known: it enters once, and a
+	// second redelivery is a duplicate
+	for i, want := range []int{http.StatusOK, http.StatusOK} {
+		if code := post(connA, unknown); code != want {
+			t.Fatalf("redelivery %d of the once-unresolved message: %d", i, code)
+		}
+	}
+	if n := e.n(`SELECT count(*) FROM messages WHERE tenant_id=$1 AND body='preciso de ajuda'`, tenantA); n != 1 {
+		t.Fatalf("once-unresolved message after the LID was bound: %d rows, want 1", n)
 	}
 	if code := post(connA2, `{"id":"false_`+lid+`_3EB0LIDA5","timestamp":1765000105,"from":"`+lid+`","fromMe":false,"body":"outra linha"}`); code != http.StatusAccepted {
 		t.Fatalf("another line of the same company borrowed the participant binding: %d", code)

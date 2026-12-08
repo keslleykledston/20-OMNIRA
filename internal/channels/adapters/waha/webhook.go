@@ -49,6 +49,8 @@ var (
 var (
 	specialContent = opsmetrics.NewCounter("omnira_waha_inbound_special_content_total", "WAHA private customer messages that are not plain text or media, by type",
 		"type", "location", "contact", "poll", "unsupported", "reaction", "protocol")
+	groupSpecialContent = opsmetrics.NewCounter("omnira_waha_group_special_content_total", "WAHA group messages that are not plain text or media, by type",
+		"type", "location", "contact", "poll", "unsupported", "reaction", "protocol")
 	unresolvedSender = opsmetrics.NewCounter("omnira_waha_lid_sender_total", "WAHA private messages whose @lid sender came without SenderAlt, by outcome",
 		"outcome", "resolved", "unresolved")
 )
@@ -498,10 +500,25 @@ func parseGroupMessage(conn domain.ChannelConnection, payload webhookMessage, re
 			kind = string(mediaKind(payload.Media.MIMEType))
 		}
 	}
-	if payload.Body == "" && !payload.HasMedia {
-		return result, ErrUnsupportedWebhookEvent
-	}
 	body := payload.Body
+	if payload.Body == "" && !payload.HasMedia {
+		// Same representation as a private message (location, contact, poll, placeholder), with the types the group store
+		// accepts: "location", or "other" for the rest (the inbox shows both as text). Reaction/protocol stay 202.
+		special, text, err := specialContentOf(payload)
+		if err != nil {
+			if errors.Is(err, ErrReaction) {
+				groupSpecialContent.Inc("reaction")
+			} else {
+				groupSpecialContent.Inc("protocol")
+			}
+			return result, err
+		}
+		groupSpecialContent.Inc(string(special))
+		kind, body = "other", text
+		if special == domain.ContentLocation {
+			kind = "location"
+		}
+	}
 	if r := []rune(body); len(r) > maxGroupBodyRunes {
 		body = string(r[:maxGroupBodyRunes])
 	}

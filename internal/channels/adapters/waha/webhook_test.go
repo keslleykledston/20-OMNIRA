@@ -208,9 +208,8 @@ func TestParseWebhookReadsGroupMessagesOnTheirOwnBranch(t *testing.T) {
 
 	// Never a 400: unusable group events are "unsupported".
 	for name, payload := range map[string]string{
-		"id too short":     `{"id":"g","timestamp":1710000000,"from":"123@g.us","body":"x"}`,
-		"no text no media": `{"id":"g","timestamp":1710000000,"from":"120363428576999954@g.us","body":""}`,
-		"bad timestamp":    `{"id":"g","timestamp":0,"from":"120363428576999954@g.us","body":"x"}`,
+		"id too short":  `{"id":"g","timestamp":1710000000,"from":"123@g.us","body":"x"}`,
+		"bad timestamp": `{"id":"g","timestamp":0,"from":"120363428576999954@g.us","body":"x"}`,
 	} {
 		if _, err := provider.ParseWebhook(conn, env(payload)); !errors.Is(err, waha.ErrUnsupportedWebhookEvent) {
 			t.Errorf("%s: want unsupported, got %v", name, err)
@@ -744,5 +743,40 @@ func TestUnexpectedContentShapesNeverBreakOrdinaryMessages(t *testing.T) {
 	parsed, err := provider.ParseWebhook(conn, []byte(`{"id":"evt-o3","event":"message.any","session":"`+sessionName(conn)+`","payload":`+empty+`}`))
 	if err != nil || parsed.Message == nil || parsed.Message.ContentKind != domain.ContentUnsupported {
 		t.Fatalf("an undecodable special content must fall back to the placeholder: %+v %v", parsed.Message, err)
+	}
+}
+
+// Codex MEDIUM 2: in a group, location / vCard / poll / anything unknown without text or media is a visible group message
+// (readable body; type "location" or "other", the types wa_group_messages accepts — the inbox shows both as text), never a
+// 202 that loses it. Reaction / protocol stay acknowledged without a message.
+func TestGroupSpecialContentBecomesVisible(t *testing.T) {
+	conn := webhookConnection()
+	provider := newProvider(t, "secret")
+	fx := loadSpecialFixtures(t)
+	group := func(name string) string {
+		var m map[string]any
+		if err := json.Unmarshal(fx[name], &m); err != nil {
+			t.Fatal(err)
+		}
+		m["from"], m["participant"] = "120363428576999954@g.us", "138122474053653@lid"
+		b, _ := json.Marshal(m)
+		return `{"id":"evt-g-` + name + `","event":"message.any","session":"` + sessionName(conn) + `","payload":` + string(b) + `}`
+	}
+	for name, w := range map[string]struct{ typ, contains string }{
+		"location_data":    {"location", "https://www.google.com/maps/search/?api=1&query=-23.561414%2C-46.655881"},
+		"vcard_normalized": {"other", "Telefone: +55 92 99111-0000"},
+		"poll_data":        {"other", "• Manhã"},
+		"unknown_data":     {"other", domain.UnsupportedText},
+		"empty":            {"other", domain.UnsupportedText},
+	} {
+		parsed, err := provider.ParseWebhook(conn, []byte(group(name)))
+		if err != nil || parsed.Group == nil || parsed.Group.Type != w.typ || !strings.Contains(parsed.Group.Text, w.contains) || parsed.Group.AuthorJID != "138122474053653@lid" {
+			t.Errorf("%s: %+v err=%v", name, parsed.Group, err)
+		}
+	}
+	for _, name := range []string{"reaction_data", "protocol_data"} {
+		if _, err := provider.ParseWebhook(conn, []byte(group(name))); !errors.Is(err, waha.ErrUnsupportedWebhookEvent) {
+			t.Errorf("%s in a group: %v, want acknowledged without a message", name, err)
+		}
 	}
 }

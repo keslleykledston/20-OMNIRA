@@ -75,12 +75,14 @@ Nada do cliente some calado (auditoria "Perdas silenciosas"):
 | Reação (`reactionMessage`) | **nada** (não há campo para reação na mensagem; virar mensagem seria ruído) — 202 | `{type="reaction"}`, `channel_webhook_total{status="reaction"}` |
 | Apagar/editar/voto de enquete (`protocolMessage`, `pollUpdateMessage`) | nada — 202 | `{type="protocol"}` |
 
+**Grupos:** mesma representação no parser, com os tipos que a captura de grupo aceita (`location`, ou `other` para contato/enquete/aviso); na conversa do grupo aparecem como texto (mapeamento existente `inboxMessageType`). Métrica `omnira_waha_group_special_content_total{type}`. Na integração com a G3b (000219) nada muda além do parser.
+
 A UI mostra "O cliente enviou uma localização/um contato/uma enquete" acima do texto; só o link de mapa que o próprio servidor escreve vira link. A API externa v1 serve esses tipos como `text` (contrato fechado). Mesma deduplicação (`provider_message_id`), mesma conversa/atendimento. Grupos (ADR-0061) não mudaram.
 
-**Remetente `@lid` sem `_data.Info.SenderAlt`.** O LID é opaco (não é telefone) e `contacts` exige telefone, então ele nunca vira contato novo. A mensagem entra se o **mesmo LID, na mesma conexão**, já está ligado a um contato em `channel_participants` (ligação feita por uma mensagem anterior que veio com `SenderAlt`, ou identidade interna verificada ADR-0018). Senão: 202, nada na conversa, evento guardado (dedup) com `event_type` `…:unresolved_sender`, log `waha: private message from an @lid sender without SenderAlt…` (só `connection_id`) e `omnira_waha_lid_sender_total{outcome="unresolved"}` (`resolved` quando entrou pela ligação). O conteúdo não é guardado (o OMNIRA não guarda payload bruto): veja no celular. Listar as perdas:
+**Remetente `@lid` sem `_data.Info.SenderAlt`.** O LID é opaco (não é telefone) e `contacts` exige telefone, então ele nunca vira contato novo. A mensagem entra se o **mesmo LID, na mesma conexão**, já está ligado a um contato em `channel_participants` (ligação feita por uma mensagem anterior que veio com `SenderAlt`, ou identidade interna verificada ADR-0018). Senão: 202, nada na conversa, perda registrada sob uma chave **derivada** (`provider_event_id` e `event_type` com sufixo `:unresolved_sender`: reentrega ainda não resolvida = duplicata; a chave da mensagem fica livre, então depois que o LID for ligado uma reentrega do WAHA entra uma vez), log `waha: private message from an @lid sender without SenderAlt…` (só `connection_id`) e `omnira_waha_lid_sender_total{outcome="unresolved"}` (`resolved` quando entrou pela ligação). O conteúdo não é guardado (o OMNIRA não guarda payload bruto): veja no celular. Listar as perdas:
 ```sql
 SELECT received_at, connection_id, provider_event_id FROM channel_webhook_events
- WHERE event_type LIKE '%:unresolved_sender' ORDER BY received_at DESC LIMIT 50;   -- como owner, só leitura
+ WHERE event_type LIKE '%:unresolved_sender'  -- provider_event_id = <id da mensagem>:unresolved_sender ORDER BY received_at DESC LIMIT 50;   -- como owner, só leitura
 ```
 Alerta (Prometheus, mesma pilha de `HUB-ALERTS.md`):
 ```yaml
