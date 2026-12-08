@@ -168,16 +168,51 @@ func (h *AuditAPIHandler) listTenantAudit(ctx context.Context, tenant uuid.UUID,
 	return out, nil
 }
 
-// safeFact passes on only a scalar (a short text, a number, a yes/no): never an object or a list someone nested under a known key.
+// safeFact passes on only a scalar (a short text, a number, a yes/no): never an object or a list someone nested under a known key. A known
+// key is no guarantee of its content (a future writer may put an e-mail or a phone under "from"/"to"), so a text that LOOKS like personal
+// data or a credential is dropped too: conservative on purpose, an omitted fact costs less than a leaked one.
 func safeFact(v any) (any, bool) {
 	switch x := v.(type) {
 	case string:
+		if looksSensitive(x) {
+			return nil, false
+		}
 		if r := []rune(x); len(r) > 120 {
 			return string(r[:120]), true
 		}
 		return x, true
-	case float64, bool:
+	case float64:
+		if x >= 1e6 || x <= -1e6 { // 7+ digits: could be a phone or a document number
+			return nil, false
+		}
+		return x, true
+	case bool:
 		return x, true
 	}
 	return nil, false
+}
+
+var (
+	// a run of digits with the usual phone/document separators, holding 7 or more digits
+	digitRun = regexp.MustCompile(`[0-9][0-9 ()+.\-/]*[0-9]`)
+	// a long unbroken run of token/base64 characters
+	tokenRun = regexp.MustCompile(`[A-Za-z0-9+/=_\-]{24,}`)
+)
+
+func looksSensitive(s string) bool {
+	if strings.Contains(s, "@") || tokenRun.MatchString(s) {
+		return true
+	}
+	for _, run := range digitRun.FindAllString(s, -1) {
+		n := 0
+		for _, c := range run {
+			if c >= '0' && c <= '9' {
+				n++
+			}
+		}
+		if n >= 7 {
+			return true
+		}
+	}
+	return false
 }

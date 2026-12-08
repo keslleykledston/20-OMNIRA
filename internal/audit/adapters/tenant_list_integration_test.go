@@ -255,3 +255,25 @@ func TestTenantAuditListFiltersAndPages(t *testing.T) {
 		}
 	}
 }
+
+// A whitelisted key is no guarantee: a future writer may put an e-mail, a phone or a token under "from"/"to"/"login". Those values are dropped.
+func TestTenantAuditListDropsPIILookingValuesEvenUnderAllowedKeys(t *testing.T) {
+	seed, app := auditPools(t)
+	a := auditSeedTenant(t, seed, "aud-pii")
+	admin := auditSeedMember(t, seed, a, "tenant_admin", "active", "Ana Admin")
+	auditSeedEvent(t, seed, a, admin, "contact.updated", time.Now().UTC(),
+		`{"from":"velho@cliente.com","to":"(92) 99999-0000","login":"eyJhbGciOiJIUzI1NiJ9abcdefghijklmnop","status":"+55 92 3232-1010","role":"tenant_agent","mode":"round_robin","op":"added"}`)
+	code, page, body := listAudit(t, app, a, admin, "")
+	if code != http.StatusOK || len(page.Items) != 1 {
+		t.Fatalf("= %d %s", code, body)
+	}
+	for _, leak := range []string{"velho@cliente.com", "99999-0000", "eyJhbGciOiJIUzI1NiJ9", "3232-1010"} {
+		if strings.Contains(body, leak) {
+			t.Errorf("response carries %q: %s", leak, body)
+		}
+	}
+	f := page.Items[0].Facts
+	if f["role"] != "tenant_agent" || f["mode"] != "round_robin" || f["op"] != "added" {
+		t.Errorf("harmless facts must stay: %v", f)
+	}
+}
