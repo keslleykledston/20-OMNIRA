@@ -762,6 +762,20 @@ func main() {
 				log.Printf("Flow AI nodes enabled (provider=%s)\n", cfg.AIProvider)
 			}
 		}
+		// HTTP node (ADR-0019 addendum): only with OMNIRA_FLOWS_HTTP_ENABLED=true and the credentials key; otherwise it takes its error port.
+		if cfg.FlowsHTTPEnabled {
+			private, perr := flowsadapters.ParsePrivateAllow(cfg.FlowsHTTPPrivateAllow)
+			if perr != nil {
+				log.Printf("Flow HTTP node: OMNIRA_FLOWS_HTTP_PRIVATE_ALLOW ignored (no private range opened): %v\n", perr)
+				private = nil
+			}
+			if httpCipher, cerr := channelcrypto.NewAESGCM(cfg.CredentialsKey); cerr != nil {
+				log.Printf("Flow HTTP node disabled: %v\n", cerr)
+			} else {
+				flowEffects.WithHTTP(flowsadapters.NewHTTPGateway(dbPool, httpCipher, flowsadapters.HTTPGatewayOptions{PerMinute: cfg.FlowsHTTPPerMinute, Private: private}))
+				log.Printf("Flow HTTP node enabled (%d companies with private ranges opened)\n", len(private))
+			}
+		}
 		flowEngine := flowsapplication.NewEngine(flowRepo, flowRepo, flowEffects.WithRouting(routingEngine, presenceChecker), flowsapplication.AllExecutorsWith(flowAI)).WithMetrics(flowCounters)
 		if routingEngine != nil { // the overflow chain may start a published flow on a conversation (destination "flow")
 			routingEngine.WithFlowStarter(flowEngine)

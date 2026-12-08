@@ -31,6 +31,7 @@ type PostgresEffects struct {
 	// engineRouting: the central routing engine is on, so a conversation a flow puts in a MANUAL queue also gets its routing job (the engine
 	// never assigns inside a manual queue; it applies the closed-hours notice, the SLA clocks and the overflow chain).
 	engineRouting bool
+	http          ports.HTTPCaller
 }
 
 // WithEngineRouting says the central routing engine is enabled (OMNIRA_ROUTING_ENGINE_ENABLED).
@@ -81,6 +82,22 @@ var _ ports.ServiceFlow = (*PostgresEffects)(nil)
 func (e *PostgresEffects) WithService(s ports.ServiceFlow) *PostgresEffects {
 	e.service = s
 	return e
+}
+
+// WithHTTP enables the HTTP node (ADR-0019 addendum).
+func (e *PostgresEffects) WithHTTP(h ports.HTTPCaller) *PostgresEffects {
+	e.http = h
+	return e
+}
+
+var _ ports.HTTPCaller = (*PostgresEffects)(nil)
+
+// CallHTTP: without a configured gateway the call is not made and the node takes its error port.
+func (e *PostgresEffects) CallHTTP(ctx context.Context, c ports.HTTPCall) (ports.HTTPResult, error) {
+	if e.http == nil {
+		return ports.HTTPResult{Outcome: ports.HTTPUnavailable}, nil
+	}
+	return e.http.CallHTTP(ctx, c)
 }
 
 var errNoService = errors.New("flows: the service context is not available in this environment")

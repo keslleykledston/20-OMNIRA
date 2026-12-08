@@ -140,4 +140,6 @@ const (
 	NodeCreateServiceTask      NodeType = "create_service_task"
 	NodeOpenServiceCase        NodeType = "open_service_case"
 	NodeCloseServiceSession    NodeType = "close_service_session"
+	// ADR-0019 addendum: calls an HTTP API of a destination the company's administrator registered (never a free URL, never a secret in the flow).
+	NodeHTTPRequest NodeType = "http_request"
 )

@@ -127,7 +127,13 @@ type Config struct {
 	// FlowsAIEnabled lets Flow AI nodes call the platform's configured model (also needs OMNIRA_AI_* ready). Off by default:
 	// AI nodes then take their error port.
 	FlowsAIEnabled bool
-	PublicBaseURL  string
+	// FlowsHTTPEnabled lets the HTTP node of the Flow Builder call the destinations the company's administrator registered (ADR-0019 addendum).
+	// Off by default: the node then takes its error port. FlowsHTTPPrivateAllow is the OPERATOR's list of private ranges opened per company
+	// ("<tenant uuid>=<cidr>,..."); FlowsHTTPPerMinute bounds the calls of one company per minute.
+	FlowsHTTPEnabled      bool
+	FlowsHTTPPrivateAllow string
+	FlowsHTTPPerMinute    int
+	PublicBaseURL         string
 	// WebBaseURL: host do frontend como o navegador enxerga (links de e-mail). Diferente
 	// de PublicBaseURL, que é a URL server-to-server usada por webhooks.
 	WebBaseURL string
@@ -280,6 +286,9 @@ func Load() *Config {
 		GroupConversationsEnabled:            getEnv("OMNIRA_GROUP_CONVERSATIONS_ENABLED", "false") == "true",
 		FlowsEnabled:                         getEnv("OMNIRA_FLOWS_ENABLED", "false") == "true",
 		FlowsAIEnabled:                       getEnv("OMNIRA_FLOWS_AI_ENABLED", "false") == "true",
+		FlowsHTTPEnabled:                     getEnv("OMNIRA_FLOWS_HTTP_ENABLED", "false") == "true",
+		FlowsHTTPPrivateAllow:                getEnv("OMNIRA_FLOWS_HTTP_PRIVATE_ALLOW", ""),
+		FlowsHTTPPerMinute:                   getEnvInt("OMNIRA_FLOWS_HTTP_PER_MINUTE", 60),
 		PublicBaseURL:                        os.Getenv("OMNIRA_PUBLIC_BASE_URL"),
 		WebBaseURL:                           os.Getenv("OMNIRA_WEB_BASE_URL"),
 		AllowedOrigins:                       splitList(os.Getenv("OMNIRA_ALLOWED_ORIGINS")),

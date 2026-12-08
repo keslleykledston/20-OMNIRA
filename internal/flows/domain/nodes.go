@@ -74,7 +74,7 @@ func Specs() []NodeSpec {
 		NodeBusinessHours, NodeResolveContact, NodeResolveCustomerCtx, NodeCustomerChoice, NodeFindOpenTickets,
 		NodeCreateTicket, NodeAssignQueue, NodeHumanHandoff, NodeSubflow, NodeAIClassify, NodeAIExtract, NodeAISummarize, NodeEnd,
 		NodeCheckSchedule, NodeCheckAvailability, NodeSelectSector, NodeAssignSector, NodeApplyOverflow, NodeCloseConversation,
-		NodeStartServiceSession, NodeClassifyServiceSession, NodeCreateServiceTask, NodeOpenServiceCase, NodeCloseServiceSession}
+		NodeStartServiceSession, NodeClassifyServiceSession, NodeCreateServiceTask, NodeOpenServiceCase, NodeCloseServiceSession, NodeHTTPRequest}
 	out := make([]NodeSpec, 0, len(order))
 	for _, t := range order {
 		if s, ok := specs[t]; ok {
@@ -614,6 +614,8 @@ func init() {
 			}
 			return a
 		}})
+
+	register(NodeSpec{Type: NodeHTTPRequest, Label: "HTTP request", Category: "data", SideEffect: EffectExternal, Analyze: analyzeHTTP})
 
 	register(NodeSpec{Type: NodeEnd, Label: "End", Category: "flow", SideEffect: EffectNone, Terminal: true,
 		Analyze: func(n Node) NodeAnalysis {
