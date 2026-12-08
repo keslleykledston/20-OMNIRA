@@ -27,9 +27,10 @@ import (
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 )
 
-// engineCandidateLimit bounds the people evaluated per decision. A queue with more members than this is reported (ReasonTruncated)
-// instead of silently starving whoever comes after the limit; a paged candidate walk is the follow-up for queues of that size.
-const engineCandidateLimit = 2000
+// engineCandidateLimit bounds the people evaluated per decision. The window follows the rotation (sectors/adapters.SnapshotWith: people who
+// can take a conversation first, least recently assigned first), so in a bigger queue everyone still gets their turn; when nobody in the window
+// can be assigned the decision says so (ReasonTruncated). A var only so the tests can shrink it.
+var engineCandidateLimit = 2000
 
 type Kind string
 

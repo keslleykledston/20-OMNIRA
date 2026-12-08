@@ -100,6 +100,7 @@ func SnapshotWith(ctx context.Context, q platformdb.Querier, tenant, queueID uui
 		return QueueSnapshot{}, ErrNotFound
 	}
 	rows := map[uuid.UUID]*agentRow{}
+	var fetched []uuid.UUID // in the order read: members in rotation order, then people on call
 	// members of the queue
 	mrows, err := q.Query(ctx, `SELECT qm.user_id, COALESCE(ap.id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(u.display_name, ''),
 		(m.status='active' AND ap.status='active'), qm.active AND qm.available, qm.capacity,
@@ -109,7 +110,11 @@ func SnapshotWith(ctx context.Context, q platformdb.Querier, tenant, queueID uui
 		LEFT JOIN users u ON u.id=qm.user_id
 		LEFT JOIN memberships m ON m.tenant_id=qm.tenant_id AND m.user_id=qm.user_id
 		LEFT JOIN agent_profiles ap ON ap.tenant_id=m.tenant_id AND ap.membership_id=m.id
-		WHERE qm.tenant_id=$1 AND qm.queue_id=$2 AND ($4::uuid IS NULL OR qm.user_id=$4) ORDER BY qm.user_id LIMIT $3`, tenant, queueID, limit+1, opt.Only)
+		WHERE qm.tenant_id=$1 AND qm.queue_id=$2 AND ($4::uuid IS NULL OR qm.user_id=$4)
+		-- the window of a big queue follows the rotation: who can take a conversation at all first, then least recently assigned (the order the
+		-- engine distributes in), so nobody past the limit is starved
+		ORDER BY (qm.active AND qm.available AND COALESCE(m.status='active' AND ap.status='active', false)) DESC, qm.last_assigned_at ASC NULLS FIRST, qm.user_id
+		LIMIT $3`, tenant, queueID, limit+1, opt.Only)
 	if err != nil {
 		return QueueSnapshot{}, err
 	}
@@ -123,6 +128,7 @@ func SnapshotWith(ctx context.Context, q platformdb.Querier, tenant, queueID uui
 		r.member = true
 		r.active = active != nil && *active
 		rows[r.userID] = &r
+		fetched = append(fetched, r.userID)
 	}
 	mrows.Close()
 	if mrows.Err() != nil {
@@ -154,6 +160,7 @@ func SnapshotWith(ctx context.Context, q platformdb.Querier, tenant, queueID uui
 		if r == nil {
 			r = &agentRow{userID: uid, profileID: prof, name: name, active: active != nil && *active, workload: workload}
 			rows[uid] = r
+			fetched = append(fetched, uid)
 		}
 		r.onCall = true
 		if r.member && r.capacity == 0 {
@@ -168,14 +175,12 @@ func SnapshotWith(ctx context.Context, q platformdb.Querier, tenant, queueID uui
 		return QueueSnapshot{}, orows.Err()
 	}
 	truncated := len(rows) > limit
-	ids := make([]uuid.UUID, 0, len(rows))
-	for id := range rows {
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i].String() < ids[j].String() })
-	if len(ids) > limit {
+	ids := fetched
+	if len(ids) > limit { // keep the head of the rotation; the people cut are the most recently served (or the ones who cannot take anything)
 		ids = ids[:limit]
 	}
+	ids = append([]uuid.UUID(nil), ids...)
+	sort.Slice(ids, func(i, j int) bool { return ids[i].String() < ids[j].String() })
 	if err := loadShifts(ctx, q, tenant, queueID, sectorID, at, ids, rows); err != nil {
 		return QueueSnapshot{}, err
 	}
