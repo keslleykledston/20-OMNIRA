@@ -55,24 +55,35 @@ CREATE INDEX group_message_topic_links_capture_idx ON group_message_topic_links 
 CREATE INDEX group_message_topic_links_message_id_idx ON group_message_topic_links (tenant_id, message_id) WHERE message_id IS NOT NULL;
 
 -- ------------------------------------------------------------------------------------------------------------------------ 3. one view
+-- The archive mark: "Apagar histórico" empties the group's archive (Groups tab, external API, group AI) up to that moment. The capture rows are
+-- deleted as before; the attendance's messages are NOT (they are the conversation's history and follow its retention): the log simply stops
+-- showing them as the group's. archive_purge_requested_at is not this mark: it is a request to the archive job, cleared once the files are gone.
+ALTER TABLE wa_groups ADD COLUMN history_cleared_at TIMESTAMPTZ;
+
+-- external_id is the id the external API (and any client that kept one) knows the message by: a promoted capture row keeps lending its id to
+-- its copy, so an id handed out before the promotion still names the same message after it.
 CREATE VIEW group_message_log WITH (security_invoker = true) AS
 SELECT gm.id, gm.tenant_id, gm.group_id, NULL::uuid AS conversation_id, 'capture'::text AS source,
        gm.provider_message_id, gm.author_jid, gm.author_name, gm.from_me, gm.message_type, gm.body, gm.sent_at, gm.created_at,
-       gm.sender_channel_participant_id, gm.reply_to_group_message_id AS reply_to_id, gm.reply_to_external_message_id, gm.media_ref, gm.mime_type
+       gm.sender_channel_participant_id, gm.reply_to_group_message_id AS reply_to_id, gm.reply_to_external_message_id, gm.media_ref, gm.mime_type,
+       gm.id AS external_id
   FROM wa_group_messages gm
  WHERE gm.message_id IS NULL
 UNION ALL
--- a promoted capture row lends its original author name and type (a location stays a location); sent_at is the copy's created_at, which the
--- backfill sets to the capture's sent_at
+-- a promoted capture row lends its original author name and type (a location stays a location) and its id; sent_at is the copy's created_at,
+-- which the backfill sets to the capture's sent_at
 SELECT m.id, m.tenant_id, c.wa_group_id, m.conversation_id, 'conversation'::text,
        m.provider_message_id, COALESCE(p.author_jid, cp.external_participant_id, ''), COALESCE(p.author_name, cp.display_name, ''),
        m.direction = 'outbound', COALESCE(p.message_type, m.message_type), m.body, m.created_at, m.created_at,
-       m.sender_channel_participant_id, m.reply_to_message_id, m.reply_to_external_message_id, m.media_ref, m.mime_type
+       m.sender_channel_participant_id, m.reply_to_message_id, m.reply_to_external_message_id, m.media_ref, m.mime_type,
+       COALESCE(p.id, m.id)
   FROM messages m
   JOIN conversations c ON c.tenant_id = m.tenant_id AND c.id = m.conversation_id AND c.wa_group_id IS NOT NULL
+  JOIN wa_groups wg ON wg.tenant_id = c.tenant_id AND wg.id = c.wa_group_id
   LEFT JOIN channel_participants cp ON cp.tenant_id = m.tenant_id AND cp.id = m.sender_channel_participant_id
   LEFT JOIN wa_group_messages p ON p.tenant_id = m.tenant_id AND p.message_id = m.id
- WHERE m.in_group_conversation AND NOT m.private AND (m.direction = 'inbound' OR m.status IN ('sent', 'delivered', 'read'));
+ WHERE m.in_group_conversation AND NOT m.private AND (m.direction = 'inbound' OR m.status IN ('sent', 'delivered', 'read'))
+   AND (wg.history_cleared_at IS NULL OR m.created_at > wg.history_cleared_at);
 
 GRANT SELECT ON group_message_log TO omnira_app;
 
@@ -142,39 +153,73 @@ BEGIN
 END $$;
 
 -- ------------------------------------------------------------------------------------------------------------------------ 5. group kind
--- Who wrote in a group, from both stores. SECURITY DEFINER so the answer does not depend on whether the caller may read group conversations
--- (a contact reclassification by a member without group.read must not recompute the kind from half the participants); only participant ids
--- leave, only for a tenant the caller belongs to (or a system / Hub-acting session of that tenant).
-CREATE FUNCTION group_sender_participants(p_tenant UUID, p_group UUID) RETURNS SETOF UUID
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+-- The kind of a group is computed from EVERY sender: the capture and the messages of its attendances (after the archive mark, like the log).
+-- SECURITY DEFINER so the answer does not depend on whether the caller may read group conversations (a contact reclassification by a member
+-- without group.read must not recompute from half the participants). Nothing but the kind leaves (no participant id, no group id), and only for
+-- who may change the group row (the wa_groups UPDATE policy: an active member of the tenant, or a system session) or a login that already
+-- bypasses RLS (superuser/BYPASSRLS: an operator or seed script; omnira_app is neither). Anyone else gets NULL and changes nothing.
+CREATE FUNCTION group_kind_writer(p_tenant UUID) RETURNS BOOLEAN
+LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
+  SELECT public.is_system_admin() OR public.has_active_membership(p_tenant, public.current_user_id())
+      OR EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = session_user AND (r.rolsuper OR r.rolbypassrls));
+$$;
+
+CREATE OR REPLACE FUNCTION recompute_group_kind(p_tenant UUID, p_group UUID) RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE n_i INT; n_c INT; n_o INT; n_u INT; v_kind TEXT;
 BEGIN
-  -- Same reach the invoker had before: the tenant's member (wa_group_messages policy), the hub acting for it, or a login that already
-  -- bypasses RLS (superuser/BYPASSRLS, e.g. an operator or seed script; omnira_app is neither).
-  IF NOT (public.is_system_admin() OR public.has_active_membership(p_tenant, public.current_user_id())
-          OR (public.acting_hub() IS NOT NULL AND public.acting_tenant() = p_tenant)
-          OR EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = session_user AND (r.rolsuper OR r.rolbypassrls))) THEN
-    RETURN;
+  IF NOT public.group_kind_writer(p_tenant) THEN
+    RETURN NULL;
   END IF;
-  RETURN QUERY
-    SELECT gm.sender_channel_participant_id FROM public.wa_group_messages gm
+  WITH senders AS (
+    SELECT gm.sender_channel_participant_id AS id FROM public.wa_group_messages gm
      WHERE gm.tenant_id = p_tenant AND gm.group_id = p_group AND gm.sender_channel_participant_id IS NOT NULL
     UNION
     SELECT m.sender_channel_participant_id FROM public.conversations c
+      JOIN public.wa_groups wg ON wg.tenant_id = c.tenant_id AND wg.id = c.wa_group_id
       JOIN public.messages m ON m.tenant_id = c.tenant_id AND m.conversation_id = c.id
-     WHERE c.tenant_id = p_tenant AND c.wa_group_id = p_group AND m.sender_channel_participant_id IS NOT NULL;
+     WHERE c.tenant_id = p_tenant AND c.wa_group_id = p_group AND m.in_group_conversation AND m.sender_channel_participant_id IS NOT NULL
+       AND (wg.history_cleared_at IS NULL OR m.created_at > wg.history_cleared_at)
+  ), parts AS (
+    SELECT DISTINCT cp.id, cp.tenant_id, cp.contact_id, cp.provider, cp.channel_connection_id, cp.external_participant_id
+    FROM senders s
+    JOIN public.channel_participants cp ON cp.tenant_id = p_tenant AND cp.id = s.id
+  ), classed AS (
+    SELECT CASE
+      WHEN EXISTS (
+        SELECT 1 FROM public.user_channel_identities i
+        JOIN public.memberships mb ON mb.tenant_id = i.tenant_id AND mb.user_id = i.user_id AND mb.status = 'active'
+        WHERE i.tenant_id = p.tenant_id AND i.status = 'verified'
+          AND ((i.identity_type = 'provider_participant' AND i.scope = lower(p.provider) || ':' || p.channel_connection_id::text
+                AND i.normalized_value = lower(p.external_participant_id))
+            OR (i.identity_type = 'phone' AND p.external_participant_id ~ '^[0-9]{8,15}@c\.us$'
+                AND i.normalized_value = '+' || split_part(p.external_participant_id, '@', 1)))
+          AND NOT EXISTS (SELECT 1 FROM public.identity_resolution_conflicts x WHERE x.tenant_id = i.tenant_id AND x.identity_id = i.id AND x.status = 'open')
+      ) THEN 'internal'
+      WHEN p.contact_id IS NOT NULL THEN
+        CASE WHEN EXISTS (SELECT 1 FROM public.identity_resolution_conflicts x WHERE x.tenant_id = p.tenant_id AND x.contact_id = p.contact_id AND x.status = 'open') THEN 'unclassified'
+        ELSE (SELECT CASE ct.kind WHEN 'customer' THEN 'customer' WHEN 'unclassified' THEN 'unclassified' ELSE 'other' END
+              FROM public.contacts ct WHERE ct.tenant_id = p.tenant_id AND ct.id = p.contact_id) END
+      ELSE 'unclassified' END AS cls
+    FROM parts p
+  )
+  SELECT count(*) FILTER (WHERE cls = 'internal'), count(*) FILTER (WHERE cls = 'customer'),
+         count(*) FILTER (WHERE cls = 'other'), count(*) FILTER (WHERE cls IS NULL OR cls = 'unclassified')
+  INTO n_i, n_c, n_o, n_u FROM classed;
+  v_kind := public.conversation_kind_from_counts(n_i, n_c, n_o, n_u);
+  UPDATE public.wa_groups SET conversation_kind = v_kind, has_unclassified_participants = (n_u > 0)
+  WHERE tenant_id = p_tenant AND id = p_group AND (conversation_kind <> v_kind OR has_unclassified_participants <> (n_u > 0));
+  RETURN v_kind;
 END $$;
 
-CREATE FUNCTION contact_sender_groups(p_tenant UUID, p_contact UUID) RETURNS SETOF UUID
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+CREATE OR REPLACE FUNCTION recompute_groups_for_contact(p_tenant UUID, p_contact UUID) RETURNS INT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE g UUID; n INT := 0;
 BEGIN
-  -- Same reach the invoker had before: the tenant's member (wa_group_messages policy), the hub acting for it, or a login that already
-  -- bypasses RLS (superuser/BYPASSRLS, e.g. an operator or seed script; omnira_app is neither).
-  IF NOT (public.is_system_admin() OR public.has_active_membership(p_tenant, public.current_user_id())
-          OR (public.acting_hub() IS NOT NULL AND public.acting_tenant() = p_tenant)
-          OR EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = session_user AND (r.rolsuper OR r.rolbypassrls))) THEN
-    RETURN;
+  IF NOT public.group_kind_writer(p_tenant) THEN
+    RETURN 0;
   END IF;
-  RETURN QUERY
+  FOR g IN
     SELECT gm.group_id FROM public.wa_group_messages gm
       JOIN public.channel_participants cp ON cp.tenant_id = gm.tenant_id AND cp.id = gm.sender_channel_participant_id
      WHERE gm.tenant_id = p_tenant AND cp.contact_id = p_contact
@@ -182,51 +227,9 @@ BEGIN
     SELECT c.wa_group_id FROM public.channel_participants cp
       JOIN public.messages m ON m.tenant_id = cp.tenant_id AND m.sender_channel_participant_id = cp.id AND m.in_group_conversation
       JOIN public.conversations c ON c.tenant_id = m.tenant_id AND c.id = m.conversation_id AND c.wa_group_id IS NOT NULL
-     WHERE cp.tenant_id = p_tenant AND cp.contact_id = p_contact;
-END $$;
-
-CREATE OR REPLACE FUNCTION recompute_group_kind(p_tenant UUID, p_group UUID) RETURNS TEXT
-LANGUAGE plpgsql AS $$
-DECLARE n_i INT; n_c INT; n_o INT; n_u INT; v_kind TEXT;
-BEGIN
-  WITH parts AS (
-    SELECT DISTINCT cp.id, cp.tenant_id, cp.contact_id, cp.provider, cp.channel_connection_id, cp.external_participant_id
-    FROM group_sender_participants(p_tenant, p_group) s(id)
-    JOIN channel_participants cp ON cp.tenant_id = p_tenant AND cp.id = s.id
-  ), classed AS (
-    SELECT CASE
-      WHEN EXISTS (
-        SELECT 1 FROM user_channel_identities i
-        JOIN memberships mb ON mb.tenant_id = i.tenant_id AND mb.user_id = i.user_id AND mb.status = 'active'
-        WHERE i.tenant_id = p.tenant_id AND i.status = 'verified'
-          AND ((i.identity_type = 'provider_participant' AND i.scope = lower(p.provider) || ':' || p.channel_connection_id::text
-                AND i.normalized_value = lower(p.external_participant_id))
-            OR (i.identity_type = 'phone' AND p.external_participant_id ~ '^[0-9]{8,15}@c\.us$'
-                AND i.normalized_value = '+' || split_part(p.external_participant_id, '@', 1)))
-          AND NOT EXISTS (SELECT 1 FROM identity_resolution_conflicts x WHERE x.tenant_id = i.tenant_id AND x.identity_id = i.id AND x.status = 'open')
-      ) THEN 'internal'
-      WHEN p.contact_id IS NOT NULL THEN
-        CASE WHEN EXISTS (SELECT 1 FROM identity_resolution_conflicts x WHERE x.tenant_id = p.tenant_id AND x.contact_id = p.contact_id AND x.status = 'open') THEN 'unclassified'
-        ELSE (SELECT CASE ct.kind WHEN 'customer' THEN 'customer' WHEN 'unclassified' THEN 'unclassified' ELSE 'other' END
-              FROM contacts ct WHERE ct.tenant_id = p.tenant_id AND ct.id = p.contact_id) END
-      ELSE 'unclassified' END AS cls
-    FROM parts p
-  )
-  SELECT count(*) FILTER (WHERE cls = 'internal'), count(*) FILTER (WHERE cls = 'customer'),
-         count(*) FILTER (WHERE cls = 'other'), count(*) FILTER (WHERE cls IS NULL OR cls = 'unclassified')
-  INTO n_i, n_c, n_o, n_u FROM classed;
-  v_kind := conversation_kind_from_counts(n_i, n_c, n_o, n_u);
-  UPDATE wa_groups SET conversation_kind = v_kind, has_unclassified_participants = (n_u > 0)
-  WHERE tenant_id = p_tenant AND id = p_group AND (conversation_kind <> v_kind OR has_unclassified_participants <> (n_u > 0));
-  RETURN v_kind;
-END $$;
-
-CREATE OR REPLACE FUNCTION recompute_groups_for_contact(p_tenant UUID, p_contact UUID) RETURNS INT
-LANGUAGE plpgsql AS $$
-DECLARE g UUID; n INT := 0;
-BEGIN
-  FOR g IN SELECT DISTINCT s.id FROM contact_sender_groups(p_tenant, p_contact) s(id) LOOP
-    PERFORM recompute_group_kind(p_tenant, g); n := n + 1;
+     WHERE cp.tenant_id = p_tenant AND cp.contact_id = p_contact
+  LOOP
+    PERFORM public.recompute_group_kind(p_tenant, g); n := n + 1;
   END LOOP;
   RETURN n;
 END $$;

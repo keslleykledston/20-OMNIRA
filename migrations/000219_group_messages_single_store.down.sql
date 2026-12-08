@@ -5,20 +5,41 @@
 --   3. anything that cannot move back stops the rollback (RAISE) instead of being lost.
 -- Nothing is deleted.
 
-ALTER TABLE wa_group_messages DISABLE TRIGGER wa_group_messages_persisted_event; -- a rebuilt row is not a new message: no second AI event
-
--- 1. rebuild the capture row of a message that lives only in `messages` (what group_message_log shows from a conversation)
-INSERT INTO wa_group_messages (tenant_id, group_id, provider_message_id, author_jid, author_name, from_me, message_type, body, sent_at, created_at,
-                               sender_channel_participant_id, reply_to_external_message_id, message_id)
-SELECT m.tenant_id, c.wa_group_id, m.provider_message_id, left(COALESCE(cp.external_participant_id, ''), 100), left(COALESCE(cp.display_name, ''), 200),
-       m.direction = 'outbound', m.message_type, left(m.body, 20000), m.created_at, m.created_at, m.sender_channel_participant_id, m.reply_to_external_message_id, m.id
+-- What goes back to the capture: the group conversation messages group_message_log shows that have no capture row yet. The ones before the
+-- archive mark ("Apagar histórico") are not rebuilt: the owner asked to delete them from the group's archive (they stay in their attendance).
+CREATE TEMP TABLE g3b_rebuild ON COMMIT DROP AS
+SELECT m.id, m.tenant_id, c.wa_group_id AS group_id, m.provider_message_id, m.direction, m.message_type, m.body, m.created_at,
+       m.sender_channel_participant_id, m.reply_to_external_message_id
   FROM messages m
   JOIN conversations c ON c.tenant_id = m.tenant_id AND c.id = m.conversation_id AND c.wa_group_id IS NOT NULL
-  LEFT JOIN channel_participants cp ON cp.tenant_id = m.tenant_id AND cp.id = m.sender_channel_participant_id
+  JOIN wa_groups wg ON wg.tenant_id = c.tenant_id AND wg.id = c.wa_group_id
  WHERE m.in_group_conversation AND NOT m.private AND (m.direction = 'inbound' OR m.status IN ('sent', 'delivered', 'read'))
-   AND m.provider_message_id <> '' AND char_length(m.provider_message_id) <= 300
-   AND NOT EXISTS (SELECT 1 FROM wa_group_messages p WHERE p.tenant_id = m.tenant_id AND p.message_id = m.id)
-ON CONFLICT (tenant_id, group_id, provider_message_id) DO NOTHING;
+   AND (wg.history_cleared_at IS NULL OR m.created_at > wg.history_cleared_at)
+   AND NOT EXISTS (SELECT 1 FROM wa_group_messages p WHERE p.tenant_id = m.tenant_id AND p.message_id = m.id);
+
+-- refuse rather than lose: every one of them must fit the previous capture table, whole
+DO $fit$
+DECLARE n BIGINT;
+BEGIN
+  SELECT count(*) INTO n FROM g3b_rebuild r
+   WHERE r.provider_message_id IS NULL OR char_length(r.provider_message_id) NOT BETWEEN 1 AND 300
+      OR char_length(r.body) > 20000
+      OR r.message_type NOT IN ('text','image','video','audio','document','sticker','location','other')
+      OR EXISTS (SELECT 1 FROM wa_group_messages o WHERE o.tenant_id = r.tenant_id AND o.group_id = r.group_id AND o.provider_message_id = r.provider_message_id);
+  IF n <> 0 THEN
+    RAISE EXCEPTION '000219 down: % group messages in attendances cannot be rebuilt in wa_group_messages (no or too long provider id, body over 20000, unknown type, or a capture row already holds the id); use a forward fix instead', n;
+  END IF;
+END $fit$;
+
+ALTER TABLE wa_group_messages DISABLE TRIGGER wa_group_messages_persisted_event; -- a rebuilt row is not a new message: no second AI event
+
+-- 1. rebuild the capture row of a message that lives only in `messages`
+INSERT INTO wa_group_messages (tenant_id, group_id, provider_message_id, author_jid, author_name, from_me, message_type, body, sent_at, created_at,
+                               sender_channel_participant_id, reply_to_external_message_id, message_id)
+SELECT r.tenant_id, r.group_id, r.provider_message_id, left(COALESCE(cp.external_participant_id, ''), 100), left(COALESCE(cp.display_name, ''), 200),
+       r.direction = 'outbound', r.message_type, r.body, r.created_at, r.created_at, r.sender_channel_participant_id, r.reply_to_external_message_id, r.id
+  FROM g3b_rebuild r
+  LEFT JOIN channel_participants cp ON cp.tenant_id = r.tenant_id AND cp.id = r.sender_channel_participant_id;
 
 ALTER TABLE wa_group_messages ENABLE TRIGGER wa_group_messages_persisted_event;
 
@@ -103,10 +124,10 @@ BEGIN
   RETURN n;
 END $$;
 
-DROP FUNCTION contact_sender_groups(UUID, UUID);
-DROP FUNCTION group_sender_participants(UUID, UUID);
+DROP FUNCTION group_kind_writer(UUID);
 DROP FUNCTION promote_group_capture(UUID, UUID);
 DROP VIEW group_message_log;
+ALTER TABLE wa_groups DROP COLUMN history_cleared_at;
 
 DROP INDEX group_message_topic_links_message_id_idx;
 DROP INDEX group_message_topic_links_capture_idx;

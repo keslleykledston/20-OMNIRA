@@ -132,24 +132,37 @@ SQL
 for v in $(echo "$NEWER" | sort -r); do
   case "$v" in
     000219_*)
-      echo "== down $v must refuse while an AI row could not move back (a message without a provider id has no capture row to rebuild)"
-      sql -c "INSERT INTO messages(id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, provider_message_id)
-                VALUES ('99999999-9999-9999-9999-999999999992','$T','$CONV','$C','inbound','text','sem id','');
-              INSERT INTO wa_group_message_suggestions(tenant_id, message_id, category, summary, confidence)
-                VALUES ('$T','99999999-9999-9999-9999-999999999992','info','s sem id',0.9);"
-      if mig "$PWD/migrations" down "$v" >"$WORK/refuse219.log" 2>&1; then fail "$v down dropped an AI row it could not move back"; fi
-      grep -q "000219 down" "$WORK/refuse219.log" || { cat "$WORK/refuse219.log"; fail "$v refused for another reason"; }
+      echo "== down $v must refuse while a group message of an attendance cannot be rebuilt whole in the capture"
+      for bad in "''|'sem id'" "repeat('x', 301)|'id longo'" "'long-body'|repeat('b', 20001)"; do
+        pm=${bad%%|*}; body=${bad#*|}
+        sql -c "INSERT INTO messages(id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, provider_message_id)
+                  VALUES ('99999999-9999-9999-9999-999999999992','$T','$CONV','$C','inbound','text',$body,$pm)"
+        if mig "$PWD/migrations" down "$v" >"$WORK/refuse219.log" 2>&1; then fail "$v down lost a group message it could not rebuild ($pm)"; fi
+        grep -q "000219 down: 1 group messages in attendances cannot be rebuilt" "$WORK/refuse219.log" || { cat "$WORK/refuse219.log"; fail "$v refused for another reason ($pm)"; }
+        sql -c "DELETE FROM messages WHERE id='99999999-9999-9999-9999-999999999992'"
+      done
+      echo "   refused OK (no provider id, provider id over 300, body over 20000)"
+      echo "== down $v must refuse while an AI row could not move back (a message hidden by 'Apagar histórico' with a job on it)"
+      sql -c "INSERT INTO messages(id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, provider_message_id, created_at)
+                VALUES ('99999999-9999-9999-9999-999999999993','$T','$CONV','$C','inbound','text','apagada do arquivo','hid-1', now() - interval '100 minutes');
+              UPDATE wa_groups SET history_cleared_at = now() - interval '90 minutes' WHERE id='$G_ON';
+              INSERT INTO intelligence_jobs(tenant_id, message_id, pipeline_version) VALUES ('$T','99999999-9999-9999-9999-999999999993','seq-hid');"
+      [ "$(sql -c "SELECT count(*) FROM group_message_log WHERE provider_message_id='hid-1'")" = 0 ] || fail "the archive mark must hide hid-1 from the group log"
+      if mig "$PWD/migrations" down "$v" >"$WORK/refuse219b.log" 2>&1; then fail "$v down dropped an AI row it could not move back"; fi
+      grep -q "000219 down: 1 group AI rows" "$WORK/refuse219b.log" || { cat "$WORK/refuse219b.log"; fail "$v refused for another reason (AI row)"; }
       echo "   refused OK"
-      sql -c "DELETE FROM messages WHERE id='99999999-9999-9999-9999-999999999992'"
+      sql -c "DELETE FROM intelligence_jobs WHERE pipeline_version='seq-hid'"
       echo "== down $v"
       mig "$PWD/migrations" down "$v" | tail -1
       [ "$(sql -c "SELECT count(*) FROM wa_group_messages WHERE provider_message_id='live-1' AND group_id='$G_ON'")" = 1 ] || fail "000219 down: live-1 capture row not rebuilt"
       back=$(sql -c "SELECT count(*) FROM wa_group_message_suggestions s JOIN wa_group_messages g ON g.id=s.group_message_id WHERE g.provider_message_id IN ('live-1','m1','m2','m20')")
       [ "$back" = 4 ] || fail "000219 down: AI rows back on the capture: $back (want 4)"
       [ "$(deps)" = "4/3/2/2/4" ] || fail "000219 down: AI rows after the rollback: $(deps) (want 4/3/2/2/4)"
-      echo "   live-1 rebuilt in the capture, every AI row back on the capture ($(deps))"
-      # leave the data as the baseline had it (live-1 is test data written after the baseline)
-      sql -c "DELETE FROM wa_group_messages WHERE provider_message_id='live-1'; DELETE FROM messages WHERE id='99999999-9999-9999-9999-999999999991'"
+      [ "$(sql -c "SELECT count(*) FROM wa_group_messages WHERE provider_message_id='hid-1'")" = 0 ] || fail "000219 down: a message deleted from the archive came back"
+      [ "$(sql -c "SELECT count(*) FROM messages WHERE provider_message_id='hid-1'")" = 1 ] || fail "000219 down: the attendance lost hid-1"
+      echo "   live-1 rebuilt in the capture, hid-1 stays out of the archive and in its attendance, every AI row back on the capture ($(deps))"
+      # leave the data as the baseline had it (live-1 and hid-1 are test data written after the baseline)
+      sql -c "DELETE FROM wa_group_messages WHERE provider_message_id='live-1'; DELETE FROM messages WHERE id IN ('99999999-9999-9999-9999-999999999991','99999999-9999-9999-9999-999999999993')"
       continue
       ;;
     000209_*)
