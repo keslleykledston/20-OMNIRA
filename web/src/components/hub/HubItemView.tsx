@@ -11,6 +11,7 @@ import FinalizeDialog from '../inbox/FinalizeDialog';
 import { ChannelOrigin, channelLabel } from '../inbox/ChannelOrigin';
 import { Icon } from '../primitives';
 import ProtocolTag from '../service/ProtocolTag';
+import { groupAuthorLabel } from '../../lib/senderLabel';
 
 const TYPE_LABEL: Record<string, string> = { image: 'Imagem', video: 'Vídeo', audio: 'Áudio', document: 'Documento', sticker: 'Figurinha' };
 
@@ -28,6 +29,7 @@ function Bubble({ m }: { m: HubMessage }) {
           outbound ? 'border-accent-primary/10 bg-accent-primary-soft' : 'border-border-subtle bg-surface',
         )}
       >
+        {m.in_group && !outbound && <p className="text-[11.5px] font-medium text-text-secondary">{groupAuthorLabel(m)}</p>}
         {m.body && <p className="whitespace-pre-wrap break-words text-text-primary">{m.body}</p>}
         {attachment && <p className="italic text-text-secondary">{attachment}</p>}
         <p className="mt-0.5 text-right text-[11px] text-text-tertiary">

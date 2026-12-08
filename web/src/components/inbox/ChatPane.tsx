@@ -408,7 +408,7 @@ export default function ChatPane({ conversationId, onBack, onToggleContext }: Ch
                 return (
                   <div key={msg.id} className={turn ? 'mt-1' : undefined}>
                     {dayRule}
-                    <MessageBubble message={msg} sender={firstOfRun ? senderLabel(msg, conversation?.contact_name) : undefined} />
+                    <MessageBubble message={msg} sender={firstOfRun ? senderLabel(msg, conversation?.contact_name, conversation?.conversation_kind === 'group') : undefined} />
                     {canAnswerGroup && msg.status !== 'queued' && (
                       <div className={clsx('flex', msg.direction === 'outbound' ? 'justify-end' : 'justify-start')}>
                         <button
@@ -518,7 +518,7 @@ export default function ChatPane({ conversationId, onBack, onToggleContext }: Ch
         {replyTo && (
           <div className="mb-2 flex items-start gap-2 rounded-control border-l-2 border-accent-primary bg-surface-muted px-2 py-1.5 text-xs">
             <div className="min-w-0 flex-1">
-              <p className="font-medium text-text-primary">Respondendo a {senderLabel(replyTo, conversation?.contact_name) || 'mensagem'}</p>
+              <p className="font-medium text-text-primary">Respondendo a {senderLabel(replyTo, conversation?.contact_name, conversation?.conversation_kind === 'group') || 'mensagem'}</p>
               <p className="truncate text-text-secondary">{replyTo.body || 'Anexo'}</p>
             </div>
             <button type="button" onClick={() => setReplyTo(null)} aria-label="Cancelar resposta" className="text-text-tertiary hover:text-text-primary">
