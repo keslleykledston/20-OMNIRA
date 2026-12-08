@@ -20,14 +20,14 @@ var (
 )
 
 const caseColumns = `id, tenant_id, case_number, case_sequence, title, description, customer_id, category_id, priority, status, assigned_team_id, assigned_agent_id,
-	origin_group_id, origin_session_id, resolution, cancel_reason, created_by_user_id, opened_at, resolved_at, closed_at, cancelled_at, reopen_count, last_reopen_reason,
+	origin_session_id, resolution, cancel_reason, created_by_user_id, opened_at, resolved_at, closed_at, cancelled_at, reopen_count, last_reopen_reason,
 	version, created_at, updated_at`
 
 func scanCase(row pgx.Row) (*domain.Case, error) {
 	c := &domain.Case{}
 	var priority, status string
 	if err := row.Scan(&c.ID, &c.TenantID, &c.CaseNumber, &c.CaseSequence, &c.Title, &c.Description, &c.CustomerID, &c.CategoryID, &priority, &status, &c.AssignedTeamID,
-		&c.AssignedAgentID, &c.OriginGroupID, &c.OriginSessionID, &c.Resolution, &c.CancelReason, &c.CreatedBy, &c.OpenedAt, &c.ResolvedAt, &c.ClosedAt, &c.CancelledAt, &c.ReopenCount, &c.LastReopenReason,
+		&c.AssignedAgentID, &c.OriginSessionID, &c.Resolution, &c.CancelReason, &c.CreatedBy, &c.OpenedAt, &c.ResolvedAt, &c.ClosedAt, &c.CancelledAt, &c.ReopenCount, &c.LastReopenReason,
 		&c.Version, &c.CreatedAt, &c.UpdatedAt); err != nil {
 		return nil, err
 	}
@@ -57,16 +57,6 @@ func (r *PostgresRepository) GetCase(ctx context.Context, id uuid.UUID) (*domain
 	return c, mapErr(err)
 }
 
-func (r *PostgresRepository) GroupExists(ctx context.Context, id uuid.UUID) (bool, error) {
-	tenant, err := tenantOf(ctx)
-	if err != nil {
-		return false, err
-	}
-	var ok bool
-	err = r.q(ctx).QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM wa_groups WHERE tenant_id=$1 AND id=$2)`, tenant, id).Scan(&ok)
-	return ok, err
-}
-
 func (r *PostgresRepository) InsertCase(ctx context.Context, c *domain.Case) error {
 	if tenant, err := tenantOf(ctx); err != nil {
 		return err
@@ -75,10 +65,10 @@ func (r *PostgresRepository) InsertCase(ctx context.Context, c *domain.Case) err
 	}
 	_, err := r.q(ctx).Exec(ctx, `
 		INSERT INTO service_cases (id, tenant_id, case_number, case_sequence, title, description, customer_id, category_id, priority, status, assigned_team_id, assigned_agent_id,
-			origin_session_id, created_by_user_id, opened_at, version, created_at, updated_at, origin_group_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+			origin_session_id, created_by_user_id, opened_at, version, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
 		c.ID, c.TenantID, c.CaseNumber, c.CaseSequence, c.Title, c.Description, c.CustomerID, c.CategoryID, string(c.Priority), string(c.Status), c.AssignedTeamID, c.AssignedAgentID,
-		c.OriginSessionID, c.CreatedBy, c.OpenedAt, c.Version, c.CreatedAt, c.UpdatedAt, c.OriginGroupID)
+		c.OriginSessionID, c.CreatedBy, c.OpenedAt, c.Version, c.CreatedAt, c.UpdatedAt)
 	return mapErr(err)
 }
 
@@ -168,9 +158,6 @@ func (r *PostgresRepository) ListCases(ctx context.Context, f ports.CaseFilter) 
 	add := func(cond string, v any) {
 		args = append(args, v)
 		where = append(where, strings.ReplaceAll(cond, "?", fmt.Sprintf("$%d", len(args))))
-	}
-	if f.GroupID != nil {
-		add("c.origin_group_id = ?", *f.GroupID)
 	}
 	if f.Status != "" {
 		add("c.status = ?", string(f.Status))

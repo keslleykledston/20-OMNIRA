@@ -55,7 +55,6 @@ type caseDTO struct {
 	Status          string     `json:"status"`
 	AssignedTeamID  *uuid.UUID `json:"assigned_team_id"`
 	AssignedAgentID *uuid.UUID `json:"assigned_agent_id"`
-	OriginGroupID   *uuid.UUID `json:"origin_group_id"`
 	OriginSessionID *uuid.UUID `json:"origin_session_id"`
 	Resolution      *string    `json:"resolution"`
 	CancelReason    *string    `json:"cancel_reason"`
@@ -70,7 +69,7 @@ type caseDTO struct {
 
 func toCaseDTO(c *domain.Case) caseDTO {
 	return caseDTO{ID: c.ID, CaseNumber: c.CaseNumber, Title: c.Title, Description: c.Description, CustomerID: c.CustomerID, CategoryID: c.CategoryID,
-		Priority: string(c.Priority), Status: string(c.Status), AssignedTeamID: c.AssignedTeamID, AssignedAgentID: c.AssignedAgentID, OriginGroupID: c.OriginGroupID, OriginSessionID: c.OriginSessionID,
+		Priority: string(c.Priority), Status: string(c.Status), AssignedTeamID: c.AssignedTeamID, AssignedAgentID: c.AssignedAgentID, OriginSessionID: c.OriginSessionID,
 		Resolution: c.Resolution, CancelReason: c.CancelReason, OpenedAt: c.OpenedAt, ResolvedAt: c.ResolvedAt, ClosedAt: c.ClosedAt, CancelledAt: c.CancelledAt,
 		ReopenCount: c.ReopenCount, Version: c.Version, UpdatedAt: c.UpdatedAt}
 }
@@ -170,14 +169,13 @@ func (h *CasesHandler) openCase(w http.ResponseWriter, r *http.Request) {
 		Priority        string     `json:"priority"`
 		AssignedTeamID  *uuid.UUID `json:"assigned_team_id"`
 		AssignedAgentID *uuid.UUID `json:"assigned_agent_id"`
-		GroupID         *uuid.UUID `json:"group_id"`
 		SessionID       *uuid.UUID `json:"session_id"`
 	}
 	if !decode(w, r, &b) {
 		return
 	}
 	res, err := h.svc.OpenCase(r.Context(), domain.CaseOpenInput{Title: b.Title, Description: b.Description, CustomerID: b.CustomerID, CategoryID: b.CategoryID,
-		Priority: domain.Priority(b.Priority), AssignedTeamID: b.AssignedTeamID, AssignedAgentID: b.AssignedAgentID, SessionID: b.SessionID, GroupID: b.GroupID,
+		Priority: domain.Priority(b.Priority), AssignedTeamID: b.AssignedTeamID, AssignedAgentID: b.AssignedAgentID, SessionID: b.SessionID,
 		IdempotencyKey: r.Header.Get("Idempotency-Key")})
 	if err != nil {
 		fail(w, err)
@@ -217,9 +215,6 @@ func (h *CasesHandler) listCases(w http.ResponseWriter, r *http.Request) {
 	f := ports.CaseFilter{Status: domain.CaseStatus(q.Get("status")), Priority: domain.Priority(q.Get("priority")), CaseNumber: q.Get("case_number"), Cursor: q.Get("cursor")}
 	var ok bool
 	if f.OnlyWorking, ok = boolParam(w, r, "working"); !ok {
-		return
-	}
-	if f.GroupID, ok = optUUID(w, r, "group_id"); !ok {
 		return
 	}
 	if f.CustomerID, ok = optUUID(w, r, "customer_id"); !ok {
