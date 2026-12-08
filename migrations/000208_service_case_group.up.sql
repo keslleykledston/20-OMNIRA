@@ -2,9 +2,11 @@
 ALTER TABLE service_cases ADD COLUMN origin_group_id UUID;
 ALTER TABLE service_cases ADD CONSTRAINT service_cases_origin_group_fk FOREIGN KEY (tenant_id, origin_group_id) REFERENCES wa_groups (tenant_id, id) ON DELETE RESTRICT;
 CREATE INDEX service_cases_origin_group_idx ON service_cases (tenant_id, origin_group_id, opened_at DESC, id DESC) WHERE origin_group_id IS NOT NULL;
--- Delegates cannot attach a group until group-level authorization is designed and tested.
+-- Only direct actors with group access may attach a group.
 CREATE POLICY service_cases_group_direct_only ON service_cases AS RESTRICTIVE FOR INSERT
-  WITH CHECK (origin_group_id IS NULL OR acting_hub() IS NULL);
+  WITH CHECK (origin_group_id IS NULL OR (
+    acting_hub() IS NULL AND actor_has_permission(tenant_id, current_user_id(), 'group.read')
+  ));
 CREATE FUNCTION service_case_group_immutable() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   IF NEW.origin_group_id IS DISTINCT FROM OLD.origin_group_id THEN
