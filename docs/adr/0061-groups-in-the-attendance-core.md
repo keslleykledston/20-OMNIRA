@@ -25,7 +25,7 @@ Hoje o grupo vive fora de `conversations` (`wa_groups`, `wa_group_messages`). To
 | G1 | Conversa do grupo, RLS, guardas, `POST .../groups/{id}/attendance` (migration 000209, `OMNIRA_GROUP_CONVERSATIONS_ENABLED`) | Implementado e testado em Postgres real |
 | G2 | Mensagens novas do grupo também em `messages` (entrada) e finalizar sem contato (migration 000210). Envio ao grupo fica para G2b | Entrada e finalizar implementados e testados em Postgres real (não implantado) |
 | G2b | Responder ao grupo pelo composer, pelo pipeline de saída do 1:1 (migration 000212) | Implementado e testado em Postgres real com WAHA falso (não implantado; sem WAHA real) |
-| G3 | groupai, observador e API externa leem `messages`; remover intake e mídia duplicados | A fazer |
+| G3 | Uma cópia de mídia e de análise: aba Grupos, observador e visão leem a mídia e a legenda da cópia em `messages`; visão do inbox sob o consentimento de grupo (sem migration) | Feito em parte (passos 1 e 3 do plano revistos; passo 2 adiado, ver "G3 — o que foi feito"). Testado em Postgres real, não implantado |
 | G4 | Escopo de grupo delegável ao Hub | A fazer, com teste próprio |
 
 ## Consequências
@@ -50,8 +50,8 @@ Com `OMNIRA_GROUP_CONVERSATIONS_ENABLED` ligado (padrão desligado; desligado na
   `automation_mode='none'`, sem job de roteamento, fluxo, aviso ou ticket-placeholder (ticket não tem guarda de grupo na RLS: não é criado).
   A ordenação e a prévia do inbox já são calculadas a partir de `messages`; não há contador de não lidas no inbox do tenant.
 - **Mídia: um download só, pelo pipeline do inbox** (`message_media`: busca, antivírus, transcrição; é o que o inbox serve e o caminho da G3).
-  A linha pendente do pipeline do grupo para a mesma mensagem é removida na mesma transação (ainda invisível ao worker). Consequência até a G3:
-  com a flag ligada, a aba Grupos e a visão de IA do grupo não têm a mídia das mensagens espelhadas.
+  A linha pendente do pipeline do grupo para a mesma mensagem é removida na mesma transação (ainda invisível ao worker). Até a G3, com a flag
+  ligada, a aba Grupos e a visão de IA do grupo não tinham a mídia das mensagens espelhadas; a G3 resolveu (ver "G3 — o que foi feito").
 - **Um evento de IA por mensagem.** `messages_persisted_event` não dispara para mensagem de conversa de grupo: a mesma mensagem já dispara como
   `kind=group` a partir de `wa_group_messages` (inteligência e janela de contexto do 1:1 ficam fora até a G3).
 - **Contexto (backfill).** Quando a conversa do grupo é criada (pela ingestão ou por `POST .../groups/{id}/attendance`), as últimas
@@ -82,7 +82,7 @@ Com `OMNIRA_GROUP_CONVERSATIONS_ENABLED` ligado (padrão desligado; desligado na
 | Histórico | ao abrir a conversa, o backfill copia as últimas 200, de forma idempotente. |
 | Mídia | baixada uma vez. Para grupo habilitado, pelo pipeline do inbox; para pendente, pelo pipeline do grupo, com a mesma quarentena e o mesmo antivírus. A IA só lê grupos `enabled`. |
 | Retenção e exclusão | a mídia segue o expurgo de cada pipeline. "Apagar histórico" (group.manage) apaga a captura; as mensagens já em atendimento seguem a retenção de conversas. |
-| Migração dos dados antigos | não move nada à força: o backfill cobre o que vira atendimento. A cópia em massa fica para G3, com script de verificação. |
+| Migração dos dados antigos | não move nada à força: o backfill cobre o que vira atendimento. A G3 não precisou de cópia em massa (ver "G3 — o que foi feito"). |
 
 **G3 (consolidação, sem tabela nova nem sincronizador):**
 1. Os consumidores (groupai, observador, intelligence, API externa, organizador do Hub e aba Grupos) passam a ler `messages` quando a mensagem está em conversa.
@@ -90,6 +90,53 @@ Com `OMNIRA_GROUP_CONVERSATIONS_ENABLED` ligado (padrão desligado; desligado na
 3. Ao habilitar um grupo, a captura pendente é promovida para a conversa pelo mesmo backfill.
 
 Nenhuma tabela ou dado é removido sem script de verificação de contagem, como `scripts/test-migration-sequence.sh`.
+
+## G3 — o que foi feito (2026-12-08)
+
+Sem migration, sem tabela nova, sem sincronizador e sem cópia em massa. Nada foi apagado.
+
+**Regra (código: `internal/groups/adapters/group_twin.go`).** Cada mensagem de grupo tem a mídia e a análise de imagem numa só cópia: na
+cópia em `messages` (`message_media`, `message_media_analysis`) quando a ingestão a espelhou com arquivo (G2), senão no pipeline do grupo
+(`wa_group_message_media`, `wa_group_message_analysis`). Nunca existem as duas. Todo leitor de grupo procura primeiro a linha do pipeline do
+grupo e, se não houver, a da cópia. A cópia é achada pela chave da deduplicação: empresa, conexão do grupo e id do provedor, só em mensagem
+de conversa de grupo. A consulta roda na sessão de quem chama. Uma pessoa só vê a cópia com `group.read` (RLS da 000210), a mesma permissão
+que o arquivo já exige. Observador e visão rodam como sistema.
+
+- **Aba Grupos.** `GET .../groups/{id}/messages/{mid}/media` serve o arquivo do pipeline do inbox (com o mesmo `409`/`403`/`410` por estado).
+  `image_caption` da lista vem da análise da cópia. Escopo de agente, grupo da URL, pendente só para `group.manage` e `404` para outra
+  empresa: inalterados (rodam antes da leitura).
+- **Observador de IA.** `Claim` e `Context` usam a legenda da cópia. Uma imagem sem texto espera a análise, como antes.
+- **Visão (uma análise).** A visão do pipeline do grupo não acha linha para a mensagem espelhada. A do inbox analisa a cópia uma vez, e agora
+  só com `group_media_enabled` e com o grupo `enabled`. Antes, o consentimento do 1:1 bastava para enviar ao Gemini a imagem de grupo espelhada
+  (falha da G2, coberta por teste).
+- **Sem mudança.** Groupai (resumos), API externa (`/external/groups/...`), inteligência (eventos `kind=group`, tópicos) e prévias leem só
+  texto e continuam em `wa_group_messages`. O texto é idêntico nas duas tabelas (mesma transação). Ali está também o que a conversa não
+  tem: histórico anterior ao atendimento, eco dos nossos envios e períodos sem atendimento.
+
+**Para que serve `wa_group_messages` agora.** É o registro completo do grupo: tudo o que o provedor entregou de um grupo capturado (captura
+pendente, histórico anterior a qualquer atendimento, eco dos nossos envios, mensagens do celular). É também a chave da IA de grupo (jobs de
+inteligência, ligações de tópico, sugestões do observador, lotes de arquivo) e o alvo de "Apagar histórico". Não é uma segunda cópia
+operacional de mídia nem de análise.
+
+**Divergência com o plano acima (passo 2, "a ingestão de grupo `enabled` deixa de gravar em `wa_group_messages`").** Não foi feito nesta
+etapa. Seis tabelas têm FK para `wa_group_messages(id)`: jobs de inteligência, ligações de tópico (3), sugestões, mídia/análise do grupo e
+lotes de arquivo. O evento de IA `kind=group` também nasce do INSERT nela. Parar de gravar exige trocar essas chaves para `messages` (ou
+duplicar a IA de grupo) e tornaria a reversão da 000210 destrutiva: hoje o down apaga as cópias porque o registro do grupo tem todas. O
+passo 2 fica para uma etapa própria (G3b), com migration de chaves e script de contagem. O passo 3 ("ao habilitar, promover a captura
+pendente pelo mesmo backfill") já acontece: a conversa nova copia as últimas 200 do registro do grupo, e a mídia dessa captura continua
+servida pelo pipeline do grupo.
+
+**Flag.** Só existem cópias espelhadas com `OMNIRA_GROUP_CONVERSATIONS_ENABLED` ligado. Desligado, nenhum leitor acha cópia e tudo é como
+antes (provado por teste). A leitura não consulta a flag: se ela for desligada depois de ligada, a mídia já espelhada continua visível.
+
+**Não feito.** O inbox não serve a mídia do histórico copiado pelo backfill nem a das mensagens do celular: a linha tem tipo e legenda, mas
+não tem arquivo. O arquivo continua no pipeline do grupo e aparece na aba Grupos. A transcrição de áudio da cópia não aparece na aba
+Grupos, que nunca teve transcrição.
+
+**Verificado em Postgres real** (RLS no modo enforce): `internal/groups/adapters` `TestG3*` (arquivo serve a mídia da mensagem em atendimento,
+falha antes; histórico anterior ao atendimento continua no pipeline do grupo; visão analisa uma vez e só com consentimento de grupo, falha
+antes; observador lê a legenda da cópia, falha antes; flag desligada e grupo pendente inalterados; Empresa B `404`; sem linhas duplicadas).
+Não implantado; sem WAHA real.
 
 ## Estados de um grupo (decisão 2026-12-08)
 
