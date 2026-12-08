@@ -42,6 +42,8 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 - **Gate na árvore `b8536b22`:** integração completa 47/47.
 
 - W3/W4 Workspace unificado (branch `simp/workspace-w3`, item 8 do dono, PRODUCT-RECOVERY §5.1): painel de operações na tela Conversas (não é workspace novo), fan-out no cliente pela rota existente com o acting de cada operação, streams existentes por operação (até 3) + poll 30 s, troca pelo mecanismo W2 com `?hub=` para membro+delegado do mesmo tenant. Flag `OMNIRA_WORKSPACE_OPS_ENABLED` (off = tela de hoje). Postgres real (fan-out, revogação), Vitest (corridas), Playwright mock 53/53. Sem endpoint novo.
+- W3/W4 (merge `simp/workspace-w3` + `5491e596`, item 8): com `OMNIRA_WORKSPACE_OPS_ENABLED` e 2+ operações, painel de operações (uma seção por operação, contagem de espera, erro próprio, lista expansível) no lugar das abas em telas largas; fan-out no navegador pelas rotas existentes, uma operação por requisição/SSE (até 3 streams extras, resto por polling de 30 s); troca sem reload pelo mecanismo W2. Sem terceiro Workspace; pilha do Hub intacta (W5/W6). Codex: 1 MEDIUM (operação revogada ainda mostrava conversas em cache) e 1 LOW corrigidos com teste. Postgres real + Vitest 1381/1381 + Playwright mock 53/53. Pendente: confirmação do dono sobre a mudança em `docs/ux/HUB-LAYOUT-CONTRACT.md`; a 1440 px o painel de 248 px aperta a coluna de detalhes.
+- **Gate na árvore `5491e596`:** integração completa 47/47.
 
 ## Pendências e riscos conhecidos
 
