@@ -37,6 +37,8 @@ const (
 	ActionGroupEnabled             AuditAction = "group.enabled"
 	ActionGroupDisabled            AuditAction = "group.disabled"
 	ActionGroupHistoryDeleted      AuditAction = "group.history_deleted"
+	// GROUPCONV.1: an attendance (a 'group' conversation) was opened for a group. Metadata: conversation id, created, queue id.
+	ActionGroupAttendanceOpened AuditAction = "group.attendance_opened"
 	// ADR-0060: the group copilot. Metadata is ids, enums and counts only, never a message or a memory text.
 	ActionGroupAIEnabled         AuditAction = "group.ai_enabled"
 	ActionGroupAIDisabled        AuditAction = "group.ai_disabled"

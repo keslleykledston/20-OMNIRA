@@ -411,7 +411,8 @@ func main() {
 	} else {
 		log.Printf("AI integration settings disabled: credential cipher unavailable")
 	}
-	groupsHandler := groupsadapters.NewHandler(dbPool, auditadapters.NewPostgresAuditEventRepository(dbPool), groupDirectory)
+	groupsHandler := groupsadapters.NewHandler(dbPool, auditadapters.NewPostgresAuditEventRepository(dbPool), groupDirectory).
+		WithConversations(cfg.GroupConversationsEnabled) // GROUPCONV.1, off by default
 	// ADR-0015 addendum 2: the SAME cleared-files-only reader shape 1:1 media already uses (mediaadapters.Reader),
 	// against wa_group_message_media instead. Without a media directory a group's media route answers 503, same
 	// as the 1:1 one answers 404 without it.

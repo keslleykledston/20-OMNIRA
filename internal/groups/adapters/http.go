@@ -120,6 +120,9 @@ type Handler struct {
 	// answers 503, never a panic.
 	mediaReader *GroupMediaReader
 
+	// conversations: GROUPCONV.1's attendance endpoint is on (OMNIRA_GROUP_CONVERSATIONS_ENABLED); false = it answers 404.
+	conversations bool
+
 	mu    sync.Mutex
 	cache map[directoryCacheKey]directoryEntry
 	now   func() time.Time

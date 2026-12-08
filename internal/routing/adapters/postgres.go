@@ -93,6 +93,7 @@ func (r *PostgresAssignmentRepository) assignRoundRobinLegacy(ctx context.Contex
 		WITH target AS (
 		  SELECT tenant_id,id,queue_id FROM conversations
 		  WHERE tenant_id=$1 AND id=$2 AND assigned_to_user_id IS NULL AND control_kind IS NULL AND queue_id IS NOT NULL
+		    AND wa_group_id IS NULL -- GROUPCONV.1: a group conversation is assigned by people only
 		  FOR UPDATE
 		), candidate AS (
 		  SELECT qm.id,qm.user_id
@@ -150,6 +151,7 @@ func (r *PostgresAssignmentRepository) assignRoundRobinPresenceAware(ctx context
 	err := q.QueryRow(ctx, `
 		SELECT queue_id FROM conversations
 		WHERE tenant_id=$1 AND id=$2 AND assigned_to_user_id IS NULL AND control_kind IS NULL AND queue_id IS NOT NULL
+		  AND wa_group_id IS NULL -- GROUPCONV.1: a group conversation is assigned by people only
 		FOR UPDATE`, tenantID, conversationID).Scan(&queueID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Not routable (already assigned, no queue, or unknown) — same
@@ -277,7 +279,7 @@ func (r *PostgresAssignmentRepository) tryAssign(ctx context.Context, q platform
 		  FOR UPDATE OF qm SKIP LOCKED
 		), assigned AS (
 		  UPDATE conversations c SET assigned_to_user_id=candidate.user_id,assigned_at=now(),updated_at=now()
-		  FROM candidate WHERE c.tenant_id=$1 AND c.id=$4 AND c.assigned_to_user_id IS NULL AND c.control_kind IS NULL
+		  FROM candidate WHERE c.tenant_id=$1 AND c.id=$4 AND c.assigned_to_user_id IS NULL AND c.control_kind IS NULL AND c.wa_group_id IS NULL
 		  RETURNING c.tenant_id,c.id,candidate.id AS member_id,candidate.user_id
 		), touched AS (
 		  UPDATE queue_members qm SET last_assigned_at=now() FROM assigned a WHERE qm.id=a.member_id RETURNING a.*

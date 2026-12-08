@@ -811,7 +811,7 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 		tenancyadapters.NewPostgresTenantRepository(dbPool),
 	)
 	tenantSession := tenancyadapters.AuthorizationMiddleware(dbPool, authzSvc)
-	handler := inboxadapters.NewInboxAPIHandler(dbPool)
+	handler := inboxadapters.NewInboxAPIHandler(dbPool).WithGroupConversations(cfg != nil && cfg.GroupConversationsEnabled)
 	// SSE: authorize once + periodically in short transactions; never hold a tx while streaming.
 	streamAuth := sessionStreamAuthorizer{pool: dbPool, authz: authzSvc}
 	streamSession := inboxadapters.StreamMiddleware(streamAuth)
@@ -1157,6 +1157,8 @@ func (s *Server) RegisterGroupHandlers(dbPool *pgxpool.Pool, h *groupsadapters.H
 	// ADR-0015 addendum: who writes in a group, identified without a phone (channel_participants, never
 	// contacts/account_id tied to the group — the same participant spans every group on the connection).
 	s.mux.Handle("GET "+base+"/{group_id}/participants", wrap(h.Participants))
+	// GROUPCONV.1: open (or return) the group's attendance conversation; 404 while OMNIRA_GROUP_CONVERSATIONS_ENABLED is off.
+	s.mux.Handle("POST "+base+"/{group_id}/attendance", wrap(h.OpenAttendance))
 	s.mux.Handle("PUT "+base+"/participants/{participant_id}/details", wrap(h.SetParticipantAlias))
 	// company/link (not .../participants/{participant_id}/company): Go's ServeMux (1.22+) refuses the shorter
 	// shape as an unresolvable conflict with DELETE .../groups/{group_id}/accounts/{account_id} above — both are

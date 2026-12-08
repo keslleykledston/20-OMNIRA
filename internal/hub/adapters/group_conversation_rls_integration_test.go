@@ -1,0 +1,259 @@
+package adapters_test
+
+// GROUPCONV.1 (migration 000209) on a real PostgreSQL, runtime role under RLS: a WhatsApp group's conversation and everything that hangs off it
+// (service session, case, task, context event) is reachable only by a person of the tenant whose active role holds group.read, or by a system
+// session. A Hub delegate whose contract covers the group's queue - acting or not, with group.read delegated or not - reaches none of it, and a
+// case/task can never bridge a group session to a session the delegate does see.
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	platformdb "github.com/omnira/omnira/internal/platform/db"
+	"github.com/omnira/omnira/internal/platform/sessionctx"
+)
+
+type groupConvWorld struct {
+	*world
+	conn, group, groupB uuid.UUID
+	conv                uuid.UUID // the group conversation of tenant A, in queue1[A] (the queue the delegate's contract covers)
+	session, caseID     uuid.UUID // a service session on it and a case born from that session
+	task, event         uuid.UUID
+	plainSession        uuid.UUID // a session on the ordinary conversation conv["A"] (same queue): what the delegate DOES see
+}
+
+// sys runs statements as the system (owner pool + a system session context): fixtures that pass every trigger the way a worker would.
+func (w *world) sys(fn func(ctx context.Context, q platformdb.Querier)) {
+	w.t.Helper()
+	tx, err := w.owner.Begin(w.ctx)
+	w.must(err)
+	defer tx.Rollback(w.ctx)
+	w.must(sessionctx.Set(w.ctx, tx, uuid.Nil, true))
+	fn(w.ctx, tx)
+	w.must(tx.Commit(w.ctx))
+}
+
+func (w *world) tenantMember(tenantKey, role, status string) uuid.UUID {
+	u := w.user("member-" + role)
+	w.exec(`INSERT INTO memberships (tenant_id, user_id, role_id, status) VALUES ($1, $2, $3, $4)`, w.tenant[tenantKey], u, w.role(role), status)
+	return u
+}
+
+func newGroupConvWorld(t *testing.T) *groupConvWorld {
+	w := newWorld(t)
+	g := &groupConvWorld{world: w}
+	g.conn = w.channelConnection("A")
+	g.group = w.waGroup("A", g.conn, "120363000000000091@g.us", "Grupo do cliente", true)
+	connB := w.channelConnection("B")
+	g.groupB = w.waGroup("B", connB, "120363000000000092@g.us", "Grupo do B", true)
+	g.conv, g.session, g.caseID, g.task, g.event, g.plainSession = uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	a := w.tenant["A"]
+	w.sys(func(ctx context.Context, q platformdb.Querier) {
+		for _, st := range []struct {
+			sql  string
+			args []any
+		}{
+			{`INSERT INTO conversations (id, tenant_id, wa_group_id, channel_connection_id, conversation_kind, title, queue_id) VALUES ($1,$2,$3,$4,'group','Grupo do cliente',$5)`,
+				[]any{g.conv, a, g.group, g.conn, w.queue1["A"]}},
+			{`INSERT INTO service_sessions (id, tenant_id, protocol, protocol_sequence, conversation_id, queue_id, opened_source) VALUES ($1,$2,'GC-1',1,$3,$4,'system')`,
+				[]any{g.session, a, g.conv, w.queue1["A"]}},
+			{`INSERT INTO service_sessions (id, tenant_id, protocol, protocol_sequence, conversation_id, queue_id, opened_source) VALUES ($1,$2,'GC-2',2,$3,$4,'system')`,
+				[]any{g.plainSession, a, w.conv["A"], w.queue1["A"]}},
+			{`INSERT INTO service_cases (id, tenant_id, case_number, case_sequence, title, origin_session_id) VALUES ($1,$2,'GC-1',1,'Link do grupo',$3)`,
+				[]any{g.caseID, a, g.session}},
+			{`INSERT INTO service_case_sessions (tenant_id, case_id, session_id, relation) VALUES ($1,$2,$3,'origin')`, []any{a, g.caseID, g.session}},
+			{`INSERT INTO service_tasks (id, tenant_id, title, origin_type, session_id, case_id) VALUES ($1,$2,'Ligar','human',$3,$4)`,
+				[]any{g.task, a, g.session, g.caseID}},
+			{`INSERT INTO context_events (id, tenant_id, event_type, entity_type, entity_id, session_id, conversation_id, actor_type, occurred_at)
+			  VALUES ($1,$2,'service_session.opened','service_session',$3,$3,$4,'system',now())`, []any{g.event, a, g.session, g.conv}},
+		} {
+			if _, err := q.Exec(ctx, st.sql, st.args...); err != nil {
+				t.Fatalf("fixture %q: %v", st.sql, err)
+			}
+		}
+	})
+	return g
+}
+
+// visible counts, in one transaction as the user (optionally acting for the hub on tenant A), what each table shows of the group world.
+type groupSeen struct{ conv, sessions, cases, caseLinks, tasks, events, plainConv, plainSessions int }
+
+func (g *groupConvWorld) seen(user uuid.UUID, acting bool) groupSeen {
+	g.t.Helper()
+	var s groupSeen
+	g.inSession(user, func(ctx context.Context, q platformdb.Querier) {
+		if acting && !g.enter(ctx, q, user, "A") {
+			g.t.Fatalf("could not enter the delegated context")
+		}
+		one := func(dst *int, sql string, args ...any) { g.must(q.QueryRow(ctx, sql, args...).Scan(dst)) }
+		one(&s.conv, `SELECT count(*) FROM conversations WHERE id = $1`, g.conv)
+		one(&s.sessions, `SELECT count(*) FROM service_sessions WHERE id = $1`, g.session)
+		one(&s.cases, `SELECT count(*) FROM service_cases WHERE id = $1`, g.caseID)
+		one(&s.caseLinks, `SELECT count(*) FROM service_case_sessions WHERE case_id = $1`, g.caseID)
+		one(&s.tasks, `SELECT count(*) FROM service_tasks WHERE id = $1`, g.task)
+		one(&s.events, `SELECT count(*) FROM context_events WHERE id = $1`, g.event)
+		one(&s.plainConv, `SELECT count(*) FROM conversations WHERE id = $1`, g.conv0())
+		one(&s.plainSessions, `SELECT count(*) FROM service_sessions WHERE id = $1`, g.plainSession)
+	})
+	return s
+}
+
+func (g *groupConvWorld) conv0() uuid.UUID { return g.world.conv["A"] }
+
+func pgErrCode(err error) string {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		return pg.Code
+	}
+	return ""
+}
+
+func TestGroupConversationIsOnlyForWhoMayReadGroups(t *testing.T) {
+	g := newGroupConvWorld(t)
+	supervisor := g.tenantMember("A", "tenant_supervisor", "active") // holds group.read
+	agent := g.tenantMember("A", "tenant_agent", "active")           // service.read, no group.read
+	revoked := g.tenantMember("A", "tenant_supervisor", "revoked")
+	outsider := g.tenantMember("B", "tenant_admin", "active") // group.read, but in tenant B
+
+	if s := g.seen(supervisor, false); s != (groupSeen{1, 1, 1, 1, 1, 1, 1, 1}) {
+		t.Fatalf("a supervisor of A (group.read) sees the group world and the ordinary one: %+v", s)
+	}
+	if s := g.seen(agent, false); s != (groupSeen{plainConv: 1, plainSessions: 1}) {
+		t.Fatalf("an agent of A without group.read sees only the ordinary conversation and session: %+v", s)
+	}
+	if s := g.seen(revoked, false); s != (groupSeen{}) {
+		t.Fatalf("a revoked member sees nothing: %+v", s)
+	}
+	if s := g.seen(outsider, false); s != (groupSeen{}) {
+		t.Fatalf("tenant B's admin sees nothing of A: %+v", s)
+	}
+
+	t.Run("an agent without group.read can neither change nor create a group conversation", func(t *testing.T) {
+		if n, err := g.write(agent, `UPDATE conversations SET title = 'x' WHERE id = $1`, g.conv); err != nil || n != 0 {
+			t.Fatalf("update: %d rows, %v (want 0 rows)", n, err)
+		}
+		if n, err := g.write(agent, `UPDATE conversations SET assigned_to_user_id = $2 WHERE id = $1`, g.conv, agent); err != nil || n != 0 {
+			t.Fatalf("self-assign by update: %d rows, %v", n, err)
+		}
+		if n, err := g.write(agent, `DELETE FROM conversations WHERE id = $1`, g.conv); err != nil || n != 0 {
+			t.Fatalf("delete: %d rows, %v", n, err)
+		}
+		_, err := g.write(agent, `INSERT INTO conversations (tenant_id, wa_group_id, channel_connection_id, conversation_kind) VALUES ($1,$2,$3,'group')`,
+			g.tenant["A"], g.group, g.conn)
+		if pgErrCode(err) != "42501" {
+			t.Fatalf("insert: want 42501, got %v", err)
+		}
+		if n, err := g.write(agent, `UPDATE service_sessions SET status = 'in_progress' WHERE id = $1`, g.session); err != nil || n != 0 {
+			t.Fatalf("session update: %d rows, %v", n, err)
+		}
+	})
+
+	t.Run("a revoked member cannot write either", func(t *testing.T) {
+		if n, err := g.write(revoked, `UPDATE conversations SET title = 'x' WHERE id = $1`, g.conv); err != nil || n != 0 {
+			t.Fatalf("update: %d rows, %v", n, err)
+		}
+	})
+
+	t.Run("tenant A's admin cannot point a conversation at tenant B's group", func(t *testing.T) {
+		admin := g.tenantMember("A", "tenant_admin", "active")
+		_, err := g.write(admin, `INSERT INTO conversations (tenant_id, wa_group_id, channel_connection_id, conversation_kind) VALUES ($1,$2,$3,'group')`,
+			g.tenant["A"], g.groupB, g.conn)
+		if pgErrCode(err) != "23503" {
+			t.Fatalf("a group of another tenant: want FK violation 23503, got %v", err)
+		}
+		_, err = g.write(admin, `INSERT INTO conversations (tenant_id, wa_group_id, conversation_kind) VALUES ($1,$2,'group')`, g.tenant["B"], g.groupB)
+		if pgErrCode(err) != "42501" {
+			t.Fatalf("a row of another tenant: want 42501, got %v", err)
+		}
+		_, err = g.write(admin, `INSERT INTO conversations (tenant_id, wa_group_id, channel_connection_id, conversation_kind) VALUES ($1,$2,$3,'group')`,
+			g.tenant["A"], g.group, g.conn)
+		if pgErrCode(err) != "23505" {
+			t.Fatalf("a second open conversation for the same group: want 23505, got %v", err)
+		}
+	})
+}
+
+func TestHubDelegateNeverReachesAGroupConversation(t *testing.T) {
+	g := newGroupConvWorld(t)
+	g.queueScope("A", g.queue1["A"]) // the contract covers exactly the group conversation's queue
+	keys := []string{"conversation.read", "service.read", "service.create", "service.update", "group.read", "group.manage"}
+	g.ceiling("A", keys...)
+	agent := g.hubAgent("group-delegate")
+	g.grantKeys(g.grant(agent, "A"), keys...)
+
+	if s := g.seen(agent, true); s != (groupSeen{plainConv: 1, plainSessions: 1}) {
+		t.Fatalf("acting for the hub (group.read delegated): only the ordinary conversation and session: %+v", s)
+	}
+	if s := g.seen(agent, false); s.conv != 0 || s.sessions != 0 || s.cases != 0 || s.caseLinks != 0 || s.tasks != 0 || s.events != 0 || s.plainConv != 1 {
+		t.Fatalf("through hub reach (not acting): the ordinary conversation, nothing of the group: %+v", s)
+	}
+	g.inSession(agent, func(ctx context.Context, q platformdb.Querier) {
+		if !g.enter(ctx, q, agent, "A") {
+			t.Fatal("could not enter the delegated context")
+		}
+		tag, err := q.Exec(ctx, `UPDATE conversations SET title = 'x' WHERE id = $1`, g.conv)
+		if err == nil && tag.RowsAffected() != 0 {
+			t.Fatalf("a delegate changed a group conversation")
+		}
+	})
+	// the Hub projection (written by a system session) never carries it
+	err := func() error {
+		_, err := g.owner.Exec(g.ctx, `INSERT INTO hub_inbox_items (hub_id, tenant_id, conversation_id, queue_id) VALUES ($1,$2,$3,$4)`, g.hub, g.tenant["A"], g.conv, g.queue1["A"])
+		return err
+	}()
+	if pgErrCode(err) != "42501" {
+		t.Fatalf("hub_inbox_items refuses a group conversation: %v", err)
+	}
+}
+
+func TestACaseNeverBridgesAGroupSessionAndAnOrdinaryOne(t *testing.T) {
+	g := newGroupConvWorld(t)
+	a := g.tenant["A"]
+	try := func(sql string, args ...any) error {
+		var out error
+		g.sys(func(ctx context.Context, q platformdb.Querier) { out = g.try(ctx, q, sql, args...) })
+		return out
+	}
+	// the group case linked to the session the delegate sees
+	if err := try(`INSERT INTO service_case_sessions (tenant_id, case_id, session_id, relation) VALUES ($1,$2,$3,'reference')`, a, g.caseID, g.plainSession); pgErrCode(err) != "23514" {
+		t.Fatalf("group case + ordinary session: want 23514, got %v", err)
+	}
+	// and the other way round: an ordinary case (origin: the delegate's session) linked to the group session
+	plainCase := uuid.New()
+	if err := try(`INSERT INTO service_cases (id, tenant_id, case_number, case_sequence, title, origin_session_id) VALUES ($1,$2,'GC-9',9,'Comum',$3)`, plainCase, a, g.plainSession); err != nil {
+		t.Fatalf("ordinary case: %v", err)
+	}
+	if err := try(`INSERT INTO service_case_sessions (tenant_id, case_id, session_id, relation) VALUES ($1,$2,$3,'reference')`, a, plainCase, g.session); pgErrCode(err) != "23514" {
+		t.Fatalf("ordinary case + group session: want 23514, got %v", err)
+	}
+	// a task (or an event) naming a group session and an ordinary case
+	if err := try(`INSERT INTO service_tasks (tenant_id, title, origin_type, session_id, case_id) VALUES ($1,'Mista','human',$2,$3)`, a, g.session, plainCase); pgErrCode(err) != "23514" {
+		t.Fatalf("task group session + ordinary case: want 23514, got %v", err)
+	}
+	if err := try(`INSERT INTO service_tasks (tenant_id, title, origin_type, session_id, case_id) VALUES ($1,'Mista','human',$2,$3)`, a, g.plainSession, g.caseID); pgErrCode(err) != "23514" {
+		t.Fatalf("task ordinary session + group case: want 23514, got %v", err)
+	}
+	if err := try(`INSERT INTO context_events (id, tenant_id, event_type, entity_type, entity_id, session_id, case_id, actor_type, occurred_at)
+		VALUES ($1,$2,'service_case.opened','service_case',$3,$4,$3,'system',now())`, uuid.New(), a, plainCase, g.session); pgErrCode(err) != "23514" {
+		t.Fatalf("event group session + ordinary case: want 23514, got %v", err)
+	}
+	// moving a case's origin into the other world
+	if err := try(`UPDATE service_cases SET origin_session_id = $2 WHERE id = $1`, plainCase, g.session); err == nil {
+		t.Fatalf("an ordinary case's origin moved to a group session")
+	}
+	// nothing is ever sent to the group conversation
+	if err := try(`INSERT INTO messages (tenant_id, conversation_id, direction, body, status) VALUES ($1,$2,'outbound','oi','queued')`, a, g.conv); pgErrCode(err) != "42501" {
+		t.Fatalf("an outbound message into a group conversation: want 42501, got %v", err)
+	}
+	// no automation, no change of group
+	if err := try(`UPDATE conversations SET automation_mode = 'bot' WHERE id = $1`, g.conv); pgErrCode(err) != "23514" {
+		t.Fatalf("automation on a group conversation: want 23514, got %v", err)
+	}
+	if err := try(`UPDATE conversations SET wa_group_id = NULL, conversation_kind = 'unclassified' WHERE id = $1`, g.conv); pgErrCode(err) != "23514" {
+		t.Fatalf("a group conversation stops being one: want 23514, got %v", err)
+	}
+}
