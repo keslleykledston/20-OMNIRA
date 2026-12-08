@@ -130,6 +130,9 @@ test('Pessoas: lista, ficha, filas e convite num navegador real', async ({ page 
   // Carla has no queue: open her sheet, join Suporte N1 and see the list say she receives conversations
   await carla.click();
   const sheet = page.getByRole('dialog', { name: 'Ficha de Carla Mendes' });
+  // Desde a6782bf3 a ficha tem 4 abas; "recebe conversas" e as filas ficam em "Vínculo e remuneração" (abre em "Cadastro").
+  await expect(sheet.getByRole('tab', { name: 'Cadastro' })).toHaveAttribute('aria-selected', 'true');
+  await sheet.getByRole('tab', { name: 'Vínculo e remuneração' }).click();
   await expect(sheet.getByText('Carla ainda não recebe conversas')).toBeVisible();
   // the overlay covers the whole screen (a parent's space-y-* margin used to push it 20px down)
   expect(await page.evaluate(() => document.querySelector('[role="dialog"]')!.parentElement!.getBoundingClientRect().top)).toBe(0);
@@ -166,6 +169,7 @@ test('Pessoas: lista, ficha, filas e convite num navegador real', async ({ page 
   // Diego (supervisor) does not attend: turn attendance on from his sheet, choose a queue, save
   await page.getByRole('button', { name: 'Abrir a ficha de Diego Alves' }).click();
   const diego = page.getByRole('dialog', { name: 'Ficha de Diego Alves' });
+  await diego.getByRole('tab', { name: 'Vínculo e remuneração' }).click(); // a6782bf3: atendimento e filas nesta aba
   await diego.getByRole('button', { name: 'Passar a atender' }).click();
   await diego.getByLabel('Participa da fila Comercial').click();
   await diego.getByRole('button', { name: 'Salvar alterações' }).click();
