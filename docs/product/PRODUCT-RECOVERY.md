@@ -83,8 +83,12 @@ flowchart LR
 | G0 | Leitura de grupo `pending/enabled/excluded`, captura opcional (`group_pending_capture`) | Feito e integrado (000208); 8 pacotes em Postgres real |
 | G1 | Grupo como conversa (`conversations.wa_group_id`, RLS `group.read`, bloqueio do Hub), abrir atendimento sem enviar nada; botão na tela do grupo | Feito e integrado (000209, ADR-0061); Postgres real + Vitest |
 | W2 | Operação por aba (sessionStorage) e troca sem reload, atrás de `OMNIRA_WORKSPACE_OPS_ENABLED` | Feito (`4e84a9d9`, `6b32be88`); Vitest + Playwright 3/3; revisão independente sem CRITICAL/HIGH |
-| G2 | Mensagens de grupo também em `messages` (autor por mensagem), backfill, finalizar sem contato, SSE com `group.read` | Em execução (branch `simp/group-messages`, migration 000210 se necessária) |
-| G2b | Envio ao grupo pela entrega comum; tela da conversa de grupo (autor, composer) | Depois de G2 |
+| G2 | Mensagens de grupo também em `messages` (autor por mensagem), backfill, finalizar sem contato, SSE com `group.read` | Feito e integrado (000210); Postgres real |
+| AG | `tenant_agent` com `group.read`, mesmo escopo de fila/setor (decisão do dono 2026-12-08) | Feito e integrado (000211) |
+| G2b | Envio ao grupo pela entrega comum; tela da conversa de grupo (autor, composer) | Feito e integrado (000212); WAHA falso; falta WAHA real |
+| D9 | Várias demandas por grupo (protocolo, tarefas, casos, manuais) | Feito e integrado (sem migration) |
+| P7 | Custo RLS medido; guardas de 000209 e JIT da lista corrigidos | Feito (000213, `docs/perf/RLS-BENCHMARK.md`) |
+| G3 | Uma cópia de mídia/análise para mensagem de grupo em atendimento | Parcial e integrado; G3b (FKs de `wa_group_messages`) a fazer |
 | W3/W4 | `/me/inbox` agregada (fan-out por operação, nunca transação cross-tenant) e SSE por usuário | Depois de W2 |
 | W5/W6 | `/inbox` aponta para o Workspace; remover pilha Hub inbox e autorização Go duplicada | Após paridade |
 
