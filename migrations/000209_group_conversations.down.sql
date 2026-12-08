@@ -10,6 +10,29 @@ BEGIN
   END IF;
 END $guard$;
 
+-- Any other row hanging off a group conversation (assignment/control events, receipts, ... every table with a foreign key to
+-- conversations, found from the catalog so a later table is covered too) would be erased by ON DELETE CASCADE: refuse instead.
+DO $cascade_guard$
+DECLARE
+  fk RECORD;
+  hit BOOLEAN;
+BEGIN
+  FOR fk IN
+    SELECT con.conrelid::regclass AS tbl, a.attname AS col
+      FROM pg_constraint con
+      JOIN LATERAL unnest(con.conkey, con.confkey) AS k(local, remote) ON true
+      JOIN pg_attribute a  ON a.attrelid = con.conrelid  AND a.attnum = k.local
+      JOIN pg_attribute ra ON ra.attrelid = con.confrelid AND ra.attnum = k.remote
+     WHERE con.contype = 'f' AND con.confrelid = 'public.conversations'::regclass AND ra.attname = 'id'
+       AND con.conrelid <> 'public.conversations'::regclass
+  LOOP
+    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s x WHERE x.%I IN (SELECT id FROM conversations WHERE wa_group_id IS NOT NULL))', fk.tbl, fk.col) INTO hit;
+    IF hit THEN
+      RAISE EXCEPTION '000209 down: % references group conversations (column %); deleting them would erase that history — use a forward fix', fk.tbl, fk.col;
+    END IF;
+  END LOOP;
+END $cascade_guard$;
+
 CREATE OR REPLACE FUNCTION external_conversation_visible(p_tenant UUID, p_conversation UUID)
 RETURNS BOOLEAN
 LANGUAGE sql STABLE SECURITY DEFINER
