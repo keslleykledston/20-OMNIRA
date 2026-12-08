@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -72,6 +73,10 @@ func TestGroupMessageAuthorForTheHubAgentAndTheMember(t *testing.T) {
 		msg(mB, g.tenant["B"], convB, cB, ofB, "Da B")
 	})
 
+	// a company link on Maria's participant row (the delegate's database role can read the row; no route may hand it out)
+	company := g.account("A", "Empresa da Maria")
+	g.exec(`UPDATE channel_participants SET company_account_id = $2, company_role = 'employee' WHERE id = $1`, maria, company)
+
 	// the route as the server mounts it
 	handler := inboxadapters.NewInboxAPIHandler(g.app).WithGroupConversations(true)
 	authz := tenancyapplication.NewAuthorizationService(tenancyadapters.NewPostgresMembershipRepository(g.app), tenancyadapters.NewPostgresTenantRepository(g.app))
@@ -85,9 +90,14 @@ func TestGroupMessageAuthorForTheHubAgentAndTheMember(t *testing.T) {
 		})
 	}
 	mux := http.NewServeMux()
+	var listRaw func(user uuid.UUID, tenant, conv uuid.UUID, acting bool) (int, map[uuid.UUID]authoredMessage, string)
 	mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/messages",
 		tenancyadapters.Delegable("conversation.read", who(session(http.HandlerFunc(handler.ListMessages)))))
 	list := func(user uuid.UUID, tenant, conv uuid.UUID, acting bool) (int, map[uuid.UUID]authoredMessage) {
+		code, out, _ := listRaw(user, tenant, conv, acting)
+		return code, out
+	}
+	listRaw = func(user uuid.UUID, tenant, conv uuid.UUID, acting bool) (int, map[uuid.UUID]authoredMessage, string) {
 		req := httptest.NewRequest("GET", "/api/v1/tenants/"+tenant.String()+"/inbox/conversations/"+conv.String()+"/messages", nil)
 		req.Header.Set("X-Test-User", user.String())
 		if acting {
@@ -103,7 +113,7 @@ func TestGroupMessageAuthorForTheHubAgentAndTheMember(t *testing.T) {
 		for _, m := range page.Items {
 			out[m.ID] = m
 		}
-		return rec.Code, out
+		return rec.Code, out, rec.Body.String()
 	}
 	participantsSeen := func(user uuid.UUID) (n int) {
 		g.inSession(user, func(ctx context.Context, q platformdb.Querier) {
@@ -135,7 +145,8 @@ func TestGroupMessageAuthorForTheHubAgentAndTheMember(t *testing.T) {
 	})
 
 	t.Run("the hub agent sees the participant's own name, the number masked, never the contact", func(t *testing.T) {
-		code, msgs := list(agent, a, g.conv, true)
+		code, msgs, raw := listRaw(agent, a, g.conv, true)
+		noRawIdentity(t, "inbox", raw, contact, company)
 		if code != 200 || len(msgs) != 2 {
 			t.Fatalf("agent list: %d %d", code, len(msgs))
 		}
@@ -162,11 +173,12 @@ func TestGroupMessageAuthorForTheHubAgentAndTheMember(t *testing.T) {
 	})
 
 	t.Run("a group in a queue the contract does not cover, and another company: nothing", func(t *testing.T) {
-		if code, msgs := list(agent, a, conv2, true); code == 200 && len(msgs) != 0 {
-			t.Fatalf("queue 2: %d %v", code, msgs)
+		// the list answers an empty page for a conversation the caller cannot see (no existence oracle), the door refuses another company (404)
+		if code, msgs := list(agent, a, conv2, true); code != 200 || len(msgs) != 0 {
+			t.Fatalf("queue 2: want 200 and no message, got %d %v", code, msgs)
 		}
-		if code, msgs := list(agent, g.tenant["B"], convB, true); code == 200 && len(msgs) != 0 {
-			t.Fatalf("tenant B: %d %v", code, msgs)
+		if code, msgs := list(agent, g.tenant["B"], convB, true); code != 404 || len(msgs) != 0 {
+			t.Fatalf("tenant B: want 404, got %d %v", code, msgs)
 		}
 	})
 
@@ -182,6 +194,7 @@ func TestGroupMessageAuthorForTheHubAgentAndTheMember(t *testing.T) {
 		var detail struct {
 			Messages []authoredMessage `json:"messages"`
 		}
+		noRawIdentity(t, "hub tab", body, contact, company)
 		g.must(json.Unmarshal([]byte(body), &detail))
 		found := false
 		for _, m := range detail.Messages {
@@ -199,19 +212,31 @@ func TestGroupMessageAuthorForTheHubAgentAndTheMember(t *testing.T) {
 
 	t.Run("group.read withdrawn, then the grant revoked: no message, no author", func(t *testing.T) {
 		g.grantKeys(grant, "conversation.read")
-		if code, msgs := list(agent, a, g.conv, true); code == 200 && len(msgs) != 0 {
-			t.Fatalf("without group.read: %d %d", code, len(msgs))
+		if code, msgs := list(agent, a, g.conv, true); code != 200 || len(msgs) != 0 {
+			t.Fatalf("without group.read: want 200 and no message, got %d %d", code, len(msgs))
 		}
 		if n := participantsSeen(agent); n != 0 {
 			t.Fatalf("without group.read the agent reads %d participants", n)
 		}
 		g.grantKeys(grant, keys...)
 		g.exec(`UPDATE effective_access_grants SET status = 'revoked' WHERE id = $1`, grant)
-		if code, msgs := list(agent, a, g.conv, true); code == 200 && len(msgs) != 0 {
-			t.Fatalf("revoked: %d %d", code, len(msgs))
+		if code, msgs := list(agent, a, g.conv, true); code != 404 || len(msgs) != 0 {
+			t.Fatalf("revoked: want 404, got %d %d", code, len(msgs))
 		}
-		if n := participantsSeen(agent); n > 0 {
+		if n := participantsSeen(agent); n != -1 { // the delegated context is not even entered
 			t.Fatalf("revoked: the agent reads %d participants", n)
 		}
 	})
+}
+
+// noRawIdentity: what a route hands a Hub agent about a group's author is the projected name and masked number, never the participant's raw row
+// (the full number in its channel id, the bound contact, the company link) nor the contact's own data.
+func noRawIdentity(t *testing.T, where, body string, contact, company uuid.UUID) {
+	t.Helper()
+	for _, leak := range []string{"5511987654321", "+5511900001111", "Maria Cadastro Completo", contact.String(), company.String(),
+		"contact_id", "company_account_id", "external_participant_id", "@c.us", "@lid"} {
+		if strings.Contains(body, leak) {
+			t.Errorf("%s: the delegate's JSON carries %q", where, leak)
+		}
+	}
 }

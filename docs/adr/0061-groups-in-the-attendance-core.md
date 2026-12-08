@@ -327,6 +327,16 @@ consultar CRM/ERP e abrir chamado em conversa privada (`TestDelegatedERPDirector
 `TestDelegatedTicketCreationThroughTheRealHandlers`; chamado de grupo não se aplica: grupo não tem contato), encerrar (`TestDelegatedFinalizeThroughTheRealAttendanceRoutes`
 e o finalize da G4), autor da mensagem (`TestGroupMessageAuthorForTheHubAgentAndTheMember`).
 
-Limites: a linha inteira do participante fica legível ao delegado (apelido, vínculo de empresa, `contact_id` como id), não só nome e número; restringir
-por view se o dono quiser. Interno/externo do autor não é exposto na lista de mensagens (nem para membro). Reversão: os downs restauram 000152 e
+**Acesso técnico × exposição (revisão Codex, MEDIUM aceito).** A política da 000218 dá à sessão de banco do delegado a linha inteira de
+`channel_participants` (número completo em `external_participant_id`, `contact_id`, `company_account_id`, apelido), mas só dos autores das mensagens
+que ele já lê. Isso é acesso técnico do backend, não exposição: ao usuário só chega o que a API projeta (nome do participante e número mascarado).
+Regra: nenhuma rota pode devolver a linha crua de participante ao delegado. O teste `TestGroupMessageAuthorForTheHubAgentAndTheMember` prova no JSON
+do inbox e da aba do Hub que não aparecem o número completo, o `contact_id`, o `company_account_id`, o id de canal nem os dados do contato. Restringir
+colunas por view fica como opção se o dono quiser.
+
+**Implantação da 000218 (MEDIUM aceito).** O `CREATE INDEX messages_group_sender_idx` roda dentro da transação da migration (o migrador não suporta
+`CONCURRENTLY`) e bloqueia escrita em `messages` durante o build. Antes de implantar: medir o tamanho de `messages`
+(`SELECT pg_size_pretty(pg_total_relation_size('messages')), count(*) FROM messages`); se for grande, aplicar em janela de manutenção.
+
+Limites: Interno/externo do autor não é exposto na lista de mensagens (nem para membro). Reversão: os downs restauram 000152 e
 removem a política e o índice; tarefas já concluídas por delegado continuam concluídas.
