@@ -221,8 +221,17 @@ paths:
         where the live chain hub membership, contract, grant and scope gives `conversation.read` (`acting=hub:<id>`).
         Member and delegate of the same tenant are two entries, never merged. Descriptive only: each
         `/tenants/{tenant_id}/...` request is authorized again with `X-Omnira-Acting-As: <acting>`.
+        `include=limited` adds the instances reached through a hub WITHOUT the full context (`limited=true`: only the Hub's text
+        view opens them; not offered when the caller is a member of that instance). `include=waiting` adds, to every delegated or
+        limited entry, how many open conversations wait for an answer (hub projection, caller's RLS, contract queue scope); member
+        entries carry no count.
       security:
         - cookieAuth: []
+      parameters:
+        - name: include
+          in: query
+          required: false
+          schema: { type: string, description: "comma-separated: waiting, limited" }
       responses:
         '200':
           description: Operations, own first
@@ -240,6 +249,9 @@ paths:
                     acting: { type: string, description: "member or hub:<hub_id>; value of X-Omnira-Acting-As" }
                     hub_id: { type: string, format: uuid }
                     hub_name: { type: string }
+                    limited: { type: boolean, description: "include=limited: reached through the hub without the full context" }
+                    waiting: { type: integer, description: "include=waiting: open conversations waiting for an answer (delegated/limited only)" }
+        '400': { $ref: '#/components/responses/Text400' }
         '401': { $ref: '#/components/responses/Text401' }
   /me/devices:
     get:
