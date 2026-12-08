@@ -17,6 +17,7 @@ import ContactsPage from './pages/ContactsPage'
 import ContactDetailPage from './pages/ContactDetailPage'
 import PeoplePage from './pages/PeoplePage'
 import SettingsPage from './pages/SettingsPage'
+import AuditLogPage from './pages/AuditLogPage'
 import ExternalAppsPage from './pages/ExternalAppsPage'
 import GroupsPage from './pages/GroupsPage'
 import AttendanceSectorsPage from './pages/AttendanceSectorsPage'
@@ -80,6 +81,7 @@ function AppRoutes() {
         <Route path="/settings/integrations" element={<Navigate to="/settings/integrations/apps" replace />} />
         <Route path="/settings/integrations/apps" element={<ExternalAppsPage />} />
         <Route path="/settings/general" element={<SettingsPage />} />
+        <Route path="/settings/audit" element={<AuditLogPage />} />
         {/* Legacy duplicate retired (DESIGN.5-A) — /channels is the sole Channels UI. */}
         <Route path="/integrations" element={<Navigate to="/channels" replace />} />
         <Route path="/channels" element={<ChannelsPage />} />

@@ -20,11 +20,11 @@ Somente leitura em `45e2c481`. Testes Postgres citados existem; não foram rodad
 | 2FA; console Keycloak e realm `master` expostos | não existe | FIX (configuração; exige ordem do dono e backup do realm) |
 | Criar organização pelo console | `companies/service.go:247-345` | KEEP; bootstrap do operador/hub_admin em script |
 | Primeiro administrador de empresa nova (exige conta existente; autocadastro fechado) | `companies/service.go:303-311` | FIX (maior trava) |
-| Fluxo guiado de configuração (8–10 telas soltas) | não existe | SIMPLIFY: checklist calculado |
+| Fluxo guiado de configuração (8–10 telas soltas) | não existe | SIMPLIFY: checklist calculado (feito, ON1) |
 | Setores/filas padrão, assistente WAHA | implantados | KEEP |
 | Conector ERP/IXC | sem validação real | FIX só o do piloto |
 | Console `/admin` | LAB; login Keycloak real não provado | KEEP |
-| Auditoria do tenant (API sem tela) | `server.go:504` | FIX: aba somente leitura |
+| Auditoria do tenant (API sem tela) | `server.go:504` | FIX: aba somente leitura (feito, ON1; API deixou de expor metadata crua) |
 | Update Manager | flag off | DEFER |
 
 ## Prioridade
