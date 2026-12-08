@@ -27,14 +27,15 @@ export function ChannelSwitcher({ contactId, currentChannelId, onOpenConversatio
   const others = all.filter((l) => l.id !== currentChannelId && l.can_send_text)
 
   const open = async (line: ChannelLine) => {
+    const tenantId = getTenantId()
     setBusy(line.id)
     setError(null)
     try {
       const res = await openConversationOnChannel(contactId, line.id)
-      void queryClient.invalidateQueries({ queryKey: ['inbox-conversations', getTenantId()] })
-      onOpenConversation(res.conversation_id)
+      void queryClient.invalidateQueries({ queryKey: ['inbox-conversations', tenantId] })
+      if (getTenantId() === tenantId) onOpenConversation(res.conversation_id)
     } catch (e) {
-      setError(openErrorMessage(e))
+      if (getTenantId() === tenantId) setError(openErrorMessage(e))
     } finally {
       setBusy(null)
     }

@@ -59,4 +59,22 @@ describe('TemplateSendDialog', () => {
     renderDialog()
     expect(await screen.findByText(/Nenhum template aprovado disponível/)).toBeInTheDocument()
   })
+
+  it('invalidates the original tenant after a pending send, without closing the new context', async () => {
+    let finish!: (value: unknown) => void
+    mocked.post.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    const client = new QueryClient()
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+    const onClose = vi.fn()
+    render(<QueryClientProvider client={client}><TemplateSendDialog open conversationId="conv-1" connectionId="line-1" onClose={onClose} /></QueryClientProvider>)
+    fireEvent.change(await screen.findByLabelText('Template'), { target: { value: 't1' } })
+    fireEvent.change(screen.getByLabelText('Variável {{1}}'), { target: { value: 'Ana' } })
+    fireEvent.change(screen.getByLabelText('Variável {{2}}'), { target: { value: '123' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Enviar template' }))
+    await waitFor(() => expect(mocked.post).toHaveBeenCalled())
+    localStorage.setItem('tenantId', 't-2')
+    finish({ data: { id: 'm1' } })
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['inbox-messages', 't-1', 'conv-1'] }))
+    expect(onClose).not.toHaveBeenCalled()
+  })
 })
