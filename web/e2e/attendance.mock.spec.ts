@@ -33,6 +33,9 @@ function makeApi(page: Page) {
         const url = new URL(req.url());
         const p = url.pathname.replace('/api/v1/tenants/' + TENANT, '');
         const m = req.method();
+        // listMyTenants (omnira-v1.yaml): Conversas lê as instâncias da pessoa desde 8e3ac1fb/6e670d30 (ADR-0039). Sem isto
+        // o 404 entra num ciclo de recarga (ver o relatório da fatia simp/e2e-mock) e a tela fica em "Carregando conversas…".
+        if (url.pathname === '/api/v1/tenants') return json(route, [{ id: TENANT, legal_name: 'ISP Teste' }]);
         if (p.endsWith('/events') || p.includes('/presence')) return route.abort();
         if (p.endsWith('/me/access')) return json(route, { permissions: ['conversation.claim', 'topic.read', 'topic.manage', 'ticket.read'], role_key: 'tenant_agent' });
         if (m === 'GET' && p === '/inbox/conversations') {
@@ -71,13 +74,17 @@ function makeApi(page: Page) {
 }
 
 test.describe('Finalizar atendimento (ADR-0020)', () => {
+  // Desde eb36bb3c os detalhes (Histórico do contato, botão "Finalizar atendimento") só ficam numa terceira coluna a partir
+  // de 1440px; abaixo disso viram gaveta. A spec confere a tela de três colunas, então usa uma janela larga.
+  test.use({ viewport: { width: 1600, height: 900 } });
   test('ver pendências do contato, concluir uma, finalizar e ver a conversa encerrada', async ({ page }) => {
     const api = makeApi(page);
     await api.install();
     await page.goto('/inbox');
     await page.getByText('Maria Souza').first().click();
 
-    // o que aconteceu antes com este contato
+    // o que aconteceu antes com este contato: desde eb36bb3c ("history tab") fica na aba "Histórico" dos detalhes
+    await page.getByRole('tablist', { name: 'Contexto do atendimento' }).getByRole('tab', { name: 'Histórico' }).click();
     const memory = page.getByRole('region', { name: 'Histórico do contato' });
     await expect(memory).toBeVisible({ timeout: 15_000 });
     await expect(memory.getByText('Ligar com o resultado da visita técnica')).toBeVisible();
@@ -89,7 +96,8 @@ test.describe('Finalizar atendimento (ADR-0020)', () => {
     await expect(memory.getByText('Ligar com o resultado da visita técnica')).toHaveCount(0);
     expect(api.state.posts[0]).toMatchObject({ path: '/follow-ups/f-1/resolve', body: { status: 'done' } });
 
-    // finalizar
+    // finalizar (o botão "Finalizar atendimento" fica na aba "Detalhes")
+    await page.getByRole('tablist', { name: 'Contexto do atendimento' }).getByRole('tab', { name: 'Detalhes' }).click();
     await page.getByRole('button', { name: /Finalizar atendimento/ }).click();
     const dialog = page.getByRole('dialog', { name: 'Finalizar atendimento' });
     await expect(dialog).toBeVisible();
@@ -110,6 +118,7 @@ test.describe('Finalizar atendimento (ADR-0020)', () => {
     await expect(page.getByText(/Se o contato escrever de novo, abre-se um atendimento novo/)).toBeVisible();
     await expect(page.getByPlaceholder('Escreva uma resposta...')).toHaveCount(0);
     await expect(page.getByRole('button', { name: /Finalizar atendimento/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Finalizar', exact: true })).toHaveCount(0); // o atalho do cabeçalho (1abdd71c) também some
     await page.screenshot({ path: 'test-results/attendance-ui/02-finalizada.png' });
   });
 

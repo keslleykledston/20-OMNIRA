@@ -41,6 +41,9 @@ async function install(page: Page, opts: { operator: boolean }) {
     if (p === '/hubs') return json(route, { items: [] }); // no Hub grant at all: a pure platform operator
     if (!opts.operator) return json(route, 'not found', 404); // uniform 404 — the SAME answer for any /platform/* route
 
+    // getPlatformOperatorStatus (omnira-v1.yaml): desde de0b5efd é ESTA a prova de "sou operador", independente do Update Manager.
+    if (p === '/platform/operator-status' && method === 'GET') return json(route, { is_operator: true });
+
     if (p === '/platform/installation' && method === 'GET') {
       return json(route, { channel: 'stable', agent_protocol: 1, current_version: '2026.09.0', current_release_id: 'rel-2026.09.0', current_digests: {}, updated_at: '2026-10-20T09:00:00Z' });
     }
