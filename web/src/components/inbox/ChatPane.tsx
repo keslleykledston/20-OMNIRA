@@ -11,7 +11,7 @@ import { useThreadScroll } from '../../hooks/useThreadScroll';
 import MessageBubble from './MessageBubble';
 import MessageComposer from './MessageComposer';
 import { windowLeft } from '../../lib/windowLeft';
-import { isActing } from '../../lib/acting';
+import { getActingHub, isActing } from '../../lib/acting';
 import { uploadAttachment, removeAttachment, describeAttachmentError } from '../../lib/attachments';
 import { Icon } from '../primitives';
 import { dayLabel, sortChronological } from '../../lib/inboxModel';
@@ -486,7 +486,7 @@ export default function ChatPane({ conversationId, onBack, onToggleContext }: Ch
           )
         })()}
         <MessageComposer
-          draftKey={`${tenantId}:${conversationId}`}
+          draftKey={`${tenantId}:${getActingHub() || 'member'}:${conversationId}`}
           onSend={handleSendMessage}
           onAttach={cs?.can_send_media ? (file) => uploadAttachment(tenantId, conversationId, file) : undefined}
           onRemoveAttachment={(id) => void removeAttachment(tenantId, conversationId, id)}

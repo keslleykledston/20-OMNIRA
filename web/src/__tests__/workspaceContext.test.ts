@@ -3,7 +3,8 @@ import { getTenantId, TENANT_KEY } from '../lib/session'
 import { ACTING_KEY, ACTING_NAME_KEY, getActingHub } from '../lib/acting'
 import { enterDelegatedInstance, switchTenant } from '../lib/tenants'
 import { queryClient } from '../lib/queryClient'
-import { getEpoch, goToContext, pinTabContext, registerNavigator, setSoftSwitch, subscribeEpoch } from '../lib/workspaceContext'
+import { getEpoch, goToContext, pinTabContext, registerNavigator, registerUnsavedWork, setSoftSwitch, subscribeEpoch } from '../lib/workspaceContext'
+import { saveSession } from '../lib/session'
 
 const A = 'aaaaaaaa-0000-0000-0000-00000000000a'
 const B = 'bbbbbbbb-0000-0000-0000-00000000000b'
@@ -94,5 +95,49 @@ describe('switching without a reload', () => {
     expect(getEpoch()).toBe(before + 1)
     expect(remount).toHaveBeenCalledTimes(1)
     expect(nav).toHaveBeenCalledWith('/')
+  })
+
+  it('with a write in flight, falls back to a full navigation (no continuation may go out in the new operation)', () => {
+    setSoftSwitch(true)
+    const nav = vi.fn()
+    registerNavigator(nav)
+    const assign = vi.fn()
+    vi.stubGlobal('location', { ...window.location, assign })
+    const spy = vi.spyOn(queryClient, 'isMutating').mockReturnValue(1)
+    goToContext('/inbox')
+    expect(assign).toHaveBeenCalledWith('/inbox')
+    expect(nav).not.toHaveBeenCalled()
+    spy.mockRestore()
+    vi.unstubAllGlobals()
+  })
+
+  it('unsaved work: declining keeps the operation untouched; accepting switches', () => {
+    setSoftSwitch(true)
+    const nav = vi.fn()
+    registerNavigator(nav)
+    localStorage.setItem(TENANT_KEY, A)
+    pinTabContext(KEYS)
+    const release = registerUnsavedWork()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    switchTenant(B)
+    expect(getTenantId()).toBe(A)
+    expect(nav).not.toHaveBeenCalled()
+    confirm.mockReturnValue(true)
+    switchTenant(B)
+    expect(getTenantId()).toBe(B)
+    expect(nav).toHaveBeenCalledWith('/')
+    release()
+    confirm.mockRestore()
+  })
+})
+
+describe('sign-in', () => {
+  it('never starts acting for a hub left over from a session that ended without signing out', () => {
+    localStorage.clear()
+    localStorage.setItem(ACTING_KEY, HUB)
+    pinTabContext(KEYS)
+    saveSession('t', A, { id: 'u1' })
+    expect(getActingHub()).toBe('')
+    expect(localStorage.getItem(ACTING_KEY)).toBeNull()
   })
 })

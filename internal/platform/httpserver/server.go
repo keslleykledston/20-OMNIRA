@@ -521,6 +521,9 @@ func (s *Server) RegisterTenancyHandlers(dbPool *pgxpool.Pool, invitationDeliver
 // RegisterWorkspaceHandlers mounts the single-Workspace discovery route: which operations (tenant, acting) the caller can work in.
 // Independent of the Hub API being on: a person with only own memberships still gets their member operations.
 func (s *Server) RegisterWorkspaceHandlers(dbPool *pgxpool.Pool) {
+	if s.authenticator == nil {
+		return
+	}
 	authnMiddleware := authn.WebMiddleware(s.authenticator, s.sessionStore)
 	userSession := tenancyadapters.UserSessionMiddleware(dbPool)
 	h := hubadapters.NewHTTPHandler(dbPool)

@@ -30,6 +30,9 @@ export function saveSession(token: string, tenantId: string | undefined, user: u
 	// a person with no company of their own (Hub only) must not inherit the company of whoever was here before
 	if (tenantId) ctxSet(TENANT_KEY, tenantId);
 	else ctxRemove(TENANT_KEY);
+	// a new sign-in never starts acting for a hub because an earlier session ended without signing out
+	ctxRemove('actingHub');
+	ctxRemove('actingName');
 	localStorage.setItem(USER_KEY, JSON.stringify(user));
 	localStorage.setItem(SESSION_KEY, 'true');
 }

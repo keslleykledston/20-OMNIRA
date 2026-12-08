@@ -2,7 +2,7 @@ import axios from 'axios'
 import { API_BASE } from './config'
 import { authHeaders, TENANT_KEY } from './session'
 import { clearActing, setActing } from './acting'
-import { ctxRemove, ctxSet, goToContext } from './workspaceContext'
+import { confirmContextLeave, ctxRemove, ctxSet, goToContext } from './workspaceContext'
 
 // Mirrors MyTenant in contracts/openapi/omnira-v1.yaml (GET /tenants): the
 // tenants the signed-in user has an active membership in, already ordered.
@@ -49,6 +49,7 @@ export async function resolveSessionTenant(serverDefault: string | undefined): P
 // Caches, open realtime streams and per-tenant state all start clean in the new tenant: a full navigation, or with the Workspace operations
 // on, a remount of every route after dropping the cache (goToContext).
 export function switchTenant(id: string, go: (path: string) => void = goToContext): void {
+  if (!confirmContextLeave()) return
   clearActing() // an instance of one's own is never entered as a hub agent
   ctxSet(TENANT_KEY, id)
   try {
@@ -63,6 +64,7 @@ export function switchTenant(id: string, go: (path: string) => void = goToContex
 // marked as acting for the hub, so every request for it declares the context. It is NOT remembered as a preferred own tenant. Full navigation, for the
 // same reason as switchTenant.
 export function enterDelegatedInstance(id: string, hubId: string, name: string, go: (path: string) => void = goToContext): void {
+  if (!confirmContextLeave()) return
   setActing(hubId, name)
   ctxSet(TENANT_KEY, id)
   go(`/inbox?instancia=${encodeURIComponent(id)}`)
