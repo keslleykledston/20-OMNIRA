@@ -77,8 +77,15 @@ INSERT INTO hub_tenant_service_contracts(hub_id, tenant_id, service_scope) VALUE
   ('99999999-9999-9999-9999-999999999999','11111111-1111-1111-1111-111111111112','{"queue_ids":["88888888-8888-8888-8888-888888888801"]}'),
   ('99999999-9999-9999-9999-999999999999','11111111-1111-1111-1111-111111111113','{"queue_ids":[]}'),
   ('99999999-9999-9999-9999-999999999999','11111111-1111-1111-1111-111111111114','{"queue_ids":"x"}');
+-- Access-panel grants without keys (000226 must give them exactly the legacy capability, inside the ceiling, and the down must give '{}' back)
+UPDATE hub_tenant_service_contracts SET delegable_permissions = '{conversation.read,conversation.claim,conversation.reply,conversation.transfer,media.read,contact.read}' WHERE tenant_id = '$T';
+INSERT INTO hub_memberships(hub_id, user_id, role_id) SELECT '99999999-9999-9999-9999-999999999999', '$U', id FROM roles WHERE key = 'hub_agent' AND tenant_id IS NULL;
+INSERT INTO effective_access_grants(hub_id, user_id, tenant_id, service_contract_id, can_reply)
+  SELECT hub_id, '$U', tenant_id, id, tenant_id = '$T' FROM hub_tenant_service_contracts WHERE tenant_id IN ('$T', '11111111-1111-1111-1111-111111111112');
 SQL
 SCOPES_BEFORE=$(sql -c "SELECT string_agg(service_scope::text, ' | ' ORDER BY tenant_id) FROM hub_tenant_service_contracts")
+grants() { sql -c "SELECT string_agg(tenant_id||':'||can_reply||':'||permissions::text, ' | ' ORDER BY tenant_id) FROM effective_access_grants"; }
+GRANTS_BEFORE=$(grants)
 BEFORE=$(counts); echo "   counts groups/group_messages/conversations/messages/audit = $BEFORE"
 
 echo "== upgrade: $BASE -> 000218 (the G2 shape: group messages written twice)"
@@ -141,6 +148,10 @@ kept=$(sql -c "SELECT count(*) FROM wa_group_message_suggestions s JOIN wa_group
 [ "$(sql -c "SELECT count(*) FROM group_message_log WHERE group_id='$G_ON'")" = 50 ] || fail "one row per message in group_message_log"
 [ "$(sql -c "SELECT count(*) FROM group_message_log WHERE group_id='$G_ON' AND source='conversation'")" = 10 ] || fail "the 10 copies are the messages"
 echo "   promotion OK: counts $AFTER_G3B, 10 twins promoted, AI rows moved $moved, 40 rows without a copy untouched, 50 rows in the log"
+got=$(sql -c "SELECT string_agg(tenant_id||':'||permissions::text||':'||serving_review_pending||':'||serving_review_withheld::text, ' | ' ORDER BY tenant_id) FROM effective_access_grants")
+want="$T:{conversation.claim,conversation.read,conversation.reply,conversation.transfer}:t:{contact.read,media.read} | 11111111-1111-1111-1111-111111111112:{}:t:{contact.read,conversation.read,media.read}"
+[ "$got" = "$want" ] || fail "000226 backfill: $got (want $want)"
+echo "   000226 backfill OK: reply grant got the legacy keys inside the ceiling; read grant on an empty ceiling got nothing; both marked for review"
 
 echo "== after G3b: a message that lives only in the conversation, with an AI row"
 sql <<SQL
@@ -272,6 +283,7 @@ AFTER=$(counts)
 [ "$AFTER" = "$BEFORE" ] || fail "data after rolling back differs: $BEFORE -> $AFTER"
 SCOPES_AFTER=$(sql -c "SELECT string_agg(service_scope::text, ' | ' ORDER BY tenant_id) FROM hub_tenant_service_contracts")
 [ "$SCOPES_AFTER" = "$SCOPES_BEFORE" ] || fail "contract scopes after rolling back: $SCOPES_BEFORE -> $SCOPES_AFTER"
+[ "$(grants)" = "$GRANTS_BEFORE" ] || fail "grants after rolling back: $GRANTS_BEFORE -> $(grants)"
 echo "   back at $BASE: identical schema, data intact ($AFTER)"
 
 echo "== clean install (every migration on an empty database)"

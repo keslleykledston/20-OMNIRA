@@ -256,9 +256,10 @@ func ServingConversationVisible(ctx context.Context, pool *pgxpool.Pool, userID,
 		if err != nil || !held {
 			return err
 		}
-		// never a conversation of an internal contact: conversation.read_internal is not delegable (ADR-0018 addendum)
+		// never a conversation of an internal contact: conversation.read_internal is not delegable (ADR-0018 addendum). The ids come from
+		// tenant_internal_contact_ids (000226): a delegate without contact keys cannot read the contact row itself.
 		return platformdb.QuerierFromContext(c, pool).QueryRow(c, `SELECT EXISTS(SELECT 1 FROM conversations cv WHERE cv.tenant_id = $1 AND cv.id = $2
-		  AND (NOT EXISTS (SELECT 1 FROM contacts co WHERE co.tenant_id = cv.tenant_id AND co.id = cv.contact_id AND co.kind = 'internal')
+		  AND (cv.contact_id IS NULL OR NOT cv.contact_id = ANY (tenant_internal_contact_ids($1))
 		       OR actor_has_permission($1, $3, 'conversation.read_internal')))`, tenantID, conversationID, userID).Scan(&visible)
 	})
 	if errors.Is(err, errServeDenied) {
