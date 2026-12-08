@@ -29,11 +29,13 @@ interface Props {
   delegated?: boolean
   // The conversation itself is closed: a session cannot be opened for it.
   conversationClosed?: boolean
+  // A WhatsApp group's conversation (ADR-0061): its several demands are the session's tasks; only the wording changes.
+  group?: boolean
 }
 
 // Atendimento com protocolo (ADR-0049). Mostra o protocolo AT-n, o estado, o resultado do encerramento e as tarefas do atendimento.
 // O protocolo encerra JUNTO com o atendimento, em "Finalizar" (uma ação só, decisão do dono em 2026-10-17): este painel não tem botão de encerrar. Se o módulo está desligado (404/501), o painel some.
-export default function ServiceSessionPanel({ conversationId, can, hub, delegated = false, conversationClosed = false }: Props) {
+export default function ServiceSessionPanel({ conversationId, can, hub, delegated = false, conversationClosed = false, group = false }: Props) {
   const tenantId = hub?.tenantId ?? getTenantId()
   const qc = useQueryClient()
   const sessionKey = [...serviceSessionKey(conversationId, hub, delegated)]
@@ -73,7 +75,9 @@ export default function ServiceSessionPanel({ conversationId, can, hub, delegate
     return (
       <section aria-label="Atendimento com protocolo" className="px-4 pb-3 text-sm">
         <div className="flex items-center justify-between gap-2">
-          <p className="m-0 text-xs text-text-secondary">Esta conversa ainda não tem um atendimento com protocolo.</p>
+          <p className="m-0 text-xs text-text-secondary">
+            {group ? 'Abra o atendimento com protocolo para registrar as demandas do grupo, uma tarefa para cada.' : 'Esta conversa ainda não tem um atendimento com protocolo.'}
+          </p>
           <ActionIcon icon="plus" label="Abrir atendimento com protocolo" disabled={busy} onClick={() => open.mutate()} />
         </div>
         {error && <p role="alert" className="rounded-control bg-status-danger-soft p-2 text-xs text-status-danger">{error}</p>}
@@ -116,7 +120,7 @@ export default function ServiceSessionPanel({ conversationId, can, hub, delegate
       {isActive && <p className="m-0 text-xs text-text-tertiary">O protocolo encerra junto com o atendimento, em “Finalizar”.</p>}
 
       <div>
-        <h4 className="mb-1 text-xs font-semibold uppercase text-text-tertiary">Tarefas{(tasks.data ?? []).length > 0 ? ` · ${pending.length} pendente${pending.length === 1 ? '' : 's'}` : ''}</h4>
+        <h4 className="mb-1 text-xs font-semibold uppercase text-text-tertiary">{group ? 'Demandas do grupo' : 'Tarefas'}{(tasks.data ?? []).length > 0 ? ` · ${pending.length} pendente${pending.length === 1 ? '' : 's'}` : ''}</h4>
         {(tasks.data ?? []).length === 0 && <p className="m-0 text-xs text-text-tertiary">Nenhuma tarefa.</p>}
         <ul className="m-0 list-none space-y-1 p-0">
           {pending.map((t) => (
