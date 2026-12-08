@@ -107,13 +107,6 @@ func (i *Intake) ProcessGroupMessage(ctx context.Context, conn channeldomain.Cha
 		if scanErr != nil {
 			return scanErr
 		}
-		// Only authorized groups are retried. Excluded groups remain unpersisted.
-		if i.overLimit(scoped) {
-			if i.counter != nil {
-				i.counter.Add(scoped, 1, metric.WithAttributes(attribute.String("outcome", "paused_size_limit")))
-			}
-			return errors.New("groups: storage capacity exceeded")
-		}
 		dup, err := i.events.MarkReceived(scoped, conn, dedupKey, eventType, digest)
 		if err != nil {
 			return err
@@ -121,6 +114,13 @@ func (i *Intake) ProcessGroupMessage(ctx context.Context, conn channeldomain.Cha
 		if dup {
 			duplicate = true
 			return nil
+		}
+		// Only authorized groups are retried. Excluded groups remain unpersisted.
+		if i.overLimit(scoped) {
+			if i.counter != nil {
+				i.counter.Add(scoped, 1, metric.WithAttributes(attribute.String("outcome", "paused_size_limit")))
+			}
+			return errors.New("groups: storage capacity exceeded")
 		}
 		// Who wrote it, in the provider's own terms (an opaque id, never a phone): the same participant row serves topics
 		// and, later, handoff. A message without a usable author id is stored anyway.

@@ -1251,6 +1251,11 @@ func TestIntakePausesAtTheSizeCapAndResumes(t *testing.T) {
 	if n := e.count(`SELECT count(*) FROM wa_group_messages WHERE tenant_id=$1 AND provider_message_id='m1'`, tenantA); n != 1 {
 		t.Fatalf("redelivery must create exactly one message, got %d", n)
 	}
+	intake.maxBytes = 1
+	clock = clock.Add(2 * time.Minute)
+	if ing, dup, err := send("k1", "m1"); ing || !dup || err != nil {
+		t.Fatalf("stored replay must succeed even at capacity: ingested=%v duplicate=%v err=%v", ing, dup, err)
+	}
 	// Disabled cap.
 	off := NewIntake(e.app, events).WithMaxBytes(0)
 	if ing, _, err := off.ProcessGroupMessage(e.ctx, connA, "k4", "message.any", "d-k4", groupMsg(connA, jid1, "m4", "oi", time.Now())); err != nil || !ing {
