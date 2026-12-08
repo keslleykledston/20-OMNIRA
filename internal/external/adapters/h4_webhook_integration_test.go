@@ -218,7 +218,8 @@ func TestWebhookDeliveryIsSignedCompleteAndCarriesNoContent(t *testing.T) {
 		if c.header.Get("X-Omnira-Key-ID") != hk.keyID || c.header.Get("X-Omnira-Event-ID") == "" || c.header.Get("X-Omnira-Delivery-ID") == "" || c.header.Get("Content-Type") != "application/json" {
 			t.Errorf("headers = %v", c.header)
 		}
-		if strings.Contains(string(c.body), "4242") || strings.Contains(string(c.body), "cartão") || strings.Contains(string(c.body), "+559") {
+		// the whole phrase, never a bare "4242": random ids and the microseconds of occurred_at can contain those digits
+		if strings.Contains(string(c.body), "final 4242") || strings.Contains(string(c.body), "cartão") || strings.Contains(string(c.body), "+559") {
 			t.Errorf("the envelope carries content: %s", c.body)
 		}
 		var ev map[string]any

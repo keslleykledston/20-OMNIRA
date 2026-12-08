@@ -318,7 +318,7 @@ func TestTheDatabaseLetsOnlyIdsEnumsAndCountsOut(t *testing.T) {
 		}
 	}
 	raw, _ := json.Marshal(resolved.Data)
-	for _, leak := range []string{"4242", "senha", "Maria"} {
+	for _, leak := range []string{"final 4242", "senha", "Maria"} {
 		if strings.Contains(string(raw), leak) {
 			t.Errorf("the envelope carries %q: %s", leak, raw)
 		}
