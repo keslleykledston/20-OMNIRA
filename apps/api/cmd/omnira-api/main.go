@@ -341,7 +341,7 @@ func main() {
 				return platformdb.WithSystemTenantSession(ctx, dbPool, tenantID, fn)
 			}).
 			UseIntake(intake).
-			UseGroups(groupsadapters.NewIntake(dbPool, eventStore).WithMaxBytes(groupsMaxBytes())))
+			UseGroups(groupsadapters.NewIntake(dbPool, eventStore).WithMaxBytes(groupsMaxBytes()).WithConversations(cfg.GroupConversationsEnabled)))
 		groupDirectory = groupsadapters.NewWahaDirectory(connectionRepo, provider)
 		wahaConnections := channelapplication.NewWahaConnectionService(
 			connectionRepo, credentialStore, waha.NewSessionController(provider),

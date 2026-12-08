@@ -39,10 +39,12 @@ type Intake struct {
 	counter metric.Int64Counter
 
 	maxBytes int64 // <= 0 disables the cap
-	now      func() time.Time
-	mu       sync.Mutex
-	checked  time.Time
-	over     bool
+	// conversations: GROUPCONV.2, an enabled group's message is also written into its conversation (groupconv_messages.go)
+	conversations bool
+	now           func() time.Time
+	mu            sync.Mutex
+	checked       time.Time
+	over          bool
 }
 
 func NewIntake(pool *pgxpool.Pool, events channelports.WebhookEventStore) *Intake {
@@ -206,7 +208,8 @@ func (i *Intake) ProcessGroupMessage(ctx context.Context, conn channeldomain.Cha
 		if msg.Media != nil && storeMedia {
 			mediaRef, mimeType = msg.Media.MediaRef, msg.Media.MimeType
 		}
-		tag, err := q.Exec(scoped, `
+		var groupMessageID uuid.UUID
+		err = q.QueryRow(scoped, `
 			INSERT INTO wa_group_messages
 			  (tenant_id, group_id, provider_message_id, author_jid, author_name, from_me, message_type, body, sent_at,
 			   sender_channel_participant_id, reply_to_external_message_id, reply_to_group_message_id, media_ref, mime_type)
@@ -215,14 +218,22 @@ func (i *Intake) ProcessGroupMessage(ctx context.Context, conn channeldomain.Cha
 			    SELECT g.id FROM wa_group_messages g
 			    WHERE g.tenant_id = $1 AND g.group_id = $2 AND (g.provider_message_id = $11 OR split_part(g.provider_message_id, '_', 3) = $11)
 			    ORDER BY g.sent_at DESC LIMIT 1) END, $12, $13)
-			ON CONFLICT (tenant_id, group_id, provider_message_id) DO NOTHING`,
+			ON CONFLICT (tenant_id, group_id, provider_message_id) DO NOTHING
+			RETURNING id`,
 			conn.TenantID, groupID, msg.ProviderMessageID, msg.AuthorJID, msg.AuthorName, msg.FromMe, msg.Type, msg.Text, msg.SentAt,
-			senderID, msg.ReplyToExternalID, mediaRef, mimeType)
-		if err != nil {
+			senderID, msg.ReplyToExternalID, mediaRef, mimeType).Scan(&groupMessageID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if tag.RowsAffected() == 1 {
+		if err == nil {
 			ingested = true
+			// GROUPCONV.2: an ENABLED group's message (storeMedia is true only for enabled groups; pending ones are never mirrored) also goes
+			// into the group's conversation, in this same transaction and under the same dedup.
+			if i.conversations && storeMedia {
+				if err := i.mirrorIntoConversation(scoped, q, conn, groupID, groupMessageID, msg, senderID, mediaRef, mimeType); err != nil {
+					return err
+				}
+			}
 			if _, err = q.Exec(scoped, `
 				UPDATE wa_groups SET last_message_at = GREATEST(COALESCE(last_message_at, '-infinity'::timestamptz), $3), updated_at = now()
 				WHERE tenant_id = $1 AND id = $2`, conn.TenantID, groupID, msg.SentAt); err != nil {
