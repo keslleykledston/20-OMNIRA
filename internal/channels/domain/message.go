@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // MediaKind — tipo de mídia normalizado, independente do provider.
 type MediaKind string
@@ -112,7 +115,17 @@ type OutboundTextMessage struct {
 	// provider/worker — reenviar a mesma chave nunca deve duplicar a
 	// mensagem no destinatário.
 	IdempotencyKey string
+	// ReplyToProviderMessageID é o id (no provedor, como foi gravado) da mensagem citada, quando o operador responde a uma mensagem.
+	// Vazio: sem citação. Um provedor que não sabe citar envia a mensagem sem citação.
+	ReplyToProviderMessageID string
 }
+
+// GroupSendSupported diz se o provedor envia mensagem a um grupo de WhatsApp (ADR-0061 G2b). Só o WAHA: a WhatsApp Cloud API (Meta) não
+// tem envio a grupo neste produto.
+func GroupSendSupported(provider string) bool { return provider == ProviderWAHA }
+
+// IsGroupChatID diz se o endereço é o de um grupo de WhatsApp ("<id>@g.us").
+func IsGroupChatID(chatID string) bool { return strings.HasSuffix(chatID, "@g.us") }
 
 // OutboundMediaMessage — comando de envio de mídia.
 type OutboundMediaMessage struct {
@@ -129,6 +142,8 @@ type OutboundMediaMessage struct {
 	Caption  string
 	// IdempotencyKey: nenhum provedor deduplica mídia por id (ver ADR-0024); fica só para correlação e log.
 	IdempotencyKey string
+	// ReplyToProviderMessageID: ver OutboundTextMessage.
+	ReplyToProviderMessageID string
 }
 
 // OutboundTemplateMessage — comando de envio de template aprovado

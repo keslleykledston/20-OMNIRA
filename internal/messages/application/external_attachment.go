@@ -107,7 +107,7 @@ func (a *Attachments) SendMediaExternal(ctx context.Context, m ExternalMediaMess
 	if !mediadomain.OutboundMimeAllowed(sc.Provider, att.Mime) {
 		return nil, &AttachmentRejected{Reason: mediadomain.ReasonUnsupportedForChannel}
 	}
-	msg, err := a.external.InsertQueuedExternalMedia(ctx, m.InstallationID, m.ControlVersion, *sc, *att, m.Caption, mediaRequestHash(m.ConversationID, m.AttachmentID, m.Caption))
+	msg, err := a.external.InsertQueuedExternalMedia(ctx, m.InstallationID, m.ControlVersion, *sc, *att, m.Caption, mediaRequestHash(m.ConversationID, m.AttachmentID, m.Caption, ComposeOptions{}))
 	if err != nil {
 		return nil, err
 	}

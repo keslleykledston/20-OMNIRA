@@ -192,7 +192,7 @@ func (p *WahaProvider) SendText(ctx context.Context, conn domain.ChannelConnecti
 	if err := validateConnection(conn); err != nil {
 		return nil, err
 	}
-	if !e164Pattern.MatchString(msg.ToE164) || strings.TrimSpace(msg.Text) == "" || strings.TrimSpace(msg.IdempotencyKey) == "" {
+	if !validRecipient(msg.ToE164, msg.ProviderChatID) || strings.TrimSpace(msg.Text) == "" || strings.TrimSpace(msg.IdempotencyKey) == "" {
 		return nil, fmt.Errorf("%w: recipient, text and a reserved message id are required", ports.ErrPermanent)
 	}
 	name, err := p.SessionRef(conn)
@@ -203,7 +203,7 @@ func (p *WahaProvider) SendText(ctx context.Context, conn domain.ChannelConnecti
 	if err != nil {
 		return nil, err
 	}
-	providerID, err := p.client.SendText(ctx, name, chatID, msg.Text, msg.IdempotencyKey)
+	providerID, err := p.client.SendText(ctx, name, chatID, msg.Text, msg.IdempotencyKey, replyTarget(msg.ReplyToProviderMessageID))
 	p.operations.Add(ctx, 1, metric.WithAttributes(attribute.String("provider", domain.ProviderWAHA), attribute.String("provider_type", string(domain.ProviderKindUnofficial)), attribute.String("operation", "send_text"), attribute.String("status", statusForError(err))))
 	if err != nil {
 		p.errors.Add(ctx, 1, metric.WithAttributes(attribute.String("provider", domain.ProviderWAHA), attribute.String("provider_type", string(domain.ProviderKindUnofficial)), attribute.String("operation", "send_text"), attribute.String("status", statusForError(err))))
@@ -287,6 +287,9 @@ func (p *WahaProvider) SendMedia(ctx context.Context, conn domain.ChannelConnect
 	if len(msg.Data) == 0 || strings.TrimSpace(msg.Mime) == "" {
 		return nil, fmt.Errorf("%w: media bytes and type are required", ports.ErrPermanent)
 	}
+	if !validRecipient(msg.ToE164, msg.ProviderChatID) {
+		return nil, fmt.Errorf("%w: recipient is required", ports.ErrPermanent)
+	}
 	name, err := p.SessionRef(conn)
 	if err != nil {
 		return nil, err
@@ -296,7 +299,7 @@ func (p *WahaProvider) SendMedia(ctx context.Context, conn domain.ChannelConnect
 		return nil, err
 	}
 	endpoint, mimetype := mediaEndpoint(msg.Kind, msg.Mime)
-	id, err := p.client.SendMedia(ctx, name, chatID, endpoint, mimetype, msg.FileName, msg.Data, msg.Caption)
+	id, err := p.client.SendMedia(ctx, name, chatID, endpoint, mimetype, msg.FileName, msg.Data, msg.Caption, replyTarget(msg.ReplyToProviderMessageID))
 	p.operations.Add(ctx, 1, metric.WithAttributes(attribute.String("provider", domain.ProviderWAHA), attribute.String("provider_type", string(domain.ProviderKindUnofficial)), attribute.String("operation", "send_media"), attribute.String("status", statusForError(err))))
 	if err != nil {
 		p.errors.Add(ctx, 1, metric.WithAttributes(attribute.String("provider", domain.ProviderWAHA), attribute.String("provider_type", string(domain.ProviderKindUnofficial)), attribute.String("operation", "send_media"), attribute.String("status", statusForError(err))))
@@ -469,6 +472,28 @@ func outboundChatID(providerChatID, toE164 string) (string, error) {
 		return chatID, nil
 	}
 	return strings.TrimPrefix(toE164, "+") + "@c.us", nil
+}
+
+// validRecipient: a contact is addressed by its phone (the chat id the provider reported, when there is one, takes precedence in
+// outboundChatID); a WhatsApp group (ADR-0061 G2b) has no phone and is addressed only by its group chat id ("...@g.us").
+func validRecipient(toE164, providerChatID string) bool {
+	if e164Pattern.MatchString(toE164) {
+		return true
+	}
+	return toE164 == "" && domain.IsGroupChatID(providerChatID) && chatIDPattern.MatchString(strings.TrimSpace(providerChatID))
+}
+
+// replyIDPattern: a WAHA serialized message id ("<fromMe>_<chatId>_<id>[_<participant>]") or a bare id, printable and short. It came from the
+// provider (an inbound webhook or a send answer) and goes back to it as reply_to; anything else is dropped and the message goes without a quote.
+var replyIDPattern = regexp.MustCompile(`^[0-9A-Za-z@._:-]{1,300}$`)
+
+// replyTarget is the reply_to WAHA receives: the quoted message's stored provider id, or "" (no quote) when there is none or it is malformed.
+func replyTarget(providerMessageID string) string {
+	id := strings.TrimSpace(providerMessageID)
+	if !replyIDPattern.MatchString(id) {
+		return ""
+	}
+	return id
 }
 
 // ListGroups lists the groups of the connection's WhatsApp account (for the administrator to choose

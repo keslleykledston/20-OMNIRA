@@ -134,7 +134,7 @@ func (a *Attachments) SendMediaAs(ctx context.Context, actor, conversationID, at
 	if err != nil {
 		return SendResult{}, err
 	}
-	hash := mediaRequestHash(conversationID, attachmentID, caption)
+	hash := mediaRequestHash(conversationID, attachmentID, caption, ComposeOptions{})
 	if att == nil || !att.Usable(conversationID, actor, a.sender.clock()) {
 		// a replay of the same request finds the attachment already attached to ITS message: let the store resolve that
 		if att != nil && att.UploadedBy == actor && att.ConversationID == conversationID && att.MessageID != nil {

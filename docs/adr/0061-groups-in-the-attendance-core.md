@@ -14,7 +14,7 @@ Hoje o grupo vive fora de `conversations` (`wa_groups`, `wa_group_messages`). To
 1. **O grupo ganha uma conversa** (`conversations.conversation_kind = 'group'`, `wa_group_id` → `wa_groups`), em vez de uma pilha paralela em `wa_groups`. `wa_groups` guarda os metadados (empresa, finalidade, IA, estado de leitura). Uma conversa aberta por grupo; várias demandas são `service_cases`/`service_tasks`, não várias conversas.
 2. **Visibilidade:** política RLS RESTRICTIVE `FOR ALL` em `conversations` e em toda tabela de serviço que pende de uma sessão, caso ou tarefa de grupo. Só lê ou escreve quem tem `group.read` na própria filiação, ou uma sessão de sistema. Gatilhos impedem pontes entre caso de grupo e sessão comum.
 3. **Hub:** grupos não são servidos por delegação nesta etapa (bloqueio explícito, sem depender de chave delegável). Liberar exige escopo de grupo no contrato e testes próprios.
-4. **Automação:** conversas de grupo têm `automation_mode='none'`. Roteamento automático, flows, avisos de abertura e encerramento e envio ficam fora até a etapa de envio ao grupo.
+4. **Automação:** conversas de grupo têm `automation_mode='none'`. Roteamento automático, flows, avisos de abertura e encerramento ficam fora. Desde a G2b só uma pessoa envia ao grupo, pelo composer.
 5. **Estado de leitura** (`wa_groups.reading_state`: `pending`, `enabled`, `excluded`): distingue "ainda não classificado" de "excluído pelo admin". Captura de pendentes por empresa (`group_pending_capture`, desligada por padrão). Só grupos `enabled` alimentam IA, alertas, API externa e mídia.
 
 ## Etapas
@@ -23,7 +23,8 @@ Hoje o grupo vive fora de `conversations` (`wa_groups`, `wa_group_messages`). To
 |---|---|---|
 | G0 | `reading_state` + captura de pendentes (migration 000208) | Implementado e testado em Postgres real |
 | G1 | Conversa do grupo, RLS, guardas, `POST .../groups/{id}/attendance` (migration 000209, `OMNIRA_GROUP_CONVERSATIONS_ENABLED`) | Implementado e testado em Postgres real |
-| G2 | Mensagens novas do grupo também em `messages` (entrada) e finalizar sem contato (migration 000210). Envio ao grupo fica para G2b | Entrada e finalizar implementados e testados em Postgres real (não implantado); envio a fazer |
+| G2 | Mensagens novas do grupo também em `messages` (entrada) e finalizar sem contato (migration 000210). Envio ao grupo fica para G2b | Entrada e finalizar implementados e testados em Postgres real (não implantado) |
+| G2b | Responder ao grupo pelo composer, pelo pipeline de saída do 1:1 (migration 000212) | Implementado e testado em Postgres real com WAHA falso (não implantado; sem WAHA real) |
 | G3 | groupai, observador e API externa leem `messages`; remover intake e mídia duplicados | A fazer |
 | G4 | Escopo de grupo delegável ao Hub | A fazer, com teste próprio |
 
@@ -127,3 +128,38 @@ O agente operacional (`tenant_agent`) atende grupos como canais normais, sem vir
 - **Administração continua com `group.manage`** (e as chaves `group.ai.*`): ativar/excluir grupo, configuração de ingestão, apagar histórico, IA observadora, canal de alerta, finalidade, vínculo com cliente, abrir atendimento (`POST .../attendance`) e a lista de grupos disponíveis. A tela já separa: "Ver atendimento" com `group.read`, "Abrir atendimento" só com `group.manage`. Não há razão operacional para o agente abrir o atendimento: a ingestão abre a conversa sozinha quando chega mensagem de grupo habilitado.
 - **Hub (G4) continua fechado.** Teste: uma pessoa que é `tenant_agent` da empresa (logo, com `group.read` na própria filiação) e também agente de Hub com concessão viva incluindo `group.read` vê o mundo do grupo como membro e nada dele agindo pelo Hub. Para abrir a G4: escopo de grupo no contrato (quais grupos/filas), `group_conversation_readable` aceitar o contexto delegado só dentro desse escopo, `hub_inbox_items` aceitar conversa de grupo, SSE do Hub com o mesmo filtro e testes próprios de RLS, rota e tempo real.
 - **Verificado em Postgres real** (RLS, modo enforce): `internal/groups/adapters` (TestAgentAttendsGroupConversationsUnderTheSameScopeAsPrivateOnes, TestMigration000211GrantsGroupReadToTheSystemAgentOnly e os testes antigos ajustados), `internal/hub/adapters` (TestHubDelegateWhoIsAlsoATenantAgentGetsNoGroupWhileActing e os de grupo), `internal/attendance/adapters` (finalizar), `internal/inbox/adapters` (SSE). Envio ao grupo segue para a G2b.
+
+## G2b — responder ao grupo pelo composer
+
+Com `OMNIRA_GROUP_CONVERSATIONS_ENABLED` ligado. Um só mecanismo de envio: o do 1:1.
+
+- **Caminho.** `POST .../inbox/conversations/{id}/messages` → `Sender.Compose` (texto) ou `ComposeMedia` (anexo, R-4/`OUTBOUND_MEDIA`) →
+  mesma instrução que grava `messages` (`queued`, `sent_by_user_id` = a pessoa) e o job `job.channel.send_text.v1` → worker de entrega →
+  adaptador. O nome do atendente não é acrescentado ao texto (o 1:1 não tem essa configuração).
+- **Quem envia.** As mesmas regras do 1:1 (`conversation.claim`; ser o responsável ou ter `conversation.manage`; conversa aberta) sobre
+  uma conversa que só existe para quem tem `group.read` (RLS de 000209/000210). O envio só aceita a conversa de grupo quando vem do
+  composer (`ports.SendContext.AllowGroup`, ligado só por `Compose`/`ComposeMedia`/upload). `Sender.Send`, usado pelos avisos que a ação de
+  uma pessoa dispara (chamado aberto, protocolo, despedida), responde "sem canal" para grupo; o remetente de sistema (bot, fluxos, lembretes,
+  avisos de roteamento), o externo e o do Hub não acham telefone e não enviam. Sessão de Hub: o composer exige acesso direto; a RLS já
+  esconde o grupo do delegado.
+- **Banco (000212).** `messages_no_group_outbound` aceita linha de saída em conversa de grupo só se escrita por pessoa
+  (`sent_by_user_id`, sem instalação) ou se for a cópia de mensagem digitada no celular (sem pessoa, sem chave, não `queued`, com id do
+  provedor). Bot/avisos (chave sem pessoa), aplicação externa e linha `queued` sem pessoa continuam recusados (42501).
+- **Provedor.** Só WAHA envia a grupo (`channeldomain.GroupSendSupported`). O worker endereça o `wa_groups.provider_group_id`
+  (`...@g.us`), nunca um telefone, e só monta envio de grupo para mensagem de pessoa; numa linha sem envio a grupo marca `failed`
+  (`group_send_unsupported`) sem chamar o provedor. Na API, linha Cloud API: `422` com corpo `group_send_unsupported: ...`;
+  `GET .../channel` traz `group` e `group_send_supported` e o composer mostra o aviso no lugar dele.
+- **Citação.** `reply_to_message_id` opcional (mensagem da mesma conversa, senão `422`), entra no hash da requisição idempotente e em
+  `messages.reply_to_message_id`; o worker manda ao WAHA `reply_to` = `provider_message_id` da citada (forma serializada completa). A
+  documentação do WAHA diz que `reply_to` vale "para todas as mensagens"; os exemplos de sendImage/sendFile/sendVoice/sendVideo não o
+  mostram: não confirmado contra WAHA real. A Meta não implementa citação aqui (envia sem).
+- **Entrega.** `message.ack` do grupo segue `ApplyDeliveryStatus` (por `provider_message_id` ou pelo id reservado); falhas e `uncertain`
+  como no 1:1; texto usa o id reservado (PILOT.4A1), mídia não tem reserva (ADR-0024).
+- **Eco e celular.** O WAHA devolve o que enviamos ao grupo como mensagem `fromMe`. A ingestão do grupo mantém o eco em `wa_group_messages`
+  e não o copia para `messages` quando ele é nosso (mesmo `provider_message_id`, id reservado ou id curto na conversa). Mensagem `fromMe`
+  que não é nossa foi digitada no celular: entra na conversa **aberta** como saída "device" (sem pessoa, `sent`), o tipo que o inbox já
+  mostra; nunca abre atendimento; a mídia dela fica no pipeline do grupo (o do inbox só baixa entrada). Corrida do anexo: o eco pode chegar
+  antes da resposta do WAHA e virar linha "device"; quando o worker grava o id (`MarkSent`), remove essa linha gêmea da mesma conversa.
+  O backfill de contexto continua sem `from_me`.
+- **Pendências.** Tráfego real (WAHA GOWS em grupo: forma do id na resposta e no eco, `reply_to` em mídia, acks por participante) não
+  verificado; nenhuma mensagem real enviada.

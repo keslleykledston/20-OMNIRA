@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -64,24 +65,32 @@ func (s *PostgresOutboundStore) LockOutbound(ctx context.Context, messageID uuid
 	var mediaID *uuid.UUID
 	var mediaKind, mediaMime, mediaName, mediaSHA *string
 	var mediaSize *int64
+	var groupChat, provider, replyTo *string
+	// A contact's conversation, or (ADR-0061 G2b) a WhatsApp group's: the group is addressed by its own chat id and only a PERSON's message is
+	// ever delivered there (the bot, notices and external applications never queue one; a row without a person is not a send for a group).
 	err = platformdb.QuerierFromContext(ctx, s.pool).QueryRow(ctx, `
 		SELECT m.channel_connection_id, ct.phone_e164, c.provider_chat_id, m.body, m.status,
 		       m.reserved_provider_message_id, m.provider_message_id, (cc.status = 'active'),
 		       ts.template_name, ts.language, ts.params, isn.body, isn.list_label, isn.options,
-		       om.id, om.kind, om.mime, om.file_name, om.sha256, om.size_bytes
+		       om.id, om.kind, om.mime, om.file_name, om.sha256, om.size_bytes,
+		       (c.wa_group_id IS NOT NULL), wg.provider_group_id, cc.provider, NULLIF(rq.provider_message_id, '')
 		FROM messages m
 		JOIN conversations c ON c.tenant_id = m.tenant_id AND c.id = m.conversation_id
-		JOIN contacts ct ON ct.tenant_id = c.tenant_id AND ct.id = c.contact_id
+		LEFT JOIN contacts ct ON ct.tenant_id = c.tenant_id AND ct.id = c.contact_id
+		LEFT JOIN wa_groups wg ON wg.tenant_id = c.tenant_id AND wg.id = c.wa_group_id
 		LEFT JOIN channel_connections cc ON cc.tenant_id = m.tenant_id AND cc.id = m.channel_connection_id
 		LEFT JOIN message_template_sends ts ON ts.tenant_id = m.tenant_id AND ts.message_id = m.id
 		LEFT JOIN message_interactive_sends isn ON isn.tenant_id = m.tenant_id AND isn.message_id = m.id
 		LEFT JOIN message_outbound_media om ON om.tenant_id = m.tenant_id AND om.message_id = m.id
+		LEFT JOIN messages rq ON rq.tenant_id = m.tenant_id AND rq.id = m.reply_to_message_id AND rq.conversation_id = m.conversation_id
 		WHERE m.tenant_id = $1 AND m.id = $2 AND m.direction = 'outbound'
-		  AND c.wa_group_id IS NULL -- GROUPCONV.1: never delivered to a WhatsApp group's conversation (it has no contact either; said explicitly)
+		  AND (ct.id IS NOT NULL
+		       OR (c.wa_group_id IS NOT NULL AND m.sent_by_user_id IS NOT NULL AND m.sent_by_installation_id IS NULL)) -- G2b: a person's, to a group
 		FOR UPDATE OF m`, tenantID, messageID).
 		Scan(&connection, &phone, &job.ProviderChatID, &job.Text, &job.Status, &job.ReservedProviderMessageID, &job.ProviderMessageID, &active,
 			&tplName, &tplLang, &tplParams, &itxBody, &itxLabel, &itxOptions,
-			&mediaID, &mediaKind, &mediaMime, &mediaName, &mediaSHA, &mediaSize)
+			&mediaID, &mediaKind, &mediaMime, &mediaName, &mediaSHA, &mediaSize,
+			&job.Group, &groupChat, &provider, &replyTo)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -91,8 +100,20 @@ func (s *PostgresOutboundStore) LockOutbound(ctx context.Context, messageID uuid
 	if connection != nil {
 		job.ConnectionID = *connection
 	}
-	if phone != nil {
+	if job.Group {
+		// the group's address, never a phone; an unusable one fails in the adapter as a permanent error
+		job.ToE164, job.ProviderChatID = "", ""
+		if groupChat != nil {
+			job.ProviderChatID = *groupChat
+		}
+	} else if phone != nil {
 		job.ToE164 = *phone
+	}
+	if provider != nil {
+		job.Provider = *provider
+	}
+	if replyTo != nil {
+		job.ReplyToProviderMessageID = *replyTo
 	}
 	job.ConnectionActive = active != nil && *active
 	// The company must still be active, and stay so until this transaction ends (share lock on its row).
@@ -218,8 +239,46 @@ func (s *PostgresOutboundStore) readReservation(ctx context.Context, messageID u
 }
 
 func (s *PostgresOutboundStore) MarkSent(ctx context.Context, messageID uuid.UUID, providerMessageID string) error {
+	if err := s.dropDeviceTwin(ctx, messageID, providerMessageID); err != nil {
+		return err
+	}
 	return s.finish(ctx, messageID, `UPDATE messages SET status='sent', provider_message_id=$3, updated_at=now()
 		WHERE tenant_id=$1 AND id=$2 AND status='queued'`, providerMessageID)
+}
+
+// dropDeviceTwin (ADR-0061 G2b): WAHA echoes what we send to a group back as a from-me group message. The intake recognizes the echo by the
+// reserved id (text) or the stored provider id, but a FILE has no reserved id, and its echo can arrive while this delivery is still waiting for
+// WAHA's answer: the intake then records it as typed on the phone ("device"). Once the provider names the id, that row is this very message:
+// it goes, and the person's message keeps the id (stored once, with its author). Only a device row of the same group conversation qualifies.
+func (s *PostgresOutboundStore) dropDeviceTwin(ctx context.Context, messageID uuid.UUID, providerMessageID string) error {
+	if providerMessageID == "" {
+		return nil
+	}
+	tenantID, err := tenantOf(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = platformdb.QuerierFromContext(ctx, s.pool).Exec(ctx, `
+		DELETE FROM messages d
+		USING messages m
+		WHERE m.tenant_id = $1 AND m.id = $2 AND m.in_group_conversation
+		  AND d.tenant_id = m.tenant_id AND d.conversation_id = m.conversation_id AND d.id <> m.id
+		  AND d.direction = 'outbound' AND d.sent_by_user_id IS NULL AND d.sent_by_installation_id IS NULL AND d.idempotency_key IS NULL
+		  AND (d.provider_message_id = $3 OR ($4 <> '' AND split_part(d.provider_message_id, '_', 3) = $4))`,
+		tenantID, messageID, providerMessageID, wahaIDTail(providerMessageID))
+	if err != nil {
+		return fmt.Errorf("channel delivery: drop the echo of a sent group message: %w", err)
+	}
+	return nil
+}
+
+// wahaIDTail is the bare id of WAHA's serialized form "<fromMe>_<chatId>_<id>[_<participant>]" ("" for any other shape).
+func wahaIDTail(id string) string {
+	parts := strings.Split(id, "_")
+	if len(parts) >= 3 && (parts[0] == "true" || parts[0] == "false") && parts[2] != "" {
+		return parts[2]
+	}
+	return ""
 }
 
 func (s *PostgresOutboundStore) MarkFailed(ctx context.Context, messageID uuid.UUID, reason string) error {

@@ -5103,6 +5103,12 @@ paths:
         (or `conversation.manage`). Idempotent per (tenant, sender, `Idempotency-Key`): a retry with the same key
         and body returns the original message (`200` + `Idempotent-Replayed: true`); the same key with a different
         body is `422`.
+
+        ADR-0061 G2b: this is also how a person answers a WhatsApp group's conversation (`conversation_kind = group`): same claim/assignment
+        rules, and the person's role must hold `group.read` (otherwise the conversation does not exist for them, `404`). Only a line whose
+        provider can send to groups (the WhatsApp line connected by QR code) delivers there; on any other the answer is `422` with a body
+        starting `group_send_unsupported`. Automatic messages (bot, flows, notices, farewell), external applications and Hub sessions never
+        send to a group.
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
         - { $ref: '#/components/parameters/ConversationId' }
@@ -5134,7 +5140,7 @@ paths:
         '403': { description: "Missing permission or conversation assigned to another agent", content: { text/plain: { schema: { type: string } } } }
         '404': { $ref: '#/components/responses/Text404' }
         '409': { description: "Conversation is unassigned, or has no active text channel", content: { text/plain: { schema: { type: string } } } }
-        '422': { description: "Blank/too long text (max 4096 characters), a caption over 1024 characters, an attachment that is not available (expired, already sent or not yours) or key reused with a different request", content: { text/plain: { schema: { type: string } } } }
+        '422': { description: "Blank/too long text (max 4096 characters), a caption over 1024 characters, an attachment that is not available (expired, already sent or not yours), key reused with a different request, a reply_to_message_id that is not a message of this conversation, or `group_send_unsupported` (a WhatsApp group on a line that cannot send to groups, ADR-0061 G2b)", content: { text/plain: { schema: { type: string } } } }
         '501': { description: "attachment_id sent while outbound media is not enabled", content: { text/plain: { schema: { type: string } } } }
   /tenants/{tenant_id}/inbox/conversations/{conversation_id}/attachments:
     post:
@@ -5666,6 +5672,8 @@ paths:
                   window_open: { type: boolean }
                   last_inbound_at: { type: string, format: date-time }
                   window_expires_at: { type: string, format: date-time }
+                  group: { type: boolean, description: "ADR-0061 G2b: the conversation is a WhatsApp group's. A group has no 24 h window." }
+                  group_send_supported: { type: boolean, description: "For a group: whether its line can send to groups at all (only the WhatsApp line connected by QR code). When false, can_send_text and can_send_media are false." }
         '401': { $ref: '#/components/responses/Text401' }
         '404': { $ref: '#/components/responses/Text404' }
   /tenants/{tenant_id}/inbox/conversations/open:
@@ -8131,6 +8139,10 @@ components:
       properties:
         text: { type: string, maxLength: 4096 }
         attachment_id: { type: string, format: uuid }
+        reply_to_message_id:
+          type: string
+          format: uuid
+          description: Quotes a message of the same conversation (part of the idempotent request). WAHA receives it as reply_to (the quoted message's provider id); a provider without quotes sends the message without one.
     QueuedMessage:
       type: object
       required: [id, conversation_id, direction, body, status, created_at]

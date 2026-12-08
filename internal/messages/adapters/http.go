@@ -47,6 +47,8 @@ type sendRequest struct {
 	Text string `json:"text"`
 	// AttachmentID, when present, sends the previously uploaded file; Text is then its optional caption.
 	AttachmentID *uuid.UUID `json:"attachment_id,omitempty"`
+	// ReplyToMessageID quotes a message of the same conversation (the provider shows the quote when it supports one).
+	ReplyToMessageID *uuid.UUID `json:"reply_to_message_id,omitempty"`
 }
 
 type sendResponse struct {
@@ -76,9 +78,11 @@ func (h *SendHandler) Send(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "outbound media is not enabled", http.StatusNotImplemented)
 			return
 		}
-		res, err = h.att.SendMedia(r.Context(), h.attStore, conversationID, *req.AttachmentID, req.Text, r.Header.Get("Idempotency-Key"))
+		res, err = h.att.ComposeMedia(r.Context(), h.attStore, conversationID, *req.AttachmentID, req.Text, r.Header.Get("Idempotency-Key"),
+			application.ComposeOptions{ReplyTo: req.ReplyToMessageID})
 	} else {
-		res, err = h.svc.Send(r.Context(), conversationID, req.Text, r.Header.Get("Idempotency-Key"))
+		// the composer: the only sender that may reach a WhatsApp group's conversation (ADR-0061 G2b)
+		res, err = h.svc.Compose(r.Context(), conversationID, req.Text, r.Header.Get("Idempotency-Key"), application.ComposeOptions{ReplyTo: req.ReplyToMessageID})
 	}
 	if err != nil {
 		fail(w, err)
@@ -154,6 +158,11 @@ func fail(w http.ResponseWriter, err error) {
 		http.Error(w, "the file was blocked by the antivirus", http.StatusUnprocessableEntity)
 	case errors.Is(err, application.ErrScannerUnavailable):
 		http.Error(w, "the antivirus is unavailable, try again later", http.StatusServiceUnavailable)
+	case errors.Is(err, application.ErrGroupSendUnsupported):
+		// a stable code first: the composer shows its own sentence for it
+		http.Error(w, "group_send_unsupported: this channel cannot send to WhatsApp groups (only the WhatsApp line connected by QR code can)", http.StatusUnprocessableEntity)
+	case errors.Is(err, application.ErrInvalidReply):
+		http.Error(w, "the quoted message is not in this conversation", http.StatusUnprocessableEntity)
 	case errors.Is(err, application.ErrTemplateUnsupported), errors.Is(err, application.ErrTemplateNotAllowed), errors.Is(err, application.ErrTemplateParams):
 		http.Error(w, err.Error()[len("messages: "):], http.StatusUnprocessableEntity)
 	case errors.Is(err, entitlements.ErrDisabled):

@@ -28,7 +28,9 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 - Migrations 208→210: `scripts/test-migration-sequence.sh` PASS (baseline 000207 com dados → upgrade, backfill de `reading_state` nos 4 casos, contagens preservadas, down da 209 recusado enquanto há histórico em qualquer tabela com FK para `conversations` — guarda pelo catálogo, achado MEDIUM do Codex —, volta ao baseline com schema idêntico e dados intactos, instalação limpa).
 - Revisão Codex 2ª rodada (SSE, finalize, `/me/operations`, Meta, outbox): OK; único achado (MEDIUM, down 209) corrigido.
 - Testes instáveis — causa raiz e correção (item 10 do dono): heartbeat do agente de release (margem de 53 ms no lease → 600 ms; 3/3 com GOMAXPROCS=1); eventos do Hub (sleep de 900 ms supondo recheck → espera por recheck completo contado); latência da API externa (plano sem estatísticas após carga em massa → ANALYZE; p95 225 ms → 21–32 ms); FlowEditor (espera de 6 s dentro de limite de 5 s → limite alinhado no arquivo).
-- Mock Playwright: 10 specs falham iguais antes e depois desta branch (pré-existente, não investigado).
+- G2b (merge `simp/group-send`, migration 000212): responder ao grupo pelo composer pelo pipeline do 1:1 (WAHA `@g.us`, `reply_to`, anexos), eco do WAHA sem duplicar, mensagem do celular como "device", Cloud API `422 group_send_unsupported`. Postgres real + WAHA falso (httptest); sem WAHA real. Ver ADR-0061 "G2b".
+- Agentes atendem grupos (merge `simp/agent-groups`, migration 000211, ADR-0061 "Agentes"): `tenant_agent` com `group.read`, mesmo escopo de fila/setor da conversa privada; arquivo da aba Grupos sem `group.manage` limitado pelo mesmo escopo; mídia do arquivo exige o grupo da URL e esconde pendente; Hub ainda fechado (G4).
+- Mock Playwright: 50/50 (merge `simp/e2e-mock`): 3 mocks fora do contrato, 5 specs desatualizados por mudança intencional de UI (commits citados nos specs). Bug achado: Conversas entra em laço de requisições quando `GET /tenants` falha.
 
 ## Pendências e riscos conhecidos
 
@@ -38,8 +40,8 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 
 ## Próximo passo executável
 
-1. Revisão Codex focada no que ela não cobriu: SSE/bridge de grupo, finalize sem contato, `/me/operations`, 000208 e downs.
-2. G2b: tela da conversa de grupo na inbox (autor por mensagem, composer bloqueado até o envio) e envio ao grupo.
-3. Gate de integração completo na árvore final (não rodar enquanto a árvore muda: o banco-modelo é migrado no início).
-4. ~~Decisão do dono: `tenant_agent` recebe `group.read`?~~ Decidido (2026-12-08) e feito na branch `simp/agent-groups` (migration 000211, ADR-0061 "Agentes"): mesmo escopo de fila/setor da conversa privada, arquivo da aba Grupos restrito pelo mesmo escopo sem `group.manage`, mídia do arquivo exige grupo da URL, Hub ainda fechado (G4). Integrar após revisão.
-5. Benchmark de custo das políticas RLS de grupo nas tabelas `service_*` antes de produção.
+1. Gate de integração completo na árvore final (com 000211 e 000212).
+2. Revisão Codex de 000211/000212, envio ao grupo e escopo do arquivo.
+3. Validar com WAHA real num grupo de homologação (id do eco, `reply_to` em mídia, acks) — exige o dono.
+4. Laço de requisições em Conversas quando `GET /tenants` falha.
+5. G3 (consolidar leitores em `messages`), G4 (grupo delegável ao Hub), W3/W4 (Workspace agregado).
