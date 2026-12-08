@@ -20,7 +20,7 @@ export interface ConversationItem {
   assigned_to_user_id?: string;
   // ADR-0048: who holds the conversation, typed. Absent while free. An external application is named by kind only (never its operator).
   control?: { kind: 'tenant_user' | 'hub_user' | 'crm_application' | 'crm_agent_verified'; origin?: string; version: number; since?: string };
-  // Owner's display name (single-conversation read only).
+  // Owner's display name (single read and list rows).
   assigned_to_name?: string;
   // Single-conversation read only (absent in list items).
   message_count?: number;
@@ -31,6 +31,8 @@ export interface ConversationItem {
   last_message_preview?: string;
   waiting_since?: string;
   queue_id?: string;
+  // the queue's name (list rows), so a row of "Todas as operações" says where the conversation is
+  queue_name?: string;
   crm_contact_id?: string;
   contact_id?: string;
   channel_connection_id?: string;

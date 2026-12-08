@@ -48,6 +48,9 @@ interface Props {
   onOpen: (op: WorkspaceOperation, conversationId?: string) => void;
   /** The instance whose limited (Hub text view) operation is on screen, if any. */
   activeLimited?: string;
+  /** Opens "Todas as operações" (one list of every operation); allActive = it is on screen. */
+  onOpenAll?: () => void;
+  allActive?: boolean;
 }
 
 /** One operation's live stream (the existing tenant stream, with the operation's acting value). Renders nothing. */
@@ -67,7 +70,7 @@ function OperationStream({ op, onChange }: { op: WorkspaceOperation; onChange: (
 const conversationTitle = (c: ConversationItem) =>
   c.conversation_kind === 'group' ? c.group_name || 'Grupo' : c.contact_name || c.contact_phone || 'Contato';
 
-export default function OperationsPanel({ operations, current, onOpen, activeLimited }: Props) {
+export default function OperationsPanel({ operations, current, onOpen, activeLimited, onOpenAll, allActive }: Props) {
   const queryClient = useQueryClient();
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const toggleCollapsed = () => {
@@ -94,7 +97,8 @@ export default function OperationsPanel({ operations, current, onOpen, activeLim
   });
 
   const refresh = (op: WorkspaceOperation) => {
-    void queryClient.invalidateQueries({ queryKey: opsInboxKey(op), exact: true });
+    // the operation's waiting list AND its lists in "Todas as operações" (same key prefix, lib/workspaceAggregate.ts)
+    void queryClient.invalidateQueries({ queryKey: opsInboxKey(op) });
     // the server's counts follow, at most once every few seconds however busy the streams are
     if (Date.now() - (queryClient.getQueryState([OPS_KEY])?.dataUpdatedAt ?? 0) > OPS_COUNT_MIN_MS) void queryClient.invalidateQueries({ queryKey: [OPS_KEY], exact: true });
   };
@@ -171,10 +175,24 @@ export default function OperationsPanel({ operations, current, onOpen, activeLim
         <p className="text-[11px] font-semibold uppercase tracking-wide text-text-tertiary">Operações</p>
         {collapseButton}
       </div>
+      {onOpenAll && (
+        <button
+          type="button"
+          onClick={onOpenAll}
+          aria-current={allActive ? 'true' : undefined}
+          className={clsx(
+            'mx-2 mb-1 flex items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm font-medium',
+            allActive ? 'bg-accent-primary-soft text-accent-primary' : 'text-text-primary hover:bg-surface-muted',
+          )}
+        >
+          <Icon name="conversations" size={16} className="shrink-0" />
+          <span className="truncate">Todas as operações</span>
+        </button>
+      )}
       {operations.map((op, i) => {
         const q = lists[i];
         const isOpen = expanded.has(op.key);
-        const active = op.limited ? activeLimited === op.tenant_id : isCurrentOperation(op, current.tenantId, current.actingHub) && !activeLimited;
+        const active = !allActive && (op.limited ? activeLimited === op.tenant_id : isCurrentOperation(op, current.tenantId, current.actingHub) && !activeLimited);
         const count = operationCountLabel(op, q?.data);
         const status = (q?.error as { response?: { status?: number } } | null)?.response?.status;
         // an operation that can no longer be read shows no cached conversation (Codex MEDIUM): the error replaces its content
