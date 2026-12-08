@@ -144,7 +144,22 @@ func TestRLSCostOnRepresentativeVolumes(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/conversations", tenancyadapters.AuthorizationMiddleware(app, authz)(http.HandlerFunc(h.ListConversations)))
 	mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/messages", tenancyadapters.AuthorizationMiddleware(app, authz)(http.HandlerFunc(h.ListMessages)))
-	timeHTTP := func(name string, user uuid.UUID, path string) {
+	// the same handler on a pool whose sessions run with jit=off: measures the proposal in docs/perf/RLS-BENCHMARK.md (the list statement's
+	// plan cost is inflated by the policies, so PostgreSQL JIT-compiles hundreds of functions per call). The product is NOT changed by this.
+	noJITCfg, err := pgxpool.ParseConfig(appURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noJITCfg.ConnConfig.RuntimeParams["jit"] = "off"
+	appNoJIT, err := pgxpool.NewWithConfig(ctx, noJITCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer appNoJIT.Close()
+	authzNoJIT := tenancyapplication.NewAuthorizationService(tenancyadapters.NewPostgresMembershipRepository(appNoJIT), tenancyadapters.NewPostgresTenantRepository(appNoJIT))
+	muxNoJIT := http.NewServeMux()
+	muxNoJIT.Handle("GET /api/v1/tenants/{tenant_id}/inbox/conversations", tenancyadapters.AuthorizationMiddleware(appNoJIT, authzNoJIT)(http.HandlerFunc(inboxadapters.NewInboxAPIHandler(appNoJIT).ListConversations)))
+	timeHTTPOn := func(m http.Handler, name string, user uuid.UUID, path string) {
 		t.Helper()
 		var d []time.Duration
 		for i := 0; i < 25; i++ {
@@ -152,7 +167,7 @@ func TestRLSCostOnRepresentativeVolumes(t *testing.T) {
 			req = req.WithContext(authn.WithPrincipal(req.Context(), &authn.Principal{UserID: user, Subject: user.String()}))
 			rec := httptest.NewRecorder()
 			s := time.Now()
-			mux.ServeHTTP(rec, req)
+			m.ServeHTTP(rec, req)
 			d = append(d, time.Since(s))
 			if rec.Code != 200 {
 				t.Fatalf("%s: %d %s", name, rec.Code, rec.Body.String())
@@ -161,10 +176,12 @@ func TestRLSCostOnRepresentativeVolumes(t *testing.T) {
 		sort.Slice(d, func(i, j int) bool { return d[i] < d[j] })
 		t.Logf("HTTP %-48s p50=%7.1fms p95=%7.1fms", name, ms(d[len(d)/2]), ms(d[len(d)*95/100]))
 	}
+	timeHTTP := func(name string, user uuid.UUID, path string) { t.Helper(); timeHTTPOn(mux, name, user, path) }
 	base := "/api/v1/tenants/" + x.id.String() + "/inbox/conversations"
 	timeHTTP("inbox list, agent, first page", x.agent, base+"?limit=50")
 	timeHTTP("inbox list, supervisor, first page", x.sup, base+"?limit=50")
 	timeHTTP("inbox list, member without group.read, first page", x.nogrp, base+"?limit=50")
+	timeHTTPOn(muxNoJIT, "inbox list, supervisor, first page, jit=off", x.sup, base+"?limit=50")
 	timeHTTP("inbox list, supervisor, status=open", x.sup, base+"?limit=50&status=open")
 	timeHTTP("inbox list, supervisor, search", x.sup, base+"?limit=50&q=C1234")
 	timeHTTP("messages of a private conversation, agent", x.agent, base+"/"+x.privateConv.String()+"/messages?limit=50")
@@ -236,6 +253,11 @@ func TestRLSCostOnRepresentativeVolumes(t *testing.T) {
 		{"has_active_membership (tenant policy, pre-existing)", `public.has_active_membership(` + tenantArg + `, (SELECT public.current_user_id()))`, []any{x.id}, false},
 		{"actor_has_permission(group.read)", `COALESCE(public.actor_has_permission(` + tenantArg + `, public.current_user_id(), 'group.read'), false)`, []any{x.id}, false},
 		{"group_conversation_readable", `public.group_conversation_readable(` + tenantArg + `)`, []any{x.id}, true},
+		// the parts of group_conversation_readable, one by one (no argument: CASE on the row keeps them per row)
+		{"  part: is_system_admin()", `COALESCE(CASE WHEN g > 0 THEN public.is_system_admin() END, false) AND $1::uuid IS NOT NULL`, []any{x.id}, false},
+		{"  part: ctx_acting_present()", `COALESCE(CASE WHEN g > 0 THEN public.ctx_acting_present() END, false) AND $1::uuid IS NOT NULL`, []any{x.id}, false},
+		{"  part: acting_hub() IS NULL", `COALESCE(CASE WHEN g > 0 THEN public.acting_hub() IS NULL END, false) AND $1::uuid IS NOT NULL`, []any{x.id}, false},
+		{"  part: current_user_id() IS NOT NULL", `COALESCE(CASE WHEN g > 0 THEN public.current_user_id() IS NOT NULL END, false) AND $1::uuid IS NOT NULL`, []any{x.id}, false},
 		{"conversation_is_group (private conversation)", `public.conversation_is_group(` + tenantArg + `, $2)`, []any{x.id, x.privateConv}, true},
 		{"service_session_is_group (private session)", `public.service_session_is_group(` + tenantArg + `, $2)`, []any{x.id, x.privateSession}, true},
 		{"service_case_is_group (no such case)", `public.service_case_is_group(` + tenantArg + `, $2)`, []any{x.id, uuid.New()}, true},
