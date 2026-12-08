@@ -24,11 +24,15 @@ export function useAuditTabVisible(): boolean {
 
 const TAB_CLASS = 'shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium no-underline transition-colors focus-visible:ring-2 focus-visible:ring-accent-primary'
 
-/** Tabs of Configurações: Geral (organisation preferences) and, when allowed, Auditoria (read-only). */
+/** Tabs of Configurações: Geral (organisation preferences), Respostas rápidas and, when allowed, Auditoria (read-only). */
 export function SettingsTabs() {
   const { pathname } = useLocation()
   const showAudit = useAuditTabVisible()
-  const tabs = [{ to: '/settings/general', label: 'Geral' }, ...(showAudit ? [{ to: '/settings/audit', label: 'Auditoria' }] : [])]
+  const tabs = [
+    { to: '/settings/general', label: 'Geral' },
+    { to: '/settings/quick-replies', label: 'Respostas rápidas' },
+    ...(showAudit ? [{ to: '/settings/audit', label: 'Auditoria' }] : []),
+  ]
   if (tabs.length < 2) return null
   return (
     <nav aria-label="Seções de configurações" className="flex gap-1 overflow-x-auto border-b border-border-subtle px-6 lg:px-8">

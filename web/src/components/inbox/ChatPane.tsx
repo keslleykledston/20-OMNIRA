@@ -5,7 +5,8 @@ import axios from 'axios';
 import clsx from 'clsx';
 import { MessageItem, ConversationItem } from '../../types/api';
 import { API_BASE } from '../../lib/config';
-import { authHeaders, currentUserId, getTenantId, handleUnauthorized, isUnauthorized } from '../../lib/session';
+import { authHeaders, currentUserId, currentUserName, getTenantId, handleUnauthorized, isUnauthorized } from '../../lib/session';
+import { useQuickReplies } from '../../hooks/useQuickReplies';
 import { useRealtimeEvents } from '../../hooks/useRealtimeEvents';
 import { useThreadScroll } from '../../hooks/useThreadScroll';
 import MessageBubble from './MessageBubble';
@@ -60,6 +61,8 @@ export default function ChatPane({ conversationId, onBack, onToggleContext }: Ch
   const channelDown = !!cs && !cs.can_send_text;
   // ADR-0061 G2b: a group is answered from here when its line can send to groups (the server says so); otherwise the notice stays
   const groupUnsupported = !!cs && !!cs.group && !cs.group_send_supported;
+  // respostas rápidas ("/" no campo): as da empresa e as da fila desta conversa
+  const quickReplies = useQuickReplies(conversation?.queue_id, undefined, !!conversation);
 
   // Fetch conversation details
   const { data: conversationData } = useQuery({
@@ -535,6 +538,8 @@ export default function ChatPane({ conversationId, onBack, onToggleContext }: Ch
           label={`${isGroup ? 'Responder ao grupo' : 'Responder ao contato'}${line ? ` · ${line.label}` : ''}`}
           disabled={sending || windowClosed || channelDown || (isGroup && !cs)}
           placeholder="Escreva uma resposta..."
+          quickReplies={quickReplies}
+          quickReplyVars={{ nome_cliente: isGroup ? undefined : conversation?.contact_name, nome_agente: currentUserName() }}
         />
       </div>
       )}

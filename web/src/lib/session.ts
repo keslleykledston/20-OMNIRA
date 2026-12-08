@@ -84,6 +84,16 @@ export function isUnauthorized(err: unknown): boolean {
   return (err as { response?: { status?: number } })?.response?.status === 401;
 }
 
+/** The signed-in user's display name as the login response stored it, or '' when unknown (never guessed). */
+export function currentUserName(): string {
+  try {
+    const u = JSON.parse(localStorage.getItem(USER_KEY) || 'null') as { name?: string; display_name?: string } | null
+    return (u?.name || u?.display_name || '').trim()
+  } catch {
+    return ''
+  }
+}
+
 /** The signed-in user's id as the login response stored it, or '' when unknown (never guessed). */
 export function currentUserId(): string {
   try {
