@@ -258,7 +258,11 @@ func (c *IXCConnector) list(ctx context.Context, table string, q ixcQuery) ([]ma
 		return nil, fmt.Errorf("%w: provider returned error", ErrIXCRejected)
 	}
 	regs, hasRegs := raw["registros"]
-	if _, hasTotal := raw["total"]; !hasRegs && !hasTotal {
+	total, hasTotal := raw["total"]
+	if hasTotal && !ixcValidTotal(total) {
+		return nil, fmt.Errorf("%w: response is not an IXC webservice listing", ErrIXCRejected)
+	}
+	if !hasRegs && !hasTotal {
 		return nil, fmt.Errorf("%w: response is not an IXC webservice listing", ErrIXCRejected)
 	}
 	var records []map[string]any
@@ -268,6 +272,22 @@ func (c *IXCConnector) list(ctx context.Context, table string, q ixcQuery) ([]ma
 		}
 	}
 	return records, nil
+}
+
+// ixcValidTotal aceita "total" só como contagem: número inteiro >= 0, em JSON
+// ou em texto (a doc mostra "total":"1"). null, objeto ou texto livre não
+// provam uma listagem (revisão Codex: {"total":null} passava).
+func ixcValidTotal(v json.RawMessage) bool {
+	var n json.Number
+	if err := json.Unmarshal(v, &n); err != nil {
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil {
+			return false
+		}
+		n = json.Number(s)
+	}
+	i, err := n.Int64()
+	return err == nil && i >= 0
 }
 
 // do executa a requisição. `retriable` separa o que pode ser repetido do que

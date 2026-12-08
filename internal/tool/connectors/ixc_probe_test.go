@@ -85,11 +85,15 @@ func TestIXCProbeReportsRejectedCredentialAsAuthentication(t *testing.T) {
 // proxy, JSON qualquer) não pode virar "conexão OK".
 func TestIXCProbeRejectsNonWebserviceResponses(t *testing.T) {
 	for name, body := range map[string]string{
-		"html":          "<html><body>Login</body></html>",
-		"json vazio":    "{}",
-		"json alheio":   `{"status":"ok"}`,
-		"erro do ixc":   `{"type":"error","message":"Usuário sem permissão"}`,
-		"lista nao-obj": `[]`,
+		"html":           "<html><body>Login</body></html>",
+		"json vazio":     "{}",
+		"json alheio":    `{"status":"ok"}`,
+		"erro do ixc":    `{"type":"error","message":"Usuário sem permissão"}`,
+		"lista nao-obj":  `[]`,
+		"total nulo":     `{"total":null}`,
+		"total texto":    `{"total":"abc"}`,
+		"total objeto":   `{"total":{}}`,
+		"total negativo": `{"total":-1}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := ixcProbeServer(t, http.StatusOK, body, nil)
@@ -97,5 +101,14 @@ func TestIXCProbeRejectsNonWebserviceResponses(t *testing.T) {
 				t.Fatalf("resposta %q não deveria validar a conexão", body)
 			}
 		})
+	}
+}
+
+func TestIXCProbeAcceptsEmptyListingWithNumericTotal(t *testing.T) {
+	for _, body := range []string{`{"page":"1","total":"0"}`, `{"total":0}`} {
+		srv := ixcProbeServer(t, http.StatusOK, body, nil)
+		if err := probeIXC(srv.URL); err != nil {
+			t.Fatalf("listagem vazia %q deveria validar: %v", body, err)
+		}
 	}
 }
