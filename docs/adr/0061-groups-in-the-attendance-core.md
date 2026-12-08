@@ -231,3 +231,10 @@ Um grupo costuma trazer várias demandas ao mesmo tempo. Pela decisão 1, isso �
 - **Finalizar.** Segue a mesma regra do 1:1. A sessão ativa fecha (`closed_source=finalize`). Atendimento sem protocolo ganha um informativo, aberto e fechado na hora. Tarefas e ocorrências ficam como estão: abertas continuam abertas e concluídas continuam concluídas.
 - **Interface.** No painel da conversa de grupo, a seção "Contato" dá lugar a "Grupo", com o nome do grupo e a empresa ou "Sem empresa vinculada". "Protocolo e tarefas" mostra "Demandas do grupo" com a situação de cada uma e o botão de concluir.
 - **Verificado em Postgres real** (RLS no modo enforce): `internal/servicectx/adapters` (`TestAnAgentTracksSeveralDemandsInAGroupConversation`, `TestFinalizingAGroupClosesItsSessionLikeAPrivateConversation`, `TestTheProtocolNoticeIsNeverSentToAGroup` e o pacote inteiro) e `internal/hub/adapters` (`TestHubDelegateGetsNothingOfAGroupsDemandsThroughTheServiceModule`). Não implantado e sem tráfego real.
+
+### Revisão Codex da G3 (2026-12-08)
+
+Zero CRITICAL/HIGH. Um MEDIUM corrigido: a cópia de uma mensagem era achada por tenant + linha + id do provedor, sem conferir o grupo; um id
+repetido em dois grupos da mesma linha emprestaria arquivo e legenda de um grupo ao outro. As buscas (`group_twin.go`, `group_media_reader.go`)
+agora exigem que a conversa da cópia seja do mesmo grupo. `TestG3TheCopyOfOneGroupNeverServesAnotherGroupWithTheSameProviderID` falha sem a
+correção (200 com o arquivo do outro grupo; legenda emprestada) e passa com ela.

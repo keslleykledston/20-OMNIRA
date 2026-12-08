@@ -91,9 +91,11 @@ func (g *g3) media(user, group, message uuid.UUID) (int, string) {
 }
 
 // captions returns the archive's image_caption per message id (nil = none).
-func (g *g3) captions(user uuid.UUID) map[string]*string {
+func (g *g3) captions(user uuid.UUID) map[string]*string { return g.captionsOf(user, g.group) }
+
+func (g *g3) captionsOf(user, group uuid.UUID) map[string]*string {
 	g.t.Helper()
-	rec := call(g.t, g.app, g.tenant, user, http.MethodGet, "/?limit=50", "", map[string]string{"group_id": g.group.String()}, g.h.ListMessages)
+	rec := call(g.t, g.app, g.tenant, user, http.MethodGet, "/?limit=50", "", map[string]string{"group_id": group.String()}, g.h.ListMessages)
 	if rec.Code != http.StatusOK {
 		g.t.Fatalf("archive list: %d %s", rec.Code, rec.Body.String())
 	}
@@ -319,5 +321,38 @@ func TestG3FlagOffAndPendingGroupsKeepTheGroupPipeline(t *testing.T) {
 	agent := on.member(on.tenant, "tenant_agent", "active") // group.read, no group.manage
 	if code, _ := on.media(agent, pending, pm); code != http.StatusNotFound {
 		t.Fatalf("pending media to an agent without group.manage: %d, want 404", code)
+	}
+}
+
+// Codex MEDIUM: a provider id is not proven unique across the groups of one line. A message of ANOTHER group with the same provider id
+// must never borrow this group's conversation copy (its file or its caption).
+func TestG3TheCopyOfOneGroupNeverServesAnotherGroupWithTheSameProviderID(t *testing.T) {
+	g := newG3(t, true, true)
+	g.image(jid1, "img-shared")
+	g.clean("message_media", g.inboxMediaOf("img-shared"), "bytes-of-group-one")
+	var copyID uuid.UUID
+	if err := g.seed.QueryRow(g.ctx, `SELECT id FROM messages WHERE tenant_id=$1 AND provider_message_id='img-shared'`, g.tenant).Scan(&copyID); err != nil {
+		t.Fatal(err)
+	}
+	g.exec(`INSERT INTO message_media_analysis(tenant_id, message_id, kind, engine, status, body) VALUES($1,$2,'description','gemini','done','legenda do grupo um')`, g.tenant, copyID)
+
+	other := g.env.group(g.tenant, g.conn, jid2, "Outro", true)
+	var foreign uuid.UUID
+	if err := g.seed.QueryRow(g.ctx, `INSERT INTO wa_group_messages(tenant_id, group_id, provider_message_id, author_name, body, sent_at, media_ref)
+		VALUES($1,$2,'img-shared','Autor','', now(), 'ref-other') RETURNING id`, g.tenant, other).Scan(&foreign); err != nil {
+		t.Fatal(err)
+	}
+	// without a file of its own (its own pipeline row gone), the only way to answer 200 would be to borrow the other group's copy
+	g.exec(`DELETE FROM wa_group_message_media WHERE tenant_id=$1 AND group_message_id=$2`, g.tenant, foreign)
+	code, body := g.media(g.admin, other, foreign)
+	if code != http.StatusNotFound || body == "bytes-of-group-one" {
+		t.Fatalf("another group's message with the same provider id got this group's file: %d %q", code, body)
+	}
+	caps := g.captionsOf(g.admin, other)
+	if _, listed := caps[foreign.String()]; !listed {
+		t.Fatalf("the foreign message must be listed in its own group's archive: %v", caps)
+	}
+	if c := caps[foreign.String()]; c != nil && *c == "legenda do grupo um" {
+		t.Fatal("another group's message with the same provider id got this group's caption")
 	}
 }

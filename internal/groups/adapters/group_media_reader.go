@@ -44,6 +44,7 @@ func (r *GroupMediaReader) Open(ctx context.Context, tenantID, groupMessageID uu
 		  JOIN wa_groups wg ON wg.tenant_id = gm.tenant_id AND wg.id = gm.group_id
 		  JOIN messages m ON m.tenant_id = gm.tenant_id AND m.channel_connection_id = wg.channel_connection_id
 		                 AND m.provider_message_id = gm.provider_message_id AND m.in_group_conversation
+		  JOIN conversations c ON c.tenant_id = m.tenant_id AND c.id = m.conversation_id AND c.wa_group_id = wg.id -- the copy of THIS group (Codex MEDIUM)
 		  JOIN message_media mm ON mm.tenant_id = m.tenant_id AND mm.message_id = m.id
 		  WHERE gm.tenant_id=$1 AND gm.id=$2 AND gm.media_ref <> ''
 		) media ORDER BY pref LIMIT 1`, tenantID, groupMessageID).

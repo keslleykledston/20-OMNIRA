@@ -11,7 +11,8 @@ package adapters
 //
 // Every group reader therefore resolves a message's media and caption as: the group pipeline's row when it exists, else the conversation
 // copy's ("twin"). Exactly one of the two exists for any message, so nothing is counted twice and nothing is lost. The twin is found by the
-// same key the dedup uses: tenant + the group's connection + provider message id, restricted to group conversation messages. The lookups run
+// same key the dedup uses: tenant + the group's connection + provider message id, restricted to messages of a conversation of THE SAME group
+// (a provider id is not proven unique across groups of one line; Codex MEDIUM). The lookups run
 // in the caller's session: a person needs group.read to see the copy (RLS of migration 000210), the same permission the archive already
 // requires; the observer and the vision step run as system.
 //
@@ -26,6 +27,7 @@ func groupTwinCaptionJoin(gm, out string) string {
 	    SELECT ma.body FROM wa_groups twg
 	    JOIN messages tm ON tm.tenant_id = twg.tenant_id AND tm.channel_connection_id = twg.channel_connection_id
 	                    AND tm.provider_message_id = ` + gm + `.provider_message_id AND tm.in_group_conversation
+	    JOIN conversations tc ON tc.tenant_id = tm.tenant_id AND tc.id = tm.conversation_id AND tc.wa_group_id = twg.id
 	    JOIN message_media_analysis ma ON ma.tenant_id = tm.tenant_id AND ma.message_id = tm.id AND ma.status = 'done'
 	                                  AND ma.kind IN ('description', 'document_text')
 	    WHERE ` + gm + `.media_ref <> '' AND twg.tenant_id = ` + gm + `.tenant_id AND twg.id = ` + gm + `.group_id
