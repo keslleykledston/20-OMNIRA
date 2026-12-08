@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	channeldomain "github.com/omnira/omnira/internal/channels/domain"
 	"github.com/omnira/omnira/internal/messages/ports"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 )
@@ -43,7 +44,19 @@ var (
 	ErrInvalidKey          = errors.New("messages: Idempotency-Key must be 8-128 chars of [A-Za-z0-9._:-]")
 	ErrConversationChanged = ports.ErrConversationChanged
 	ErrIdempotencyMismatch = errors.New("messages: Idempotency-Key was already used with a different request")
+	// ErrGroupSendUnsupported (ADR-0061 G2b): the conversation is a WhatsApp group's and its line's provider cannot send to a group (only
+	// the WhatsApp line connected by QR code, WAHA, can; the WhatsApp Cloud API cannot).
+	ErrGroupSendUnsupported = errors.New("messages: this channel cannot send to WhatsApp groups")
+	// ErrInvalidReply: the quoted message is not a message of this conversation.
+	ErrInvalidReply = errors.New("messages: the quoted message is not in this conversation")
 )
+
+// ComposeOptions is what only a person's composer may ask for (ADR-0061 G2b). A composer send is also the only kind that may reach a
+// WhatsApp group's conversation: the bot, notices, the farewell, external applications and the Hub never do.
+type ComposeOptions struct {
+	// ReplyTo quotes a message of the same conversation (nil: no quote).
+	ReplyTo *uuid.UUID
+}
 
 var keyPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{8,128}$`)
 
@@ -103,7 +116,7 @@ type prepared struct {
 
 // authorize runs the checks common to text and template sends. Order matters and is the same as before: shape of the
 // request first (the caller validates the payload), then permission, then the conversation's own state.
-func (s *Sender) authorize(ctx context.Context, conversationID uuid.UUID, idempotencyKey string) (*prepared, error) {
+func (s *Sender) authorize(ctx context.Context, conversationID uuid.UUID, idempotencyKey string, allowGroup bool) (*prepared, error) {
 	if conversationID == uuid.Nil {
 		return nil, ErrNotFound
 	}
@@ -113,11 +126,13 @@ func (s *Sender) authorize(ctx context.Context, conversationID uuid.UUID, idempo
 	if !keyPattern.MatchString(idempotencyKey) {
 		return nil, ErrInvalidKey
 	}
-	return s.authorizeConversation(ctx, conversationID)
+	return s.authorizeConversation(ctx, conversationID, allowGroup)
 }
 
 // authorizeConversation is the part of authorize that does not depend on an idempotency key: who may send in which conversation.
-func (s *Sender) authorizeConversation(ctx context.Context, conversationID uuid.UUID) (*prepared, error) {
+// allowGroup is true only for the person's composer (text, file upload, file send): a WhatsApp group's conversation is refused as "no
+// channel" to every other caller (the notices a person's action triggers), exactly as a conversation without a phone.
+func (s *Sender) authorizeConversation(ctx context.Context, conversationID uuid.UUID, allowGroup bool) (*prepared, error) {
 	if conversationID == uuid.Nil {
 		return nil, ErrNotFound
 	}
@@ -154,13 +169,66 @@ func (s *Sender) authorizeConversation(ctx context.Context, conversationID uuid.
 	case *sc.AssignedTo != tc.ActorID && !manage:
 		return nil, ErrNotAssignedToYou
 	}
+	if sc.Group {
+		// ADR-0061 G2b: the same claim/assignment rules as above (RLS already required group.read to load it at all), then the group rules
+		switch {
+		case !allowGroup:
+			return nil, ErrChannelUnavailable
+		case sc.ConnectionID != nil && !channeldomain.GroupSendSupported(sc.Provider):
+			return nil, ErrGroupSendUnsupported
+		case sc.ConnectionID == nil || !sc.ConnectionReady || !channeldomain.IsGroupChatID(sc.GroupChatID):
+			return nil, ErrChannelUnavailable
+		}
+		sc.AllowGroup = true
+		return &prepared{tc: tc, sc: sc, manage: manage}, nil
+	}
 	if sc.ConnectionID == nil || !sc.ConnectionReady || sc.ToE164 == "" {
 		return nil, ErrChannelUnavailable
 	}
 	return &prepared{tc: tc, sc: sc, manage: manage}, nil
 }
 
+// withReply checks a quote (it must be a message of this conversation, under the caller's RLS) and records it on the send context.
+func (s *Sender) withReply(ctx context.Context, sc *ports.SendContext, opts ComposeOptions) error {
+	if opts.ReplyTo == nil {
+		return nil
+	}
+	targets, ok := s.store.(ports.ReplyTargets)
+	if !ok || *opts.ReplyTo == uuid.Nil {
+		return ErrInvalidReply
+	}
+	in, err := targets.MessageInConversation(ctx, sc.ConversationID, *opts.ReplyTo)
+	if err != nil {
+		return err
+	}
+	if !in {
+		return ErrInvalidReply
+	}
+	id := *opts.ReplyTo
+	sc.ReplyToMessageID = &id
+	return nil
+}
+
+// replyHash extends a request hash with the quote, when there is one (a request without a quote hashes exactly as before).
+func replyHash(base string, opts ComposeOptions) string {
+	if opts.ReplyTo == nil {
+		return base
+	}
+	return base + "\nreply:" + opts.ReplyTo.String()
+}
+
+// Send queues a person's text that is NOT typed in the composer (the notices a person's action triggers: ticket opened, protocol, farewell).
+// It never reaches a WhatsApp group's conversation (ErrChannelUnavailable there, the same "not sent" those callers already handle).
 func (s *Sender) Send(ctx context.Context, conversationID uuid.UUID, text, idempotencyKey string) (SendResult, error) {
+	return s.send(ctx, conversationID, text, idempotencyKey, false, ComposeOptions{})
+}
+
+// Compose queues what a person typed in the inbox composer: Send plus a WhatsApp group's conversation (ADR-0061 G2b) and an optional quote.
+func (s *Sender) Compose(ctx context.Context, conversationID uuid.UUID, text, idempotencyKey string, opts ComposeOptions) (SendResult, error) {
+	return s.send(ctx, conversationID, text, idempotencyKey, true, opts)
+}
+
+func (s *Sender) send(ctx context.Context, conversationID uuid.UUID, text, idempotencyKey string, composer bool, opts ComposeOptions) (SendResult, error) {
 	if strings.TrimSpace(text) == "" || utf8.RuneCountInString(text) > MaxTextRunes {
 		// payload shape is judged before anything about the conversation is revealed, as before
 		if conversationID == uuid.Nil {
@@ -174,7 +242,7 @@ func (s *Sender) Send(ctx context.Context, conversationID uuid.UUID, text, idemp
 		}
 		return SendResult{}, ErrInvalidText
 	}
-	p, err := s.authorize(ctx, conversationID, idempotencyKey)
+	p, err := s.authorize(ctx, conversationID, idempotencyKey, composer)
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -182,7 +250,10 @@ func (s *Sender) Send(ctx context.Context, conversationID uuid.UUID, text, idemp
 	if _, open := SessionWindow(sc.Provider, sc.LastInboundAt, time.Now()); !open {
 		return SendResult{}, ErrWindowClosed
 	}
-	sum := sha256.Sum256([]byte(conversationID.String() + "\n" + text))
+	if err := s.withReply(ctx, sc, opts); err != nil {
+		return SendResult{}, err
+	}
+	sum := sha256.Sum256([]byte(replyHash(conversationID.String()+"\n"+text, opts)))
 	hash := hex.EncodeToString(sum[:])
 	// A non-manager must still be the assignee at insert time (re-checked atomically by the store).
 	msg, replayed, err := s.store.InsertQueued(ctx, tc.ActorID, *sc, text, idempotencyKey, hash, !manage)
@@ -206,7 +277,7 @@ func (s *Sender) Send(ctx context.Context, conversationID uuid.UUID, text, idemp
 // conversation starts with someone who has not written to this number). Same permission and assignment rules as
 // Send. The inbox shows the rendered text; the provider receives the template name, language and variables.
 func (s *Sender) SendTemplate(ctx context.Context, conversationID, templateID uuid.UUID, params []string, idempotencyKey string) (SendResult, error) {
-	p, err := s.authorize(ctx, conversationID, idempotencyKey)
+	p, err := s.authorize(ctx, conversationID, idempotencyKey, false)
 	if err != nil {
 		return SendResult{}, err
 	}

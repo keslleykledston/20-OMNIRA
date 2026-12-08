@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	channeldomain "github.com/omnira/omnira/internal/channels/domain"
 	mediadomain "github.com/omnira/omnira/internal/media/domain"
 	"io"
 	"net/http"
@@ -57,6 +58,11 @@ type conversationChannel struct {
 	WindowOpen      bool    `json:"window_open"`
 	LastInboundAt   *string `json:"last_inbound_at,omitempty"`
 	WindowExpiresAt *string `json:"window_expires_at,omitempty"`
+	// Group (ADR-0061 G2b): the conversation is a WhatsApp group's. GroupSendSupported says whether its line can send to a group at all (only
+	// WAHA, the line connected by QR code; the WhatsApp Cloud API cannot): when false the composer is replaced by a notice, and CanSendText
+	// and CanSendMedia are false. A group has no 24 h window.
+	Group              bool `json:"group"`
+	GroupSendSupported bool `json:"group_send_supported"`
 }
 
 // Channel answers GET /inbox/conversations/{id}/channel. Unknown and cross-tenant ids are both 404.
@@ -72,17 +78,20 @@ func (h *ChannelLinesHandler) Channel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var (
-		out      conversationChannel
-		provider *string
-		ready    *bool
-		last     *time.Time
+		out       conversationChannel
+		provider  *string
+		ready     *bool
+		last      *time.Time
+		groupChat *string
 	)
 	err = platformdb.QuerierFromContext(r.Context(), h.pool).QueryRow(r.Context(), `
 		SELECT c.channel_connection_id, cc.provider, (cc.status = 'active' AND cc.capabilities ? 'text'),
-		       (SELECT max(m.created_at) FROM messages m WHERE m.tenant_id = c.tenant_id AND m.conversation_id = c.id AND m.direction = 'inbound')
+		       (SELECT max(m.created_at) FROM messages m WHERE m.tenant_id = c.tenant_id AND m.conversation_id = c.id AND m.direction = 'inbound'),
+		       (c.wa_group_id IS NOT NULL), wg.provider_group_id
 		FROM conversations c
 		LEFT JOIN channel_connections cc ON cc.tenant_id = c.tenant_id AND cc.id = c.channel_connection_id
-		WHERE c.tenant_id = $1 AND c.id = $2`, tenantID, id).Scan(&out.ChannelConnectionID, &provider, &ready, &last)
+		LEFT JOIN wa_groups wg ON wg.tenant_id = c.tenant_id AND wg.id = c.wa_group_id
+		WHERE c.tenant_id = $1 AND c.id = $2`, tenantID, id).Scan(&out.ChannelConnectionID, &provider, &ready, &last, &out.Group, &groupChat)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, "conversation not found", http.StatusNotFound)
 		return
@@ -95,8 +104,16 @@ func (h *ChannelLinesHandler) Channel(w http.ResponseWriter, r *http.Request) {
 		out.Provider = *provider
 	}
 	out.CanSendText = ready != nil && *ready
+	if out.Group {
+		// the same rule the send path applies (messages application, authorizeConversation)
+		out.GroupSendSupported = channeldomain.GroupSendSupported(out.Provider)
+		out.CanSendText = out.CanSendText && out.GroupSendSupported && groupChat != nil && channeldomain.IsGroupChatID(*groupChat)
+	}
 	out.CanSendMedia = h.mediaSend && out.CanSendText && mediadomain.OutboundMediaSupported(out.Provider) && h.providerReady != nil && h.providerReady(out.Provider)
 	out.WindowRequired, out.WindowOpen = messagesapp.SessionWindow(out.Provider, last, time.Now())
+	if out.Group {
+		out.WindowRequired, out.WindowOpen = false, true
+	}
 	if last != nil {
 		s := last.UTC().Format(time.RFC3339)
 		out.LastInboundAt = &s

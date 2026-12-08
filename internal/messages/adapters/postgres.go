@@ -41,17 +41,23 @@ func (s *PostgresOutboundStore) LoadSendContext(ctx context.Context, conversatio
 		out   ports.SendContext
 		ready *bool
 		phone *string
+		group *string
 	)
+	// A conversation with a contact, or a WhatsApp group's (ADR-0061 G2b, no contact: GroupChatID instead of a phone). An internal (staff)
+	// conversation has neither and stays "not found" here, as before.
 	err = platformdb.QuerierFromContext(ctx, s.pool).QueryRow(ctx, `
 		SELECT c.id, c.assigned_to_user_id, c.channel_connection_id,
 		       (cc.status = 'active' AND cc.capabilities ? 'text'), ct.phone_e164, COALESCE(cc.provider,''),
 		       (SELECT max(m.created_at) FROM messages m WHERE m.tenant_id = c.tenant_id AND m.conversation_id = c.id AND m.direction = 'inbound'),
-		       (c.status = 'closed'), COALESCE(c.control_kind IN ('crm_application','crm_agent_verified'), false)
+		       (c.status = 'closed'), COALESCE(c.control_kind IN ('crm_application','crm_agent_verified'), false),
+		       (c.wa_group_id IS NOT NULL), wg.provider_group_id
 		FROM conversations c
-		JOIN contacts ct ON ct.tenant_id = c.tenant_id AND ct.id = c.contact_id
+		LEFT JOIN contacts ct ON ct.tenant_id = c.tenant_id AND ct.id = c.contact_id
+		LEFT JOIN wa_groups wg ON wg.tenant_id = c.tenant_id AND wg.id = c.wa_group_id
 		LEFT JOIN channel_connections cc ON cc.tenant_id = c.tenant_id AND cc.id = c.channel_connection_id
-		WHERE c.tenant_id = $1 AND c.id = $2`, tenantID, conversationID).
-		Scan(&out.ConversationID, &out.AssignedTo, &out.ConnectionID, &ready, &phone, &out.Provider, &out.LastInboundAt, &out.Closed, &out.HeldExternally)
+		WHERE c.tenant_id = $1 AND c.id = $2 AND (ct.id IS NOT NULL OR c.wa_group_id IS NOT NULL)`, tenantID, conversationID).
+		Scan(&out.ConversationID, &out.AssignedTo, &out.ConnectionID, &ready, &phone, &out.Provider, &out.LastInboundAt, &out.Closed, &out.HeldExternally,
+			&out.Group, &group)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -59,10 +65,29 @@ func (s *PostgresOutboundStore) LoadSendContext(ctx context.Context, conversatio
 		return nil, fmt.Errorf("messages: load conversation: %w", err)
 	}
 	out.ConnectionReady = ready != nil && *ready
-	if phone != nil {
+	if phone != nil && !out.Group {
 		out.ToE164 = *phone
 	}
+	if group != nil && out.Group {
+		out.GroupChatID = *group
+	}
 	return &out, nil
+}
+
+// MessageInConversation: is messageID a message of conversationID (under the caller's RLS)? Used to accept a quote (ports.ReplyTargets).
+func (s *PostgresOutboundStore) MessageInConversation(ctx context.Context, conversationID, messageID uuid.UUID) (bool, error) {
+	tenantID, err := tenantOf(ctx)
+	if err != nil {
+		return false, err
+	}
+	var ok bool
+	err = platformdb.QuerierFromContext(ctx, s.pool).QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND id = $3 AND NOT private)`,
+		tenantID, conversationID, messageID).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("messages: check quoted message: %w", err)
+	}
+	return ok, nil
 }
 
 // LoadTemplate reads a template only if it belongs to that connection: a template id from another line or tenant is nil.
@@ -126,13 +151,14 @@ func (s *PostgresOutboundStore) InsertQueued(ctx context.Context, sender uuid.UU
 		    AND c.channel_connection_id IS NOT DISTINCT FROM $4::uuid
 		    AND (NOT $11::bool OR c.assigned_to_user_id = $8)
 		    AND COALESCE(c.control_kind, '') NOT IN ('crm_application','crm_agent_verified') -- a person never writes into a conversation an application holds (ADR-0048)
-		    AND c.wa_group_id IS NULL -- GROUPCONV.1: nothing is ever sent to a WhatsApp group's conversation in this slice
+		    AND (c.wa_group_id IS NULL OR $12::bool) -- G2b: a group conversation only from the person's composer (ports.SendContext.AllowGroup)
 		  FOR SHARE OF c            -- blocks a concurrent assign/unassign (FOR UPDATE) until we commit
 		), ins AS (
 		  INSERT INTO messages
 		    (id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, status,
-		     idempotency_key, request_hash, sent_by_user_id)
-		  SELECT $1, t.tenant_id, t.id, t.channel_connection_id, 'outbound', 'text', $5, 'queued', $6, $7, $8
+		     idempotency_key, request_hash, sent_by_user_id, reply_to_message_id)
+		  SELECT $1, t.tenant_id, t.id, t.channel_connection_id, 'outbound', 'text', $5, 'queued', $6, $7, $8,
+		         (SELECT r.id FROM messages r WHERE r.tenant_id = t.tenant_id AND r.conversation_id = t.id AND r.id = $13::uuid)
 		  FROM target t
 		  ON CONFLICT (tenant_id, sent_by_user_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
 		  RETURNING id, created_at
@@ -146,7 +172,8 @@ func (s *PostgresOutboundStore) InsertQueued(ctx context.Context, sender uuid.UU
 		  RETURNING id
 		)
 		SELECT id, created_at FROM ins`,
-		msg.ID, tenantID, in.ConversationID, in.ConnectionID, body, key, hash, sender, uuid.New(), uuid.New(), requireAssignee).
+		msg.ID, tenantID, in.ConversationID, in.ConnectionID, body, key, hash, sender, uuid.New(), uuid.New(), requireAssignee,
+		in.Group && in.AllowGroup, in.ReplyToMessageID).
 		Scan(&msg.ID, &msg.CreatedAt)
 	if err == nil {
 		return msg, false, nil
