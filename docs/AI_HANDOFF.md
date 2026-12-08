@@ -5,7 +5,7 @@ Atualizado 2026-12-07 (Claude Code assumiu do Codex). Decisões, domínio, matri
 ## Onde está
 
 - Branch integradora `refactor/omnira-product-simplification`, worktree `/tmp/omnira-product-simplification` (não move entre discos; commits estão no `.git` principal). `origin/main` (`a6782bf3`) mesclado em `3c49dd8d`.
-- Sub-branches de fatias (worktrees em `/data/cafegpt/tmp/`): `simp/ingest` (`wt-simp-ingest`, migration 000208), `simp/groupconv` (`wt-simp-groupconv`, migration 000209). Integrar na branch integradora só após revisão e testes em Postgres real.
+- Sub-branches de fatias (worktrees em `/data/cafegpt/tmp/`): `simp/ingest` e `simp/groupconv` já integradas; `simp/group-messages` (`wt-simp-gmsg`, G2) em execução. Integrar só após revisão e testes em Postgres real.
 - Patch da tentativa revertida de grupo×ocorrência: `/data/cafegpt/tmp/omnira-208-pg.patch` (não reaplicar: vazava por RLS de INSERT e sessão delegada).
 - Nada foi implantado, enviado (push), etiquetado ou executado em produção.
 
@@ -25,7 +25,7 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 
 - Chave de criptografia do Compose lab exposta no histórico: rotação exige plano de recriptografia; não rotacionar produção sem ordem.
 - Meta: mensagem de grupo seria ingerida como 1:1 (parser ignora grupo).
-- Perdas silenciosas: `@lid` sem `SenderAlt` e tipos não suportados → 400 (fatia G0 trata); outbox em quarentena sem alerta.
+- Perdas silenciosas restantes: outbox em quarentena sem alerta; Meta ignora location/contacts/reactions com 200; lote Meta com vários números atribuído ao primeiro.
 - CRM `CreateContact` HTTP dentro da transação de ingestão pode duplicar contato no CRM em reentrega.
 - Jornadas E2E reais (telefone, WAHA, ERP) não executadas; IXC sem validação real.
 
