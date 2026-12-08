@@ -42,6 +42,10 @@ var blockedPrefixes = func() []netip.Prefix {
 		"::/128",          // unspecified
 		"::1/128",         // loopback
 		"64:ff9b::/96",    // NAT64 (could reach an IPv4 address behind the translator)
+		"64:ff9b:1::/48",  // NAT64 local-use (RFC 8215)
+		"::/96",           // IPv4-compatible (deprecated): ::127.0.0.1
+		"2002::/16",       // 6to4: embeds an IPv4 address, a relay may deliver to it
+		"2001::/32",       // Teredo: embeds an IPv4 server/client address
 		"100::/64",        // discard-only
 		"2001:db8::/32",   // documentation
 		"fc00::/7",        // unique local

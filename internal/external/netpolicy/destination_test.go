@@ -66,3 +66,39 @@ func TestPrivateExceptable(t *testing.T) {
 		}
 	}
 }
+
+// IPv6 transition ranges carry an IPv4 address inside (6to4, Teredo, NAT64): a relay could deliver the call to the embedded address
+// (127.0.0.1, 10.x, 169.254.169.254...). They are never called, by the webhooks nor by the flows.
+func TestIPv6TransitionRangesAreBlocked(t *testing.T) {
+	for _, s := range []string{
+		"2002:7f00:1::1",                                   // 6to4 of 127.0.0.1
+		"2002:a9fe:a9fe::1",                                // 6to4 of 169.254.169.254
+		"2002:0a00:0001::",                                 // 6to4 of 10.0.0.1
+		"2002:808:808::1",                                  // 6to4 of a public address: still a relay, still refused
+		"2001:0:4136:e378::1",                              // Teredo
+		"2001:0:0:0:8000:f227:80ff:fffe",                   // Teredo with an obfuscated client address
+		"64:ff9b::7f00:1",                                  // NAT64 well-known of 127.0.0.1
+		"64:ff9b:1::a00:1",                                 // NAT64 local-use (RFC 8215)
+		"::ffff:7f00:1", "::ffff:a9fe:a9fe", "::127.0.0.1", // IPv4-mapped and IPv4-compatible forms
+	} {
+		ip := net.ParseIP(s)
+		if !netpolicy.BlockedIP(ip) {
+			t.Errorf("%s must be blocked", s)
+		}
+		if netpolicy.PrivateExceptable(ip) {
+			t.Errorf("%s must never be openable", s)
+		}
+		if err := netpolicy.ValidateDestinationURL("https://[" + s + "]/x"); err == nil {
+			t.Errorf("destination [%s] must be refused", s)
+		}
+		if err := netpolicy.ValidateURL("https://[" + s + "]/x"); err == nil {
+			t.Errorf("webhook [%s] must be refused", s)
+		}
+	}
+	// ordinary global IPv6 stays callable (2001:db8 is documentation and blocked; these are real global ranges)
+	for _, s := range []string{"2001:4860:4860::8888", "2606:4700:4700::1111", "2a00:1450:4001::1"} {
+		if netpolicy.BlockedIP(net.ParseIP(s)) {
+			t.Errorf("%s is global and must be allowed", s)
+		}
+	}
+}
