@@ -27,6 +27,7 @@ Hoje o grupo vive fora de `conversations` (`wa_groups`, `wa_group_messages`). To
 | G2b | Responder ao grupo pelo composer, pelo pipeline de saída do 1:1 (migration 000212) | Implementado e testado em Postgres real com WAHA falso (não implantado; sem WAHA real) |
 | G3 | Uma cópia de mídia e de análise: aba Grupos, observador e visão leem a mídia e a legenda da cópia em `messages`; visão do inbox sob o consentimento de grupo (sem migration) | Feito em parte (passos 1 e 3 do plano revistos; passo 2 adiado, ver "G3 — o que foi feito"). Testado em Postgres real, não implantado |
 | G4 | Escopo de grupo delegável ao Hub (migration 000214) | Implementado e testado em Postgres real (não implantado; sem WhatsApp real). Ver "G4 — grupos pelo Hub" |
+| G3b | Uma linha por mensagem de grupo: a mensagem em atendimento só em `messages`; promoção da captura; IA de grupo por `message_id` (migration 000219) | Implementado e testado em Postgres real (não implantado; sem WAHA real). Ver "G3b — uma linha por mensagem" |
 
 ## Consequências
 
@@ -122,7 +123,7 @@ operacional de mídia nem de análise.
 etapa. Seis tabelas têm FK para `wa_group_messages(id)`: jobs de inteligência, ligações de tópico (3), sugestões, mídia/análise do grupo e
 lotes de arquivo. O evento de IA `kind=group` também nasce do INSERT nela. Parar de gravar exige trocar essas chaves para `messages` (ou
 duplicar a IA de grupo) e tornaria a reversão da 000210 destrutiva: hoje o down apaga as cópias porque o registro do grupo tem todas. O
-passo 2 fica para uma etapa própria (G3b), com migration de chaves e script de contagem. O passo 3 ("ao habilitar, promover a captura
+passo 2 fica para uma etapa própria (G3b), com migration de chaves e script de contagem (feito: ver "G3b — uma linha por mensagem"). O passo 3 ("ao habilitar, promover a captura
 pendente pelo mesmo backfill") já acontece: a conversa nova copia as últimas 200 do registro do grupo, e a mídia dessa captura continua
 servida pelo pipeline do grupo.
 
@@ -293,3 +294,36 @@ Zero CRITICAL/HIGH. Tratados: (LOW) o sinal do SSE do Hub não exclui mais membr
 - **LOW, `wa_groups_read_delegated`:** a linha inteira (inclui configuração da IA observadora e vínculo) fica legível ao delegado para grupo visível; restringir colunas por view se o dono quiser.
 - **Teste faltando:** pessoa com `group.read` pelo hub Y (fila Q1) e acesso privado pelo hub X (fila Q2) vendo grupo em Q2 pela aba do Hub (a leitura do código diz fechado; o mundo de teste tem um só hub).
 - **Benchmark RLS** (`TestRLSCostOnRepresentativeVolumes`, antes → depois): HTTP inalterado (lista agente p50 1914 → 1955 ms; supervisor 1970 → 1959; sem group.read 795 → 803; mensagens de grupo 6,2 → 5,6 ms); `group_conversation_readable` por chamada: supervisor 19,9 → 21,5 µs, sem `group.read` 23,6 → 42,8 µs (consulta de concessão do caminho do Hub); contagem de sessões abertas 53,1 → 56,9 ms.
+
+## G3b — uma linha por mensagem (2026-12-08, migration 000219)
+
+Fim da gravação dupla. Toda mensagem de grupo é gravada **uma vez**. Nada é apagado.
+
+- **Onde.** Flag ligada e grupo `enabled`: a mensagem que entra na conversa do grupo vai só para `messages` (a ingestão não grava mais
+  `wa_group_messages`). `wa_group_messages` passa a ser só a **captura** do que não tem conversa: grupo `pending`, flag desligada, histórico
+  anterior ao atendimento, mensagem do celular sem atendimento aberto e mensagem que o inbox não mostra (localização sem texto). O eco do nosso
+  envio não é gravado em lugar nenhum (o envio já está em `messages`).
+- **Promoção.** Ao abrir a conversa, o backfill copia as últimas 200 da captura e **promove** cada linha copiada
+  (`wa_group_messages.message_id` → a cópia; `promote_group_capture`): a cópia passa a ser a mensagem e o que pendia da captura muda para ela.
+  A linha da captura fica: guarda o arquivo do pipeline do grupo (o backfill não baixa de novo) e é a fonte do rollback. Sem sincronizador.
+- **Leitura única.** A view `group_message_log` (security_invoker) junta a captura não promovida e as mensagens de conversa de grupo que o
+  grupo veria (sem nota privada, sem envio não enviado). Aba Grupos (lista, prévia, participantes, mídia), observador, resumos (groupai), API
+  externa, inteligência e o tipo do grupo (`recompute_group_kind`, via função de remetentes que não depende do `group.read` de quem chama) leem
+  dela. O id de uma mensagem em atendimento é o de `messages`.
+- **Chaves (as 8 FKs para `wa_group_messages`).** `intelligence_jobs`, `routing_decisions`, `ambiguity_cases`: usam o `message_id` que já tinham
+  (mensagem de conversa de grupo = tipo `group`, decidido por `messages.in_group_conversation`). `group_message_topic_links` e
+  `wa_group_message_suggestions`: ganham `message_id`, exatamente uma das duas referências, unicidade por `message_ref`. Ficam na captura:
+  `wa_group_message_media/_analysis` (só existem para linha da captura) e `reply_to_group_message_id` (interno da captura).
+- **Evento de IA.** Nasce de `messages` (`kind=group`, container = grupo) para mensagem recebida, mensagem do celular e nosso envio quando vira
+  `sent` (antes chegava pelo eco). Cópia do backfill não gera evento (a captura já gerou). Job deixado numa linha promovida (sessão de pessoa não
+  move `intelligence_jobs`) é lido como a cópia.
+- **Dados existentes.** A migration promove todo par já existente (regra da G3: empresa + conexão + id do provedor, cópia em conversa do MESMO
+  grupo; eco do nosso envio também pelo id curto do WAHA), move as linhas dependentes e confere: contagens iguais antes/depois e nenhuma linha
+  dependente apontando para captura promovida (senão aborta). Linha sem cópia fica como está. Pelo status deste ADR a G2 não foi implantada:
+  em produção não se esperam pares (a migration não supõe isso, só confere).
+- **Rollback.** O down recria a linha da captura de toda mensagem que só existe em `messages`, devolve as dependentes à captura e recusa
+  (sem perder linha) se alguma não puder voltar (ex.: mensagem sem id do provedor). Provado em `scripts/test-migration-sequence.sh`.
+- **Mudanças visíveis.** "Apagar histórico" apaga a captura; as mensagens de atendimento seguem a retenção de conversas e continuam na aba
+  Grupos. Pessoa sem `group.read` não vê, pelo contexto de tópicos, mensagem de grupo em atendimento (RLS da 000210). Custo da view (UNION com
+  ordenação por data) não medido.
+
