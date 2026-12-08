@@ -1289,8 +1289,10 @@ paths:
       tags: [Inbox]
       summary: List the company's quick replies (respostas rápidas)
       description: |
-        Migration 000225. Readable by every active member and by a Hub agent attending the company with `conversation.reply` (delegable, read-only): the
-        delegate sees only the ACTIVE replies of the instance it acts for and, for a queue's reply, only a queue inside its contract's scope (RLS). Nothing is
+        Migration 000225. Readable by every active member (with the company's sector scope on, a person without `conversation.read_all_queues` or
+        `tenant.manage` reads only the replies of the queues they are an active member of, plus the company-wide ones) and by a Hub agent attending the
+        company with `conversation.reply` (delegable, read-only): the delegate sees only the ACTIVE replies of the instance it acts for, a queue's reply
+        only for a queue inside its contract's scope, and the company-wide ones only when the contract reaches some queue (none for `queues: none`). Nothing is
         sent: the composer inserts the body into the reply box. `queue_id=<uuid>` returns the company's replies plus that queue's; `queue_id=none` the
         company's only; absent, every reply the caller may read. `q` searches shortcut, title and body (case-insensitive, literal). `include_inactive=true`
         adds the deactivated ones (management). At most 500 items, ordered by shortcut.
@@ -1319,7 +1321,9 @@ paths:
       description: |
         Requires `tenant.manage` (never delegable). Body `{shortcut, title, body, queue_id?}`. `shortcut` is normalized (leading `/` removed, lower case)
         and must match `^[a-z0-9][a-z0-9_-]{0,31}$`; title 1-80, body 1-4000 characters. `queue_id` absent or null = the whole company. The shortcut is
-        unique per company and scope (`409`); the same shortcut may exist for the company and for a queue. Audited (`quick_reply.created`).
+        unique per company and scope (`409`); the same shortcut may exist for the company and for a queue. A retry with the same shortcut, scope, title
+        and body answers `200` with the existing reply. Audited (`quick_reply.created`) in the same transaction: if the audit cannot be written nothing is
+        created (`500`). A queue that still has quick replies cannot be deleted (`409`).
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
       requestBody:
@@ -1328,6 +1332,7 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/QuickReplyWrite' }
       responses:
+        '200': { description: "Retry of an identical create: the existing reply", content: { application/json: { schema: { $ref: '#/components/schemas/QuickReply' } } } }
         '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/QuickReply' } } } }
         '400': { $ref: '#/components/responses/Text400' }
         '409': { description: "Shortcut already in use in this scope", content: { text/plain: { schema: { type: string } } } }

@@ -428,6 +428,17 @@ func (h *QueuesHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "a channel line still sends new conversations to this queue; move the line first", http.StatusConflict)
 		return
 	}
+	// quick replies of the queue (migration 000225, FK RESTRICT): never lost, never widened to the whole company by a delete. The count runs under the
+	// caller's RLS; a reply it cannot see still blocks the DELETE below through the foreign key (same 409).
+	var replies int
+	if err := q.QueryRow(r.Context(), `SELECT count(*) FROM quick_replies WHERE tenant_id = $1 AND queue_id = $2`, tc.TenantID, id).Scan(&replies); err != nil {
+		http.Error(w, "failed to read queue", http.StatusInternalServerError)
+		return
+	}
+	if replies > 0 {
+		http.Error(w, "the queue still has quick replies; move them to another queue first", http.StatusConflict)
+		return
+	}
 	if _, err := q.Exec(r.Context(), `DELETE FROM queues WHERE tenant_id = $1 AND id = $2`, tc.TenantID, id); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23503" { // a line (or a conversation) was pointed at the queue between the check and the delete

@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Added (Respostas rápidas — migration 000225)
-- Tabela `quick_replies` (FORCE RLS): atalho único por empresa+escopo (empresa inteira ou uma fila), título, texto, ativa/inativa; nada é apagado. Lê quem é membro ativo; um agente do Hub com `conversation.reply` lê só as ativas da instância atendida e, das de fila, só as do escopo do contrato; escreve quem tem `tenant.manage` (não delegável).
+- Tabela `quick_replies` (FORCE RLS): atalho único por empresa+escopo (empresa inteira ou uma fila), título, texto, ativa/inativa; nada é apagado. Lê quem é membro ativo; um agente do Hub com `conversation.reply` lê só as ativas da instância atendida e, das de fila, só as do escopo do contrato; escreve quem tem `tenant.manage` (não delegável). Com o escopo de setor ligado, quem não vê todas as filas só lê as das suas filas; contrato do Hub `none` não lê nada. Fila com respostas não pode ser excluída (FK RESTRICT, 409); o down recusa se houver respostas; auditoria na mesma transação (falhou = 500, nada gravado); POST repetido idêntico devolve 200 com o existente.
 - API `GET/POST /tenants/{t}/quick-replies`, `PATCH /tenants/{t}/quick-replies/{id}` (OpenAPI), auditoria `quick_reply.created/updated`.
 - Composer (Conversas e Hub): `/` abre a lista filtrável (setas, Enter/Tab, Esc), insere o texto sem enviar; `{nome_cliente}` e `{nome_agente}` vêm de dados já carregados (sem valor, ficam como estão). Gestão em Configurações > Respostas rápidas.
 

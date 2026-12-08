@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,7 +13,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	auditadapters "github.com/omnira/omnira/internal/audit/adapters"
+	auditdomain "github.com/omnira/omnira/internal/audit/domain"
+	auditports "github.com/omnira/omnira/internal/audit/ports"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
+	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 	"github.com/omnira/omnira/internal/testhelpers"
 )
@@ -351,5 +355,135 @@ func TestQuickRepliesTenantIsolationAndRevokedMembership(t *testing.T) {
 	_ = e.seed.QueryRow(context.Background(), `SELECT body FROM quick_replies WHERE id=$1`, idA).Scan(&body)
 	if body != "texto interno da A" {
 		t.Fatalf("A's reply changed: %q", body)
+	}
+}
+
+func (e *env) exec(t *testing.T, sql string, args ...any) {
+	t.Helper()
+	if _, err := e.seed.Exec(context.Background(), sql, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ADR-0043 S3: with the company's sector scope on, a person without conversation.read_all_queues reads only the replies of the queues they are an ACTIVE
+// member of (plus the company-wide ones); tenant.manage (the management screen) and conversation.read_all_queues see all.
+func TestQuickRepliesFollowTheSectorScope(t *testing.T) {
+	e := newEnv(t)
+	a := e.tenant(t)
+	admin := e.member(t, a, "tenant_admin")
+	agent := e.member(t, a, "tenant_agent")
+	fin, sup := e.queue(t, a, "Financeiro"), e.queue(t, a, "Suporte")
+	e.exec(t, `INSERT INTO queue_members(tenant_id,queue_id,user_id,active) VALUES($1,$2,$3,true)`, a, fin, agent)
+	for _, b := range []map[string]any{
+		{"shortcut": "ola", "title": "t", "body": "b"},
+		{"shortcut": "fin", "title": "t", "body": "b", "queue_id": fin},
+		{"shortcut": "sup", "title": "t", "body": "b", "queue_id": sup},
+	} {
+		if r := e.call(t, a, admin, "POST", "/", e.h.Create, "", b); r.code != http.StatusCreated {
+			t.Fatalf("create = %d %s", r.code, r.raw)
+		}
+	}
+	if got := shortcuts(e.call(t, a, agent, "GET", "/", e.h.List, "", nil).items(t)); len(got) != 3 {
+		t.Fatalf("scope off: the agent reads all: %v", got)
+	}
+	e.exec(t, `INSERT INTO tenant_entitlements(tenant_id,capability,enabled) VALUES($1,'sector_scope',true)`, a)
+	got := shortcuts(e.call(t, a, agent, "GET", "/", e.h.List, "", nil).items(t))
+	if len(got) != 2 || got["ola"] != 1 || got["fin"] != 1 {
+		t.Fatalf("scope on: company-wide + own queue only: %v", got)
+	}
+	if got := shortcuts(e.call(t, a, agent, "GET", "/?queue_id="+sup.String(), e.h.List, "", nil).items(t)); len(got) != 1 || got["ola"] != 1 {
+		t.Fatalf("asking for another queue gives only the company's: %v", got)
+	}
+	e.exec(t, `UPDATE queue_members SET active=false WHERE tenant_id=$1 AND user_id=$2`, a, agent)
+	if got := shortcuts(e.call(t, a, agent, "GET", "/", e.h.List, "", nil).items(t)); len(got) != 1 || got["ola"] != 1 {
+		t.Fatalf("inactive queue membership: %v", got)
+	}
+	if got := e.call(t, a, admin, "GET", "/?include_inactive=true", e.h.List, "", nil).items(t); len(got) != 3 {
+		t.Fatalf("the manager sees all: %d", len(got))
+	}
+}
+
+// A queue is deleted for real (queues_http.go); its replies must neither vanish nor become company-wide: the delete is refused while any reply points at it.
+func TestDeletingAQueueWithQuickRepliesIsRefused(t *testing.T) {
+	e := newEnv(t)
+	a := e.tenant(t)
+	admin := e.member(t, a, "tenant_admin")
+	fin := e.queue(t, a, "Financeiro")
+	r := e.call(t, a, admin, "POST", "/", e.h.Create, "", map[string]any{"shortcut": "fin", "title": "t", "body": "b", "queue_id": fin})
+	if r.code != http.StatusCreated {
+		t.Fatalf("create = %d", r.code)
+	}
+	queues := tenancyadapters.NewQueuesHandler(e.app, nil)
+	var rec *httptest.ResponseRecorder
+	if err := platformdb.WithTenantSession(context.Background(), e.app, admin, false, func(ctx context.Context) error {
+		tc, _ := tenancydomain.NewTenantContext(a, admin, tenancydomain.AccessSourceDirect)
+		req := httptest.NewRequestWithContext(tenancydomain.WithTenantContext(ctx, tc), "DELETE", "/", nil)
+		req.SetPathValue("queue_id", fin.String())
+		rec = httptest.NewRecorder()
+		queues.Delete(rec, req)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("delete a queue with quick replies = %d %s, want 409", rec.Code, rec.Body.String())
+	}
+	if _, err := e.seed.Exec(context.Background(), `DELETE FROM queues WHERE id=$1`, fin); err == nil {
+		t.Fatal("the database let the queue go with its quick replies")
+	}
+	var n int
+	_ = e.seed.QueryRow(context.Background(), `SELECT count(*) FROM quick_replies WHERE queue_id=$1`, fin).Scan(&n)
+	if n != 1 {
+		t.Fatalf("reply lost or moved: %d", n)
+	}
+}
+
+type failingAudit struct {
+	auditports.AuditEventRepository
+} // only Store is called
+
+func (failingAudit) Store(context.Context, *auditdomain.AuditEvent) error {
+	return errors.New("audit down")
+}
+
+// No success without its audit trail: the write and the audit are one unit.
+func TestAQuickReplyIsNotWrittenWhenItsAuditFails(t *testing.T) {
+	e := newEnv(t)
+	a := e.tenant(t)
+	admin := e.member(t, a, "tenant_admin")
+	ok := e.call(t, a, admin, "POST", "/", e.h.Create, "", map[string]any{"shortcut": "ola", "title": "t", "body": "antes"}).item(t)
+	broken := NewHandler(e.app, failingAudit{})
+	if r := e.call(t, a, admin, "POST", "/", broken.Create, "", map[string]any{"shortcut": "nova", "title": "t", "body": "b"}); r.code != http.StatusInternalServerError {
+		t.Fatalf("create with the audit down = %d, want 500", r.code)
+	}
+	if r := e.call(t, a, admin, "PATCH", "/", broken.Update, ok.ID.String(), map[string]any{"body": "depois"}); r.code != http.StatusInternalServerError {
+		t.Fatalf("update with the audit down = %d, want 500", r.code)
+	}
+	var n int
+	var body string
+	_ = e.seed.QueryRow(context.Background(), `SELECT count(*), max(body) FROM quick_replies WHERE tenant_id=$1`, a).Scan(&n, &body)
+	if n != 1 || body != "antes" {
+		t.Fatalf("a write without audit stayed: n=%d body=%q", n, body)
+	}
+}
+
+// A retried create (same shortcut, scope, title and body) answers the existing reply instead of a conflict; a different body is still a conflict.
+func TestARetriedCreateReturnsTheSameReply(t *testing.T) {
+	e := newEnv(t)
+	a := e.tenant(t)
+	admin := e.member(t, a, "tenant_admin")
+	body := map[string]any{"shortcut": "/Ola", "title": " Saudação ", "body": "Bom dia"}
+	first := e.call(t, a, admin, "POST", "/", e.h.Create, "", body)
+	again := e.call(t, a, admin, "POST", "/", e.h.Create, "", body)
+	if first.code != http.StatusCreated || again.code != http.StatusOK || again.item(t).ID != first.item(t).ID {
+		t.Fatalf("retry: %d %d %s", first.code, again.code, again.raw)
+	}
+	if r := e.call(t, a, admin, "POST", "/", e.h.Create, "", map[string]any{"shortcut": "ola", "title": "Saudação", "body": "Boa tarde"}); r.code != http.StatusConflict {
+		t.Fatalf("same shortcut, other text = %d, want 409", r.code)
+	}
+	var created int
+	_ = e.seed.QueryRow(context.Background(), `SELECT count(*) FROM audit_events WHERE tenant_id=$1 AND action='quick_reply.created'`, a).Scan(&created)
+	if created != 1 {
+		t.Fatalf("a retry is not a second creation: %d", created)
 	}
 }

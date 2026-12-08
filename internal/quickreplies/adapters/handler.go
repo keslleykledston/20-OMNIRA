@@ -177,10 +177,23 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var id uuid.UUID
+	// the row and its audit are one unit: a failed audit rolls the insert back (savepoint) and the answer is an error, never a false success
 	err := attempt(r, q, func() error {
-		return q.QueryRow(r.Context(), `INSERT INTO quick_replies (tenant_id, shortcut, title, body, queue_id, created_by, updated_by)
-			VALUES ($1,$2,$3,$4,$5,$6,$6) RETURNING id`, tc.TenantID, shortcut, title, body, req.QueueID, tc.ActorID).Scan(&id)
+		if err := q.QueryRow(r.Context(), `INSERT INTO quick_replies (tenant_id, shortcut, title, body, queue_id, created_by, updated_by)
+			VALUES ($1,$2,$3,$4,$5,$6,$6) RETURNING id`, tc.TenantID, shortcut, title, body, req.QueueID, tc.ActorID).Scan(&id); err != nil {
+			return err
+		}
+		return h.record(r, tc, id, auditdomain.ActionQuickReplyCreated, map[string]any{"shortcut": shortcut, "queue_id": queueText(req.QueueID)})
 	})
+	if isUnique(err) {
+		// a retry of the same create (same shortcut, scope, title and body) answers the reply that already exists; anything else is a conflict
+		same, serr := scan(q.QueryRow(r.Context(), `SELECT `+selectCols+` `+fromJoin+`
+			WHERE r.tenant_id=$1 AND r.queue_id IS NOT DISTINCT FROM $2 AND r.shortcut=$3`, tc.TenantID, req.QueueID, shortcut))
+		if serr == nil && same.Active && same.Title == title && same.Body == body {
+			write(w, http.StatusOK, same)
+			return
+		}
+	}
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -190,7 +203,6 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
-	h.record(r, tc, id, auditdomain.ActionQuickReplyCreated, map[string]any{"shortcut": shortcut, "queue_id": queueText(req.QueueID)})
 	write(w, http.StatusCreated, v)
 }
 
@@ -257,24 +269,25 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msg, http.StatusBadRequest)
 		return
 	}
+	var v QuickReply
 	err = attempt(r, q, func() error {
-		_, err := q.Exec(r.Context(), `UPDATE quick_replies SET shortcut=$3, title=$4, body=$5, queue_id=$6, active=$7, updated_by=$8, updated_at=now()
-			WHERE tenant_id=$1 AND id=$2`, tc.TenantID, id, next.Shortcut, next.Title, next.Body, next.QueueID, next.Active, tc.ActorID)
-		return err
+		if _, err := q.Exec(r.Context(), `UPDATE quick_replies SET shortcut=$3, title=$4, body=$5, queue_id=$6, active=$7, updated_by=$8, updated_at=now()
+			WHERE tenant_id=$1 AND id=$2`, tc.TenantID, id, next.Shortcut, next.Title, next.Body, next.QueueID, next.Active, tc.ActorID); err != nil {
+			return err
+		}
+		var err error
+		if v, err = scan(q.QueryRow(r.Context(), `SELECT `+selectCols+` `+fromJoin+` WHERE r.tenant_id=$1 AND r.id=$2`, tc.TenantID, id)); err != nil {
+			return err
+		}
+		return h.record(r, tc, id, auditdomain.ActionQuickReplyUpdated, map[string]any{
+			"shortcut": v.Shortcut, "queue_id": queueText(v.QueueID), "active": v.Active,
+			"body_changed": cur.Body != v.Body, "title_changed": cur.Title != v.Title,
+		})
 	})
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	v, err := scan(q.QueryRow(r.Context(), `SELECT `+selectCols+` `+fromJoin+` WHERE r.tenant_id=$1 AND r.id=$2`, tc.TenantID, id))
-	if err != nil {
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
-	}
-	h.record(r, tc, id, auditdomain.ActionQuickReplyUpdated, map[string]any{
-		"shortcut": v.Shortcut, "queue_id": queueText(v.QueueID), "active": v.Active,
-		"body_changed": cur.Body != v.Body, "title_changed": cur.Title != v.Title,
-	})
 	write(w, http.StatusOK, v)
 }
 
@@ -352,18 +365,24 @@ func attempt(r *http.Request, q platformdb.Querier, run func() error) error {
 	return err
 }
 
-func (h *Handler) record(r *http.Request, tc *tenancydomain.TenantContext, id uuid.UUID, action auditdomain.AuditAction, meta map[string]any) {
+// record writes the audit event in the request's transaction; its error fails the write it belongs to.
+func (h *Handler) record(r *http.Request, tc *tenancydomain.TenantContext, id uuid.UUID, action auditdomain.AuditAction, meta map[string]any) error {
 	if h.audit == nil {
-		return
+		return nil
 	}
 	ev, err := auditdomain.NewAuditEvent(tc.TenantID, tc.ActorID, action, auditdomain.ResourceQuickReply, id, auditdomain.OutcomeSuccess, uuid.Nil)
 	if err != nil {
-		return
+		return err
 	}
 	for k, v := range meta {
 		ev.SetMetadata(k, v)
 	}
-	_ = h.audit.Store(r.Context(), ev)
+	return h.audit.Store(r.Context(), ev)
+}
+
+func isUnique(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "23505"
 }
 
 func write(w http.ResponseWriter, status int, v any) {

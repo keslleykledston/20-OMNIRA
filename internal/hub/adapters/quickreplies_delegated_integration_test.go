@@ -153,6 +153,16 @@ func TestAHubAgentReadsOnlyTheQuickRepliesOfTheInstanceItServes(t *testing.T) {
 		t.Fatalf("not a member, not acting = %d %v", code, got)
 	}
 
+	// a contract that reaches no queue ("none") attends nothing: not even the company-wide replies
+	w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"none"}'::jsonb WHERE id = $1`, w.contract["A"])
+	if code, got := qrCall(mux, agent, a, w.hub, true, "GET", "/quick-replies", ""); len(got) != 0 {
+		t.Fatalf("contract with no queue: %d %v, want nothing", code, got)
+	}
+	w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}'::jsonb WHERE id = $1`, w.contract["A"])
+	if _, got := qrCall(mux, agent, a, w.hub, true, "GET", "/quick-replies", ""); strings.Join(got, ",") != "fila1,fila2,ola" {
+		t.Fatalf("contract with every queue: %v", got)
+	}
+
 	// grant revoked: nothing
 	w.exec(`UPDATE effective_access_grants SET status = 'revoked' WHERE id = $1`, gA)
 	if code, got := qrCall(mux, agent, a, w.hub, true, "GET", "/quick-replies", ""); code != http.StatusNotFound || len(got) != 0 {
