@@ -3726,8 +3726,8 @@ paths:
           schema: { type: string, maxLength: 100 }
         - name: assigned
           in: query
-          description: Only conversations assigned to the caller
-          schema: { type: string, enum: [me] }
+          description: 'View filter (never authorization): `me` = assigned to the caller; `none` = nobody holds it; a user uuid = held by that person (a user of another tenant finds nothing); anything else is `400`.'
+          schema: { type: string }
         - name: queue
           in: query
           description: |
@@ -3745,8 +3745,8 @@ paths:
           schema: { type: string, enum: [unclassified, customer, internal, other, spam] }
         - name: conversation_kind
           in: query
-          description: 'ADR-0018. Omitted = every kind except `internal` (conversations with staff are kept but are not attendance); ask for `internal` explicitly. `internal` also returns the conversations of contacts declared internal (team on a personal number, partners, suppliers), which otherwise stay in the default list. `group` (ADR-0061, only while OMNIRA_GROUP_CONVERSATIONS_ENABLED is on; 400 otherwise): the WhatsApp groups'' conversations, which are also in the default list then. Only a person whose role holds `group.read` ever sees them (RLS).'
-          schema: { type: string, enum: [internal, customer_service, external_other, unclassified, group] }
+          description: 'ADR-0018. Omitted = every kind except `internal` (conversations with staff are kept but are not attendance); ask for `internal` explicitly. `private` = every kind except `internal` and `group` (the default list without the groups). `internal` also returns the conversations of contacts declared internal (team on a personal number, partners, suppliers), which otherwise stay in the default list. `group` (ADR-0061, only while OMNIRA_GROUP_CONVERSATIONS_ENABLED is on; 400 otherwise): the WhatsApp groups'' conversations, which are also in the default list then. Only a person whose role holds `group.read` ever sees them (RLS).'
+          schema: { type: string, enum: [internal, customer_service, external_other, unclassified, group, private] }
       responses:
         '200':
           description: A page of conversations
@@ -8093,6 +8093,8 @@ components:
             version: { type: integer, format: int64 }
             since: { type: string, format: date-time }
         queue_id: { type: string, format: uuid }
+        queue_name: { type: string, description: 'The queue''s name; absent when it has none or it cannot be read' }
+        assigned_to_name: { type: string, description: 'Display name of who holds it (list rows and single read); absent when it cannot be read' }
         contact_name: { type: string, description: "The principal name: the team's alias, else the name declared on WhatsApp" }
         contact_whatsapp_name: { type: string, description: 'What the person declared on WhatsApp; shown smaller below contact_name when it differs' }
         contact_phone: { type: string, description: E.164 }
