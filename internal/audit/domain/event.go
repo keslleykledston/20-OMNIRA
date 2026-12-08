@@ -98,6 +98,8 @@ const (
 	ActionQueueCalendarChanged     AuditAction = "queue.calendar_changed"
 	ActionSectorCreated            AuditAction = "sector.created"
 	ActionSectorUpdated            AuditAction = "sector.updated"
+	ActionQuickReplyCreated        AuditAction = "quick_reply.created"
+	ActionQuickReplyUpdated        AuditAction = "quick_reply.updated"
 	ActionCalendarCreated          AuditAction = "calendar.created"
 	ActionCalendarUpdated          AuditAction = "calendar.updated"
 	ActionCalendarDeleted          AuditAction = "calendar.deleted"
@@ -187,6 +189,7 @@ const (
 	ResourceExternalApp         ResourceType = "external_app"
 	ResourceChannelParticipant  ResourceType = "channel_participant"
 	ResourceTicketCreateAttempt ResourceType = "ticket_external_create_attempt"
+	ResourceQuickReply          ResourceType = "quick_reply"
 )
 
 // AuditEvent — evento de auditoria.

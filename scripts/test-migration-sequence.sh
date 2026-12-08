@@ -241,6 +241,14 @@ SQL
       echo "   refused (assignment_events) OK"
       sql -c "DELETE FROM assignment_events WHERE conversation_id='77777777-7777-7777-7777-777777777777'"
       ;;
+    000225_*)
+      echo "== down $v must refuse while a quick reply exists"
+      sql -c "INSERT INTO quick_replies(tenant_id, shortcut, title, body) VALUES ('$T','seq-qr','t','b')"
+      if mig "$PWD/migrations" down "$v" >"$WORK/refuse.log" 2>&1; then fail "$v down dropped a quick reply"; fi
+      grep -q "quick replies exist" "$WORK/refuse.log" || { cat "$WORK/refuse.log"; fail "$v refused for another reason"; }
+      echo "   refused (quick replies exist) OK"
+      sql -c "DELETE FROM quick_replies WHERE shortcut='seq-qr'"
+      ;;
     000222_*)
       echo "== down $v must refuse while a first-administrator invitation is pending"
       sql -c "INSERT INTO membership_invitations(tenant_id, email, role_id, token_hash, created_by, expires_at, first_admin)

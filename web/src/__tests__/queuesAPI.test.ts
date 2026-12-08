@@ -38,6 +38,7 @@ describe('queueErrorMessage', () => {
     expect(queueErrorMessage(err(409, 'choose another queue as the default instead of unsetting it'))).toMatch(/escolha outra fila/i)
     expect(queueErrorMessage(err(409, 'the default queue cannot be deleted; choose another default first'))).toMatch(/padrão não pode ser excluída/)
     expect(queueErrorMessage(err(409, 'the queue still has conversations and cannot be deleted'))).toMatch(/ainda tem conversas/)
+    expect(queueErrorMessage(err(409, 'the queue still has quick replies; move them to another queue first'))).toMatch(/respostas rápidas/)
     expect(queueErrorMessage(err(403, 'forbidden'))).toMatch(/permissão/)
     expect(queueErrorMessage(err(404, 'queue not found'))).toMatch(/não existe mais/)
     expect(queueErrorMessage(err(400, 'name must have 1 to 60 characters'))).toMatch(/1 a 60/)

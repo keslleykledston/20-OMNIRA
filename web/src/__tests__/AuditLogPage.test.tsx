@@ -140,8 +140,10 @@ describe('the Auditoria tab in Configurações', () => {
     server({ permissions: AUDITOR })
     renderAt(<SettingsPage />, '/settings/general')
     const tabs = await screen.findByRole('navigation', { name: 'Seções de configurações' })
-    expect(within(tabs).getByRole('link', { name: 'Auditoria' })).toHaveAttribute('href', '/settings/audit')
+    // the tabs exist from the start (Geral, Respostas rápidas); Auditoria joins once the server answered yes
+    expect(await within(tabs).findByRole('link', { name: 'Auditoria' })).toHaveAttribute('href', '/settings/audit')
     expect(within(tabs).getByRole('link', { name: 'Geral' })).toHaveAttribute('aria-current', 'page')
+    expect(within(tabs).getByRole('link', { name: 'Respostas rápidas' })).toHaveAttribute('href', '/settings/quick-replies')
   })
 
   it('is hidden without audit.read', async () => {

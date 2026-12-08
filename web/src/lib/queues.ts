@@ -85,6 +85,7 @@ export function queueErrorMessage(err: any, fallback = 'Não foi possível concl
     }
     if (text.includes('still has conversations')) return 'Esta fila ainda tem conversas e não pode ser excluída.'
     if (text.includes('channel line still sends')) return 'Um canal ainda envia conversas novas para esta fila. Mude o canal antes de excluir.'
+    if (text.includes('quick replies')) return 'Esta fila tem respostas rápidas. Em Configurações > Respostas rápidas, mova-as para outra fila antes de excluir.'
     if (text.includes('routing engine')) return 'A estratégia Menor carga exige o motor de roteamento, que não está ligado neste ambiente.'
   }
   return fallback

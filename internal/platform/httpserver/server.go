@@ -50,6 +50,7 @@ import (
 	"github.com/omnira/omnira/internal/platformrelease/updatemgr"
 	presenceadapters "github.com/omnira/omnira/internal/presence/adapters"
 	presenceapplication "github.com/omnira/omnira/internal/presence/application"
+	quickrepliesadapters "github.com/omnira/omnira/internal/quickreplies/adapters"
 	routingadapters "github.com/omnira/omnira/internal/routing/adapters"
 	routingapplication "github.com/omnira/omnira/internal/routing/application"
 	sectorsadapters "github.com/omnira/omnira/internal/sectors/adapters"
@@ -496,6 +497,11 @@ func (s *Server) RegisterTenancyHandlers(dbPool *pgxpool.Pool, invitationDeliver
 	} {
 		s.mux.Handle(rt.pattern, authnMiddleware(tenantSession(rt.fn)))
 	}
+	// Respostas rápidas (migration 000225): whoever attends reads (a Hub agent too, with conversation.reply, inside its contract); tenant.manage writes.
+	quickReplies := quickrepliesadapters.NewHandler(dbPool, auditRepo)
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/quick-replies", tenancyadapters.Delegable("conversation.reply", authnMiddleware(tenantSession(http.HandlerFunc(quickReplies.List)))))
+	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/quick-replies", authnMiddleware(tenantSession(http.HandlerFunc(quickReplies.Create))))
+	s.mux.Handle("PATCH /api/v1/tenants/{tenant_id}/quick-replies/{quick_reply_id}", authnMiddleware(tenantSession(http.HandlerFunc(quickReplies.Update))))
 	// IAM4 operational agents; legacy /users/agents keeps its co-attendance semantics.
 	agentProfiles := tenancyadapters.NewAgentProfilesHandler(dbPool, auditRepo)
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/agents", authnMiddleware(tenantSession(http.HandlerFunc(agentProfiles.List))))

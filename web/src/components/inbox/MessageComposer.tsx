@@ -1,8 +1,9 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect, useState, useId } from 'react';
 import clsx from 'clsx';
 import { Icon } from '../primitives';
 import { ATTACHMENT_ACCEPT, UploadedAttachment, formatBytes } from '../../lib/attachments';
 import { onSessionEnd } from '../../lib/session';
+import { applyVariables, filterQuickReplies, slashQuery, type QuickReply, type QuickReplyVars } from '../../lib/quickReplies';
 
 // Drafts live in memory per conversation: switching to another attendance must never carry the text over (it could go to the
 // wrong person) nor lose what was typed for the previous one.
@@ -33,6 +34,10 @@ interface MessageComposerProps {
   /** Small line above the box, e.g. "Responder ao contato · WhatsApp oficial". */
   label?: string;
   labelRight?: string;
+  /** Respostas rápidas oferecidas ao digitar "/" (já filtradas pela fila da conversa). Ausente: o "/" é só um caractere. */
+  quickReplies?: QuickReply[];
+  /** Valores já carregados para {nome_cliente} e {nome_agente}; o que faltar fica como está. */
+  quickReplyVars?: QuickReplyVars;
 }
 
 export default function MessageComposer({
@@ -45,6 +50,8 @@ export default function MessageComposer({
   placeholder = 'Escreva uma mensagem...',
   label,
   labelRight,
+  quickReplies,
+  quickReplyVars,
 }: MessageComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [text, setTextState] = useState(() => drafts.get(draftKey) ?? '');
@@ -52,6 +59,12 @@ export default function MessageComposer({
   const [uploading, setUploading] = useState<string | null>(null); // file name while uploading
   const [attachError, setAttachError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // "/atalho" sendo digitado na posição do cursor; Esc fecha a lista até começar outro "/"
+  const [slash, setSlash] = useState<{ query: string; start: number } | null>(null);
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  const [highlight, setHighlight] = useState(0);
+  const pendingCaret = useRef<number | null>(null);
+  const listId = useId();
   const keyRef = useRef(draftKey);
   const setAttachment = (value: UploadedAttachment | null, key = keyRef.current) => {
     setAttachmentState(value);
@@ -69,7 +82,44 @@ export default function MessageComposer({
     setTextState(drafts.get(draftKey) ?? '');
     setAttachmentState(attachmentDrafts.get(draftKey) ?? null);
     setAttachError(null);
+    setSlash(null);
+    setDismissedAt(null);
   }, [draftKey]);
+
+  const matches = quickReplies && slash ? filterQuickReplies(quickReplies, slash.query) : [];
+  const menuOpen = !disabled && !!slash && dismissedAt !== slash.start && matches.length > 0;
+  const active = Math.min(highlight, Math.max(matches.length - 1, 0));
+
+  const track = (value: string, caret: number | null) => {
+    if (!quickReplies) return;
+    const next = caret === null ? null : slashQuery(value, caret);
+    setSlash(next);
+    if (!next || next.start !== slash?.start || next.query !== slash?.query) setHighlight(0);
+    if (!next) setDismissedAt(null);
+  };
+
+  // put the cursor right after the inserted text once React has rendered it
+  useEffect(() => {
+    const at = pendingCaret.current;
+    const el = textareaRef.current;
+    if (at !== null && el) {
+      pendingCaret.current = null;
+      el.focus();
+      el.setSelectionRange(at, at);
+    }
+  }, [text]);
+
+  const insertQuickReply = (reply: QuickReply) => {
+    if (!slash) return;
+    const el = textareaRef.current;
+    const caret = el?.selectionStart ?? slash.start + 1 + slash.query.length;
+    const body = applyVariables(reply.body, quickReplyVars);
+    const value = text.slice(0, slash.start) + body + text.slice(caret);
+    pendingCaret.current = slash.start + body.length;
+    setSlash(null);
+    setDismissedAt(null);
+    setText(value);
+  };
 
   // Auto-grow textarea
   useEffect(() => {
@@ -81,6 +131,25 @@ export default function MessageComposer({
   }, [text]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (menuOpen) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const step = e.key === 'ArrowDown' ? 1 : -1;
+        setHighlight((active + step + matches.length) % matches.length);
+        return;
+      }
+      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+        e.preventDefault();
+        insertQuickReply(matches[active]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setDismissedAt(slash!.start);
+        return;
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !disabled) {
       e.preventDefault();
       handleSend();
@@ -159,7 +228,38 @@ export default function MessageComposer({
           )}
         </div>
       )}
-      <div className="flex items-end gap-2 rounded-lg border border-border-subtle bg-surface p-2 focus-within:ring-2 focus-within:ring-accent-primary">
+      <div className="relative flex items-end gap-2 rounded-lg border border-border-subtle bg-surface p-2 focus-within:ring-2 focus-within:ring-accent-primary">
+        {menuOpen && (
+          <ul
+            id={listId}
+            role="listbox"
+            aria-label="Respostas rápidas"
+            className="absolute bottom-full left-0 right-0 z-20 mb-1 max-h-64 overflow-y-auto rounded-lg border border-border-subtle bg-surface py-1 shadow-md"
+          >
+            {matches.map((r, i) => (
+              <li
+                key={r.id}
+                id={`${listId}-${i}`}
+                role="option"
+                aria-selected={i === active}
+                // mousedown, not click: the textarea keeps the focus and the cursor
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  insertQuickReply(r);
+                }}
+                onMouseEnter={() => setHighlight(i)}
+                className={clsx('cursor-pointer px-3 py-1.5 text-sm', i === active ? 'bg-accent-primary-soft' : 'hover:bg-surface-hover')}
+              >
+                <div className="flex items-baseline gap-2">
+                  <span className="font-mono text-xs font-medium text-accent-primary">/{r.shortcut}</span>
+                  <span className="truncate font-medium text-text-primary">{r.title}</span>
+                  {r.queue_id && <span className="ml-auto flex-shrink-0 text-[11px] text-text-tertiary">{r.queue_name || 'desta fila'}</span>}
+                </div>
+                <p className="truncate text-xs text-text-secondary">{applyVariables(r.body, quickReplyVars)}</p>
+              </li>
+            ))}
+          </ul>
+        )}
         {onAttach && (
           <>
             <input
@@ -188,9 +288,18 @@ export default function MessageComposer({
         <textarea
           ref={textareaRef}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value);
+            track(e.target.value, e.target.selectionStart);
+          }}
+          onSelect={(e) => track(e.currentTarget.value, e.currentTarget.selectionStart)}
+          onBlur={() => setSlash(null)}
           onKeyDown={handleKeyDown}
           disabled={disabled}
+          // native textbox role kept (aria-autocomplete/activedescendant are valid on it): the list is announced without changing what the field is
+          aria-autocomplete={quickReplies ? 'list' : undefined}
+          aria-controls={menuOpen ? listId : undefined}
+          aria-activedescendant={menuOpen ? `${listId}-${active}` : undefined}
           placeholder={attachment ? 'Legenda (opcional)...' : placeholder}
           className={clsx(
             'flex-1 resize-none bg-transparent px-1 py-1.5 text-sm text-text-primary placeholder:text-text-tertiary',
