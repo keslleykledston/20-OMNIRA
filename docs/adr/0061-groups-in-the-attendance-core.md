@@ -312,9 +312,10 @@ Fim da gravação dupla. Toda mensagem de grupo é gravada **uma vez**. Nada é 
   captura para a mensagem promovida, e a API externa (`/external/groups/{id}/messages`: id, ordenação e cursor) usa `external_id`, então um id
   ou cursor entregue antes da promoção continua valendo depois.
 - **Tipo do grupo.** `recompute_group_kind`/`recompute_groups_for_contact` são SECURITY DEFINER (search_path fixo) e contam os remetentes da
-  captura e do atendimento, para que a reclassificação feita por quem não tem `group.read` não calcule com metade dos participantes. Só sai o tipo
-  (nenhum id de participante ou de grupo), e só para quem pode alterar a linha do grupo (política de UPDATE de `wa_groups`: membro ativo ou
-  sessão de sistema; login superuser/BYPASSRLS de operador). Os demais, inclusive sessão atuando pelo Hub, recebem NULL e nada muda.
+  captura e do atendimento, para que a reclassificação feita por quem não tem `group.read` não calcule com metade dos participantes. Nenhum id
+  de participante ou de grupo sai. Atualizam a linha só para quem pode alterá-la (política de UPDATE de `wa_groups`: membro ativo ou sessão de
+  sistema; login superuser/BYPASSRLS de operador); devolvem o tipo só a quem lê grupos (`group_conversation_readable`) ou a esse login. Os demais,
+  inclusive membro sem `group.read` e sessão atuando pelo Hub, recebem NULL.
 - **Chaves (as 8 FKs para `wa_group_messages`).** `intelligence_jobs`, `routing_decisions`, `ambiguity_cases`: usam o `message_id` que já tinham
   (mensagem de conversa de grupo = tipo `group`, decidido por `messages.in_group_conversation`). `group_message_topic_links` e
   `wa_group_message_suggestions`: ganham `message_id`, exatamente uma das duas referências, unicidade por `message_ref`. Ficam na captura:
@@ -332,10 +333,13 @@ Fim da gravação dupla. Toda mensagem de grupo é gravada **uma vez**. Nada é 
   (como o CASCADE da captura fazia). As mensagens do atendimento **não** são apagadas: são o histórico da conversa e seguem a retenção de
   conversas. `intelligence_jobs` dessas mensagens fica (só sessão de sistema apaga) e não volta ao arquivo. `archive_purge_requested_at` não
   serve de marca: é o pedido ao job de arquivo, zerado quando os arquivos somem.
-- **Rollback.** O down recria a linha da captura de toda mensagem que só existe em `messages` e está depois da marca, devolve as dependentes à
-  captura e **recusa** com mensagem, sem perder nada, se alguma mensagem não couber inteira na captura (sem id do provedor, id com mais de 300
-  caracteres, texto com mais de 20000, tipo desconhecido, id já ocupado) ou se alguma linha de IA não puder voltar (ex.: job numa mensagem apagada
-  do arquivo). Provado em `scripts/test-migration-sequence.sh`.
+- **Rollback.** O down recria a linha da captura de toda mensagem que só existe em `messages` e está depois da marca, com referência e tipo da
+  mídia e mensagem citada (`reply_to_group_message_id` = linha da captura da mensagem citada, promovida ou recriada; senão a regra da captura por
+  id do provedor). O arquivo continua o da cópia (o leitor anterior o acha pelo gêmeo, G3); só mídia sem arquivo na cópia ganha a linha do
+  pipeline do grupo. Devolve as dependentes à captura e **recusa** com mensagem, sem perder nada, se alguma mensagem não couber inteira na captura
+  (sem id do provedor, id com mais de 300 caracteres, texto com mais de 20000, referência de mídia/tipo/id citado longos demais, tipo
+  desconhecido, id já ocupado), se citar mensagem do grupo sem linha na captura, ou se alguma linha de IA não puder voltar (ex.: job numa
+  mensagem apagada do arquivo). Provado campo a campo em `scripts/test-migration-sequence.sh`.
 - **Locks e janela.** A migration altera `wa_groups`, `wa_group_messages`, `wa_group_message_suggestions` e `group_message_topic_links`
   (colunas, colunas geradas STORED que reescrevem a tabela, troca de PK/unique, índices sem CONCURRENTLY) e promove em um UPDATE por grupo, tudo
   numa transação com ACCESS EXCLUSIVE nessas tabelas. Antes de aplicar: medir `pg_total_relation_size` e contagem dessas tabelas e de `messages`
