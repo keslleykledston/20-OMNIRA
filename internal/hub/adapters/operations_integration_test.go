@@ -234,7 +234,7 @@ func TestMyOperationsWaitingPerOperation(t *testing.T) {
 	unread("B", 1)
 
 	// the contract's queue scope: a conversation in a queue outside the contract is neither visible nor counted
-	w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = jsonb_build_object('queue_ids', jsonb_build_array($2::text)) WHERE id = $1`, w.contract["B"], w.queue2["B"].String())
+	w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = jsonb_build_object('queues', 'listed', 'queue_ids', jsonb_build_array($2::text)) WHERE id = $1`, w.contract["B"], w.queue2["B"].String())
 	if _, ops = w.operationsWith(agent, both); waiting(ops, d("B")) != 0 {
 		t.Errorf("queue outside the contract counted")
 	}
@@ -244,7 +244,8 @@ func TestMyOperationsWaitingPerOperation(t *testing.T) {
 		t.Errorf("member and delegate of B: delegated count leaked the member's view: %+v %+v", ops[d("B")], ops[m("B")])
 	}
 	w.exec(`DELETE FROM memberships WHERE tenant_id = $1 AND user_id = $2`, w.tenant["B"], agent)
-	w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}'::jsonb WHERE id = $1`, w.contract["B"])
+	// back to every queue (000216: an empty scope now means NO queue; "all" is the explicit choice)
+	w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}'::jsonb WHERE id = $1`, w.contract["B"])
 
 	// tenant A/B: a second delegate of B only, and a stranger, see nothing of A or C
 	other := w.hubAgent("wait-other")
