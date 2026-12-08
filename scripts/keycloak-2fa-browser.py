@@ -39,6 +39,8 @@ class _Form(html.parser.HTMLParser):
         elif tag in ("input", "button") and self._cur is not None and a.get("name"):
             if a.get("type") in ("checkbox", "radio") and "checked" not in a:
                 return
+            if tag == "button" or a["name"].startswith("cancel"):  # e.g. "cancel-aia" on application initiated actions: never sent
+                return
             self._cur["inputs"].setdefault(a["name"], a.get("value", ""))
 
     def handle_endtag(self, tag):
@@ -124,7 +126,7 @@ class Browser:
                 fields["password-new"] = fields["password-confirm"] = new_password
                 password = new_password
             elif "username" in fields or "password" in fields:
-                if pages and pages[-1] in ("login", "relogin") and "Invalid" in text:
+                if pages and pages[-1] in ("login", "relogin"):  # the login form again right after sending it: refused
                     pages.append("login-refused")
                     self.pages = pages
                     return {"final": None, "pages": pages, "secret": secret, "text": text[:400]}

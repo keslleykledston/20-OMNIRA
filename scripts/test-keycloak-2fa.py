@@ -149,7 +149,11 @@ def keycloak_scenarios():
     res, _ = kc_sign_in(kb.Browser(), admin, "Wrong1password", secret=secret)
     check("admin: a wrong password never reaches the code", res["pages"] == ["login", "login-refused"], str(res["pages"]))
 
-    res, claims = kc_sign_in(b, admin, pw, secret=secret)  # establishes an SSO session with the code
+    res, claims = kc_sign_in(b, admin, pw, secret=secret)  # b's SSO session began with the registration: amr pwd only
+    check("admin: SSO from a session that began without a code keeps amr pwd (OMNIRA enforce would ask a fresh sign-in)",
+          res["pages"] == [] and (claims or {}).get("amr") == ["pwd"], f"{res['pages']} amr={claims and claims.get('amr')}")
+    b = kb.Browser()
+    kc_sign_in(b, admin, pw, secret=secret)  # a session that began with the code
     res, claims = kc_sign_in(b, admin, pw, secret=secret)  # same browser: SSO cookie
     check("admin: SSO sign-in without forms keeps amr pwd+otp (acr would be 0)", res["pages"] == [] and "otp" in (claims or {}).get("amr", [])
           and str((claims or {}).get("acr")) == "0", f"{res['pages']} amr={claims and claims.get('amr')} acr={claims and claims.get('acr')}")
