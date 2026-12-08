@@ -86,9 +86,11 @@ type ConversationItem struct {
 	// Control is who holds the conversation, typed (ADR-0048): kind tenant_user | hub_user | crm_application, the version the clients
 	// compare, and where it came from. Absent while free. An external application is named by kind only; its operator is never shown.
 	Control *ControlItem `json:"control,omitempty"`
-	// AssignedToName is the owner's display name (single-conversation read only), so the UI can say who has the attendance.
+	// AssignedToName is the owner's display name, so the UI can say who has the attendance; QueueName is the queue's (list rows of the
+	// Workspace's "Todas as operações" say where each conversation is). Conveniences: empty when they cannot be read.
 	AssignedToName string     `json:"assigned_to_name,omitempty"`
 	QueueID        *uuid.UUID `json:"queue_id,omitempty"`
+	QueueName      string     `json:"queue_name,omitempty"`
 	ContactName    string     `json:"contact_name"`
 	ContactPhone   string     `json:"contact_phone"`
 	// ContactWhatsAppName is the name the person declared on WhatsApp; the UI shows it smaller below ContactName (the
@@ -168,7 +170,7 @@ type MessageItem struct {
 // ListConversations pages the tenant's conversations by LAST ACTIVITY (last message, else
 // creation), newest first, with no cap on how far a client can page (cursor on
 // (last_activity, id)). Optional filters: q (contact name or phone), assigned=me, waiting=true
-// (the last message is from the customer).
+// (the last message is from the customer), assigned=none|<user uuid>, conversation_kind=private (view filters only).
 func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Request) {
 	tc, err := tenancydomain.FromContext(r.Context())
 	if err != nil || tc.TenantID == uuid.Nil {
@@ -206,9 +208,16 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		where += " AND c.assigned_to_user_id=" + arg(tc.ActorID)
+	case "none":
+		// Workspace "Todas as operações": a VIEW filter like the others (who holds it), never an authorization boundary
+		where += " AND c.assigned_to_user_id IS NULL"
 	default:
-		http.Error(w, "invalid assigned filter", http.StatusBadRequest)
-		return
+		uid, perr := uuid.Parse(r.URL.Query().Get("assigned"))
+		if perr != nil {
+			http.Error(w, "invalid assigned filter", http.StatusBadRequest)
+			return
+		}
+		where += " AND c.assigned_to_user_id=" + arg(uid)
 	}
 	// ADR-0043 (S3-lite): a VIEW filter by group (sector), not an authorization boundary - a person who may read the tenant's
 	// conversations still can, with or without it. "mine" = the groups the caller is an active member of, plus what is assigned to
@@ -277,6 +286,9 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		where += " AND c.conversation_kind='group'"
+	case "private":
+		// every attendance that is not a WhatsApp group's (the default view without the groups)
+		where += " AND c.conversation_kind NOT IN ('internal','group')"
 	default:
 		http.Error(w, "invalid conversation_kind filter", http.StatusBadRequest)
 		return
@@ -318,8 +330,11 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 		       `+displayNameSQL+`,coalesce(co.phone_e164,''),t.status,t.priority,c.crm_contact_id,c.created_at,c.updated_at,
 		       `+activity+`,lm.created_at,coalesce(lm.direction,''),coalesce(lm.message_type,''),left(coalesce(lm.body,''),160),w.since,coalesce(co.kind,''),
 		       c.conversation_kind,c.has_unclassified_participants,c.internal_user_id,coalesce(co.whatsapp_name,''),coalesce(co.internal_role,''),
-		       c.control_kind,c.control_origin,c.control_version,c.control_since,c.wa_group_id,`+groupColumnsSQL+`
+		       c.control_kind,c.control_origin,c.control_version,c.control_since,c.wa_group_id,`+groupColumnsSQL+`,
+		       coalesce(lq.name,''),coalesce(NULLIF(btrim(lu.display_name),''),lu.email,'')
 		FROM conversations c `+conversationJoinsSQL+`
+		LEFT JOIN queues lq ON lq.id=c.queue_id AND lq.tenant_id=c.tenant_id
+		LEFT JOIN users lu ON lu.id=c.assigned_to_user_id
 		LEFT JOIN LATERAL (SELECT tk.status,tk.priority FROM tickets tk
 			WHERE tk.conversation_id=c.id AND tk.tenant_id=c.tenant_id AND tk.status IN ('open','in_progress','waiting')
 			ORDER BY tk.topic_scoped ASC, tk.created_at DESC LIMIT 1) t ON true
@@ -539,7 +554,7 @@ func scanConversationListItem(row rowScanner) (ConversationItem, time.Time, erro
 	err := row.Scan(&item.ID, &item.ContactID, &item.ChannelConnectionID, &status, &item.Title, &item.AssignedToUserID, &item.QueueID, &item.ContactName, &item.ContactPhone, &ticketStatus, &ticketPriority, &item.CRMContactID, &created, &updated,
 		&activity, &lastAt, &item.LastMessageDirection, &item.LastMessageType, &item.LastMessagePreview, &waitingSince, &item.ContactKind,
 		&item.ConversationKind, &item.HasUnclassifiedParticipants, &item.InternalUserID, &item.ContactWhatsAppName, &item.ContactInternalRole, &ctrlKind, &ctrlOrigin, &ctrlVersion, &ctrlSince, &item.WaGroupID,
-		&item.GroupName, &item.GroupAccountID, &item.GroupAccountName)
+		&item.GroupName, &item.GroupAccountID, &item.GroupAccountName, &item.QueueName, &item.AssignedToName)
 	item.Status, item.TicketStatus, item.TicketPriority = status, ticketStatus, ticketPriority
 	item.Control = controlItem(ctrlKind, ctrlOrigin, ctrlVersion, ctrlSince)
 	item.CreatedAt, item.UpdatedAt = created.UTC().Format(time.RFC3339Nano), updated.UTC().Format(time.RFC3339Nano)
