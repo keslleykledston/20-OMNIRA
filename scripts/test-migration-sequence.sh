@@ -5,6 +5,9 @@
 #   3. down of each newer migration is refused while it would erase history, and succeeds once it would not;
 #   4. after rolling back to the baseline the schema is identical to the baseline and the data is intact;
 #   5. a clean install (every migration on an empty database) succeeds.
+#   G3b (000219): group messages already copied into a group conversation (twins) are promoted and what hung off them moves to the copy, rows
+#   without a copy stay where they were, every count is the same before and after; the down rebuilds the capture row of a message that lives
+#   only in `messages`, moves everything back, and refuses while a row could not move back.
 #
 # Usage: scripts/test-migration-sequence.sh [baseline]   (default 000207_ai_task_observability, the last migration before the branch)
 set -euo pipefail
@@ -32,7 +35,7 @@ docker exec "$NAME" pg_isready -U omnira -d seq >/dev/null || { echo "FAIL: thro
 mig() { # mig <dir> <args...>
   local dir=$1; shift
   docker run --rm --network "container:$NAME" -v "$dir:/migrations:ro" -v "$PWD/tools:/tools:ro" \
-    -e PGHOST=127.0.0.1 -e PGUSER=omnira -e PGPASSWORD=pw -e PGDATABASE=seq postgres:16-alpine sh /tools/migrate-sql.sh "$@"
+    -e PGHOST=127.0.0.1 -e PGUSER=omnira -e PGPASSWORD=pw -e PGDATABASE=seq -e MIGRATE_TARGET="${TARGET:-}" postgres:16-alpine sh /tools/migrate-sql.sh "$@"
 }
 sql() { docker exec -i "$NAME" psql -U omnira -d seq -X -q -t -A -v ON_ERROR_STOP=1 "$@"; }
 dump() { docker exec "$NAME" pg_dump -U omnira -d seq --schema-only --no-owner --no-privileges | grep -v '^--' | grep -v '^$' | grep -v 'schema_migrations' | grep -v '^.restrict ' | grep -v '^.unrestrict '; }
@@ -67,24 +70,88 @@ INSERT INTO messages(tenant_id, conversation_id, direction, message_type, body, 
 SQL
 BEFORE=$(counts); echo "   counts groups/group_messages/conversations/messages/audit = $BEFORE"
 
-echo "== upgrade: $BASE -> $(echo "$NEWER" | tail -1)"
-mig "$PWD/migrations" up | tail -1
+echo "== upgrade: $BASE -> 000218 (the G2 shape: group messages written twice)"
+TARGET=000218 mig "$PWD/migrations" up | tail -1
 [ "$(counts)" = "$BEFORE" ] || fail "existing rows changed by the upgrade: $BEFORE -> $(counts)"
 got=$(sql -c "SELECT string_agg(name||'='||reading_state, ', ' ORDER BY provider_group_id) FROM wa_groups")
 want="Ligado=enabled, Desligado pelo admin=excluded, Desligado (auditoria)=excluded, Nunca decidido=pending"
 [ "$got" = "$want" ] || fail "000208 backfill: $got (want $want)"
 echo "   backfill OK: $got"
 
-echo "== a group conversation with attendance history"
+echo "== a group conversation with attendance history, 10 of the 50 group messages copied into it (G2 twins), AI rows on twins and non-twins"
+CONV=77777777-7777-7777-7777-777777777777; TOPIC=88888888-8888-8888-8888-888888888888
 sql <<SQL
 INSERT INTO conversations(id, tenant_id, wa_group_id, channel_connection_id, conversation_kind, title, status, automation_mode)
-  VALUES ('77777777-7777-7777-7777-777777777777','$T','$G_ON','$C','group','Ligado','open','none');
+  VALUES ('$CONV','$T','$G_ON','$C','group','Ligado','open','none');
 INSERT INTO assignment_events(tenant_id, conversation_id, to_user_id, changed_by, reason)
-  VALUES ('$T','77777777-7777-7777-7777-777777777777','$U','$U','claim');
+  VALUES ('$T','$CONV','$U','$U','claim');
+INSERT INTO messages(tenant_id, conversation_id, channel_connection_id, direction, message_type, body, provider_message_id, created_at)
+  SELECT tenant_id, '$CONV', '$C', 'inbound', 'text', body, provider_message_id, sent_at FROM wa_group_messages
+   WHERE group_id = '$G_ON' AND provider_message_id IN ('m1','m2','m3','m4','m5','m6','m7','m8','m9','m10');
+INSERT INTO topic_threads(id, tenant_id, title, source) VALUES ('$TOPIC','$T','Assunto','ai');
+-- on twins (m1..m3) and on non-twins (m20, m21): suggestion, topic link, routing decision, ambiguity, intelligence job
+INSERT INTO wa_group_message_suggestions(tenant_id, group_message_id, category, summary, confidence)
+  SELECT tenant_id, id, 'request', 's '||provider_message_id, 0.9 FROM wa_group_messages WHERE group_id='$G_ON' AND provider_message_id IN ('m1','m2','m20');
+INSERT INTO group_message_topic_links(tenant_id, group_message_id, topic_thread_id, relation, decision_source)
+  SELECT tenant_id, id, '$TOPIC', 'primary', 'ai' FROM wa_group_messages WHERE group_id='$G_ON' AND provider_message_id IN ('m1','m3','m21');
+INSERT INTO routing_decisions(tenant_id, group_message_id, status, selected_topic_thread_id, decision_source)
+  SELECT tenant_id, id, 'assigned', '$TOPIC', 'ai' FROM wa_group_messages WHERE group_id='$G_ON' AND provider_message_id IN ('m1','m20');
+INSERT INTO ambiguity_cases(tenant_id, group_message_id)
+  SELECT tenant_id, id FROM wa_group_messages WHERE group_id='$G_ON' AND provider_message_id IN ('m2','m21');
+INSERT INTO intelligence_jobs(tenant_id, group_message_id, pipeline_version)
+  SELECT tenant_id, id, 'seq' FROM wa_group_messages WHERE group_id='$G_ON' AND provider_message_id IN ('m1','m2','m3','m20');
 SQL
+deps() { sql -c "SELECT (SELECT count(*) FROM wa_group_message_suggestions)||'/'||(SELECT count(*) FROM group_message_topic_links)||'/'||(SELECT count(*) FROM routing_decisions)||'/'||(SELECT count(*) FROM ambiguity_cases)||'/'||(SELECT count(*) FROM intelligence_jobs)"; }
+BEFORE_G3B="$(counts) deps=$(deps)"; echo "   before 000219: $BEFORE_G3B"
+[ "$(deps)" = "3/3/2/2/4" ] || fail "setup of the AI rows: $(deps)"
+
+echo "== upgrade: 000218 -> $(echo "$NEWER" | tail -1) (G3b: promotion of the twins)"
+mig "$PWD/migrations" up | tail -1
+AFTER_G3B="$(counts) deps=$(deps)"
+[ "$AFTER_G3B" = "$BEFORE_G3B" ] || fail "000219 changed row counts: $BEFORE_G3B -> $AFTER_G3B"
+[ "$(sql -c "SELECT count(*) FROM wa_group_messages gm JOIN messages m ON m.id = gm.message_id WHERE gm.provider_message_id = m.provider_message_id")" = 10 ] \
+  || fail "the 10 twins must be promoted to their own copy"
+[ "$(sql -c "SELECT count(*) FROM wa_group_messages WHERE message_id IS NULL")" = 40 ] || fail "rows without a copy must stay unpromoted"
+moved=$(sql -c "SELECT (SELECT count(*) FROM wa_group_message_suggestions WHERE message_id IS NOT NULL)||'/'||(SELECT count(*) FROM group_message_topic_links WHERE message_id IS NOT NULL)||'/'||(SELECT count(*) FROM routing_decisions WHERE message_id IS NOT NULL)||'/'||(SELECT count(*) FROM ambiguity_cases WHERE message_id IS NOT NULL)||'/'||(SELECT count(*) FROM intelligence_jobs WHERE message_id IS NOT NULL)")
+[ "$moved" = "2/2/1/1/3" ] || fail "AI rows of twins moved to the copy: $moved (want 2/2/1/1/3)"
+kept=$(sql -c "SELECT count(*) FROM wa_group_message_suggestions s JOIN wa_group_messages g ON g.id=s.group_message_id WHERE g.message_id IS NULL AND g.provider_message_id='m20'")
+[ "$kept" = 1 ] || fail "an AI row of a message without a copy must stay on the capture"
+[ "$(sql -c "SELECT count(*) FROM group_message_log WHERE group_id='$G_ON'")" = 50 ] || fail "one row per message in group_message_log"
+[ "$(sql -c "SELECT count(*) FROM group_message_log WHERE group_id='$G_ON' AND source='conversation'")" = 10 ] || fail "the 10 copies are the messages"
+echo "   promotion OK: counts $AFTER_G3B, 10 twins promoted, AI rows moved $moved, 40 rows without a copy untouched, 50 rows in the log"
+
+echo "== after G3b: a message that lives only in the conversation, with an AI row"
+sql <<SQL
+INSERT INTO messages(id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, provider_message_id)
+  VALUES ('99999999-9999-9999-9999-999999999991','$T','$CONV','$C','inbound','text','só na conversa','live-1');
+INSERT INTO wa_group_message_suggestions(tenant_id, message_id, category, summary, confidence)
+  VALUES ('$T','99999999-9999-9999-9999-999999999991','info','s live',0.9);
+SQL
+[ "$(sql -c "SELECT count(*) FROM wa_group_messages WHERE provider_message_id='live-1'")" = 0 ] || fail "setup: live-1 must have no capture row"
 
 for v in $(echo "$NEWER" | sort -r); do
   case "$v" in
+    000219_*)
+      echo "== down $v must refuse while an AI row could not move back (a message without a provider id has no capture row to rebuild)"
+      sql -c "INSERT INTO messages(id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, provider_message_id)
+                VALUES ('99999999-9999-9999-9999-999999999992','$T','$CONV','$C','inbound','text','sem id','');
+              INSERT INTO wa_group_message_suggestions(tenant_id, message_id, category, summary, confidence)
+                VALUES ('$T','99999999-9999-9999-9999-999999999992','info','s sem id',0.9);"
+      if mig "$PWD/migrations" down "$v" >"$WORK/refuse219.log" 2>&1; then fail "$v down dropped an AI row it could not move back"; fi
+      grep -q "000219 down" "$WORK/refuse219.log" || { cat "$WORK/refuse219.log"; fail "$v refused for another reason"; }
+      echo "   refused OK"
+      sql -c "DELETE FROM messages WHERE id='99999999-9999-9999-9999-999999999992'"
+      echo "== down $v"
+      mig "$PWD/migrations" down "$v" | tail -1
+      [ "$(sql -c "SELECT count(*) FROM wa_group_messages WHERE provider_message_id='live-1' AND group_id='$G_ON'")" = 1 ] || fail "000219 down: live-1 capture row not rebuilt"
+      back=$(sql -c "SELECT count(*) FROM wa_group_message_suggestions s JOIN wa_group_messages g ON g.id=s.group_message_id WHERE g.provider_message_id IN ('live-1','m1','m2','m20')")
+      [ "$back" = 4 ] || fail "000219 down: AI rows back on the capture: $back (want 4)"
+      [ "$(deps)" = "4/3/2/2/4" ] || fail "000219 down: AI rows after the rollback: $(deps) (want 4/3/2/2/4)"
+      echo "   live-1 rebuilt in the capture, every AI row back on the capture ($(deps))"
+      # leave the data as the baseline had it (live-1 is test data written after the baseline)
+      sql -c "DELETE FROM wa_group_messages WHERE provider_message_id='live-1'; DELETE FROM messages WHERE id='99999999-9999-9999-9999-999999999991'"
+      continue
+      ;;
     000209_*)
       echo "== down $v must refuse while history hangs off a group conversation"
       if mig "$PWD/migrations" down "$v" >"$WORK/refuse.log" 2>&1; then fail "$v down erased group attendance history"; fi
