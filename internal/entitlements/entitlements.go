@@ -30,6 +30,11 @@ const (
 	// SectorScope turns on the visibility by queue (ADR-0043 S3): an agent sees only the queues they are an active member of, their own conversations and the ones without a queue;
 	// administrators and supervisors (conversation.read_all_queues) still see everything. It changes what people see, so it starts OFF and is the owner's call per company.
 	SectorScope = "sector_scope"
+	// GroupPendingCapture stores the messages of WhatsApp groups nobody has classified yet (wa_groups.reading_state = 'pending', migration
+	// 000208) instead of dropping them, so the history is there when an administrator enables the group. Captured messages are not read by
+	// any automation (AI, intelligence, media, external API) until the group is enabled. It stores data nobody opted into per group, so it
+	// starts OFF and is the owner's call per company.
+	GroupPendingCapture = "group_pending_capture"
 )
 
 // ErrDisabled: the company's operator has switched this capability off.
@@ -59,6 +64,8 @@ var Registry = []Capability{
 		"A mudança de status do chamado ERP feita por quem atende pelo Hub (403). Membros da empresa, atualizar o chamado e abrir chamado não mudam.", false},
 	{SectorScope, "Visibilidade por fila", "O atendente só vê as filas de que participa (e o que atende); administrador e supervisor continuam vendo tudo.",
 		"O que cada pessoa enxerga: conversas de filas fora do alcance do atendente somem das listas e respondem 404 (rotas, mídia, chamados, tópicos, tempo real). Não apaga nem move nada; desligar devolve a visão completa.", true},
+	{GroupPendingCapture, "Guardar grupos ainda não classificados", "Guarda as mensagens de grupos de WhatsApp que ninguém ativou nem excluiu ainda, para o histórico existir quando o grupo for classificado.",
+		"O armazenamento das mensagens de grupos pendentes (sem mídia). Desligado, elas são descartadas como antes. Grupos excluídos nunca são guardados; IA, análise e API externa só leem grupos ativados.", true},
 }
 
 func Known(key string) bool {
