@@ -56,7 +56,7 @@ func (i *Intake) WithMaxBytes(n int64) *Intake {
 
 // overLimit reports whether the group tables exceed the cap. The size is read at most once a minute,
 // so a burst of group traffic does not turn into a burst of catalog queries. When the cap is hit only
-// group storage pauses (messages are dropped and counted); nothing already stored is deleted, and 1:1
+// group storage pauses (messages are rejected for provider retry and counted); nothing already stored is deleted, and 1:1
 // conversations are unaffected.
 func (i *Intake) overLimit(ctx context.Context) bool {
 	if i.maxBytes <= 0 {
@@ -87,12 +87,7 @@ func (i *Intake) ProcessGroupMessage(ctx context.Context, conn channeldomain.Cha
 	if i == nil || i.pool == nil || i.events == nil {
 		return false, false, errors.New("groups: intake is not configured")
 	}
-	if i.overLimit(ctx) {
-		if i.counter != nil {
-			i.counter.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", "paused_size_limit")))
-		}
-		return false, false, nil
-	}
+
 	err = platformdb.WithSystemTenantSession(ctx, i.pool, conn.TenantID, func(scoped context.Context) error {
 		q := platformdb.QuerierFromContext(scoped, i.pool)
 		// A suspended company is not served (ADR-0038): the group message is dropped before anything is persisted.
@@ -111,6 +106,13 @@ func (i *Intake) ProcessGroupMessage(ctx context.Context, conn channeldomain.Cha
 		}
 		if scanErr != nil {
 			return scanErr
+		}
+		// Only authorized groups are retried. Excluded groups remain unpersisted.
+		if i.overLimit(scoped) {
+			if i.counter != nil {
+				i.counter.Add(scoped, 1, metric.WithAttributes(attribute.String("outcome", "paused_size_limit")))
+			}
+			return errors.New("groups: storage capacity exceeded")
 		}
 		dup, err := i.events.MarkReceived(scoped, conn, dedupKey, eventType, digest)
 		if err != nil {

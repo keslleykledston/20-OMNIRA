@@ -1209,37 +1209,47 @@ func TestIntakePausesAtTheSizeCapAndResumes(t *testing.T) {
 	e := newEnv(t)
 	tenantA, connA := e.tenant()
 	e.group(tenantA, connA, jid1, "Oficial", true)
+	e.group(tenantA, connA, jid2, "Não habilitado", false)
 	events := channeladapters.NewPostgresWebhookEventStore(e.app)
 	clock := time.Now()
 	intake := NewIntake(e.app, events).WithMaxBytes(1) // everything is over a 1-byte cap
 	intake.now = func() time.Time { return clock }
-	send := func(key, id string) (bool, bool) {
+	send := func(key, id string) (bool, bool, error) {
 		t.Helper()
 		ing, dup, err := intake.ProcessGroupMessage(e.ctx, connA, key, "message.any", "d-"+key, groupMsg(connA, jid1, id, "oi", time.Now()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return ing, dup
+		return ing, dup, err
 	}
 
-	if ing, dup := send("k1", "m1"); ing || dup {
-		t.Fatalf("over the cap the message must be dropped, got ingested=%v duplicate=%v", ing, dup)
+	if ing, dup, err := send("k1", "m1"); ing || dup || err == nil {
+		t.Fatalf("capacity must reject for retry: ingested=%v duplicate=%v err=%v", ing, dup, err)
 	}
 	if e.count(`SELECT count(*) FROM wa_group_messages WHERE tenant_id=$1`, tenantA) != 0 || e.count(`SELECT count(*) FROM channel_webhook_events WHERE provider_event_id='k1'`) != 0 {
 		t.Fatal("a paused message must leave no trace (not even a dedup record), so WAHA's redelivery can still be stored later")
 	}
+	if ing, _, err := intake.ProcessGroupMessage(e.ctx, connA, "excluded", "message.any", "d-excluded", groupMsg(connA, jid2, "excluded", "oi", time.Now())); ing || err != nil {
+		t.Fatalf("excluded group should be ignored even at the cap: ingested=%v err=%v", ing, err)
+	}
 
 	// The cap is lifted, but the last answer is reused for a minute (one size query per minute at most).
 	intake.maxBytes = 1 << 40
-	if ing, _ := send("k2", "m2"); ing {
+	if ing, _, err := send("k2", "m2"); ing || err == nil {
 		t.Fatal("within the minute the cached 'over' answer must still apply")
 	}
 	clock = clock.Add(2 * time.Minute)
-	if ing, _ := send("k3", "m3"); !ing {
+	if ing, _, err := send("k3", "m3"); !ing || err != nil {
 		t.Fatal("after the cap is no longer exceeded, storage must resume")
 	}
 	if e.count(`SELECT count(*) FROM wa_group_messages WHERE tenant_id=$1`, tenantA) != 1 {
 		t.Fatal("exactly the resumed message must be stored")
+	}
+	if ing, dup, err := send("k1", "m1"); !ing || dup || err != nil {
+		t.Fatalf("redelivery after recovery must be stored: ingested=%v duplicate=%v err=%v", ing, dup, err)
+	}
+	if ing, dup, err := send("k1", "m1"); ing || !dup || err != nil {
+		t.Fatalf("replayed redelivery must be deduplicated: ingested=%v duplicate=%v err=%v", ing, dup, err)
+	}
+	if n := e.count(`SELECT count(*) FROM wa_group_messages WHERE tenant_id=$1 AND provider_message_id='m1'`, tenantA); n != 1 {
+		t.Fatalf("redelivery must create exactly one message, got %d", n)
 	}
 	// Disabled cap.
 	off := NewIntake(e.app, events).WithMaxBytes(0)
