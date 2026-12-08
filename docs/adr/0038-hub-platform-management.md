@@ -226,7 +226,7 @@ Pergunta do ADR §5: os handlers de canal/integração dependem só do `TenantCo
   mesma ordem do novo pedido).
   **Risco aceito (Codex, MEDIUM residual):** o tempo de resposta ainda pode variar conforme a conta já exista no Keycloak (preparo do
   login em `KeycloakLogins.Prepare`). Só o operador de plataforma aciona essa rota, e ele já administra o Keycloak e enxerga as contas
-  por lá; não há o que vazar para ele. Falha do Keycloak/SMTP não desfaz a empresa (auditado em
+  por lá; não há o que vazar para ele. Reavaliado 2026-12-08: `authorize` exige `is_platform_operator AND is_hub_admin` e Hub ativo; qualquer outro recebe o mesmo `ErrForbidden` antes de qualquer trabalho; a resposta HTTP é sempre `"initial_admin": "requested"` (o resultado da entrega só vai para a auditoria). Quem pode medir o tempo já tem leitura direta das contas no Keycloak, então atraso artificial não reduz risco real: não adotado. Falha do Keycloak/SMTP não desfaz a empresa (auditado em
   `platform.company.created.metadata.initial_admin_delivery`).
 - **Desligar pessoa da plataforma:** `POST /api/v1/platform/people/{deactivate,reactivate}` `{"email"}` (só operador de plataforma; 404
   uniforme para os outros, inclusive `tenant_admin`) e `omnira-hubctl person deactivate|reactivate`. Desligar = `users.status=inactive`

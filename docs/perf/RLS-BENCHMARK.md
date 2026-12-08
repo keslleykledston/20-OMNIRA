@@ -233,6 +233,11 @@ grupo 41 ms; −group.read lista 166 ms. Rodadas diferentes de p50 abaixo de ~10
   281 ms delegado × 20 ms membro; painel (sessão de uma conversa) 11 ms × 0,4 ms; contar todas as abertas 12–14 s (nenhuma rota faz isso hoje). Não
   tem relação com grupos e a correção exige reestruturar as políticas da 000154 (calcular a visibilidade por comando, como a 000221): fica proposta,
   com este benchmark como prova de antes/depois.
+  **Impacto em jornada real (verificado 2026-12-08):** o front só usa sessões por conversa/por id (`web/src/lib/serviceContext.ts`: abrir,
+  status, encerrar, linha do tempo com `limit: 50`) — o caminho de 11 ms; nenhuma tela lista ou conta todas as sessões do delegado, e os
+  jobs do worker rodam como sistema, fora da política delegada. Sem evidência de jornada afetada: não corrigido (não otimizar o
+  hipotético). Gatilho para corrigir: qualquer rota nova que liste/conte sessões no contexto delegado — usar paginação por cursor e não
+  contar o total.
 - `GET /me/operations?include=waiting` ~1 s para 4 empresas × 10 000 itens da projeção (opt-in, contagem). Sem referência equivalente de membro.
 - `actor_has_permission` no contexto delegado continua 756 µs por chamada; depois da 000221 nenhuma guarda de grupo o chama por linha, mas
   qualquer política nova que o chame por linha paga isso.
