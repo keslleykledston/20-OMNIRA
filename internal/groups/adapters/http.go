@@ -201,6 +201,10 @@ type groupItem struct {
 	IsAlertChannel     bool         `json:"is_alert_channel"`
 	LastMessageAt      *time.Time   `json:"last_message_at"`
 	LastMessage        *lastMessage `json:"last_message"`
+	// ADR-0061: whether attendances can be opened for groups here (OMNIRA_GROUP_CONVERSATIONS_ENABLED) and the group's open
+	// conversation, if any (read under the same RLS: a caller without group.read never gets here anyway).
+	AttendanceAvailable bool       `json:"attendance_available"`
+	OpenConversationID  *uuid.UUID `json:"open_conversation_id"`
 }
 
 // suggestionItem is the AI observer's suggestion for one message (ADR-0055) — never anything acted on, just
@@ -388,7 +392,7 @@ func directoryError(w http.ResponseWriter, err error) {
 
 const groupSelect = `
 	SELECT g.id, g.name, g.enabled, g.reading_state, g.purpose, g.account_id, ca.name, g.channel_connection_id, cc.external_account_id,
-	       g.ai_observer_enabled, g.is_alert_channel, g.last_message_at, lm.author_name, lm.from_me, lm.message_type, left(lm.body, 160)
+	       g.ai_observer_enabled, g.is_alert_channel, g.last_message_at, lm.author_name, lm.from_me, lm.message_type, left(lm.body, 160), oc.id
 	FROM wa_groups g
 	LEFT JOIN customer_accounts ca ON ca.tenant_id = g.tenant_id AND ca.id = g.account_id
 	LEFT JOIN channel_connections cc ON cc.tenant_id = g.tenant_id AND cc.id = g.channel_connection_id
@@ -398,16 +402,20 @@ const groupSelect = `
 	  LEFT JOIN channel_participants cp ON cp.tenant_id = m.tenant_id AND cp.id = m.sender_channel_participant_id
 	  LEFT JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
 	  WHERE m.tenant_id = g.tenant_id AND m.group_id = g.id
-	  ORDER BY m.sent_at DESC, m.id DESC LIMIT 1) lm ON true`
+	  ORDER BY m.sent_at DESC, m.id DESC LIMIT 1) lm ON true
+	LEFT JOIN LATERAL (
+	  SELECT c.id FROM conversations c
+	  WHERE c.tenant_id = g.tenant_id AND c.wa_group_id = g.id AND c.status = 'open' LIMIT 1) oc ON true`
 
-func scanGroup(row pgx.Row) (groupItem, error) {
+func (h *Handler) scanGroup(row pgx.Row) (groupItem, error) {
 	var it groupItem
 	var author, mtype, preview *string
 	var fromMe *bool
 	if err := row.Scan(&it.ID, &it.Name, &it.Enabled, &it.ReadingState, &it.Purpose, &it.AccountID, &it.AccountName, &it.ConnectionID, &it.ConnectionAccount,
-		&it.AIObserverEnabled, &it.IsAlertChannel, &it.LastMessageAt, &author, &fromMe, &mtype, &preview); err != nil {
+		&it.AIObserverEnabled, &it.IsAlertChannel, &it.LastMessageAt, &author, &fromMe, &mtype, &preview, &it.OpenConversationID); err != nil {
 		return it, err
 	}
+	it.AttendanceAvailable = h.conversations
 	it.AdditionalAccounts = []accountRef{}
 	if author != nil && fromMe != nil && mtype != nil && preview != nil {
 		it.LastMessage = &lastMessage{AuthorName: *author, FromMe: *fromMe, MessageType: *mtype, Preview: *preview}
@@ -506,7 +514,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	items := []groupItem{}
 	ids := []uuid.UUID{}
 	for rows.Next() {
-		it, err := scanGroup(rows)
+		it, err := h.scanGroup(rows)
 		if err != nil {
 			rows.Close()
 			http.Error(w, "failed to read groups", http.StatusInternalServerError)
@@ -731,7 +739,7 @@ func (h *Handler) Enable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.record(r, tc, id, auditdomain.ActionGroupEnabled, map[string]any{"created": created})
-	it, err := scanGroup(q.QueryRow(r.Context(), groupSelect+` WHERE g.tenant_id = $1 AND g.id = $2`, tc.TenantID, id))
+	it, err := h.scanGroup(q.QueryRow(r.Context(), groupSelect+` WHERE g.tenant_id = $1 AND g.id = $2`, tc.TenantID, id))
 	if err != nil {
 		http.Error(w, "failed to read group", http.StatusInternalServerError)
 		return
@@ -888,7 +896,7 @@ func (h *Handler) SetEnabled(w http.ResponseWriter, r *http.Request) {
 			h.record(r, tc, id, action, map[string]any{})
 		}
 	}
-	it, err := scanGroup(q.QueryRow(r.Context(), groupSelect+` WHERE g.tenant_id = $1 AND g.id = $2`, tc.TenantID, id))
+	it, err := h.scanGroup(q.QueryRow(r.Context(), groupSelect+` WHERE g.tenant_id = $1 AND g.id = $2`, tc.TenantID, id))
 	if err != nil {
 		http.Error(w, "failed to read group", http.StatusInternalServerError)
 		return
@@ -1260,7 +1268,7 @@ func (h *Handler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 			h.record(r, tc, id, auditdomain.ActionGroupEnabled, map[string]any{"created": false, "via": "account_link"})
 		}
 	}
-	it, err := scanGroup(q.QueryRow(r.Context(), groupSelect+` WHERE g.tenant_id = $1 AND g.id = $2`, tc.TenantID, id))
+	it, err := h.scanGroup(q.QueryRow(r.Context(), groupSelect+` WHERE g.tenant_id = $1 AND g.id = $2`, tc.TenantID, id))
 	if err != nil {
 		http.Error(w, "failed to read group", http.StatusInternalServerError)
 		return
@@ -1301,7 +1309,7 @@ func (h *Handler) UnlinkAccount(w http.ResponseWriter, r *http.Request) {
 		}
 		h.record(r, tc, id, auditdomain.ActionGroupAccountUnlinked, map[string]any{"account_id": *prev})
 	}
-	it, err := scanGroup(q.QueryRow(r.Context(), groupSelect+` WHERE g.tenant_id = $1 AND g.id = $2`, tc.TenantID, id))
+	it, err := h.scanGroup(q.QueryRow(r.Context(), groupSelect+` WHERE g.tenant_id = $1 AND g.id = $2`, tc.TenantID, id))
 	if err != nil {
 		http.Error(w, "failed to read group", http.StatusInternalServerError)
 		return
@@ -1426,7 +1434,7 @@ func (h *Handler) AddAdditionalAccount(w http.ResponseWriter, r *http.Request) {
 		}
 		h.record(r, tc, id, auditdomain.ActionGroupEnabled, map[string]any{"created": false, "via": "account_link"})
 	}
-	it, err := scanGroup(q.QueryRow(r.Context(), groupSelect+` WHERE g.tenant_id = $1 AND g.id = $2`, tc.TenantID, id))
+	it, err := h.scanGroup(q.QueryRow(r.Context(), groupSelect+` WHERE g.tenant_id = $1 AND g.id = $2`, tc.TenantID, id))
 	if err != nil {
 		http.Error(w, "failed to read group", http.StatusInternalServerError)
 		return
@@ -1472,7 +1480,7 @@ func (h *Handler) RemoveAdditionalAccount(w http.ResponseWriter, r *http.Request
 	if tag.RowsAffected() > 0 {
 		h.record(r, tc, id, auditdomain.ActionGroupAdditionalAccountUnlinked, map[string]any{"account_id": accountID})
 	}
-	it, err := scanGroup(q.QueryRow(r.Context(), groupSelect+` WHERE g.tenant_id = $1 AND g.id = $2`, tc.TenantID, id))
+	it, err := h.scanGroup(q.QueryRow(r.Context(), groupSelect+` WHERE g.tenant_id = $1 AND g.id = $2`, tc.TenantID, id))
 	if err != nil {
 		http.Error(w, "failed to read group", http.StatusInternalServerError)
 		return

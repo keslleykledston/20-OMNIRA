@@ -111,6 +111,31 @@ func TestOpenGroupAttendanceIsIdempotentPermissionedAndTenantScoped(t *testing.T
 		t.Fatalf("one audit line for the one creation, got %d", n)
 	}
 
+	// the group itself now says attendances exist here and which conversation is open (the screen's "Abrir atendimento")
+	listed := call(t, e.app, tenantA, supervisor, http.MethodGet, "/api/v1/tenants/x/groups", "", nil, on.List)
+	var page struct {
+		Items []struct {
+			ID                  string  `json:"id"`
+			AttendanceAvailable bool    `json:"attendance_available"`
+			OpenConversationID  *string `json:"open_conversation_id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(listed.Body.Bytes(), &page); err != nil {
+		t.Fatalf("list: %v %s", err, listed.Body.String())
+	}
+	found := false
+	for _, it := range page.Items {
+		if it.ID == g.String() {
+			found = true
+			if !it.AttendanceAvailable || it.OpenConversationID == nil || *it.OpenConversationID != conv {
+				t.Errorf("group DTO: available=%v open=%v want %s", it.AttendanceAvailable, it.OpenConversationID, conv)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("group not listed: %s", listed.Body.String())
+	}
+
 	if code, _ := open(on, supervisor, gB, `{}`); code != http.StatusNotFound {
 		t.Fatalf("tenant B's group through tenant A: %d, want 404", code)
 	}
