@@ -794,8 +794,9 @@ paths:
       tags: [Groups]
       summary: Turn reading on or off and/or set the manual purpose tag of a known group
       description: |
-        Requires `group.manage`. `enabled: false` stops storing new messages; the history stays until it is deleted
-        explicitly. `purpose` sets the manual work-purpose tag (never guessed); either field alone, or both together.
+        Requires `group.manage`. `enabled: false` stops storing new messages and marks the group `excluded`
+        (`reading_state`); the history stays until it is deleted explicitly. Setting `purpose` without `enabled`
+        enables only a `pending` group — an `excluded` group stays excluded. `purpose` sets the manual work-purpose tag (never guessed); either field alone, or both together.
         Idempotent; audited as `group.enabled` / `group.disabled` / `group.purpose_set` only for the field(s) that
         actually changed. A group of another tenant and an unknown id are indistinguishable (`404`).
       parameters:
@@ -819,7 +820,9 @@ paths:
       summary: A group's stored messages (cursor pagination, newest first)
       description: |
         Requires `group.read`. Read-only: there is no way to send to a group in this phase. A disabled group's history
-        stays readable until deleted. `sort` accepts only `sent_at:desc`.
+        stays readable until deleted. The history a `pending` group captured (`reading_state`, migration 000208) is
+        served only to `group.manage` (who can classify it); `group.read` alone gets `404` until the group is enabled.
+        `sort` accepts only `sent_at:desc`.
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
         - { $ref: '#/components/parameters/GroupId' }
@@ -7607,13 +7610,22 @@ components:
         from_me: { type: boolean }
         message_type: { type: string, enum: [text, image, video, audio, document, sticker, location, other] }
         preview: { type: string, description: First 160 characters of the body }
+    GroupReadingState:
+      type: string
+      description: |
+        Migration 000208. `pending`: nobody decided about the group yet — its messages are dropped, unless the company
+        has the `group_pending_capture` entitlement, which stores them (text only, no media) without any automation
+        reading them. `enabled`: read and stored. `excluded`: an administrator turned it off — always dropped, never
+        re-enabled by classifying or linking it. `enabled` (boolean) is always `reading_state == 'enabled'`.
+      enum: [pending, enabled, excluded]
     GroupItem:
       type: object
-      required: [id, name, enabled, purpose, account_id, account_name, additional_accounts, connection_id, connection_account, ai_observer_enabled, is_alert_channel, last_message_at, last_message]
+      required: [id, name, enabled, reading_state, purpose, account_id, account_name, additional_accounts, connection_id, connection_account, ai_observer_enabled, is_alert_channel, last_message_at, last_message]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         enabled: { type: boolean }
+        reading_state: { $ref: '#/components/schemas/GroupReadingState' }
         purpose: { $ref: '#/components/schemas/GroupPurpose' }
         account_id: { type: string, format: uuid, nullable: true, description: 'The "cliente final" this group belongs to (customer_accounts, ADR-0018); null until an administrator links it.' }
         account_name: { type: string, nullable: true, description: 'The linked account''s own name, for display; null when account_id is null.' }
@@ -7647,12 +7659,13 @@ components:
         count: { type: integer, minimum: 0 }
     AvailableGroup:
       type: object
-      required: [provider_group_id, name, participant_count, enabled, group_id]
+      required: [provider_group_id, name, participant_count, enabled, reading_state, group_id]
       properties:
         provider_group_id: { type: string, description: 'WhatsApp group id (<digits>@g.us)' }
         name: { type: string }
         participant_count: { type: integer, minimum: 0 }
         enabled: { type: boolean }
+        reading_state: { type: string, enum: [pending, enabled, excluded], nullable: true, description: 'See GroupReadingState; null while the group is not known to OMNIRA (group_id null).' }
         group_id: { type: string, format: uuid, nullable: true, description: 'Set once the group is known to OMNIRA' }
     AvailableGroupList:
       type: object

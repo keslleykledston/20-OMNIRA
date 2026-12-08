@@ -33,6 +33,14 @@ var (
 	ErrMalformedWebhook        = errors.New("waha: malformed webhook")
 	ErrUnsupportedWebhookEvent = errors.New("waha: unsupported webhook event")
 	ErrIgnoredWebhookMessage   = errors.New("waha: ignored provider-originated message")
+	// A private message no retry can ever make usable. Both wrap ErrUnsupportedWebhookEvent, so the handler answers 202
+	// (WAHA stops retrying) instead of a 400 that WAHA retried until it gave up; each has its own metric status so the
+	// loss stays visible.
+	//   - ErrUnresolvedLIDSender: the sender is an opaque @lid and WAHA sent no _data.Info.SenderAlt, so there is no phone
+	//     to identify the contact by — inventing one from the LID would create a contact with a false identity.
+	//   - ErrUnsupportedContent: no text and no media (location, vCard, poll, reaction...): nothing the 1:1 model stores.
+	ErrUnresolvedLIDSender = fmt.Errorf("%w: @lid sender without SenderAlt", ErrUnsupportedWebhookEvent)
+	ErrUnsupportedContent  = fmt.Errorf("%w: message without text or media", ErrUnsupportedWebhookEvent)
 )
 
 type WebhookRequest struct {
@@ -206,12 +214,16 @@ func (p *WahaProvider) ParseWebhook(conn domain.ChannelConnection, body []byte) 
 	if payload.From == "status@broadcast" {
 		return result, ErrUnsupportedWebhookEvent
 	}
-	from, err := normalizeSender(senderJID(payload))
+	sender := senderJID(payload)
+	if strings.HasSuffix(sender, "@lid") {
+		return result, ErrUnresolvedLIDSender
+	}
+	from, err := normalizeSender(sender)
 	if err != nil {
 		return ParsedWebhook{}, err
 	}
 	if payload.Body == "" && !payload.HasMedia {
-		return ParsedWebhook{}, ErrMalformedWebhook
+		return result, ErrUnsupportedContent
 	}
 	senderName := ""
 	if payload.Data != nil && payload.Data.Info != nil {
@@ -329,9 +341,10 @@ func parseGroupMessage(conn domain.ChannelConnection, payload webhookMessage, re
 	return result, nil
 }
 
-// GroupIntake stores the message of a group an administrator enabled (ADR-0015). It reports
-// whether it stored the message, and whether it was a duplicate. A group that is not enabled is
-// dropped before anything is persisted.
+// GroupIntake stores the message of a group an administrator enabled (ADR-0015), or of a group still
+// pending classification when the company opted into pending capture (migration 000208). It reports
+// whether it stored the message, and whether it was a duplicate. Any other group is dropped before
+// anything is persisted.
 type GroupIntake interface {
 	ProcessGroupMessage(ctx context.Context, connection domain.ChannelConnection, deduplicationKey, eventType, payloadDigest string, message domain.InboundGroupMessage) (ingested, duplicate bool, err error)
 }
@@ -471,6 +484,12 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	parsed, parseErr := h.Provider.ParseWebhook(*conn, body)
 	if parseErr != nil && !errors.Is(parseErr, ErrIgnoredWebhookMessage) {
 		if errors.Is(parseErr, ErrUnsupportedWebhookEvent) {
+			switch {
+			case errors.Is(parseErr, ErrUnresolvedLIDSender):
+				h.addMetric(r.Context(), h.webhook, "unresolved_lid_sender")
+			case errors.Is(parseErr, ErrUnsupportedContent):
+				h.addMetric(r.Context(), h.webhook, "unsupported_content")
+			}
 			h.reject(r.Context(), w, http.StatusAccepted, "event ignored")
 			return
 		}
@@ -496,7 +515,7 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case ingested:
 			h.addMetric(r.Context(), h.webhook, "accepted")
 			w.WriteHeader(http.StatusOK)
-		default: // a group nobody enabled: dropped before persistence, not an error
+		default: // an excluded group, or a pending/unknown one without pending capture: dropped before persistence, not an error
 			h.addMetric(r.Context(), h.webhook, "group_not_enabled")
 			w.WriteHeader(http.StatusAccepted)
 		}

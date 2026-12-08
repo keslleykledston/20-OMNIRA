@@ -27,17 +27,21 @@ func (s *PostgresJobStore) system(ctx context.Context, fn func(ctx context.Conte
 }
 
 func (s *PostgresJobStore) EnsureFromEvent(ctx context.Context, ref ports.MessageRef, version string) (bool, error) {
-	source, c := "messages", "message_id"
+	source, c, gate := "messages", "message_id", ""
 	if ref.Kind == ports.KindGroup {
+		// Only a group that is being read (enabled) feeds the pipeline. A message stored while its group was still
+		// PENDING (wa_groups.reading_state, migration 000208, captured only with group_pending_capture on) gets no job:
+		// the event is acknowledged (the message exists) and nothing reads its content.
 		source, c = "wa_group_messages", "group_message_id"
+		gate = ` AND EXISTS (SELECT 1 FROM wa_groups g WHERE g.tenant_id = m.tenant_id AND g.id = m.group_id AND g.enabled)`
 	}
 	var created bool
 	err := s.system(ctx, func(ctx context.Context, q platformdb.Querier) error {
 		// the tenant comes from the stored row, never from the event payload
 		tag, err := q.Exec(ctx, fmt.Sprintf(`
 			INSERT INTO intelligence_jobs (tenant_id, %[1]s, pipeline_version)
-			SELECT m.tenant_id, m.id, $2 FROM %[2]s m WHERE m.id = $1
-			ON CONFLICT (tenant_id, %[1]s, pipeline_version) WHERE %[1]s IS NOT NULL DO NOTHING`, c, source), ref.ID, version)
+			SELECT m.tenant_id, m.id, $2 FROM %[2]s m WHERE m.id = $1%[3]s
+			ON CONFLICT (tenant_id, %[1]s, pipeline_version) WHERE %[1]s IS NOT NULL DO NOTHING`, c, source, gate), ref.ID, version)
 		if err != nil {
 			return err
 		}
