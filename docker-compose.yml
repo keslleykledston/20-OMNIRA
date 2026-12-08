@@ -54,6 +54,8 @@ x-omnira-runtime: &omnira-runtime
   OMNIRA_WAHA_BASE_URL: ${OMNIRA_WAHA_BASE_URL-http://waha:3000}
   OMNIRA_WAHA_API_KEY: ${OMNIRA_WAHA_API_KEY-}
   OMNIRA_WAHA_ENGINE: ${OMNIRA_WAHA_ENGINE-GOWS}
+  # Homologation only: the worker sends ONLY to these addresses (E.164, @c.us, @lid, @g.us). Empty = no guard.
+  OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST: ${OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST-}
   # ADR-0016: inbound media. Files live in OMNIRA_MEDIA_DIR (the worker writes, the API reads only cleared
   # files); clamd is the clamav service. Both fail closed: no antivirus, nothing is published.
   OMNIRA_MEDIA_DIR: ${OMNIRA_MEDIA_DIR-/var/lib/omnira/media}

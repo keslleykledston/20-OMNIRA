@@ -468,6 +468,8 @@ func Classify(err error) string {
 		return "configuration"
 	case errors.Is(err, ports.ErrSessionWindowClosed):
 		return "window_closed"
+	case errors.Is(err, ports.ErrRecipientNotAllowed):
+		return "recipient_not_allowlisted" // homologation guard refused it before the provider
 	case errors.Is(err, ports.ErrTransient):
 		return "transient"
 	case errors.Is(err, ports.ErrPermanent):
