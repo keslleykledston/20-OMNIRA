@@ -38,6 +38,8 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 - Revisão Codex das demandas: 2 MEDIUM corrigidos em `5a66d698` (empresa vinculada ao grupo prevalece; tarefa só pela ocorrência de grupo recusa contato; teste falha sem a correção).
 - Desempenho RLS (merge `simp/rls-perf`, migration 000213, `docs/perf/RLS-BENCHMARK.md`): contagem de sessões de serviço 3425 ms → 50 ms (origin/main 49 ms) com `service_sessions.in_group_conversation` e `group_conversation_readable` em PL/pgSQL; lista do inbox com JIT desligado na transação: supervisor p50 ≈ 0,8 s (antes 4,7–5,9 s; origin/main 0,98–2,1 s). Codex: sem CRITICAL/HIGH/MEDIUM; LOW coberto por teste. Busca ILIKE (≈ 0,6 s) e o desenho da lista (lê todas as abertas) são anteriores à branch: proposta no documento.
 - **Gate na árvore final `832f3e98` (2026-12-08):** integração completa em Postgres real 47/47; `scripts/test-migration-sequence.sh` 000207→000213 PASS; tsc limpo; Vitest 1370/1370; Playwright mock 50/50. Testes escritos antes da 000211 que supunham `tenant_agent` sem `group.read` foram ajustados para um papel próprio sem `group.*` e ganharam o caso positivo do agente.
+- G3 parcial (merge `simp/g3-consolidate` + `b8536b22`): mídia e análise de imagem de mensagem de grupo em atendimento têm uma cópia só (a do inbox); aba Grupos e observador leem essa cópia; análise de imagem de grupo exige o consentimento do grupo (antes o do 1:1 bastava). Parar de gravar `wa_group_messages` para grupo ligado (passo 2 da ADR) adiado para G3b: 6 tabelas têm FK para ela e o evento de IA de grupo nasce dela. Codex: 1 MEDIUM (id do provedor repetido entre grupos da mesma linha) corrigido com teste que falha sem a correção.
+- **Gate na árvore `b8536b22`:** integração completa 47/47.
 
 ## Pendências e riscos conhecidos
 
@@ -48,7 +50,7 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 ## Próximo passo executável
 
 1. Validar com WAHA real num grupo de homologação (id do eco, `reply_to` em mídia, acks, envio pelo composer) — exige o dono e um ambiente de teste.
-2. G3: leitores de grupo (aba Grupos, IA de grupo) passam a ler `messages` para grupos com atendimento; ingestão de grupo `enabled` grava só em `messages`.
+2. G3b: mover as FKs de `wa_group_messages` (jobs de inteligência, tópicos, sugestões do observador, mídia/análise de grupo, lotes de arquivo) para `messages` com script de contagem, e só então parar a dupla gravação.
 3. W3/W4: Workspace agregado (`/me/inbox`, SSE por usuário), W5/W6 retirada da pilha `/hubs/{hub}/inbox`; G4 grupo delegável ao Hub.
 4. Escopo original restante: autenticação, onboarding, automações, admin SaaS, instalação/atualização/recuperação.
 5. Publicar a branch só com revisão de segredos e destino autorizado pelo dono.
