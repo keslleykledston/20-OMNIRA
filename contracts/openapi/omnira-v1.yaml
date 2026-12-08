@@ -1283,6 +1283,83 @@ paths:
         '401': { $ref: '#/components/responses/Text401' }
         '403': { $ref: '#/components/responses/Text403' }
         '404': { $ref: '#/components/responses/Text404' }
+  /tenants/{tenant_id}/quick-replies:
+    get:
+      operationId: listQuickReplies
+      tags: [Inbox]
+      summary: List the company's quick replies (respostas rápidas)
+      description: |
+        Migration 000225. Readable by every active member and by a Hub agent attending the company with `conversation.reply` (delegable, read-only): the
+        delegate sees only the ACTIVE replies of the instance it acts for and, for a queue's reply, only a queue inside its contract's scope (RLS). Nothing is
+        sent: the composer inserts the body into the reply box. `queue_id=<uuid>` returns the company's replies plus that queue's; `queue_id=none` the
+        company's only; absent, every reply the caller may read. `q` searches shortcut, title and body (case-insensitive, literal). `include_inactive=true`
+        adds the deactivated ones (management). At most 500 items, ordered by shortcut.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { name: queue_id, in: query, required: false, schema: { type: string } }
+        - { name: q, in: query, required: false, schema: { type: string, maxLength: 100 } }
+        - { name: include_inactive, in: query, required: false, schema: { type: boolean } }
+      responses:
+        '200':
+          description: "OK"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/QuickReply' } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+    post:
+      operationId: createQuickReply
+      tags: [Inbox]
+      summary: Create a quick reply
+      description: |
+        Requires `tenant.manage` (never delegable). Body `{shortcut, title, body, queue_id?}`. `shortcut` is normalized (leading `/` removed, lower case)
+        and must match `^[a-z0-9][a-z0-9_-]{0,31}$`; title 1-80, body 1-4000 characters. `queue_id` absent or null = the whole company. The shortcut is
+        unique per company and scope (`409`); the same shortcut may exist for the company and for a queue. Audited (`quick_reply.created`).
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QuickReplyWrite' }
+      responses:
+        '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/QuickReply' } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '409': { description: "Shortcut already in use in this scope", content: { text/plain: { schema: { type: string } } } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+  /tenants/{tenant_id}/quick-replies/{quick_reply_id}:
+    patch:
+      operationId: updateQuickReply
+      tags: [Inbox]
+      summary: Edit, move or (de)activate a quick reply
+      description: |
+        Requires `tenant.manage`. Fields `shortcut`, `title`, `body`, `queue_id` (null = the whole company) and `active`; absent fields stay. Nothing is
+        ever deleted: deactivate instead. Audited (`quick_reply.updated`).
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { name: quick_reply_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: '#/components/schemas/QuickReplyWrite' }
+                - { type: object, properties: { active: { type: boolean } } }
+      responses:
+        '200': { description: "OK", content: { application/json: { schema: { $ref: '#/components/schemas/QuickReply' } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '409': { description: "Shortcut already in use in this scope", content: { text/plain: { schema: { type: string } } } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
   /tenants/{tenant_id}/calendars:
     get:
       operationId: listCalendars
@@ -6529,6 +6606,25 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ChannelConnection' }
   schemas:
+    QuickReply:
+      type: object
+      required: [id, shortcut, title, body, queue_id, active, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        shortcut: { type: string }
+        title: { type: string }
+        body: { type: string, description: "May contain {nome_cliente} and {nome_agente}; the client replaces them with data it already has, never the server." }
+        queue_id: { type: string, format: uuid, nullable: true }
+        queue_name: { type: string, description: "Absent when the caller cannot read the queue (a Hub agent)." }
+        active: { type: boolean }
+        updated_at: { type: string, format: date-time }
+    QuickReplyWrite:
+      type: object
+      properties:
+        shortcut: { type: string, maxLength: 33 }
+        title: { type: string, maxLength: 80 }
+        body: { type: string, maxLength: 4000 }
+        queue_id: { type: string, format: uuid, nullable: true }
     TimelineEvent:
       type: object
       required: [id, kind, at]

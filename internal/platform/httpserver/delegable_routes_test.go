@@ -94,6 +94,9 @@ func TestTheDelegableRoutesAndTheirKeysAreExactlyTheReviewedOnes(t *testing.T) {
 		"DELETE " + tn + "/inbox/conversations/{conversation_id}/attachments/{attachment_id}": "conversation.reply",
 		// what the composer may offer on the line (a delegate cannot read channel_connections: the Hub's write path answers)
 		"GET " + tn + "/inbox/conversations/{conversation_id}/channel": "conversation.read",
+		// the company's quick replies (migration 000225): read-only, offered by the composer; RLS keeps a delegate to the active ones of the instance it acts
+		// for and, for a queue's reply, to a queue of the contract's scope. Writing them (tenant.manage) is never delegable.
+		"GET " + tn + "/quick-replies": "conversation.reply",
 		// refreshing the ERP projection of the ticket: the same key as opening it (the service asks the database for the person of the context). Changing the ERP status is NOT here on purpose.
 		"POST " + tn + "/conversations/{conversation_id}/ticket/refresh": "ticket.create",
 		"POST " + tn + "/conversations/{conversation_id}/ticket/status":  "ticket.update", // the company's switch hub_ticket_status (on by default) decides on top of the key
