@@ -7,6 +7,8 @@
 # Checks:
 #   1. env file safe (600, own user, outside git) and complete; no target is a production host (HOMOLOG_PRODUCTION_HOSTS)
 #   2. flags of the running api/worker (OMNIRA_GROUP_CONVERSATIONS_ENABLED, OMNIRA_WORKSPACE_OPS_ENABLED, OMNIRA_WAHA_ENABLED, ...)
+#      and their OMNIRA_DATABASE_URL: dbident connects read-only with it and requires the same system_identifier + current_database()
+#      as the scripts' PG* connection (fail closed); a known production host is refused
 #   3. version: the deployed commit equals HOMOLOG_EXPECTED_COMMIT
 #   4. WAHA reachable and the session WORKING (GET /api/sessions/{name} only)
 #   5. the session's webhook points to the homologation API (HOMOLOG_EXPECTED_WEBHOOK_PREFIX + connection id), not production

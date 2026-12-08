@@ -10,6 +10,7 @@
 set -euo pipefail
 
 HOMOLOG_ENV_FILE=${HOMOLOG_ENV_FILE:-$HOME/.config/omnira-homolog/homolog.env}
+HOMOLOG_LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 HOMOLOG_FAILS=0
 
 say()  { printf '%s\n' "$*"; }
@@ -70,8 +71,12 @@ svc_env() {
     docker)
       src=$([ "$svc" = api ] && echo "${HOMOLOG_API_CONTAINER:-}" || echo "${HOMOLOG_WORKER_CONTAINER:-}")
       [ -n "$src" ] || { fail_msg "$svc: container name not set"; return 1; }
-      docker inspect -f '{{json .Config.Env}}' "$src" 2>/dev/null | jq -j --arg k "$key" \
-        '[.[] | select(startswith($k + "="))][0] // "" | if . == "" then "" else .[($k | length) + 1:] end' || { fail_msg "$svc: cannot inspect container $src"; return 1; }
+      local v
+      v=$(docker inspect -f '{{json .Config.Env}}' "$src" 2>/dev/null | jq -j --arg k "$key" \
+        '[.[] | select(startswith($k + "="))] | if length > 1 then "\u0001DUPLICATE" elif length == 0 then "" else .[0][($k | length) + 1:] end') \
+        || { fail_msg "$svc: cannot inspect container $src"; return 1; }
+      if [ "$v" = $'\001DUPLICATE' ]; then fail_msg "$svc: $key appears more than once in the container env: refused"; return 1; fi
+      printf '%s' "$v"
       ;;
     file)
       src=$([ "$svc" = api ] && echo "${HOMOLOG_API_ENV_FILE:-}" || echo "${HOMOLOG_WORKER_ENV_FILE:-}")
@@ -80,6 +85,7 @@ svc_env() {
       if grep -vEq '^[[:space:]]*(#.*)?$|^[A-Za-z_][A-Za-z0-9_]*=' "$src"; then
         fail_msg "$svc env file has a line that is not KEY=VALUE (multi-line value?): refused"; return 1
       fi
+      if [ "$(grep -c "^$key=" "$src")" -gt 1 ]; then fail_msg "$svc env file: $key appears more than once: refused"; return 1; fi
       local v
       v=$(awk -v k="$key" -v q="'" 'index($0, k"=") == 1 {v = substr($0, length(k) + 2)
         f = substr(v, 1, 1); l = substr(v, length(v), 1)
@@ -118,7 +124,10 @@ allowlist_check() {
     k=$(allowlist_key "$p") || { bad "participant $(mask "$p") is not a valid E.164 number"; continue; }
     authorized[$k]=participant; pkeys+=("$k")
   done
-  [ ${#pkeys[@]} -eq 2 ] && ok "2 authorized participants declared" || bad "HOMOLOG_PARTICIPANTS has ${#pkeys[@]} valid entries (expected exactly 2)"
+  local distinct
+  distinct=$(printf '%s\n' "${pkeys[@]}" | sort -u | grep -c .)
+  if [ ${#pkeys[@]} -eq 2 ] && [ "$distinct" -eq 2 ]; then ok "2 DISTINCT authorized participants declared"
+  else bad "HOMOLOG_PARTICIPANTS must hold exactly 2 DISTINCT valid numbers (got ${#pkeys[@]} entries, $distinct distinct after normalization)"; fi
   for e in $extra; do k=$(allowlist_key "$e") && authorized[$k]=participant_id; done
   IFS=',; '$'\t' read -r -a entries <<<"$value"
   for e in "${entries[@]}"; do
@@ -135,58 +144,49 @@ allowlist_check() {
   ok "allowlist parsed: $n entries"
 }
 
-# service_db_check api|worker URL: the service's OMNIRA_DATABASE_URL must point to the SAME database the scripts read (PGHOST/PGPORT/
-# PGDATABASE, or a host listed in HOMOLOG_SERVICE_DB_HOSTS — e.g. the compose service name "postgres" for the same server) and never to a
-# production host. The URL is parsed from stdin (never argv) and never printed: only host and database name are shown.
-service_db_check() {
-  local svc=$1 url=$2 parsed host port db h alias same=0
-  if [ -z "$url" ]; then bad "$svc OMNIRA_DATABASE_URL unset"; return 0; fi
-  parsed=$(printf '%s' "$url" | python3 -I -c '
-import sys, urllib.parse
-u = sys.stdin.read().strip()
-if "://" in u:
-    p = urllib.parse.urlsplit(u)
-    q = urllib.parse.parse_qs(p.query)
-    host = (q.get("host", [p.hostname or ""])[0] or "")
-    print(host.lower(), p.port or 5432, p.path.lstrip("/"), sep="	")
-else:
-    kv = dict(x.split("=", 1) for x in u.split() if "=" in x)
-    print(kv.get("host", "").lower(), kv.get("port", "5432"), kv.get("dbname", ""), sep="	")
-' 2>/dev/null) || { bad "$svc OMNIRA_DATABASE_URL cannot be parsed"; return 0; }
-  IFS=$'\t' read -r host port db <<<"$parsed"
-  if [ -z "$host" ] || [ -z "$db" ]; then bad "$svc OMNIRA_DATABASE_URL has no host or database"; return 0; fi
-  if is_production_host "$host"; then bad "$svc database host '$host' is a PRODUCTION host"; return 0; fi
-  h=$(printf '%s' "${PGHOST:-}" | tr 'A-Z' 'a-z')
-  if [ "$host" = "$h" ] && [ "$port" = "${PGPORT:-5432}" ]; then same=1; fi
-  IFS=', ' read -r -a aliases <<<"${HOMOLOG_SERVICE_DB_HOSTS:-}"
-  for alias in "${aliases[@]}"; do [ -n "$alias" ] && [ "$host" = "$(printf '%s' "$alias" | tr 'A-Z' 'a-z')" ] && same=1; done
-  if [ $same -eq 1 ] && [ "$db" = "${PGDATABASE:-}" ]; then
-    ok "$svc database is the homologation database ($host / $db)"
-  else
-    bad "$svc database ($host:$port / $db) is not the homologation database the scripts read (${PGHOST:-?}:${PGPORT:-5432} / ${PGDATABASE:-?}; aliases: ${HOMOLOG_SERVICE_DB_HOSTS:-none})"
+# dbident_bin: path of the dbident helper (scripts/waha-homologation/dbident): HOMOLOG_DBIDENT_BIN, or built once (static) with go.
+dbident_bin() {
+  if [ -n "${HOMOLOG_DBIDENT_BIN:-}" ]; then [ -x "$HOMOLOG_DBIDENT_BIN" ] && printf '%s' "$HOMOLOG_DBIDENT_BIN"; return; fi
+  if [ -z "${_DBIDENT_BUILT:-}" ]; then
+    local root out; root=$(cd "$HOMOLOG_LIB_DIR/../.." && pwd); out="$(evidence_dir)/bin"; mkdir -p "$out"; chmod 700 "$out"
+    command -v go >/dev/null || return 1
+    (cd "$root" && CGO_ENABLED=0 go build -o "$out/dbident" ./scripts/waha-homologation/dbident) >&2 || return 1
+    _DBIDENT_BUILT=$out/dbident
   fi
+  printf '%s' "$_DBIDENT_BUILT"
 }
 
-require_vars() {
-  local v missing=0
-  for v in "$@"; do
-    if [ -z "${!v:-}" ]; then bad "variable $v is not set in the env file"; missing=1; fi
-  done
-  return $missing
-}
-
-# waha_get PATH: GET on WAHA with the key sent through curl's stdin config (never argv). Prints the body; non-zero on HTTP error.
-waha_get() {
-  local path=$1
-  printf 'header = "X-Api-Key: %s"\n' "$HOMOLOG_WAHA_API_KEY" |
-    curl -sS --fail --max-time "${HOMOLOG_HTTP_TIMEOUT:-10}" -K - "${HOMOLOG_WAHA_URL%/}$path"
-}
-
-# sql FILE [psql -v args...]: read-only query (PGOPTIONS above), unaligned, no psqlrc. Values go in as psql variables (:'name'), never
-# interpolated into the SQL text.
-sql() {
-  local file=$1; shift
-  psql -X -q -t -v ON_ERROR_STOP=1 -A -F $'\t' "$@" -f "$file"
+# service_db_check api|worker URL: decided by CONNECTING, not by comparing strings. dbident (pgxpool.ParseConfig, the services' own
+# parser) connects read-only with the service's URL — from inside the service's network namespace in docker mode (ephemeral container,
+# URL on stdin), from this machine in file mode — and reports system_identifier + current_database(); they must equal what the scripts'
+# homologation connection (PG*) reports. Any error = FAIL (fail closed). Known production hosts are refused on top. The URL is never
+# printed, logged or passed in argv.
+service_db_check() {
+  local svc=$1 url=$2 bin want got rc line h c img hosts="" ident=""
+  if [ -z "$url" ]; then bad "$svc OMNIRA_DATABASE_URL unset"; return 0; fi
+  bin=$(dbident_bin) || { bad "$svc database: dbident helper unavailable (set HOMOLOG_DBIDENT_BIN or install go): fail closed"; return 0; }
+  want=$(: | "$bin" 2>/dev/null | sed -n 's/^ident\t//p')
+  [ -n "$want" ] || { bad "cannot identify the homologation database (PG*): fail closed"; return 0; }
+  case ${HOMOLOG_SERVICE_ENV:-} in
+    docker)
+      c=$([ "$svc" = api ] && echo "${HOMOLOG_API_CONTAINER:-}" || echo "${HOMOLOG_WORKER_CONTAINER:-}")
+      img=$(docker inspect -f '{{.Image}}' "$c" 2>/dev/null) || { bad "$svc: cannot inspect container $c: fail closed"; return 0; }
+      got=$(printf '%s' "$url" | docker run --rm -i --network "container:$c" --label com.omnira.homolog-preflight=1 --read-only \
+        --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" -v "$bin:/dbident:ro" --entrypoint /dbident "$img" 2>&1); rc=$? ;;
+    *)
+      got=$(printf '%s' "$url" | env -i PATH="$PATH" "$bin" 2>&1); rc=$? ;;
+  esac
+  while IFS= read -r line; do
+    case $line in
+      host$'\t'*) h=${line#host$'\t'}; hosts="$hosts ${h:-<default>}"
+                  if is_production_host "$h"; then bad "$svc database host '$h' is a PRODUCTION host"; fi ;;
+      ident$'\t'*) ident=${line#ident$'\t'} ;;
+      dbident:*) say "      $svc: $line" ;;
+    esac
+  done <<<"$got"
+  if [ $rc -ne 0 ] || [ -z "$ident" ]; then bad "$svc database: cannot connect/identify with the service's own URL (host:$hosts): fail closed"; return 0; fi
+  if [ "$ident" = "$want" ]; then ok "$svc database is the homologation database (same cluster and database: ${ident#*$'\t'}; host:$hosts)"
+  else bad "$svc database (host:$hosts, database ${ident#*$'\t'}) is not the homologation database the scripts read (cluster or database differs)"; fi
 }
 
 # host_of URL -> lowercase host

@@ -3,7 +3,14 @@
 #   scripts/waha-homologation/test-scripts.sh
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+# a writable temp dir outside any git tree: TEST_TMPDIR, then TMPDIR, then /tmp, /var/tmp, $HOME (first that works)
+T=""
+for d in "${TEST_TMPDIR:-}" "${TMPDIR:-}" /tmp /var/tmp "$HOME"; do
+  [ -n "$d" ] && [ -d "$d" ] && [ -w "$d" ] || continue
+  T=$(mktemp -d "$d/waha-homolog-test.XXXXXX" 2>/dev/null) && break
+done
+[ -n "$T" ] || { echo "test-scripts: no writable temp dir (set TEST_TMPDIR)"; exit 2; }
+trap 'rm -rf "$T"' EXIT
 pass=0; fail=0
 check() { # name expected-rc actual-rc [output] [must-contain]
   local name=$1 want=$2 got=$3 out=${4:-} needle=${5:-}
@@ -24,19 +31,33 @@ out=$(run "allowlist_check '$G,$A' '$G' '$A,$B'"); check "allowlist missing part
 out=$(run "allowlist_check '$A,$B' '$G' '$A,$B'"); check "allowlist missing the group is refused" 1 $? "$out" "does not contain the test group"
 out=$(run "allowlist_check '$G,$A,$B,abc' '$G' '$A,$B'"); check "allowlist invalid entry is refused" 1 $? "$out" "invalid entry"
 out=$(run "allowlist_check '' '$G' '$A,$B'"); check "allowlist empty is refused" 1 $? "$out" "NOT set"
+out=$(run "allowlist_check '$G,$A' '$G' '$A,5511988880001@c.us'"); check "participants repeated after normalization are refused" 1 $? "$out" "2 DISTINCT"
 
-# ---- services' database: must be the homologation database, never production; the URL (password) is never printed
-export PGHOST=db-homolog PGPORT=5432 PGDATABASE=omnira_h
-out=$(run "service_db_check api 'postgres://omnira_app:S3cretPw@db-homolog:5432/omnira_h?sslmode=disable'"); check "service db = homologation db passes" 0 $? "$out"
+# ---- services' database: decided by CONNECTING (dbident, same parser as the services), never by comparing strings. Here a fake
+#      dbident stands in to test the decision logic; test-service-db.sh runs the real one against real Postgres clusters.
+cat >"$T/fake-dbident" <<'FAKE'
+#!/usr/bin/env bash
+in=$(cat)
+case $in in
+  "")            printf 'host\tdb-homolog\nident\t7000000000000000001\tomnira_h\n' ;;
+  *same*)        printf 'host\tdb-homolog\nident\t7000000000000000001\tomnira_h\n' ;;
+  *otherdb*)     printf 'host\tdb-homolog\nident\t7000000000000000001\tomnira_other\n' ;;
+  *othercluster*)printf 'host\tpostgres\nident\t7999999999999999999\tomnira_h\n' ;;
+  *prod*)        printf 'host\tomnira.k3gsolutions.com.br\nident\t7000000000000000001\tomnira_h\n' ;;
+  *down*)        printf 'host\tdb-homolog\n'; echo "dbident: cannot connect: failed to connect to user=u database=omnira_h" >&2; exit 1 ;;
+esac
+FAKE
+chmod 700 "$T/fake-dbident"
+export HOMOLOG_DBIDENT_BIN="$T/fake-dbident" HOMOLOG_SERVICE_ENV=file
+out=$(run "service_db_check api 'postgres://u:S3cretPw@same/x'"); check "service db = same cluster and database passes" 0 $? "$out"
 grep -q S3cretPw <<<"$out"; check "service db password never printed" 1 $? "$out"
-out=$(run "service_db_check api 'postgres://u:S3cretPw@omnira.k3gsolutions.com.br:5432/omnira_h'"); check "service db on a production host is refused" 1 $? "$out" "PRODUCTION"
+out=$(run "service_db_check api 'postgres://u:S3cretPw@h/omnira_h?otherdb'"); check "service db with another database (e.g. ?dbname=) is refused" 1 $? "$out" "not the homologation database"
+out=$(run "service_db_check worker 'postgres://u:p@postgres/omnira_h?othercluster'"); check "service db on another cluster (alias/host=) is refused" 1 $? "$out" "not the homologation database"
+out=$(run "service_db_check api 'postgres://u:S3cretPw@prod/omnira_h'"); check "service db on a production host is refused" 1 $? "$out" "PRODUCTION"
 grep -q S3cretPw <<<"$out"; check "service db password never printed (prod case)" 1 $? "$out"
-out=$(run "service_db_check worker 'postgres://u:p@other-db:5432/omnira_h'"); check "service db on another host is refused" 1 $? "$out" "not the homologation database"
-out=$(run "service_db_check worker 'postgres://u:p@db-homolog:5432/omnira_prod'"); check "service db with another database name is refused" 1 $? "$out" "not the homologation database"
-out=$(run "HOMOLOG_SERVICE_DB_HOSTS=postgres service_db_check api 'postgres://u:p@postgres:5432/omnira_h'"); check "service db alias host (compose name) passes" 0 $? "$out"
+out=$(run "service_db_check api 'postgres://u:p@down/omnira_h'"); check "service db unreachable fails closed" 1 $? "$out" "fail closed"
 out=$(run "service_db_check api ''"); check "service db unset is refused" 1 $? "$out" "unset"
-out=$(run "service_db_check api 'host=db-homolog port=5432 dbname=omnira_h user=u password=S3cretPw'"); check "service db key=value DSN passes" 0 $? "$out"
-unset PGHOST PGPORT PGDATABASE
+unset HOMOLOG_DBIDENT_BIN HOMOLOG_SERVICE_ENV
 
 # ---- env file safety: mode, owner, canonical location outside git (symlinks resolved)
 mkdir -p "$T/safe" "$T/repo"; git -C "$T/repo" init -q
@@ -57,6 +78,13 @@ out=$(run "HOMOLOG_SERVICE_ENV=file HOMOLOG_WORKER_ENV_FILE='$T/safe/w3.env'; sv
 out=$(run "HOMOLOG_SERVICE_ENV=file HOMOLOG_WORKER_ENV_FILE='$T/safe/w.env'; v=\$(svc_env worker OMNIRA_ENV 2>/dev/null); [ \"\$v\" = test ]"); check "svc_env value is clean (no FAIL text mixed in)" 0 $? "$out"
 chmod 644 "$T/safe/w.env"
 out=$(run "HOMOLOG_SERVICE_ENV=file HOMOLOG_WORKER_ENV_FILE='$T/safe/w.env'; svc_env worker OMNIRA_ENV || bad rc"); check "svc_env file with mode 644 is refused" 1 $? "$out" "must be 600"
+
+# ---- docker mode: every checked variable must occur exactly once in the container env (a duplicate could hide the effective value)
+fake_docker='docker() { [ "$1" = inspect ] && printf "%s\n" "$FAKE_ENV_JSON"; }'
+out=$(FAKE_ENV_JSON='["OMNIRA_ENV=test","OMNIRA_WAHA_ENABLED=true"]' run "$fake_docker; HOMOLOG_SERVICE_ENV=docker HOMOLOG_WORKER_CONTAINER=w; v=\$(svc_env worker OMNIRA_ENV); [ \"\$v\" = test ]"); check "svc_env docker reads a single occurrence" 0 $? "$out"
+out=$(FAKE_ENV_JSON='["OMNIRA_ENV=test","OMNIRA_ENV=production"]' run "$fake_docker; HOMOLOG_SERVICE_ENV=docker HOMOLOG_WORKER_CONTAINER=w; svc_env worker OMNIRA_ENV || bad rc"); check "svc_env docker with a duplicated variable is refused" 1 $? "$out" "more than once"
+printf 'OMNIRA_ENV=test\nOMNIRA_ENV=production\n' >"$T/safe/w4.env"; chmod 600 "$T/safe/w4.env"
+out=$(run "HOMOLOG_SERVICE_ENV=file HOMOLOG_WORKER_ENV_FILE='$T/safe/w4.env'; svc_env worker OMNIRA_ENV || bad rc"); check "svc_env file with a duplicated variable is refused" 1 $? "$out" "more than once"
 
 echo "test-scripts: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
