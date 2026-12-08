@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	channeladapters "github.com/omnira/omnira/internal/channels/adapters"
 	"github.com/omnira/omnira/internal/hub/application"
 	"github.com/omnira/omnira/internal/hub/domain"
 	"github.com/omnira/omnira/internal/hub/ports"
@@ -342,6 +343,12 @@ type messageDTO struct {
 	Body        string    `json:"body"`
 	Status      string    `json:"status"`
 	CreatedAt   time.Time `json:"created_at"`
+	// A WhatsApp group's message (ADR-0061): who wrote it in the group, by the same rule as the inbox (channeladapters.GroupAuthorColumns); the
+	// phone is masked for a Hub agent. Absent for a private conversation.
+	InGroup             bool       `json:"in_group,omitempty"`
+	AuthorParticipantID *uuid.UUID `json:"author_participant_id,omitempty"`
+	AuthorName          string     `json:"author_name,omitempty"`
+	AuthorPhone         string     `json:"author_phone,omitempty"`
 }
 
 // OpenInboxItem opens one inbox item. Identity is resolved on the server: item id -> persisted row ->
@@ -398,9 +405,11 @@ func (h *HTTPHandler) OpenInboxItem(w http.ResponseWriter, r *http.Request) {
 	}
 	// ADR-0053: a private note is a CRM-only capability (external API), out of scope for the Hub feed until it has a UI that labels it as
 	// internal — so it stays invisible here rather than risk a hub agent reading it as something that was sent to the customer.
-	rows, err := q.Query(ctx, `SELECT id, direction, message_type, COALESCE(body, ''), status, created_at
-	                           FROM messages WHERE conversation_id = $1 AND tenant_id = $2 AND NOT private
-	                           ORDER BY created_at ASC, id ASC LIMIT 200`, item.ConversationID, tc.TenantID)
+	rows, err := q.Query(ctx, `SELECT m.id, m.direction, m.message_type, COALESCE(m.body, ''), m.status, m.created_at, m.in_group_conversation,
+	                           `+channeladapters.GroupAuthorColumns+`
+	                           FROM messages m `+channeladapters.GroupAuthorJoins+`
+	                           WHERE m.conversation_id = $1 AND m.tenant_id = $2 AND NOT m.private
+	                           ORDER BY m.created_at ASC, m.id ASC LIMIT 200`, item.ConversationID, tc.TenantID)
 	if err != nil {
 		httpError(w, "internal server error", http.StatusInternalServerError)
 		return
@@ -409,10 +418,11 @@ func (h *HTTPHandler) OpenInboxItem(w http.ResponseWriter, r *http.Request) {
 	msgs := []messageDTO{}
 	for rows.Next() {
 		var m messageDTO
-		if err := rows.Scan(&m.ID, &m.Direction, &m.MessageType, &m.Body, &m.Status, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.Direction, &m.MessageType, &m.Body, &m.Status, &m.CreatedAt, &m.InGroup, &m.AuthorParticipantID, &m.AuthorName, &m.AuthorPhone); err != nil {
 			httpError(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
+		m.AuthorPhone = channeladapters.MaskPhone(m.AuthorPhone) // the Hub tab is always a Hub agent
 		msgs = append(msgs, m)
 	}
 	dto := toDTO(item, actor)

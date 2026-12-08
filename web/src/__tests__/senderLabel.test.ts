@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { senderLabel, sameSpeaker } from '../lib/senderLabel'
+import { senderLabel, sameSpeaker, groupAuthorLabel } from '../lib/senderLabel'
 import type { MessageItem } from '../types/api'
 
 const msg = (over: Partial<MessageItem>): MessageItem => ({
@@ -33,5 +33,13 @@ describe('group conversation authors (ADR-0061)', () => {
   it('starts a new run when the author changes inside a group', () => {
     expect(sameSpeaker({ ...base, author_participant_id: 'p1' }, { ...base, author_participant_id: 'p2' })).toBe(false)
     expect(sameSpeaker({ ...base, author_participant_id: 'p1' }, { ...base, author_participant_id: 'p1' })).toBe(true)
+  })
+  it('never names a group message after the conversation contact; falls back to the masked number, then "Participante"', () => {
+    expect(senderLabel({ ...base, author_participant_id: 'p1' }, 'Contato da conversa', true)).toBe('Participante')
+    expect(senderLabel({ ...base }, 'Contato da conversa', true)).toBe('Participante')
+    expect(senderLabel({ ...base, author_participant_id: 'p1', author_phone: '+55 ••••• 4321' }, 'Contato', true)).toBe('+55 ••••• 4321')
+    expect(senderLabel({ ...base, author_participant_id: 'p1', author_name: '  ' }, 'Contato', true)).toBe('Participante')
+    expect(groupAuthorLabel({ author_name: 'Maria do Financeiro', author_phone: '+55 ••••• 4321' })).toBe('Maria do Financeiro')
+    expect(groupAuthorLabel({})).toBe('Participante')
   })
 })

@@ -79,6 +79,11 @@ export interface HubMessage {
   body: string
   status: string
   created_at: string
+  // a WhatsApp group's message only (ADR-0061): who wrote it, the number masked by the server
+  in_group?: boolean
+  author_participant_id?: string
+  author_name?: string
+  author_phone?: string
 }
 
 export interface HubItemDetail {

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	channeladapters "github.com/omnira/omnira/internal/channels/adapters"
 	mediaports "github.com/omnira/omnira/internal/media/ports"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 	"github.com/omnira/omnira/internal/platform/pagination"
@@ -155,7 +156,8 @@ type MessageItem struct {
 	// GROUPCONV.2, messages of a group conversation only (absent otherwise): who wrote it in the group (a group has a different author per
 	// message). AuthorParticipantID is the channel participant (migration 000064); AuthorName is the contact's name when the participant is
 	// bound to one, else the name the author declared on WhatsApp; AuthorPhone is the bound contact's phone, else the number in the author's
-	// WhatsApp address when it carries one (an opaque @lid does not: empty). ReplyToMessageID is the quoted message, when it is in the same
+	// WhatsApp address when it carries one (an opaque @lid does not: empty); for a Hub agent acting for the company the phone is masked
+	// (channeladapters.MaskPhone) and the name is the participant's own unless the agent may read the bound contact. ReplyToMessageID is the quoted message, when it is in the same
 	// conversation.
 	AuthorParticipantID *uuid.UUID `json:"author_participant_id,omitempty"`
 	AuthorName          string     `json:"author_name,omitempty"`
@@ -443,6 +445,10 @@ func (h *InboxAPIHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	args := []any{tenantID, conversationID, opts.Limit + 1}
+	delegated := false
+	if tc, err := tenancydomain.FromContext(r.Context()); err == nil && tc.Source == tenancydomain.AccessSourceHubServe {
+		delegated = true
+	}
 	// ADR-0053: a private note is a CRM-only capability (external API), out of scope for the Workspace feed until it has a UI that labels it as
 	// internal — so it stays invisible here rather than risk an operator reading it as something that was sent to the customer.
 	where := "m.tenant_id=$1 AND m.conversation_id=$2 AND NOT m.private"
@@ -465,15 +471,10 @@ func (h *InboxAPIHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		            WHEN m.sent_by_installation_id IS NOT NULL THEN 'external_app'
 		            WHEN m.idempotency_key IS NOT NULL THEN 'automation'
 		            ELSE 'device' END,
-		       CASE WHEN m.in_group_conversation THEN m.sender_channel_participant_id END,
-		       CASE WHEN m.in_group_conversation THEN COALESCE(NULLIF(btrim(pc.display_name),''), NULLIF(btrim(cp.display_name),''), '') ELSE '' END,
-		       CASE WHEN m.in_group_conversation THEN COALESCE(NULLIF(pc.phone_e164,''),
-		            CASE WHEN cp.external_participant_id ~ '^[0-9]{8,15}@(c\.us|s\.whatsapp\.net)$' THEN '+' || split_part(cp.external_participant_id,'@',1) END, '')
-		            ELSE '' END,
+		       `+channeladapters.GroupAuthorColumns+`,
 		       CASE WHEN m.in_group_conversation THEN m.reply_to_message_id END
 		FROM messages m
-		LEFT JOIN channel_participants cp ON m.in_group_conversation AND cp.tenant_id=m.tenant_id AND cp.id=m.sender_channel_participant_id
-		LEFT JOIN contacts pc ON pc.tenant_id=cp.tenant_id AND pc.id=cp.contact_id
+		`+channeladapters.GroupAuthorJoins+`
 		LEFT JOIN message_media mm ON mm.tenant_id=m.tenant_id AND mm.message_id=m.id
 		LEFT JOIN message_outbound_media om ON om.tenant_id=m.tenant_id AND om.message_id=m.id
 		LEFT JOIN message_media_analysis ma ON ma.tenant_id=m.tenant_id AND ma.message_id=m.id AND ma.kind='transcript'
@@ -492,6 +493,9 @@ func (h *InboxAPIHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			http.Error(w, "failed to read messages", http.StatusInternalServerError)
 			return
+		}
+		if delegated && last.AuthorPhone != "" { // a Hub agent sees the author of a group message, not their number (ADR-0061)
+			last.AuthorPhone = channeladapters.MaskPhone(last.AuthorPhone)
 		}
 		items = append(items, last)
 	}
