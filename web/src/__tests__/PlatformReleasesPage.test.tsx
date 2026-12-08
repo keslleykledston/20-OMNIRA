@@ -882,16 +882,16 @@ describe('PlatformReleasesPage — switching selection does not leak stale state
     renderAt(<PlatformReleasesPage />)
     // run-1 is active, so reentry auto-tracks it first; switch to its history row for run-2.
     await screen.findByText('Acompanhando run-1')
-    expect(await screen.findByText('20/10/2026, 10:06:00')).toBeInTheDocument()
+    expect(await screen.findByText(new Date('2026-10-20T10:06:00Z').toLocaleString('pt-BR'))).toBeInTheDocument()
 
     const user = userEvent.setup()
     const trackButtons = await screen.findAllByRole('button', { name: 'Acompanhar' })
     // Only run-2's row offers a fresh "Acompanhar" button (run-1 is already the one being tracked).
     await user.click(trackButtons[trackButtons.length - 1]);
     expect(await screen.findByText('Acompanhando run-2')).toBeInTheDocument()
-    expect(await screen.findByText('20/10/2026, 10:07:00')).toBeInTheDocument()
+    expect(await screen.findByText(new Date('2026-10-20T10:07:00Z').toLocaleString('pt-BR'))).toBeInTheDocument()
     // run-1's second event must never leak into (nor be skipped from) run-2's trail.
-    expect(screen.queryByText('20/10/2026, 10:06:00')).toBeNull()
+    expect(screen.queryByText(new Date('2026-10-20T10:06:00Z').toLocaleString('pt-BR'))).toBeNull()
   })
 })
 
