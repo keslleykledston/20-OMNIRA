@@ -15,7 +15,8 @@ import (
 
 // GROUPCONV.2 (ADR-0061 stage G2): with OMNIRA_GROUP_CONVERSATIONS_ENABLED on, a message of an ENABLED group is also written into `messages` of
 // the group's open conversation, in the intake's own transaction, so the group is worked in the ordinary inbox. wa_group_messages stays the
-// group store (AI observer, alerts, archive, Groups tab); `messages` is the attendance copy.
+// group's complete record (AI observer, alerts, archive, Groups tab); `messages` is the attendance copy and, since G3, the one owner of the
+// attended message's media and image analysis (group_twin.go says who reads what).
 //
 // Decisions (docs/adr/0061-groups-in-the-attendance-core.md, "G2"):
 //   - Lifecycle: the same as a 1:1 conversation. The message goes to the group's OPEN conversation; when there is none (never opened, or the last
@@ -169,7 +170,8 @@ func (i *Intake) mirrorIntoConversation(ctx context.Context, q platformdb.Querie
 	}
 	if wrote && mediaRef != "" {
 		// one download: the 1:1 pipeline (message_media, enqueued by the insert above) fetches it; the group pipeline's row, created by the
-		// wa_group_messages insert in this same transaction and therefore not yet visible to any worker, goes away.
+		// wa_group_messages insert in this same transaction and therefore not yet visible to any worker, goes away. The Groups tab and the
+		// group AI read the file and its analysis through the conversation copy (G3, group_twin.go).
 		if _, err := q.Exec(ctx, `DELETE FROM wa_group_message_media WHERE tenant_id = $1 AND group_message_id = $2 AND status = 'pending'`,
 			conn.TenantID, groupMessageID); err != nil {
 			return err

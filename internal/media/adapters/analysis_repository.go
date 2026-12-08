@@ -106,8 +106,14 @@ func (r *PostgresRepository) EnqueueVision(ctx context.Context, newerThan time.T
 			FROM message_media mm
 			JOIN tenant_ai_integrations ti ON ti.tenant_id = mm.tenant_id AND ti.provider = 'gemini' AND ti.enabled
 			JOIN tenants tn ON tn.id = mm.tenant_id AND tn.status = 'active'
+			JOIN messages m ON m.tenant_id = mm.tenant_id AND m.id = mm.message_id
 			WHERE mm.status = 'clean' AND mm.file_purged_at IS NULL AND mm.created_at >= $1
 			  AND mm.mime IN ('image/jpeg','image/png','image/webp','application/pdf')
+			  -- ADR-0061 G3: a group conversation's file is a group's image, the ONE copy the group AI reads (groups/adapters/group_twin.go):
+			  -- the group consent decides (group_media_enabled, as for the group pipeline), and only while the group is enabled
+			  AND (NOT m.in_group_conversation OR (ti.group_media_enabled AND EXISTS (
+			        SELECT 1 FROM conversations c JOIN wa_groups wg ON wg.tenant_id = c.tenant_id AND wg.id = c.wa_group_id
+			        WHERE c.tenant_id = m.tenant_id AND c.id = m.conversation_id AND wg.reading_state = 'enabled')))
 			  AND NOT EXISTS (SELECT 1 FROM message_media_analysis a WHERE a.tenant_id = mm.tenant_id AND a.message_id = mm.message_id
 			                  AND a.kind IN ('description','document_text'))
 			ORDER BY mm.created_at
