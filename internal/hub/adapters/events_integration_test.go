@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,6 +117,26 @@ func (a *evAPI) publish(tenant, conv uuid.UUID) {
 }
 
 var fastEvents = hubadapters.EventsOptions{Recheck: 250 * time.Millisecond, MinInterval: 150 * time.Millisecond, Keepalive: time.Hour, VisibilityTTL: 50 * time.Millisecond, MaxPerUser: 2}
+
+// countedRechecks returns fastEvents with a SessionRecheck that counts, and a wait for one WHOLE recheck after the call:
+// the stream asks the session at the START of every recheck, so two calls after a change prove one whole recheck (reach +
+// new scope applied) finished since — no guess about how long a recheck takes on a loaded machine.
+func countedRechecks(t *testing.T) (hubadapters.EventsOptions, func()) {
+	var rechecks atomic.Int64
+	opts := fastEvents
+	opts.SessionRecheck = func(context.Context, *authn.Principal) error { rechecks.Add(1); return nil }
+	return opts, func() {
+		t.Helper()
+		start := rechecks.Load()
+		deadline := time.Now().Add(15 * time.Second)
+		for rechecks.Load() < start+2 {
+			if time.Now().After(deadline) {
+				t.Fatal("the stream did not recheck within 15s")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
 
 func TestHubEvents_SignalsOnlyTheCompaniesThePersonServesAndNeverSaysWhat(t *testing.T) {
 	w := newWorld(t)
@@ -244,7 +265,8 @@ func TestHubEvents_AdmissionAndLimits(t *testing.T) {
 // their own membership; the Hub's signal still follows the Hub's contract. And a verdict learned under one scope must not outlive a change of the scope.
 func TestHubEvents_TheScopeIsTheHubsEvenForADirectMemberAndAChangeOfScopeIsNotRemembered(t *testing.T) {
 	w := newWorld(t)
-	api := w.eventsAPI(t, fastEvents)
+	opts, waitFullRecheck := countedRechecks(t)
+	api := w.eventsAPI(t, opts)
 	agent := w.hubAgent("agent")
 	w.grant(agent, "A")
 	w.directMember(agent, "A") // reads every queue of A through the membership
@@ -261,7 +283,7 @@ func TestHubEvents_TheScopeIsTheHubsEvenForADirectMemberAndAChangeOfScopeIsNotRe
 	}
 	// the contract now lists queue 2 only: what was true for conversation A (queue 1) a moment ago must not be reused
 	w.queueScope("A", w.queue2["A"])
-	time.Sleep(900 * time.Millisecond) // a recheck passes
+	waitFullRecheck()
 	api.publish(w.tenant["A"], w.conv["A"])
 	if got := s.next(700 * time.Millisecond); got != "" {
 		t.Fatalf("a verdict learned under the old scope was reused after the scope changed: %q", got)
@@ -275,13 +297,14 @@ func TestHubEvents_TheScopeIsTheHubsEvenForADirectMemberAndAChangeOfScopeIsNotRe
 // A company that leaves the person's reach stops mattering at once, even for an event that was already on its way.
 func TestHubEvents_AnEventOfACompanyThatLeftIsDroppedAfterTheNextRecheck(t *testing.T) {
 	w := newWorld(t)
-	api := w.eventsAPI(t, fastEvents)
+	opts, waitFullRecheck := countedRechecks(t)
+	api := w.eventsAPI(t, opts)
 	agent := w.hubAgent("agent")
 	w.grant(agent, "A")
 	w.grant(agent, "B")
 	s := api.open(t, agent, "")
 	w.exec(`UPDATE effective_access_grants SET status = 'revoked' WHERE user_id = $1 AND tenant_id = $2`, agent, w.tenant["A"])
-	time.Sleep(900 * time.Millisecond)
+	waitFullRecheck()
 	for i := 0; i < 5; i++ {
 		api.publish(w.tenant["A"], w.conv["A"])
 	}
