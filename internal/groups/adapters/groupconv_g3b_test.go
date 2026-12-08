@@ -284,14 +284,24 @@ func TestG3bTheGroupKindNeverLeaksTheSendersOfTheAttendance(t *testing.T) {
 	}
 	// the member without group.read still recomputes from every sender (a contact reclassification must not halve the group)
 	g.exec(`UPDATE wa_groups SET has_unclassified_participants=false WHERE id=$1`, group)
-	if err := platformdb.WithTenantSession(g.ctx, g.app, noGroups, false, func(c context.Context) error {
-		_, err := platformdb.QuerierFromContext(c, g.app).Exec(c, `SELECT recompute_group_kind($1,$2)`, g.tenant, group)
-		return err
-	}); err != nil {
-		t.Fatal(err)
+	// ... but is not told the kind (who does not read groups learns nothing of them)
+	recompute := func(user uuid.UUID) *string {
+		var k *string
+		if err := platformdb.WithTenantSession(g.ctx, g.app, user, false, func(c context.Context) error {
+			return platformdb.QuerierFromContext(c, g.app).QueryRow(c, `SELECT recompute_group_kind($1,$2)`, g.tenant, group).Scan(&k)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	if k := recompute(noGroups); k != nil {
+		t.Fatalf("a member without group.read was told the group kind: %s", *k)
 	}
 	if n := g.count(`SELECT count(*) FROM wa_groups WHERE id=$1 AND has_unclassified_participants`, group); n != 1 {
 		t.Fatal("the recompute by a member without group.read missed the attendance's sender")
+	}
+	if k := recompute(g.member(g.tenant, "tenant_admin", "active")); k == nil {
+		t.Fatal("an admin (group.read) must get the kind")
 	}
 	// tenant B cannot recompute (nor learn) A's group kind
 	g.exec(`UPDATE wa_groups SET has_unclassified_participants=false WHERE id=$1`, group)

@@ -155,9 +155,10 @@ END $$;
 -- ------------------------------------------------------------------------------------------------------------------------ 5. group kind
 -- The kind of a group is computed from EVERY sender: the capture and the messages of its attendances (after the archive mark, like the log).
 -- SECURITY DEFINER so the answer does not depend on whether the caller may read group conversations (a contact reclassification by a member
--- without group.read must not recompute from half the participants). Nothing but the kind leaves (no participant id, no group id), and only for
--- who may change the group row (the wa_groups UPDATE policy: an active member of the tenant, or a system session) or a login that already
--- bypasses RLS (superuser/BYPASSRLS: an operator or seed script; omnira_app is neither). Anyone else gets NULL and changes nothing.
+-- without group.read must not recompute from half the participants). No participant or group id leaves. The row is updated only for who may
+-- change it (the wa_groups UPDATE policy: an active member of the tenant, or a system session) or a login that already bypasses RLS
+-- (superuser/BYPASSRLS: an operator or seed script; omnira_app is neither); the kind is returned only to who reads groups
+-- (group_conversation_readable: group.read or a system session) or that login. Anyone else gets NULL.
 CREATE FUNCTION group_kind_writer(p_tenant UUID) RETURNS BOOLEAN
 LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
   SELECT public.is_system_admin() OR public.has_active_membership(p_tenant, public.current_user_id())
@@ -209,7 +210,12 @@ BEGIN
   v_kind := public.conversation_kind_from_counts(n_i, n_c, n_o, n_u);
   UPDATE public.wa_groups SET conversation_kind = v_kind, has_unclassified_participants = (n_u > 0)
   WHERE tenant_id = p_tenant AND id = p_group AND (conversation_kind <> v_kind OR has_unclassified_participants <> (n_u > 0));
-  RETURN v_kind;
+  -- the update happens for any legitimate writer (a member without group.read editing a contact); the kind is told only to who reads groups
+  IF public.group_conversation_readable(p_tenant)
+     OR EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = session_user AND (r.rolsuper OR r.rolbypassrls)) THEN
+    RETURN v_kind;
+  END IF;
+  RETURN NULL;
 END $$;
 
 CREATE OR REPLACE FUNCTION recompute_groups_for_contact(p_tenant UUID, p_contact UUID) RETURNS INT
