@@ -159,18 +159,21 @@ services:
 YML
 }
 
+TREE=v1; write_override v1   # cleanup needs an override file even if a step below fails
 step "0. refusals (image v2, production mode, nothing connects)"
+# what docker-compose.yml derives from the .env (x-omnira-runtime) and a bare `docker run --env-file` does not have
+RT=(-e OMNIRA_DATABASE_URL="postgres://omnira_app:$(grep '^OMNIRA_APP_DB_PASSWORD=' "$WORK/prod.env" | cut -d= -f2-)@postgres:5432/omnira_pv?sslmode=disable" -e OMNIRA_NATS_URL=nats://nats:4222)
 chk() { docker run --rm --entrypoint /app/omnira-api "$@" omnira-pv-api:v2 -check-config 2>&1; }
-out=$(chk --env-file "$WORK/prod.env" -e OMNIRA_AUTH_MODE=mock) && die "mock accepted" || true
+out=$(chk --env-file "$WORK/prod.env" "${RT[@]}" -e OMNIRA_AUTH_MODE=mock) && die "mock accepted" || true
 echo "$out" | grep -q "OMNIRA_AUTH_MODE=mock é proibido" && ok "mock sign-in refused: $(echo "$out" | grep -o 'recusa iniciar.*' | cut -c1-110)" || die "mock: $out"
 out=$(chk --env-file "$REPO/.env.example" -e OMNIRA_ENV=production -e OMNIRA_AUTH_MODE=oidc -e OMNIRA_DEV_AUTH_ENABLED=false) && die ".env.example accepted as production" || true
 echo "$out" | grep -q "valor de exemplo" && ok ".env.example values refused in production ($(echo "$out" | grep -o '([0-9]* problema(s))'))" || die "example values: $out"
-out=$(chk --env-file "$WORK/prod.env" -e OMNIRA_SESSION_CTX_KEY= -e OMNIRA_AUTH_COOKIE_SECURE=false -e OMNIRA_ORIGIN_CHECK=false) && die "insecure accepted" || true
+out=$(chk --env-file "$WORK/prod.env" "${RT[@]}" -e OMNIRA_SESSION_CTX_KEY= -e OMNIRA_AUTH_COOKIE_SECURE=false -e OMNIRA_ORIGIN_CHECK=false) && die "insecure accepted" || true
 echo "$out" | grep -q "OMNIRA_AUTH_COOKIE_SECURE" && echo "$out" | grep -q "OMNIRA_ORIGIN_CHECK" && ok "insecure switches refused, all reported at once" || die "insecure: $out"
 out=$(chk -e OMNIRA_ENV=development -e OMNIRA_DATABASE_URL=postgres://x@y/z -e OMNIRA_CREDENTIALS_KEY="$(head -c 32 /dev/urandom | base64)") && die "implicit mock accepted" || true
 echo "$out" | grep -q "OMNIRA_AUTH_MODE não foi definido" && ok "mock by default (OMNIRA_AUTH_MODE unset) refused even in development" || die "implicit mock: $out"
-echo "$out$(chk --env-file "$WORK/prod.env" -e OMNIRA_AUTH_MODE=mock)" | grep -Eq "$SECRETS_RE" && die "an error message printed a secret" || ok "no error message carries a secret value"
-out=$(chk --env-file "$WORK/prod.env") || die "valid production config refused: $out"
+echo "$out$(chk --env-file "$WORK/prod.env" "${RT[@]}" -e OMNIRA_AUTH_MODE=mock)" | grep -Eq "$SECRETS_RE" && die "an error message printed a secret" || ok "no error message carries a secret value"
+out=$(chk --env-file "$WORK/prod.env" "${RT[@]}") || die "valid production config refused: $out"
 ok "complete production .env accepted: $(echo "$out" | grep -o 'config OK.*')"
 out=$(cd "$WORK/v2" && env -u OMNIRA_ENV -u OMNIRA_AUTH_MODE docker compose -f docker-compose.yml --env-file /dev/null config 2>&1) && die "compose ran without OMNIRA_ENV" || true
 echo "$out" | grep -q "OMNIRA_ENV" && ok "compose refuses to run without OMNIRA_ENV: $(echo "$out" | grep -o 'required variable OMNIRA_ENV.*' | cut -c1-70)" || die "compose: $out"
