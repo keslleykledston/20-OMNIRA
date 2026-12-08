@@ -328,3 +328,39 @@ func TestTheProtocolNoticeIsNeverSentToAGroup(t *testing.T) {
 		t.Fatalf("a send job was queued for the group: %d", c)
 	}
 }
+
+// Codex MEDIUMs on the group demands: the company an administrator linked to the group is the authority for the group's session and its
+// cases (a request may repeat it, never replace it), and a task named only by a group's CASE refuses a contact like one named by its session.
+func TestGroupDemandsKeepTheGroupsCompanyAndNameNoContact(t *testing.T) {
+	s := newStack(t)
+	acc := s.customer("Cliente do grupo")
+	other := s.customer("Outro cliente")
+	conv := s.groupConversation(s.agent, &acc)
+
+	if _, err := s.open(s.agent, domain.OpenInput{ConversationID: &conv, CustomerID: &other}); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatalf("another company on a linked group's session: want ErrInvalid, got %v", err)
+	}
+	res, err := s.open(s.agent, domain.OpenInput{ConversationID: &conv, CustomerID: &acc})
+	if err != nil || !res.Created || res.Session.CustomerID == nil || *res.Session.CustomerID != acc {
+		t.Fatalf("repeating the linked company: %+v %v", res, err)
+	}
+	sess := res.Session
+	if _, err := s.openCase(s.agent, domain.CaseOpenInput{Title: "Outra empresa", SessionID: &sess.ID, CustomerID: &other}); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatalf("another company on a group's case: want ErrInvalid, got %v", err)
+	}
+	cs := s.mustCase(s.agent, "Instabilidade", &sess.ID)
+
+	_, contact := s.conversation()
+	if _, err := s.createTask(s.agent, domain.TaskOpenInput{Title: "só pelo caso", CaseID: &cs.ID, ContactID: &contact}); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatalf("a contact on a task named only by a group's case: want ErrInvalid, got %v", err)
+	}
+	if tk, err := s.createTask(s.agent, domain.TaskOpenInput{Title: "só pelo caso", CaseID: &cs.ID}); err != nil || tk.Task.ContactID != nil {
+		t.Fatalf("a task of the group's case without a contact: %+v %v", tk, err)
+	}
+
+	// a group without a linked company takes a named customer, like a private conversation
+	free := s.groupConversation(s.agent, nil)
+	if res, err := s.open(s.agent, domain.OpenInput{ConversationID: &free, CustomerID: &other}); err != nil || res.Session.CustomerID == nil || *res.Session.CustomerID != other {
+		t.Fatalf("an unlinked group with a named customer: %+v %v", res, err)
+	}
+}

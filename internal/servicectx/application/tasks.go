@@ -96,6 +96,15 @@ func (s *Service) CreateTask(ctx context.Context, raw domain.TaskOpenInput) (Tas
 		if cs.Status.Final() {
 			return TaskResult{}, domain.ErrInvalidTransition // a closed or cancelled case takes no new work
 		}
+		if in.ContactID != nil { // a task named only by a group's case must not surface in a contact's history either (Codex MEDIUM)
+			group, err := s.cases.CaseIsGroup(ctx, *in.CaseID)
+			if err != nil {
+				return TaskResult{}, err
+			}
+			if group {
+				return TaskResult{}, domain.Invalid("a group attendance has no contact")
+			}
+		}
 	}
 	if err := s.checkRefs(ctx, refChecks{team: in.AssignedTeamID, agent: in.AssignedUserID}); err != nil {
 		return TaskResult{}, err

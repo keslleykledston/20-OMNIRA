@@ -369,7 +369,12 @@ func (s *Service) create(ctx context.Context, c caller, in domain.OpenInput, fac
 	// a group's attendance belongs to the customer account an administrator linked the group to (wa_groups.account_id), unless the person named
 	// one: valid by the group's own foreign key, never taken from the request
 	customer := in.CustomerID
-	if customer == nil && facts != nil && facts.Kind == KindGroup {
+	if facts != nil && facts.Kind == KindGroup && facts.GroupAccountID != nil {
+		// the link an administrator set is the authority (Codex MEDIUM): a request may repeat it, never replace it. A group with no link
+		// takes a named customer like a private conversation does.
+		if customer != nil && *customer != *facts.GroupAccountID {
+			return nil, domain.Invalid("customer_id is not the company linked to this group")
+		}
 		customer = facts.GroupAccountID
 	}
 	if facts == nil { // a contact that comes from the conversation row is valid by its foreign key; only one the caller names has to be proven to exist

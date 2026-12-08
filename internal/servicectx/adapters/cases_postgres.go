@@ -57,6 +57,16 @@ func (r *PostgresRepository) GetCase(ctx context.Context, id uuid.UUID) (*domain
 	return c, mapErr(err)
 }
 
+func (r *PostgresRepository) CaseIsGroup(ctx context.Context, id uuid.UUID) (bool, error) {
+	tenant, err := tenantOf(ctx)
+	if err != nil {
+		return false, err
+	}
+	var group bool
+	err = r.q(ctx).QueryRow(ctx, `SELECT public.service_case_is_group($1, $2)`, tenant, id).Scan(&group)
+	return group, err
+}
+
 func (r *PostgresRepository) InsertCase(ctx context.Context, c *domain.Case) error {
 	if tenant, err := tenantOf(ctx); err != nil {
 		return err

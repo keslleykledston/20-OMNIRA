@@ -138,6 +138,10 @@ func (s *Service) OpenCase(ctx context.Context, raw domain.CaseOpenInput) (CaseR
 	if customer == nil && origin != nil {
 		customer = origin.CustomerID
 	}
+	// a case opened from a group's attendance that has a company keeps that company (Codex MEDIUM; same rule as the session)
+	if origin != nil && origin.ContactID == nil && origin.ConversationID != nil && origin.CustomerID != nil && customer != nil && *customer != *origin.CustomerID {
+		return CaseResult{}, domain.Invalid("customer_id is not the company of this group attendance")
+	}
 	prefix, seq, err := s.repo.NextProtocol(ctx, "case")
 	if err != nil {
 		return CaseResult{}, err

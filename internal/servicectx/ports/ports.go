@@ -246,6 +246,9 @@ type CaseRepository interface {
 	// LockCase reads FOR UPDATE. GetCase is the plain read.
 	LockCase(ctx context.Context, id uuid.UUID) (*domain.Case, error)
 	GetCase(ctx context.Context, id uuid.UUID) (*domain.Case, error)
+	// CaseIsGroup: the case belongs to a WhatsApp group's attendance (its origin session or any linked session is a group's; 000209
+	// service_case_is_group). A group's demands never name a contact.
+	CaseIsGroup(ctx context.Context, id uuid.UUID) (bool, error)
 	ListCases(ctx context.Context, f CaseFilter) ([]domain.Case, string, error)
 	InsertCase(ctx context.Context, c *domain.Case) error
 	UpdateCase(ctx context.Context, c *domain.Case, expectedVersion int) error
