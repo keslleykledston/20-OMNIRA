@@ -97,6 +97,7 @@ src AS (
                 '-infinity'::timestamptz)) w ON true
   WHERE c.tenant_id = $2
     AND c.conversation_kind <> 'internal'
+    AND c.wa_group_id IS NULL -- GROUPCONV.1: a WhatsApp group's conversation is never served to a Hub (a trigger on hub_inbox_items refuses it too)
     AND (ct.kind IS NULL OR ct.kind <> 'internal') -- a contact declared internal (partner, supplier, team) is not served to a Hub: conversation.read_internal is not delegable
     AND ($4::uuid IS NULL OR c.id = $4::uuid)
     AND (c.status = 'open' OR COALESCE(lm.created_at, c.created_at) > now() - make_interval(days => $3))

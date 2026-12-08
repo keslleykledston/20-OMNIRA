@@ -50,6 +50,7 @@ const (
 	ReasonHeldExternally    = "held_by_external_application" // ADR-0048: an external application holds it; the engine never assigns over it
 	ReasonNoQueue           = "no_queue"
 	ReasonClosed            = "conversation_closed"
+	ReasonGroupConversation = "group_conversation" // GROUPCONV.1: a WhatsApp group's conversation is assigned/transferred by people only
 	ReasonManualQueue       = "manual_queue"
 	ReasonSectorClosed      = "sector_closed"
 	ReasonNeverOpens        = "never_opens"
@@ -135,15 +136,17 @@ type convRow struct {
 	status     string
 	mode       string
 	held       bool // an external application holds it (control_kind is set while assigned_to_user_id stays NULL)
+	group      bool // a WhatsApp group's conversation (GROUPCONV.1): never routed automatically
 }
 
 // loadConv reads the conversation row the decision rests on. Decide reads it once under its lock; the path where a started flow already routed the
 // conversation (entFlowSettled) reads it again, because the flow changed it in this same transaction.
 func loadConv(ctx context.Context, q platformdb.Querier, tenant, id uuid.UUID) (convRow, error) {
 	var c convRow
-	err := q.QueryRow(ctx, `SELECT c.queue_id, c.assigned_to_user_id, c.assigned_at, c.created_at, c.closed_at, c.status, COALESCE(qq.mode, ''), COALESCE(c.control_kind IN ('crm_application','crm_agent_verified'), false)
+	err := q.QueryRow(ctx, `SELECT c.queue_id, c.assigned_to_user_id, c.assigned_at, c.created_at, c.closed_at, c.status, COALESCE(qq.mode, ''), COALESCE(c.control_kind IN ('crm_application','crm_agent_verified'), false),
+		       c.wa_group_id IS NOT NULL
 		FROM conversations c LEFT JOIN queues qq ON qq.tenant_id=c.tenant_id AND qq.id=c.queue_id
-		WHERE c.tenant_id=$1 AND c.id=$2`, tenant, id).Scan(&c.queueID, &c.assigned, &c.assignedAt, &c.createdAt, &c.closedAt, &c.status, &c.mode, &c.held)
+		WHERE c.tenant_id=$1 AND c.id=$2`, tenant, id).Scan(&c.queueID, &c.assigned, &c.assignedAt, &c.createdAt, &c.closedAt, &c.status, &c.mode, &c.held, &c.group)
 	return c, err
 }
 
@@ -190,14 +193,19 @@ func (e *Engine) decide(ctx context.Context, req Request) (Decision, error) {
 
 	// 1. the conversation row is the serialization point: two workers for the same conversation queue up here
 	var c convRow
-	err = q.QueryRow(ctx, `SELECT c.queue_id, c.assigned_to_user_id, c.assigned_at, c.created_at, c.closed_at, c.status, COALESCE(qq.mode, ''), COALESCE(c.control_kind IN ('crm_application','crm_agent_verified'), false)
+	err = q.QueryRow(ctx, `SELECT c.queue_id, c.assigned_to_user_id, c.assigned_at, c.created_at, c.closed_at, c.status, COALESCE(qq.mode, ''), COALESCE(c.control_kind IN ('crm_application','crm_agent_verified'), false),
+		       c.wa_group_id IS NOT NULL
 		FROM conversations c LEFT JOIN queues qq ON qq.tenant_id=c.tenant_id AND qq.id=c.queue_id
-		WHERE c.tenant_id=$1 AND c.id=$2 FOR UPDATE OF c`, tenant, req.ConversationID).Scan(&c.queueID, &c.assigned, &c.assignedAt, &c.createdAt, &c.closedAt, &c.status, &c.mode, &c.held)
+		WHERE c.tenant_id=$1 AND c.id=$2 FOR UPDATE OF c`, tenant, req.ConversationID).Scan(&c.queueID, &c.assigned, &c.assignedAt, &c.createdAt, &c.closedAt, &c.status, &c.mode, &c.held, &c.group)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Decision{}, ErrNotFound
 	}
 	if err != nil {
 		return Decision{}, err
+	}
+	// GROUPCONV.1: before any state, clock, timer, flow or notice exists for it, a group conversation leaves the engine untouched
+	if c.group {
+		return Decision{Kind: NoAction, Reason: ReasonGroupConversation}, nil
 	}
 	// 2. the routing state (created on first sight; a person's action starts a new episode)
 	st, err := loadState(ctx, q, tenant, req.ConversationID, c.queueID, c.status == "open" && c.assigned == nil && !c.held)

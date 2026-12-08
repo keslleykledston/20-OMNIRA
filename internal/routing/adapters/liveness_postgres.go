@@ -72,6 +72,7 @@ func (r *PostgresLivenessRepository) Retrigger(ctx context.Context, tenantID *uu
 			  JOIN tenants t ON t.id = c.tenant_id AND t.status = 'active'
 			  WHERE c.assigned_to_user_id IS NULL AND c.control_kind IS NULL
 			    AND c.status = 'open'
+			    AND c.wa_group_id IS NULL -- GROUPCONV.1: never re-queued for automatic routing
 			    AND c.queue_id IS NOT NULL
 			    AND (q.mode IN ('round_robin','least_loaded')
 			         OR ($5::boolean AND $6::timestamptz IS NOT NULL AND c.created_at >= $6

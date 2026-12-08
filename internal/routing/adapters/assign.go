@@ -129,7 +129,10 @@ func (r *PostgresConversationAssigner) IsEligibleForConversation(ctx context.Con
 		SELECT EXISTS(SELECT 1 FROM conversations c
 		 JOIN memberships m ON m.tenant_id=c.tenant_id AND m.user_id=$3 AND m.status='active'
 		 JOIN agent_profiles ap ON ap.tenant_id=m.tenant_id AND ap.membership_id=m.id AND ap.status='active'
-		 WHERE c.tenant_id=$1 AND c.id=$2 AND (c.queue_id IS NULL OR EXISTS (
+		 WHERE c.tenant_id=$1 AND c.id=$2
+		   -- GROUPCONV.1: a group conversation only goes to someone who may read groups (otherwise RLS would hide it from its own assignee)
+		   AND (c.wa_group_id IS NULL OR EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_id=m.role_id AND rp.permission_key='group.read'))
+		   AND (c.queue_id IS NULL OR EXISTS (
 		   SELECT 1 FROM queue_members qm WHERE qm.tenant_id=c.tenant_id AND qm.queue_id=c.queue_id AND qm.user_id=$3
 		   AND qm.active AND qm.available AND (qm.capacity = 0 OR (SELECT count(*) FROM conversations active WHERE active.tenant_id=qm.tenant_id AND active.queue_id=qm.queue_id AND active.assigned_to_user_id=qm.user_id AND active.status='open') < qm.capacity)
 		 )))`, tenantID, conversationID, userID).Scan(&ok)

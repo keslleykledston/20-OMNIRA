@@ -77,6 +77,7 @@ func (s *PostgresOutboundStore) LockOutbound(ctx context.Context, messageID uuid
 		LEFT JOIN message_interactive_sends isn ON isn.tenant_id = m.tenant_id AND isn.message_id = m.id
 		LEFT JOIN message_outbound_media om ON om.tenant_id = m.tenant_id AND om.message_id = m.id
 		WHERE m.tenant_id = $1 AND m.id = $2 AND m.direction = 'outbound'
+		  AND c.wa_group_id IS NULL -- GROUPCONV.1: never delivered to a WhatsApp group's conversation (it has no contact either; said explicitly)
 		FOR UPDATE OF m`, tenantID, messageID).
 		Scan(&connection, &phone, &job.ProviderChatID, &job.Text, &job.Status, &job.ReservedProviderMessageID, &job.ProviderMessageID, &active,
 			&tplName, &tplLang, &tplParams, &itxBody, &itxLabel, &itxOptions,
