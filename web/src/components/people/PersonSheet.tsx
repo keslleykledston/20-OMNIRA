@@ -4,7 +4,7 @@ import clsx from 'clsx'
 import { useQuery } from '@tanstack/react-query'
 import { Avatar, Badge, Button, Drawer, Skeleton } from '../primitives'
 import { calendarsAPI, shiftsAPI } from '../../lib/sectors'
-import type { MembershipStatus, RoleOption } from '../../lib/team'
+import type { MembershipStatus, RoleOption, TeamMember } from '../../lib/team'
 import type { QueueMode } from '../../lib/queues'
 import type { PersonEntry, Readiness } from '../../lib/peopleModel'
 import { attendsOf, changesOf, currentSeat, describeChange, NO_EDITS, roleOf, seatOf, type SeatChoice, type SheetEdits } from '../../lib/personDraft'
@@ -505,11 +505,68 @@ function InvitationBody({ person, readiness, sectors, can, busy, actions }: {
   )
 }
 
+function TabNav({ activeTab, onTabChange }: { activeTab: string; onTabChange: (tab: string) => void }) {
+  const tabs = ['cadastro', 'vinculo', 'jornada', 'acesso']
+  const labels = ['Cadastro', 'Vínculo e remuneração', 'Jornada e escala', 'Acesso ao sistema']
+  return (
+    <div role="tablist" className="border-b border-border-subtle">
+      <div className="flex gap-0.5 px-5">
+        {tabs.map((tab, i) => (
+          <button
+            key={tab}
+            role="tab"
+            aria-selected={activeTab === tab}
+            onClick={() => onTabChange(tab)}
+            className={clsx(
+              'px-4 py-3 text-sm font-medium transition-colors',
+              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-primary',
+              activeTab === tab
+                ? 'border-b-2 border-accent-primary text-accent-primary'
+                : 'border-b-2 border-transparent text-text-secondary hover:text-text-primary',
+            )}
+          >
+            {labels[i]}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function PrimaryInfo({ person, readiness, member, sectors }: {
+  person: PersonEntry; readiness: Readiness; member?: TeamMember; sectors: SheetSector[] | null
+}) {
+  const primarySector = sectors?.find((s) => s.active && s.queues.length > 0)?.name ?? person.agent?.queues[0]?.queueName ?? '—'
+  return (
+    <div className="border-b border-border-subtle bg-surface-muted px-5 py-4">
+      <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm md:grid-cols-4">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-text-tertiary">Nome</p>
+          <p className="mt-1 font-medium text-text-primary">{person.name}</p>
+        </div>
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-text-tertiary">Cargo</p>
+          <p className="mt-1 font-medium text-text-primary">{person.roleLabel}</p>
+        </div>
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-text-tertiary">Setor/Fila</p>
+          <p className="mt-1 font-medium text-text-primary">{primarySector}</p>
+        </div>
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-text-tertiary">Status</p>
+          <p className="mt-1"><TonePill tone={readiness.tone}>{readiness.label}</TonePill></p>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function PersonSheet(props: PersonSheetProps) {
   const { person, readiness, sectors, roles, can, busy, error, notice, onClose } = props
   const member = person.member
   const [edits, setEdits] = useState<SheetEdits>(NO_EDITS)
   const [mode, setMode] = useState<SaveMode>('idle')
+  const [activeTab, setActiveTab] = useState('cadastro')
   useEffect(() => {
     setEdits(NO_EDITS)
     setMode('idle')
@@ -525,56 +582,72 @@ export function PersonSheet(props: PersonSheetProps) {
     setMode('idle')
   }
   const requestClose = () => {
-    if (saving) return // never leave while a save is half way
+    if (saving) return
     if (dirty) setMode('leave')
     else onClose()
   }
   return (
     <Drawer open title={`Ficha de ${person.name}`} onClose={requestClose} size="lg">
-      <div className="px-5">
-        <header className="flex items-start gap-3 pb-4 pr-10 pt-5">
+      <div className="flex flex-col h-full">
+        <header className="flex items-start gap-3 border-b border-border-subtle px-5 pb-4 pt-5">
           <Avatar alt={person.name} initials={initialsOf(person.name)} size="lg" />
-          <div className="min-w-0 flex-1 space-y-1">
+          <div className="min-w-0 flex-1">
             <h2 className="truncate text-lg font-semibold text-text-primary">{person.name}</h2>
             {person.name !== person.email && <p className="truncate text-sm text-text-secondary">{person.email}</p>}
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-text-secondary">
-              <TonePill tone={readiness.tone}>{readiness.label}</TonePill>
-              {member && <span>último acesso: {formatLastLogin(member.last_login_at)}</span>}
-            </div>
           </div>
         </header>
-        {notice && <p role="status" className="rounded-control border border-status-success-border bg-status-success-soft px-3 py-2 text-sm text-status-success">{notice}</p>}
-        {error && <p role="alert" className="mt-2 rounded-control border border-status-danger-border bg-status-danger-soft px-3 py-2 text-sm text-status-danger">{error}</p>}
+        {notice && <p role="status" className="mx-5 mt-3 rounded-control border border-status-success-border bg-status-success-soft px-3 py-2 text-sm text-status-success">{notice}</p>}
+        {error && <p role="alert" className="mx-5 mt-3 rounded-control border border-status-danger-border bg-status-danger-soft px-3 py-2 text-sm text-status-danger">{error}</p>}
         {person.invitation ? (
-          <div className="pb-8">
+          <div className="overflow-y-auto px-5 py-5">
             <InvitationBody person={person} readiness={readiness} sectors={sectors} can={can} busy={busy} actions={props} />
           </div>
         ) : (
           <>
-            {person.state === 'active' && sectors && (
-              <ReadinessBox
-                person={person}
-                readiness={readiness}
-                canManage={can.manageAgents}
-                busy={saving}
-                pendingOn={edits.attends === true && person.agent?.status !== 'active'}
-                onAttend={(on) => edit({ ...edits, attends: on, fresh: on && !person.agent ? true : edits.fresh })}
-              />
-            )}
-            <div className="mt-4 pb-8">
-              <RoleSection
-                person={person}
-                roles={roles}
-                canChange={can.manageMembers && person.state !== 'revoked'}
-                busy={saving}
-                value={roleOf(person, edits)}
-                onChange={(roleKey) => edit({ ...edits, roleKey })}
-              />
-              {person.state === 'active' && sectors && (
-                <AttendSection person={person} sectors={sectors} canManage={can.manageAgents} busy={saving} edits={edits} onEdit={edit} />
-              )}
-              {person.state === 'active' && sectors && person.agent && member && <ShiftSection userId={member.user_id} sectors={sectors} />}
-              {can.manageMembers && <AccessSection person={person} busy={busy === 'status'} onSetStatus={props.onSetStatus} />}
+            <PrimaryInfo person={person} readiness={readiness} member={member} sectors={sectors} />
+            <TabNav activeTab={activeTab} onTabChange={setActiveTab} />
+            <div className="overflow-y-auto flex-1">
+              <div className="px-5 pb-8">
+                {activeTab === 'cadastro' && (
+                  <>
+                    <RoleSection
+                      person={person}
+                      roles={roles}
+                      canChange={can.manageMembers && person.state !== 'revoked'}
+                      busy={saving}
+                      value={roleOf(person, edits)}
+                      onChange={(roleKey) => edit({ ...edits, roleKey })}
+                    />
+                  </>
+                )}
+                {activeTab === 'vinculo' && (
+                  <>
+                    {person.state === 'active' && sectors && (
+                      <ReadinessBox
+                        person={person}
+                        readiness={readiness}
+                        canManage={can.manageAgents}
+                        busy={saving}
+                        pendingOn={edits.attends === true && person.agent?.status !== 'active'}
+                        onAttend={(on) => edit({ ...edits, attends: on, fresh: on && !person.agent ? true : edits.fresh })}
+                      />
+                    )}
+                    {person.state === 'active' && sectors && (
+                      <AttendSection person={person} sectors={sectors} canManage={can.manageAgents} busy={saving} edits={edits} onEdit={edit} />
+                    )}
+                  </>
+                )}
+                {activeTab === 'jornada' && (
+                  <>
+                    {person.state === 'active' && sectors && person.agent && member && <ShiftSection userId={member.user_id} sectors={sectors} />}
+                  </>
+                )}
+                {activeTab === 'acesso' && (
+                  <>
+                    {can.manageMembers && <AccessSection person={person} busy={busy === 'status'} onSetStatus={props.onSetStatus} />}
+                  </>
+                )}
+              </div>
             </div>
             {(dirty || mode === 'leave') && (
               <SaveBar
