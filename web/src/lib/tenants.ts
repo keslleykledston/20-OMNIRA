@@ -72,12 +72,15 @@ export function enterDelegatedInstance(id: string, hubId: string, name: string, 
 
 // Back to the person's own world: the delegated context is dropped and the session tenant becomes one of THEIR OWN (the one they last chose when it is
 // still theirs, else the first), or none for someone who has no instance of their own. Without this a hub-only instance would stay as the session tenant.
-export function leaveDelegatedInstance(own: MyTenant[]): void {
+// Returns false when the person chose to keep an unsaved draft (nothing changed then).
+export function leaveDelegatedInstance(own: MyTenant[]): boolean {
+  if (!confirmContextLeave()) return false
   clearActing()
   const preferred = readPreferred()
   const next = own.find((t) => t.id === preferred)?.id ?? own[0]?.id ?? ''
   if (next) ctxSet(TENANT_KEY, next)
   else ctxRemove(TENANT_KEY)
+  return true
 }
 
 // Short code shown beside a company name so operators who serve several companies can tell them apart at a glance.

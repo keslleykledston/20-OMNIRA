@@ -80,6 +80,9 @@ func TestOpenGroupAttendanceIsIdempotentPermissionedAndTenantScoped(t *testing.T
 		}
 	}
 
+	if code, _ := open(on, supervisor, g, `{}{"queue_id":"x"}`); code != http.StatusBadRequest {
+		t.Fatalf("trailing JSON accepted: %d", code)
+	}
 	code, first := open(on, supervisor, g, fmt.Sprintf(`{"queue_id":"%s"}`, queueA))
 	if code != http.StatusCreated || first["created"] != true || first["title"] != "Grupo NOC" || first["queue_id"] != queueA.String() || first["group_id"] != g.String() {
 		t.Fatalf("first open: %d %v", code, first)
