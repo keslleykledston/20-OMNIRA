@@ -14,7 +14,7 @@ Somente leitura em `b6d73f50`. Testes Postgres citados existem; não foram rodad
 | Chatwoot → engine | CRM consulta `/external/events`; doc P2 desatualizado | KEEP; atualizar doc |
 | Flow Builder | 30+ nós; sem nó HTTP; `create_ticket` é local | KEEP; documentar |
 | Templates ISP | 12 ISP/NOC + K3G; sem varejo (2ª via, desbloqueio) | KEEP |
-| Roteamento | dois caminhos (antigo e motor ADR-0044) | SIMPLIFY após prova na K3G |
+| Roteamento | caminho antigo e flag `OMNIRA_ROUTING_ENGINE_*` retirados na branch `simp/routing` (paridade em Postgres real, ADR-0044 §11.12); não implantado; piloto na K3G pendente | DONE (branch) |
 | Respostas rápidas | implementadas na branch `simp/quick-replies` (migration 000225, `/quick-replies`, `/` no composer, Configurações > Respostas rápidas); não implantado | DONE (branch) |
 | Instalação | `docker-compose.prod.yml` sobe em modo mock (é lab); override versionado | SIMPLIFY |
 | Migrations, backup/restore, rollback, health | ok | KEEP |
