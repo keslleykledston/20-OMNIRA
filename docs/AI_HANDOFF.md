@@ -24,6 +24,7 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 - Gate de integração completo (Postgres real) na árvore `55f0d350` (após G2): 46/47 pacotes ok; a única falha, `platformrelease/agent` TestReconcile_HeartbeatKeepsLockAliveDuringLongObservation (tempo, pacote não tocado), passa 3/3 isolada. `hub/adapters` estoura 10 min só sob carga ~40 (`TIMEOUT=40m scripts/test-integration-one.sh`).
 - Revisão Codex (2026-12-08, `3c49dd8d..55f0d350`): zero CRITICAL/HIGH; 1 MEDIUM (corrida exclusão × ingestão de grupo) e 3 LOW corrigidos em `05c6eb8c`. Codex não deu resultado por item para SSE, finalize de grupo, `/me/operations`, Meta e outbox.
 - G2 (merge, migration 000210): mensagens de grupos `enabled` copiadas para `messages` com autor (flag de grupo), backfill de 200, finalizar grupo sem contato, RLS em `messages`/`message_media*`/`conversation_closures`, SSE e sinal do Hub sem eventos de grupo para quem não tem `group.read`. Com a flag ligada, a aba Grupos e a visão de IA de grupo perdem a mídia das mensagens copiadas até G3.
+- G2b (branch `simp/group-send`, worktree `/data/cafegpt/tmp/wt-simp-send`, migration 000212, não integrada): responder ao grupo pelo composer pelo pipeline do 1:1 (WAHA `@g.us`, `reply_to`, anexos), eco do WAHA sem duplicar, mensagem do celular como "device", Cloud API `422 group_send_unsupported`. Postgres real + WAHA falso (httptest); sem WAHA real. Ver ADR-0061 "G2b".
 - Mock Playwright: 10 specs falham iguais antes e depois desta branch (pré-existente, não investigado).
 
 ## Pendências e riscos conhecidos
@@ -36,7 +37,7 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 ## Próximo passo executável
 
 1. Revisão Codex focada no que ela não cobriu: SSE/bridge de grupo, finalize sem contato, `/me/operations`, 000208 e downs.
-2. G2b: tela da conversa de grupo na inbox (autor por mensagem, composer bloqueado até o envio) e envio ao grupo.
+2. G2b: revisar e integrar `simp/group-send`; validar com WAHA real num grupo de homologação (forma do id no eco, `reply_to` em mídia, acks).
 3. Gate de integração completo na árvore final (não rodar enquanto a árvore muda: o banco-modelo é migrado no início).
 4. Decisão do dono: `tenant_agent` recebe `group.read`? (hoje só supervisor/admin atendem grupos).
 5. Benchmark de custo das políticas RLS de grupo nas tabelas `service_*` antes de produção.
