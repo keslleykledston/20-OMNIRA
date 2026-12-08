@@ -2,6 +2,7 @@ package adapters
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -296,6 +297,13 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 				}
 				conv, err := uuid.Parse(parts[3])
 				if err != nil {
+					return
+				}
+				// GROUPCONV.2 (ADR-0061): a WhatsApp group's conversation is never served to a Hub; the bridge marks its events from the database
+				var kind struct {
+					Group bool `json:"group"`
+				}
+				if json.Unmarshal(m.Data, &kind) != nil || kind.Group {
 					return
 				}
 				select {

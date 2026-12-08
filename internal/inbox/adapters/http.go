@@ -53,10 +53,15 @@ func (h *InboxAPIHandler) WithMediaReader(r mediaports.MediaReader) *InboxAPIHan
 // internal conversation, or the group's for a group conversation (never a made-up value). Needs the joins of conversationJoinsSQL.
 const displayNameSQL = "COALESCE(co.display_name, NULLIF(iu.display_name,''), iu.email, wg.name, '')"
 
-// conversationJoinsSQL: the other side of a conversation (contact, staff member or WhatsApp group), for displayNameSQL.
+// conversationJoinsSQL: the other side of a conversation (contact, staff member or WhatsApp group), for displayNameSQL; and the group's company
+// (wa_groups.account_id -> customer_accounts) for groupColumnsSQL.
+// groupColumnsSQL: GROUPCONV.2 DTO fields of a group conversation (empty / NULL for any other). Needs the joins of conversationJoinsSQL.
+const groupColumnsSQL = "coalesce(wg.name,''),wg.account_id,coalesce(ga.name,'')"
+
 const conversationJoinsSQL = `LEFT JOIN contacts co ON co.id=c.contact_id AND co.tenant_id=c.tenant_id
 		LEFT JOIN users iu ON iu.id=c.internal_user_id
-		LEFT JOIN wa_groups wg ON wg.tenant_id=c.tenant_id AND wg.id=c.wa_group_id`
+		LEFT JOIN wa_groups wg ON wg.tenant_id=c.tenant_id AND wg.id=c.wa_group_id
+		LEFT JOIN customer_accounts ga ON ga.tenant_id=wg.tenant_id AND ga.id=wg.account_id`
 
 type ConversationItem struct {
 	ID uuid.UUID `json:"id"`
@@ -64,6 +69,11 @@ type ConversationItem struct {
 	ContactID      *uuid.UUID `json:"contact_id,omitempty"`
 	InternalUserID *uuid.UUID `json:"internal_user_id,omitempty"`
 	WaGroupID      *uuid.UUID `json:"wa_group_id,omitempty"` // the WhatsApp group of a 'group' conversation (GROUPCONV.1); absent otherwise
+	// GROUPCONV.2, group conversations only (absent otherwise): the group's name, and the company (customer account) the group belongs to
+	// (wa_groups.account_id), when one is linked.
+	GroupName        string     `json:"group_name,omitempty"`
+	GroupAccountID   *uuid.UUID `json:"group_account_id,omitempty"`
+	GroupAccountName string     `json:"group_account_name,omitempty"`
 	// ConversationKind: internal | customer_service | external_other | unclassified (ADR-0018). There is no "mixed":
 	// HasUnclassifiedParticipants flags a conversation that also has someone not classified yet.
 	ConversationKind            string     `json:"conversation_kind"`
@@ -142,6 +152,15 @@ type MessageItem struct {
 	// using OMNIRA), "external_app" (an application through the external API), "automation" (flow, menu, notice, the
 	// bot) or "device" (sent from the phone itself, outside OMNIRA). Empty for inbound. A kind only, never an identity.
 	SenderKind string `json:"sender_kind,omitempty"`
+	// GROUPCONV.2, messages of a group conversation only (absent otherwise): who wrote it in the group (a group has a different author per
+	// message). AuthorParticipantID is the channel participant (migration 000064); AuthorName is the contact's name when the participant is
+	// bound to one, else the name the author declared on WhatsApp; AuthorPhone is the bound contact's phone, else the number in the author's
+	// WhatsApp address when it carries one (an opaque @lid does not: empty). ReplyToMessageID is the quoted message, when it is in the same
+	// conversation.
+	AuthorParticipantID *uuid.UUID `json:"author_participant_id,omitempty"`
+	AuthorName          string     `json:"author_name,omitempty"`
+	AuthorPhone         string     `json:"author_phone,omitempty"`
+	ReplyToMessageID    *uuid.UUID `json:"reply_to_message_id,omitempty"`
 }
 
 // ListConversations pages the tenant's conversations by LAST ACTIVITY (last message, else
@@ -293,7 +312,7 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 		       `+displayNameSQL+`,coalesce(co.phone_e164,''),t.status,t.priority,c.crm_contact_id,c.created_at,c.updated_at,
 		       `+activity+`,lm.created_at,coalesce(lm.direction,''),coalesce(lm.message_type,''),left(coalesce(lm.body,''),160),w.since,coalesce(co.kind,''),
 		       c.conversation_kind,c.has_unclassified_participants,c.internal_user_id,coalesce(co.whatsapp_name,''),coalesce(co.internal_role,''),
-		       c.control_kind,c.control_origin,c.control_version,c.control_since,c.wa_group_id
+		       c.control_kind,c.control_origin,c.control_version,c.control_since,c.wa_group_id,`+groupColumnsSQL+`
 		FROM conversations c `+conversationJoinsSQL+`
 		LEFT JOIN LATERAL (SELECT tk.status,tk.priority FROM tickets tk
 			WHERE tk.conversation_id=c.id AND tk.tenant_id=c.tenant_id AND tk.status IN ('open','in_progress','waiting')
@@ -372,7 +391,7 @@ func (h *InboxAPIHandler) GetConversation(w http.ResponseWriter, r *http.Request
 		SELECT c.id,c.contact_id,c.channel_connection_id,c.status,c.title,c.assigned_to_user_id,c.queue_id,
 		       `+displayNameSQL+`,coalesce(co.phone_e164,''),t.status,t.priority,c.crm_contact_id,c.created_at,c.updated_at,coalesce(co.kind,''),
 		       c.conversation_kind,c.has_unclassified_participants,c.internal_user_id,coalesce(co.whatsapp_name,''),coalesce(co.internal_role,''),
-		       c.control_kind,c.control_origin,c.control_version,c.control_since,c.wa_group_id
+		       c.control_kind,c.control_origin,c.control_version,c.control_since,c.wa_group_id,`+groupColumnsSQL+`
 		FROM conversations c `+conversationJoinsSQL+`
 		LEFT JOIN tickets t ON t.conversation_id=c.id AND t.tenant_id=c.tenant_id AND t.status IN ('open','in_progress','waiting')
 		WHERE c.tenant_id=$1 AND c.id=$2 AND ($3::boolean OR c.wa_group_id IS NULL)
@@ -423,6 +442,9 @@ func (h *InboxAPIHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 	// ADR-0053: a private note is a CRM-only capability (external API), out of scope for the Workspace feed until it has a UI that labels it as
 	// internal — so it stays invisible here rather than risk an operator reading it as something that was sent to the customer.
 	where := "m.tenant_id=$1 AND m.conversation_id=$2 AND NOT m.private"
+	if !h.groupConversations { // GROUPCONV.1/2: with the flag off a group conversation is not served here (RLS still hides it from who lacks group.read)
+		where += " AND NOT m.in_group_conversation"
+	}
 	limitPos := 3
 	if cursor != nil {
 		where += " AND (m.created_at,m.id) < ($3,$4)"
@@ -438,8 +460,16 @@ func (h *InboxAPIHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		            WHEN m.sent_by_user_id IS NOT NULL THEN 'agent'
 		            WHEN m.sent_by_installation_id IS NOT NULL THEN 'external_app'
 		            WHEN m.idempotency_key IS NOT NULL THEN 'automation'
-		            ELSE 'device' END
+		            ELSE 'device' END,
+		       CASE WHEN m.in_group_conversation THEN m.sender_channel_participant_id END,
+		       CASE WHEN m.in_group_conversation THEN COALESCE(NULLIF(btrim(pc.display_name),''), NULLIF(btrim(cp.display_name),''), '') ELSE '' END,
+		       CASE WHEN m.in_group_conversation THEN COALESCE(NULLIF(pc.phone_e164,''),
+		            CASE WHEN cp.external_participant_id ~ '^[0-9]{8,15}@(c\.us|s\.whatsapp\.net)$' THEN '+' || split_part(cp.external_participant_id,'@',1) END, '')
+		            ELSE '' END,
+		       CASE WHEN m.in_group_conversation THEN m.reply_to_message_id END
 		FROM messages m
+		LEFT JOIN channel_participants cp ON m.in_group_conversation AND cp.tenant_id=m.tenant_id AND cp.id=m.sender_channel_participant_id
+		LEFT JOIN contacts pc ON pc.tenant_id=cp.tenant_id AND pc.id=cp.contact_id
 		LEFT JOIN message_media mm ON mm.tenant_id=m.tenant_id AND mm.message_id=m.id
 		LEFT JOIN message_outbound_media om ON om.tenant_id=m.tenant_id AND om.message_id=m.id
 		LEFT JOIN message_media_analysis ma ON ma.tenant_id=m.tenant_id AND ma.message_id=m.id AND ma.kind='transcript'
@@ -481,7 +511,8 @@ func scanConversationItem(row rowScanner) (ConversationItem, error) {
 	var ctrlVersion int64
 	var ctrlSince *time.Time
 	err := row.Scan(&item.ID, &item.ContactID, &item.ChannelConnectionID, &status, &item.Title, &item.AssignedToUserID, &item.QueueID, &item.ContactName, &item.ContactPhone, &ticketStatus, &ticketPriority, &item.CRMContactID, &created, &updated, &item.ContactKind,
-		&item.ConversationKind, &item.HasUnclassifiedParticipants, &item.InternalUserID, &item.ContactWhatsAppName, &item.ContactInternalRole, &ctrlKind, &ctrlOrigin, &ctrlVersion, &ctrlSince, &item.WaGroupID)
+		&item.ConversationKind, &item.HasUnclassifiedParticipants, &item.InternalUserID, &item.ContactWhatsAppName, &item.ContactInternalRole, &ctrlKind, &ctrlOrigin, &ctrlVersion, &ctrlSince, &item.WaGroupID,
+		&item.GroupName, &item.GroupAccountID, &item.GroupAccountName)
 	item.Status, item.TicketStatus, item.TicketPriority = status, ticketStatus, ticketPriority
 	item.Control = controlItem(ctrlKind, ctrlOrigin, ctrlVersion, ctrlSince)
 	item.CreatedAt, item.UpdatedAt = created.UTC().Format(time.RFC3339Nano), updated.UTC().Format(time.RFC3339Nano)
@@ -499,7 +530,8 @@ func scanConversationListItem(row rowScanner) (ConversationItem, time.Time, erro
 	var ctrlSince *time.Time
 	err := row.Scan(&item.ID, &item.ContactID, &item.ChannelConnectionID, &status, &item.Title, &item.AssignedToUserID, &item.QueueID, &item.ContactName, &item.ContactPhone, &ticketStatus, &ticketPriority, &item.CRMContactID, &created, &updated,
 		&activity, &lastAt, &item.LastMessageDirection, &item.LastMessageType, &item.LastMessagePreview, &waitingSince, &item.ContactKind,
-		&item.ConversationKind, &item.HasUnclassifiedParticipants, &item.InternalUserID, &item.ContactWhatsAppName, &item.ContactInternalRole, &ctrlKind, &ctrlOrigin, &ctrlVersion, &ctrlSince, &item.WaGroupID)
+		&item.ConversationKind, &item.HasUnclassifiedParticipants, &item.InternalUserID, &item.ContactWhatsAppName, &item.ContactInternalRole, &ctrlKind, &ctrlOrigin, &ctrlVersion, &ctrlSince, &item.WaGroupID,
+		&item.GroupName, &item.GroupAccountID, &item.GroupAccountName)
 	item.Status, item.TicketStatus, item.TicketPriority = status, ticketStatus, ticketPriority
 	item.Control = controlItem(ctrlKind, ctrlOrigin, ctrlVersion, ctrlSince)
 	item.CreatedAt, item.UpdatedAt = created.UTC().Format(time.RFC3339Nano), updated.UTC().Format(time.RFC3339Nano)
@@ -519,7 +551,8 @@ func scanMessageItem(row rowScanner) (MessageItem, error) {
 	var direction, status string
 	var created time.Time
 	var mediaRef interface{} // discard media_ref from DB row; never expose to public DTO
-	err := row.Scan(&item.ID, &item.ConversationID, &item.ChannelConnectionID, &direction, &item.MessageType, &item.Body, &mediaRef, &item.MimeType, &item.SizeBytes, &status, &created, &item.MediaStatus, &item.MediaText, &item.MediaTextStatus, &item.MediaTextSuspicious, &item.FailureReason, &item.SenderKind)
+	err := row.Scan(&item.ID, &item.ConversationID, &item.ChannelConnectionID, &direction, &item.MessageType, &item.Body, &mediaRef, &item.MimeType, &item.SizeBytes, &status, &created, &item.MediaStatus, &item.MediaText, &item.MediaTextStatus, &item.MediaTextSuspicious, &item.FailureReason, &item.SenderKind,
+		&item.AuthorParticipantID, &item.AuthorName, &item.AuthorPhone, &item.ReplyToMessageID)
 	item.Direction, item.Status, item.CreatedAt = direction, status, created.UTC().Format(time.RFC3339Nano)
 	return item, err
 }

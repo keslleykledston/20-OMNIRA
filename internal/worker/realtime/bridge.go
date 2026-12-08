@@ -38,6 +38,7 @@ const (
 
 type pairAnswer struct {
 	ok    bool
+	group bool // the conversation is a WhatsApp group's (migration 000209): a fact that never changes once true
 	until time.Time
 }
 
@@ -55,11 +56,13 @@ type Bridge struct {
 	MinBackoff, MaxBackoff time.Duration
 	// verify answers "does this conversation belong to this tenant?"; nil (no database: unit tests only) accepts every pair.
 	verify func(ctx context.Context, tenant, conversation uuid.UUID) (bool, error)
-	now    func() time.Time // the clock (tests move it)
-	mu     sync.Mutex
-	known  map[[2]uuid.UUID]pairAnswer
-	tokens float64   // token bucket for database verifications
-	refill time.Time // when tokens was last refilled
+	// verifyKind is verify that also says whether the conversation is a WhatsApp group's (GROUPCONV.2); when set it is used instead of verify.
+	verifyKind func(ctx context.Context, tenant, conversation uuid.UUID) (ok, group bool, err error)
+	now        func() time.Time // the clock (tests move it)
+	mu         sync.Mutex
+	known      map[[2]uuid.UUID]pairAnswer
+	tokens     float64   // token bucket for database verifications
+	refill     time.Time // when tokens was last refilled
 }
 
 var _ Publisher = (*nats.Conn)(nil)
@@ -67,22 +70,24 @@ var _ Publisher = (*nats.Conn)(nil)
 func NewBridge(pool *pgxpool.Pool, nc Publisher) *Bridge {
 	b := &Bridge{pool: pool, nc: nc, MinBackoff: time.Second, MaxBackoff: 15 * time.Second, known: map[[2]uuid.UUID]pairAnswer{}, now: time.Now, tokens: verifyBurst}
 	if pool != nil {
-		b.verify = func(ctx context.Context, tenant, conversation uuid.UUID) (bool, error) {
-			var ok bool
+		b.verifyKind = func(ctx context.Context, tenant, conversation uuid.UUID) (bool, bool, error) {
+			var ok, group bool
 			err := platformdb.WithSystemTenantSession(ctx, pool, tenant, func(c context.Context) error {
-				return platformdb.QuerierFromContext(c, pool).QueryRow(c, `SELECT EXISTS (SELECT 1 FROM conversations WHERE tenant_id = $1 AND id = $2)`, tenant, conversation).Scan(&ok)
+				return platformdb.QuerierFromContext(c, pool).QueryRow(c, `
+					SELECT count(*) > 0, COALESCE(bool_or(wa_group_id IS NOT NULL), false)
+					FROM conversations WHERE tenant_id = $1 AND id = $2`, tenant, conversation).Scan(&ok, &group)
 			})
-			return ok, err
+			return ok, group, err
 		}
 	}
 	return b
 }
 
-// pairBelongs is true when the conversation is the tenant's. Answers are remembered with a lifetime; a failed or rate-limited verification is not (the event is
-// dropped and the next one asks again).
-func (b *Bridge) pairBelongs(ctx context.Context, tenant, conversation uuid.UUID) bool {
-	if b.verify == nil {
-		return true
+// pairBelongs is true when the conversation is the tenant's; group says it is a WhatsApp group's conversation. Answers are remembered with a lifetime; a failed
+// or rate-limited verification is not (the event is dropped and the next one asks again).
+func (b *Bridge) pairBelongs(ctx context.Context, tenant, conversation uuid.UUID) (belongs, group bool) {
+	if b.verify == nil && b.verifyKind == nil {
+		return true, false
 	}
 	key := [2]uuid.UUID{tenant, conversation}
 	now := b.now()
@@ -92,7 +97,7 @@ func (b *Bridge) pairBelongs(ctx context.Context, tenant, conversation uuid.UUID
 		if !a.ok {
 			droppedMetric.Inc("unverified_pair")
 		}
-		return a.ok
+		return a.ok, a.group
 	}
 	// a database query is allowed only while the bucket has a token
 	if b.refill.IsZero() {
@@ -106,18 +111,24 @@ func (b *Bridge) pairBelongs(ctx context.Context, tenant, conversation uuid.UUID
 	if b.tokens < 1 {
 		b.mu.Unlock()
 		droppedMetric.Inc("rate_limited")
-		return false
+		return false, false
 	}
 	b.tokens--
 	b.mu.Unlock()
 
 	vctx, cancel := context.WithTimeout(ctx, verifyTimeout)
 	defer cancel()
-	ok, err := b.verify(vctx, tenant, conversation)
+	var ok, isGroup bool
+	var err error
+	if b.verifyKind != nil {
+		ok, isGroup, err = b.verifyKind(vctx, tenant, conversation)
+	} else {
+		ok, err = b.verify(vctx, tenant, conversation)
+	}
 	if err != nil {
 		droppedMetric.Inc("verify_error")
 		log.Printf("realtime bridge: could not verify a notification (dropped): %v", err)
-		return false
+		return false, false
 	}
 	b.mu.Lock()
 	if len(b.known) >= cacheCap {
@@ -127,13 +138,13 @@ func (b *Bridge) pairBelongs(ctx context.Context, tenant, conversation uuid.UUID
 	if !ok {
 		ttl = negativeTTL
 	}
-	b.known[key] = pairAnswer{ok: ok, until: now.Add(ttl)}
+	b.known[key] = pairAnswer{ok: ok, group: isGroup, until: now.Add(ttl)}
 	b.mu.Unlock()
 	if !ok {
 		droppedMetric.Inc("unverified_pair")
 		log.Printf("realtime bridge: dropping a notification whose conversation does not belong to its tenant")
 	}
-	return ok
+	return ok, isGroup
 }
 
 type notification struct {
@@ -201,17 +212,24 @@ func (b *Bridge) forward(ctx context.Context, payload string) {
 		log.Printf("realtime bridge: dropping malformed notification")
 		return
 	}
-	if !b.pairBelongs(ctx, n.TenantID, n.ConversationID) {
+	belongs, group := b.pairBelongs(ctx, n.TenantID, n.ConversationID)
+	if !belongs {
 		return
 	}
-	body, err := json.Marshal(map[string]any{
+	event := map[string]any{
 		"event_id":  uuid.NewString(), // unique per event: clients de-duplicate with it (it is also the SSE `id:`)
 		"v":         1,                // payload version
 		"type":      n.Type,
 		"id":        n.ConversationID.String(),
 		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 		"data":      n.Data,
-	})
+	}
+	// GROUPCONV.2 (ADR-0061): a group conversation's event is marked from what the DATABASE says about the conversation (never from the NOTIFY
+	// payload), so the SSE endpoint can withhold it from whoever may not read groups.
+	if group {
+		event["group"] = true
+	}
+	body, err := json.Marshal(event)
 	if err != nil {
 		return
 	}

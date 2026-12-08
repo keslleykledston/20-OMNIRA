@@ -33,6 +33,9 @@ type RealtimeEvent struct {
 	ID        uuid.UUID `json:"id"`                 // conversation id
 	Timestamp time.Time `json:"timestamp"`
 	Data      any       `json:"data"`
+	// Group marks an event of a WhatsApp group's conversation (GROUPCONV.2). Set by the realtime bridge from the database, never by a producer's
+	// payload. Such an event reaches only a stream whose person may read groups (GroupStreamAuthorizer); never a Hub agent.
+	Group bool `json:"group,omitempty"`
 }
 
 // sseFrame renders one event as an SSE frame. The data line keeps the exact JSON shape the web already consumes; the optional
@@ -64,6 +67,12 @@ const streamAdmissionTimeout = 10 * time.Second
 // instance stream tells them only about conversations ConversationVisible lets them see, and a conversation stream ends when its conversation leaves their reach.
 type SectorScopedStreamAuthorizer interface {
 	SectorRestricted(ctx context.Context, userID, tenantID uuid.UUID) (bool, error)
+}
+
+// GroupStreamAuthorizer is the optional face that says whether the person may read WhatsApp group conversations in the tenant (ADR-0061): the same
+// database rule as the RLS guard on group conversations (group_conversation_readable). Without it, or on any error, group events are withheld (fail closed).
+type GroupStreamAuthorizer interface {
+	GroupsReadable(ctx context.Context, userID, tenantID uuid.UUID) (bool, error)
 }
 
 // DelegatedStreamAuthorizer is the optional second face of a StreamAuthorizer: admission for a person who attends the instance as a Hub agent
@@ -406,6 +415,22 @@ func (h *RealtimeHandler) stream(w http.ResponseWriter, r *http.Request, tc *ten
 		}
 	}
 
+	// GROUPCONV.2 (ADR-0061): may this person be told about WhatsApp group conversations? Asked at admission and at every recheck; unknown = no. A Hub agent
+	// never is (groups are not served to a Hub).
+	var groupsReadable atomic.Bool
+	groupAuth, groupAware := h.auth.(GroupStreamAuthorizer)
+	refreshGroups := func(ctx context.Context) {
+		if isDelegated || !groupAware {
+			groupsReadable.Store(false)
+			return
+		}
+		c, cancel := context.WithTimeout(ctx, h.opts.DatabaseTimeout)
+		ok, gerr := groupAuth.GroupsReadable(c, principal.UserID, tc.TenantID)
+		cancel()
+		groupsReadable.Store(gerr == nil && ok)
+	}
+	refreshGroups(streamCtx)
+
 	// A Hub agent: is the contract limited to some queues? (an instance stream is filtered per event only then). Asked at admission and at every recheck.
 	var unrestricted atomic.Bool
 	var filter *seenFilter
@@ -487,6 +512,9 @@ func (h *RealtimeHandler) stream(w http.ResponseWriter, r *http.Request, tc *ten
 				log.Printf("inbox realtime: dropping malformed event on %s", msg.Subject)
 				continue
 			}
+			if event.Group && !groupsReadable.Load() {
+				continue
+			}
 			if filter != nil && !unrestricted.Load() && !filter.allow(event.ID, time.Now()) {
 				continue
 			}
@@ -515,6 +543,7 @@ func (h *RealtimeHandler) stream(w http.ResponseWriter, r *http.Request, tc *ten
 				}
 				return
 			}
+			refreshGroups(r.Context())
 			if sectorAware {
 				c, cancel := context.WithTimeout(r.Context(), h.opts.DatabaseTimeout)
 				restricted, serr := sectorAuth.SectorRestricted(c, principal.UserID, tc.TenantID)
