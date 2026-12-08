@@ -23,14 +23,14 @@ func TestParseRecipientAllowlist(t *testing.T) {
 	if a, err := application.ParseRecipientAllowlist("   "); err != nil || a != nil {
 		t.Fatalf("blank list must mean no guard: %v %v", a, err)
 	}
-	a, err := application.ParseRecipientAllowlist(" 120363000000000077@G.US, +5511988880001;5511988880002@c.us\n12345678901234@lid ")
+	a, err := application.ParseRecipientAllowlist(" 120363000000000077@G.US, +5511988880001;5511988880002@c.us\t12345678901234@lid ")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if a.Len() != 4 {
 		t.Fatalf("entries=%d, want 4", a.Len())
 	}
-	for _, bad := range []string{"abc", "+0", "123@g.us@x", "120363000000000077@broadcast", "+55 11 98888 0001"} {
+	for _, bad := range []string{"120363000000000077@g.us\n+5511988880009", "+5511988880001\r", "abc", "+0", "123@g.us@x", "120363000000000077@broadcast", "+55 11 98888 0001"} {
 		if _, err := application.ParseRecipientAllowlist(bad); err == nil {
 			t.Fatalf("%q must be rejected", bad)
 		}

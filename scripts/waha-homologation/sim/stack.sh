@@ -16,6 +16,8 @@ mkdir -p "$SIM_DIR"; chmod 700 "$SIM_DIR"
 RUN=${SIM_RUN:-waha-sim-$$}
 PG=omnira-test-pg-$RUN; NATS=omnira-test-nats-$RUN
 GROUP_JID=${SIM_GROUP_JID:-120363000000000077@g.us}
+# validated before it is written into any env file (the files are read literally below, never sourced)
+[[ $GROUP_JID =~ ^[0-9]{5,20}(-[0-9]{1,20})?@g\.us$ ]] || { echo "SIM_GROUP_JID must look like <digits>@g.us" >&2; exit 2; }
 OTHER_GROUP_JID=120363000000000078@g.us
 PART_A=+5511988880001; PART_B=+5511988880002
 
@@ -74,7 +76,7 @@ EOF
 FAKE_WAHA_API_KEY=$wahakey
 FAKE_WAHA_CONTROL_TOKEN=$ctl
 FAKE_WAHA_LISTEN=127.0.0.1:$wahaport
-FAKE_WAHA_GROUPS='[{"JID":"$GROUP_JID","Name":"Grupo de Teste (simulado)","ParticipantCount":3},{"JID":"$OTHER_GROUP_JID","Name":"Outro grupo (simulado)","ParticipantCount":5}]'
+FAKE_WAHA_GROUPS=[{"JID":"$GROUP_JID","Name":"Grupo de Teste (simulado)","ParticipantCount":3},{"JID":"$OTHER_GROUP_JID","Name":"Outro grupo (simulado)","ParticipantCount":5}]
 FAKE_WAHA_GROUP_DEVICE_ACK=1
 FAKE_CLAMD_LISTEN=127.0.0.1:$clamport
 EOF
@@ -104,9 +106,20 @@ EOF
   echo "sim stack up: $SIM_DIR (api http://127.0.0.1:$apiport, SIMULATED WAHA http://127.0.0.1:$wahaport)"
 }
 
+# envfile_args FILE: its KEY=VALUE lines as literal env(1) arguments — no shell expansion, no command substitution, nothing executed.
+envfile_args() {
+  local line
+  ENV_ARGS=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ $line =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] && ENV_ARGS+=("$line")
+  done <"$1"
+}
+state() { sed -n "s/^$1=//p" "$SIM_DIR/state.env" | head -1; }
+
 start() { # name envfile cmd...
   local name=$1 envf=$2; shift 2
-  ( set -a; . "$envf"; set +a; exec "$@" ) >"$SIM_DIR/logs/$name.log" 2>&1 &
+  envfile_args "$envf"
+  env -i PATH="$PATH" HOME="$HOME" "${ENV_ARGS[@]}" "$@" >"$SIM_DIR/logs/$name.log" 2>&1 &
   echo $! >"$SIM_DIR/$name.pid"
 }
 
@@ -121,9 +134,7 @@ down() {
     rm -f "$SIM_DIR/$n.pid"
   done
   if [ -f "$SIM_DIR/state.env" ]; then
-    # shellcheck disable=SC1091
-    . "$SIM_DIR/state.env"
-    docker rm -fv "$SIM_PG" "$SIM_NATS" >/dev/null 2>&1 || true
+    docker rm -fv "$(state SIM_PG)" "$(state SIM_NATS)" >/dev/null 2>&1 || true
     rm -f "$SIM_DIR/state.env"
   fi
   echo "sim stack down"

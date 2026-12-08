@@ -42,7 +42,7 @@ aprovado depois de executado de verdade, com evidência anexada na tabela do fim
 ## Guarda de destinatários (`OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST`)
 
 - Opcional; vazia = comportamento atual. Definida = lista completa de destinos permitidos: `+E164`, `<dígitos>@c.us`,
-  `<dígitos>@s.whatsapp.net` (viram o mesmo telefone), `<id>@lid`, `<id>@g.us`; separados por vírgula/espaço/ponto e vírgula. Entrada
+  `<dígitos>@s.whatsapp.net` (viram o mesmo telefone), `<id>@lid`, `<id>@g.us`; separados por vírgula/espaço/ponto e vírgula, numa linha só (quebra de linha = erro). Entrada
   inválida = o worker **não sobe**.
 - Aplicada no ponto único de saída: `ChannelService` (`internal/channels/application/recipient_guard.go`) — `SendText`, `SendMedia`,
   `SendTemplate`, `SendInteractive`. Todos os caminhos passam por ali: resposta do agente e do agente do Hub, fluxo/automação, avisos
@@ -76,13 +76,15 @@ aprovado depois de executado de verdade, com evidência anexada na tabela do fim
 
 | Script | O que faz | Escreve? |
 |---|---|---|
-| `preflight.sh` | aborta se faltar algo: arquivo seguro; alvos não-produção; flags de api/worker; commit implantado = `HOMOLOG_EXPECTED_COMMIT`; WAHA alcançável e sessão WORKING (só `GET /api/sessions/{nome}`); número da sessão = número de teste; webhook = `HOMOLOG_EXPECTED_WEBHOOK_PREFIX/<conexão>`; grupo registrado, `enabled`, na conexão certa; allowlist definida e **só** com o grupo + 2 participantes; grant vivo do agente do Hub com `group.read`, teto com `group.read`, escopo `listed` | não |
+| `preflight.sh` | aborta se faltar algo: arquivo seguro (caminho canônico, symlink resolvido); alvos não-produção; flags de api/worker; `OMNIRA_DATABASE_URL` da api e do worker = o banco de homologação que os scripts leem (`PGHOST`/`PGPORT`/`PGDATABASE` ou um host em `HOMOLOG_SERVICE_DB_HOSTS`, ex. `postgres` do compose) e nunca host de produção — a URL não é impressa; commit implantado = `HOMOLOG_EXPECTED_COMMIT`; WAHA alcançável e sessão WORKING (só `GET /api/sessions/{nome}`); número da sessão = número de teste; webhook = `HOMOLOG_EXPECTED_WEBHOOK_PREFIX/<conexão>`; grupo registrado, `enabled`, na conexão certa; allowlist definida, numa linha, cada entrada válida pelas mesmas regras do worker e exatamente o grupo + os 2 participantes (falta de qualquer um = FAIL); grant vivo do agente do Hub com `group.read`, teto com `group.read`, escopo `listed` | não |
 | `evidence.sh <passo>` | contagens por passo: conversas do grupo, contatos (total e criados desde T0), mensagens por direção/estado, por pessoa × device, motivos de falha, tipos, citações, **duplicatas por `provider_message_id`**, presas em `queued`, captura, webhooks por tipo, sessões de serviço, tarefas, `audit_events` do agente do Hub | não (só o arquivo de evidência) |
 | `reconnect-check.sh` | depois de cada passo (obrigatório nos 8–10): sessão WORKING, 0 duplicata, 0 mensagem gravada na captura e na conversa, 0 presa em `queued` > 2 min; mostra `uncertain`/`failed` | não |
 | `sim/stack.sh`, `sim/run-roteiro.py`, `sim/fake-waha.py`, `sim/fake-clamd.py` | **só simulação local**: stack descartável e o roteiro contra o WAHA/clamd simulados | só no stack descartável |
 
-Origem das flags/versão no preflight: `HOMOLOG_SERVICE_ENV=docker` (lê `docker inspect` dos containers; versão pela tag `sha-<commit>`
-da imagem) ou `file` (arquivos KEY=VALUE 600; versão = `git rev-parse` de `HOMOLOG_DEPLOYED_TREE`, recusando árvore com alteração). A api
+Origem das flags/versão no preflight: `HOMOLOG_SERVICE_ENV=docker` (lê `docker inspect` em JSON dos containers, valor inteiro; versão pela
+tag `sha-<commit>` da imagem) ou `file` (arquivos KEY=VALUE com as mesmas regras do arquivo de homologação — 600, dono, fora do git —, recusados
+se alguma linha não for KEY=VALUE ou tiver aspas desbalanceadas; versão = `git rev-parse` de `HOMOLOG_DEPLOYED_TREE`, recusando árvore com
+alteração). Testes dos helpers: `scripts/waha-homologation/test-scripts.sh` (bash puro, sem rede/banco). A api
 não expõe o commit em HTTP.
 
 ## Roteiro (executar em ordem; `evidence.sh <passo>` e `reconnect-check.sh` depois de cada um; parar no primeiro "abortar")
@@ -104,6 +106,7 @@ simulado; SIM_PARTIAL = só parte do passo é simulável; nada disso substitui a
 | 9 | Derrubar e religar a sessão WAHA | Mensagens do período chegam ou ficam explicitamente pendentes; nada duplicado | `reconnect-check.sh` | SIM_PARTIAL (STOPPED→WORKING, mensagem pós-religar 1×, `reconnect-check` PASS; a fila do celular durante a queda não é simulável) | não executado |
 | 10 | Envio com falha (desligar a sessão e enviar) | Mensagem fica `failed`/`uncertain` visível ao agente; nada reenviado sozinho em duplicata | print + `messages.failure_reason.*` | SIM_PASS (WAHA simulado responde 422 → `failed`/`rejected`; 1 tentativa, sem reenvio). O código real do WAHA com sessão caída fica para confirmar | não executado |
 | G | Guarda: resposta a um contato fora da allowlist | `failed` / `recipient_not_allowlisted`, nenhuma chamada ao WAHA | `messages.failure_reason.recipient_not_allowlisted` + log | SIM_PASS (`failed`/`recipient_not_allowlisted`, 0 chamadas ao WAHA; log só `recipient_hint=…0000`) | não executado (só provocar com um 3º número da K3G, nunca cliente) |
+| 11a | O `tenant_agent` **libera** a conversa do grupo (Desatribuir / `POST .../inbox/conversations/{id}/unassign`) | Conversa fica sem responsável; só um responsável por vez (ADR-0061 G4), sem isso o agente do Hub recebe 409 ao assumir | `audit.all.conversation.unassigned.success` | SIM_PASS (unassign 200 antes do passo 11) | não executado |
 | 11 | Agente do Hub (operação do cliente) vê o grupo, lê histórico, responde e cria/conclui tarefa | Funciona dentro do escopo; identidade real do agente na auditoria | `audit.hub_agent.*`, `tasks.*` | SIM_PASS (projeção no Hub; ler 200, assumir 200, responder 202→`sent` com autor = agente do Hub; sessão de serviço, tarefa criada e concluída; 5 `audit_events` com o id do agente) | não executado |
 | 12 | Encerrar atendimento; A manda nova mensagem | Novo atendimento abre; histórico anterior preservado | print + `group.conversations.*` | SIM_PASS (finalizar pelo agente do Hub 200; nova mensagem abriu conversa nova; 14 mensagens preservadas na anterior) | não executado |
 | 13 | Revogar o grant do agente do Hub com o Workspace aberto | Grupo some sem reload (SSE) e API passa a negar | print + resposta 403/404 | SIM_PARTIAL (grant revogado → API 404; sumiço sem reload via SSE só no navegador) | não executado |

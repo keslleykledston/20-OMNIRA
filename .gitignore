@@ -40,3 +40,5 @@ backups/
 # build outputs at the repo root (were committed by mistake in b330ccd2)
 /omnira-api
 /omnira-worker
+__pycache__/
+*.pyc

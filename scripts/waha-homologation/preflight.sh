@@ -11,7 +11,7 @@
 #   4. WAHA reachable and the session WORKING (GET /api/sessions/{name} only)
 #   5. the session's webhook points to the homologation API (HOMOLOG_EXPECTED_WEBHOOK_PREFIX + connection id), not production
 #   6. the test group is registered and `enabled` (wa_groups), on the expected connection
-#   7. OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST is set in the worker and holds ONLY the test group + the 2 authorized participants
+#   7. OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST is set in the worker, one line, every entry valid, and EXACTLY the test group + both participants
 #   8. the Hub agent: live grant with group.read under a contract with group.read in the ceiling and a 'listed' queue scope
 #
 # Where the service env is read from (never printed; only the checked keys are extracted):
@@ -34,22 +34,6 @@ done
 if is_production_host "$(printf '%s' "$PGHOST" | tr 'A-Z' 'a-z')"; then bad "PGHOST is a production host"; else ok "PGHOST is not a production host"; fi
 
 say "== 2. flags of the running services"
-svc_env() { # svc_env api|worker KEY -> value ('' when unset). Reads only; prints only the requested key's value to the caller.
-  local svc=$1 key=$2 src
-  case $HOMOLOG_SERVICE_ENV in
-    docker)
-      src=$([ "$svc" = api ] && echo "${HOMOLOG_API_CONTAINER:-}" || echo "${HOMOLOG_WORKER_CONTAINER:-}")
-      [ -n "$src" ] || return 1
-      docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$src" 2>/dev/null | awk -v k="$key" 'index($0, k"=") == 1 {print substr($0, length(k) + 2); exit}'
-      ;;
-    file)
-      src=$([ "$svc" = api ] && echo "${HOMOLOG_API_ENV_FILE:-}" || echo "${HOMOLOG_WORKER_ENV_FILE:-}")
-      [ -n "$src" ] && [ -f "$src" ] || return 1
-      awk -v k="$key" 'index($0, k"=") == 1 {v = substr($0, length(k) + 2); gsub(/^["'\'']|["'\'']$/, "", v); print v; exit}' "$src"
-      ;;
-    *) return 1 ;;
-  esac
-}
 expect_flag() { # svc key expected
   local v
   if ! v=$(svc_env "$1" "$2"); then bad "$1: cannot read the service environment (HOMOLOG_SERVICE_ENV=$HOMOLOG_SERVICE_ENV)"; return; fi
@@ -59,6 +43,11 @@ expect_flag api OMNIRA_WAHA_ENABLED true
 expect_flag api OMNIRA_GROUP_CONVERSATIONS_ENABLED true
 expect_flag api OMNIRA_WORKSPACE_OPS_ENABLED true
 expect_flag worker OMNIRA_WAHA_ENABLED true
+# the services' own database: the homologation database the scripts read, never production (URL never printed: it holds a password)
+for svc in api worker; do
+  if dburl=$(svc_env "$svc" OMNIRA_DATABASE_URL); then service_db_check "$svc" "$dburl"; else bad "$svc: cannot read OMNIRA_DATABASE_URL"; fi
+  unset dburl
+done
 for svc in api worker; do
   envname=$(svc_env "$svc" OMNIRA_ENV || true)
   case $(printf '%s' "$envname" | tr 'A-Z' 'a-z') in
@@ -132,35 +121,10 @@ IFS=$'\t' read -r gcount genabled gconn <<<"${grp:-0	n/a	0}"
 [ "${gconn:-0}" = "1" ] && ok "group belongs to connection $HOMOLOG_CONNECTION_ID" || bad "group is not on connection $HOMOLOG_CONNECTION_ID"
 
 say "== 7. recipient allowlist"
-allow=$(svc_env worker OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST || true)
-if [ -z "$allow" ]; then
-  bad "worker OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST is NOT set: sends could reach anyone"
+if allow=$(svc_env worker OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST); then
+  allowlist_check "$allow" "$HOMOLOG_GROUP_JID" "$HOMOLOG_PARTICIPANTS" "${HOMOLOG_PARTICIPANT_IDS:-}"
 else
-  norm() { # same normalization as channels/application.recipientKey for phones; ids lowercased
-    local s; s=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | tr -d ' ')
-    case $s in
-      *@g.us|*@lid) printf '%s' "$s" ;;
-      *@c.us|*@s.whatsapp.net) printf '+%s' "${s%%@*}" ;;
-      *) printf '+%s' "${s#+}" ;;
-    esac
-  }
-  declare -A authorized=()
-  authorized[$(norm "$HOMOLOG_GROUP_JID")]=1
-  IFS=', ' read -r -a parts <<<"$HOMOLOG_PARTICIPANTS"
-  np=0
-  for p in "${parts[@]}"; do [ -n "$p" ] && { authorized[$(norm "$p")]=1; np=$((np + 1)); }; done
-  for p in ${HOMOLOG_PARTICIPANT_IDS:-}; do authorized[$(norm "${p%,}")]=1; done
-  [ $np -eq 2 ] && ok "2 authorized participants declared" || bad "HOMOLOG_PARTICIPANTS has $np entries (expected exactly 2)"
-  IFS=',; ' read -r -a entries <<<"$allow"
-  has_group=0; extra=0; count=0
-  for e in "${entries[@]}"; do
-    [ -n "$e" ] || continue
-    count=$((count + 1)); k=$(norm "$e")
-    [ "$k" = "$(norm "$HOMOLOG_GROUP_JID")" ] && has_group=1
-    if [ -z "${authorized[$k]:-}" ]; then extra=$((extra + 1)); bad "allowlist entry $(mask "$e") is not the test group nor an authorized participant"; fi
-  done
-  [ $has_group -eq 1 ] && ok "allowlist contains the test group" || bad "allowlist does not contain the test group"
-  [ $extra -eq 0 ] && ok "allowlist has only test destinations ($count entries)"
+  bad "cannot read the worker's OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST"
 fi
 
 say "== 8. Hub agent"

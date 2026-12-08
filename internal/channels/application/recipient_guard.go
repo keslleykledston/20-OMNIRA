@@ -35,11 +35,16 @@ type RecipientAllowlist struct {
 	blocked metric.Int64Counter
 }
 
-// ParseRecipientAllowlist parses a comma/semicolon/whitespace separated list of E.164 phones ("+5511..."), phone chat ids
+// ParseRecipientAllowlist parses a comma/semicolon/space/tab separated list of E.164 phones ("+5511..."), phone chat ids
 // ("5511...@c.us" / "@s.whatsapp.net"), LIDs ("...@lid") and group ids ("...@g.us"). Blank returns (nil, nil): no guard. Any entry
-// that is none of these is an error — a typo must not silently become "nothing allowed" or, worse, be ignored.
+// that is none of these is an error — a typo must not silently become "nothing allowed" or, worse, be ignored. A line break is an
+// error too: env readers (docker inspect, KEY=VALUE files, the preflight) disagree on multi-line values, so the value must be one line
+// for the preflight to see exactly the list the worker enforces.
 func ParseRecipientAllowlist(raw string) (*RecipientAllowlist, error) {
-	fields := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ';' || r == ' ' || r == '\n' || r == '\t' || r == '\r' })
+	if strings.ContainsAny(raw, "\n\r") {
+		return nil, fmt.Errorf("OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST: must be a single line (separate entries with commas)")
+	}
+	fields := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ';' || r == ' ' || r == '\t' })
 	if len(fields) == 0 {
 		return nil, nil
 	}
