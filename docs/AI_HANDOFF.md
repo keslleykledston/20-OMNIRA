@@ -1,34 +1,34 @@
-# Handoff — auditoria de simplificação do produto
+# Handoff — simplificação e recuperação do produto
 
-Atualizado em 2026-12-07. Branch `refactor/omnira-product-simplification`, baseline `950514ce`; `origin/main` contém `a6782bf3` adicional. Trabalho isolado em worktree; não integrar sem reconciliar mudanças paralelas. Handoff anterior preservado no histórico Git.
+Atualizado 2026-12-07 (Claude Code assumiu do Codex). Decisões, domínio, matriz e plano: [product/PRODUCT-RECOVERY.md](product/PRODUCT-RECOVERY.md). Benchmark: [product/MARKET-BENCHMARK.md](product/MARKET-BENCHMARK.md). Handoffs anteriores no histórico Git.
 
-## Objetivo e diagnóstico inicial
+## Onde está
 
-Produto: atendimento privado e em grupos, incluindo operação própria e delegada com isolamento de organizações. Avaliação ainda parcial: backend Go já é monólito modular, não há justificativa demonstrada para reconstrução integral. Preferir refatoração incremental após validar dados e fluxos reais.
+- Branch integradora `refactor/omnira-product-simplification`, worktree `/tmp/omnira-product-simplification` (não move entre discos; commits estão no `.git` principal). `origin/main` (`a6782bf3`) mesclado em `3c49dd8d`.
+- Sub-branches de fatias (worktrees em `/data/cafegpt/tmp/`): `simp/ingest` (`wt-simp-ingest`, migration 000208), `simp/groupconv` (`wt-simp-groupconv`, migration 000209). Integrar na branch integradora só após revisão e testes em Postgres real.
+- Patch da tentativa revertida de grupo×ocorrência: `/data/cafegpt/tmp/omnira-208-pg.patch` (não reaplicar: vazava por RLS de INSERT e sessão delegada).
+- Nada foi implantado, enviado (push), etiquetado ou executado em produção.
 
-- `migrations/000057*` criou grupos e mensagens de grupo separados de conversas por premissa de que grupos não tinham fila ou ticket; essa premissa conflita com novas jornadas. Preservar histórico e autores em qualquer consolidação.
-- `internal/hub/adapters/http.go` possui caminhos separados para caixa e mensagens delegadas; `internal/hub/application/authorization.go` valida associação, contrato, grant e escopo. Unificação deve preservar verificação e RLS.
-- `web/src/pages/ConversationsEntry.tsx` recarrega aplicação ao alternar contexto; caixas Hub e tenant têm implementações separadas. Investigar isolamento de estado antes de mudar.
-- `internal/channels/adapters/waha/webhook.go` descarta mensagens de grupos não habilitados. Avaliar impacto operacional antes de alterar ingestão.
-- Conector IXC declara falta de validação real. Testes unitários não demonstram operação externa, RLS nem E2E.
-- `docs/architecture/HUB-VERIFICATION-STATUS.md` contém registros de datas distintas; confirmar ambiente antes de inferir estado atual. `docs/AI_WORKFLOW.md` não existe no baseline.
+## Decisão
 
-## Alteração e segurança
+B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha paralela). Workspace único = operação `(tenant, acting)` explícita por aba sobre a API `/tenants/{t}` + `X-Omnira-Acting-As`; pilha `/hubs/{hub}/inbox` sai após paridade.
 
-`docker-compose.prod.yml` descreve stack de laboratório com autenticação mock, apesar do nome. Chaves WAHA fixas substituídas por `OMNIRA_WAHA_API_KEY` e `WAHA_API_KEY` obrigatórias; segunda variável é o hash conforme `.env.example`. Compose validado com valores fictícios, sem iniciar containers. Credenciais anteriormente versionadas devem ser consideradas expostas e rotacionadas no ambiente apropriado. A chave de criptografia fixa no mesmo arquivo também está exposta; não trocar sem plano de recriptografia e recuperação, pois dados existentes podem depender dela. Não houve alteração de produção.
+## Feito e verificado
 
-## Validações e próximos passos
+- `0d21fe20` `GET /me/operations` (flag `OMNIRA_WORKSPACE_OPS_ENABLED`, off). Teste em Postgres real, modo `enforce`: `scripts/test-integration-one.sh ./internal/hub/adapters TestMyOperations` PASS.
+- Vitest completo: 1347/1347 PASS.
+- Codex (antes): WAHA lab sem chave fixa; grupo sob limite de disco → 503; contexto delegado explícito preservado; retries WAHA configurados para sessões novas.
 
-- Auditoria paralela: testes unitários de Hub, tenancy, canais, grupos e conectores passaram; 71 testes selecionados de frontend passaram. Não provam integração real.
-- `go test ./...` passou no worktree. Build frontend passou no checkout original. Vitest completo: 1343 passaram, 1 falhou em `PlatformReleasesPage.test.tsx:885` (expectativa de data/hora); causa não investigada. Não confundir testes com validação E2E.
-- Prioridade: concluir diagnóstico com inventário e matriz de capacidades; testar banco isolado e jornadas reais; investigar ingestão de grupos, concorrência, revogação realtime e fluxo Hub; desenhar migração aditiva antes de consolidar modelos.
-- Não foram realizadas migrations, implantação, push, PR ou operações no banco de produção. Não há evidência suficiente para declarar cenários P0 aprovados.
+## Pendências e riscos conhecidos
 
-## Revisão de segurança — 2026-12-07
+- Chave de criptografia do Compose lab exposta no histórico: rotação exige plano de recriptografia; não rotacionar produção sem ordem.
+- Meta: mensagem de grupo seria ingerida como 1:1 (parser ignora grupo).
+- Perdas silenciosas: `@lid` sem `SenderAlt` e tipos não suportados → 400 (fatia G0 trata); outbox em quarentena sem alerta.
+- CRM `CreateContact` HTTP dentro da transação de ingestão pode duplicar contato no CRM em reentrega.
+- Jornadas E2E reais (telefone, WAHA, ERP) não executadas; IXC sem validação real.
 
-- WIP 68b9f727 revertida por 7dc1a9e4 antes de integração: `group_id` não está disponível na API e migration 208 foi retirada da branch. Histórico e proposta preservados nos commits 68b9f727 e bf3fe5fe; patch adicional em `/tmp/omnira-208-pg.patch`.
-- Revisão independente encontrou duas falhas: INSERT direto sem `group.read` na RLS e exposição por tarefas/solicitações externas ligadas simultaneamente a caso de grupo e sessão delegada. Auditar também `context_events`, `service_external_links`, `external_record_requests`, recibos e propostas antes de reintroduzir. Não interpretar ausência da funcionalidade como conclusão do requisito de produto.
-- PostgreSQL/NATS descartáveis iniciaram, porém migrador foi interrompido antes dos testes; 208 permanece NÃO VALIDADA. Antes da reintrodução testar SQL runtime adversarial, endpoints e revogação; validação do teste cross-tenant precisa chave inédita e erro específico.
-- Revisão Workspace: contexto global localStorage compartilhado entre abas, interceptor pode sobrescrever header delegado explícito e stream não depende do Hub. Troca sem reload permanece insegura; implantar contexto atômico por aba e geração por operação antes de trocar comportamento.
-- Interceptor Axios preserva cabeçalho de Hub explicitamente definido pela requisição mesmo após troca do Hub global. 87 testes frontend em 7 arquivos e `tsc --noEmit` passaram; requests sem escopo explícito, ABA e streams continuam pendentes. Reload permanece.
-- Após reversão 208, `GOMAXPROCS=2 go test -p 1 ./internal/servicectx/... ./internal/groups/adapters ./internal/channels/adapters/waha` passou; integrações condicionais não executadas.
+## Próximo passo executável
+
+1. Revisar e integrar `simp/ingest` e `simp/groupconv` (diff, testes Postgres, revisão independente).
+2. W2: Workspace por operação no frontend (`?op=`, `api(op)`, chaves de cache com operação, sem reload) atrás de flag.
+3. G2: espelhar mensagens novas de grupo em `messages`; envio ao grupo; finalizar sem contato.
