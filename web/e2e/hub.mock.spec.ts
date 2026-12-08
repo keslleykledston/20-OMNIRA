@@ -252,7 +252,11 @@ test('NorteNet com contexto completo: a MESMA caixa da instância, agindo como a
   const card = page.getByRole('complementary', { name: 'Detalhes do atendimento' });
   await expect(card).toContainText('Maria Souza');
   await expect(card).toContainText('Cliente');
-  await expect(card).toContainText('chegam na próxima etapa');
+  // O aviso "… chegam na próxima etapa" saiu em aafaa958 (ADR-0040 fase 04a), quando classificar/editar o contato, chamado, notas e
+  // histórico passaram a existir no contexto delegado. O equivalente atual: o cartão diz por qual Hub se atende e declara o que NÃO
+  // está liberado para este acesso (sem attendance.history no grant deste mock).
+  await expect(card).toContainText('Atendendo NorteNet pelo Hub');
+  await expect(card.getByRole('note')).toHaveText('O histórico dos atendimentos anteriores não está liberado para você nesta empresa.');
   await expect(page.getByText('Respondendo como')).toHaveCount(0); // não é a visão de texto do Hub
 
   // o menu lateral só tem as conversas e nomeia a instância; nenhum seletor de instância
