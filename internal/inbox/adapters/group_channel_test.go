@@ -49,7 +49,16 @@ func TestGroupConversationChannelSaysWhetherTheGroupCanBeAnswered(t *testing.T) 
 		t.Cleanup(func() { _, _ = seed.Exec(context.Background(), `DELETE FROM users WHERE id=$1`, u) })
 		return u
 	}
-	supervisor, agent := member("tenant_supervisor"), member("tenant_agent")
+	supervisor, plainAgent := member("tenant_supervisor"), member("tenant_agent")
+	// a custom role without group permissions (tenant_agent holds group.read since 000211)
+	noGroupsRole := uuid.New()
+	exec(`INSERT INTO roles (id, tenant_id, key, name) VALUES ($1,$2,$3,'Agente sem grupos')`, noGroupsRole, tenant, "agent-no-groups-"+noGroupsRole.String())
+	exec(`INSERT INTO role_permissions (role_id, permission_key) SELECT $1, rp.permission_key FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
+		WHERE r.tenant_id IS NULL AND r.key = 'tenant_agent' AND rp.permission_key NOT LIKE 'group.%'`, noGroupsRole)
+	agent := uuid.New()
+	exec(`INSERT INTO users (id, external_subject, email, status) VALUES ($1,$2,$3,'active')`, agent, agent.String(), agent.String()+"@example.com")
+	exec(`INSERT INTO memberships (tenant_id, user_id, role_id, status) VALUES ($1,$2,$3,'active')`, tenant, agent, noGroupsRole)
+	t.Cleanup(func() { _, _ = seed.Exec(context.Background(), `DELETE FROM users WHERE id=$1`, agent) })
 	groupConv := func(provider, kind, jid string) uuid.UUID {
 		conn, group, conv := uuid.New(), uuid.New(), uuid.New()
 		exec(`INSERT INTO channel_connections(id,tenant_id,channel,provider,provider_kind,external_number_id,status,capabilities)
@@ -77,5 +86,8 @@ func TestGroupConversationChannelSaysWhetherTheGroupCanBeAnswered(t *testing.T) 
 	}
 	if code, _ := channel(agent, onWaha); code != http.StatusNotFound {
 		t.Fatalf("an agent without group.read: %d, want 404", code)
+	}
+	if code, _ := channel(plainAgent, onWaha); code != http.StatusOK {
+		t.Fatalf("a tenant_agent (group.read since 000211): %d, want 200", code)
 	}
 }

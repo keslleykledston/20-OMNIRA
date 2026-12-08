@@ -307,6 +307,10 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 		where += " AND (" + activity + ",c.id) < (" + arg(cursor.Timestamp) + "," + arg(cursor.ID) + ")"
 	}
 	limit := arg(opts.Limit + 1)
+	// JIT off for THIS request's transaction (as the Hub's noJIT): the policies make the plan look costly, so PostgreSQL spent 2.7–3.0 s
+	// JIT-compiling ~870 functions per page at 10k open conversations; with JIT off the same handler answers in ~0.76 s (docs/perf/RLS-BENCHMARK.md).
+	// Transaction-local, best effort.
+	_, _ = platformdb.QuerierFromContext(r.Context(), h.pool).Exec(r.Context(), `SELECT set_config('jit', 'off', true)`)
 	rows, err := platformdb.QuerierFromContext(r.Context(), h.pool).Query(r.Context(), `
 		SELECT c.id,c.contact_id,c.channel_connection_id,c.status,c.title,c.assigned_to_user_id,c.queue_id,
 		       `+displayNameSQL+`,coalesce(co.phone_e164,''),t.status,t.priority,c.crm_contact_id,c.created_at,c.updated_at,
