@@ -5,7 +5,7 @@ Atualizado 2026-12-07 (Claude Code assumiu do Codex). Decisões, domínio, matri
 ## Onde está
 
 - Branch integradora `refactor/omnira-product-simplification`, worktree `/tmp/omnira-product-simplification` (não move entre discos; commits estão no `.git` principal). `origin/main` (`a6782bf3`) mesclado em `3c49dd8d`.
-- Sub-branches de fatias (worktrees em `/data/cafegpt/tmp/`): `simp/ingest` (`wt-simp-ingest`, migration 000208), `simp/groupconv` (`wt-simp-groupconv`, migration 000209). Integrar na branch integradora só após revisão e testes em Postgres real.
+- Sub-branches de fatias (worktrees em `/data/cafegpt/tmp/`): `simp/ingest` (`wt-simp-ingest`, migration 000208), `simp/groupconv` (`wt-simp-groupconv`, migration 000209), `simp/group-messages` (`wt-simp-gmsg`, migration 000210: G2 entrada de mensagens de grupo em `messages`, finalizar grupo, SSE sem vazamento de grupo; ver ADR-0061 "G2"). Integrar na branch integradora só após revisão e testes em Postgres real.
 - Patch da tentativa revertida de grupo×ocorrência: `/data/cafegpt/tmp/omnira-208-pg.patch` (não reaplicar: vazava por RLS de INSERT e sessão delegada).
 - Nada foi implantado, enviado (push), etiquetado ou executado em produção.
 
@@ -31,4 +31,4 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 
 1. Revisar e integrar `simp/ingest` e `simp/groupconv` (diff, testes Postgres, revisão independente).
 2. W2: Workspace por operação no frontend (`?op=`, `api(op)`, chaves de cache com operação, sem reload) atrás de flag.
-3. G2: espelhar mensagens novas de grupo em `messages`; envio ao grupo; finalizar sem contato.
+3. G2b: envio ao grupo pela entrega comum (G2 entrada + finalizar feitos em `simp/group-messages`; frontend do grupo no inbox é outra fatia).

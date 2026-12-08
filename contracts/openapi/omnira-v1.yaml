@@ -3578,8 +3578,8 @@ paths:
           schema: { type: string, enum: [unclassified, customer, internal, other, spam] }
         - name: conversation_kind
           in: query
-          description: 'ADR-0018. Omitted = every kind except `internal` (conversations with staff are kept but are not attendance); ask for `internal` explicitly. `internal` also returns the conversations of contacts declared internal (team on a personal number, partners, suppliers), which otherwise stay in the default list.'
-          schema: { type: string, enum: [internal, customer_service, external_other, unclassified] }
+          description: 'ADR-0018. Omitted = every kind except `internal` (conversations with staff are kept but are not attendance); ask for `internal` explicitly. `internal` also returns the conversations of contacts declared internal (team on a personal number, partners, suppliers), which otherwise stay in the default list. `group` (ADR-0061, only while OMNIRA_GROUP_CONVERSATIONS_ENABLED is on; 400 otherwise): the WhatsApp groups'' conversations, which are also in the default list then. Only a person whose role holds `group.read` ever sees them (RLS).'
+          schema: { type: string, enum: [internal, customer_service, external_other, unclassified, group] }
       responses:
         '200':
           description: A page of conversations
@@ -7870,7 +7870,11 @@ components:
         id: { type: string, format: uuid }
         contact_id: { type: string, format: uuid, description: 'Absent for an internal conversation: staff are never contacts (ADR-0018)' }
         internal_user_id: { type: string, format: uuid, description: 'The verified staff member of an internal conversation' }
-        conversation_kind: { type: string, enum: [internal, customer_service, external_other, unclassified], description: 'Derived from who takes part (ADR-0018). There is no "mixed" kind.' }
+        conversation_kind: { type: string, enum: [internal, customer_service, external_other, unclassified, group], description: 'Derived from who takes part (ADR-0018). There is no "mixed" kind. `group`: a WhatsApp group''s conversation (ADR-0061): no contact, contact_name is the group''s name.' }
+        wa_group_id: { type: string, format: uuid, description: 'Group conversations only (ADR-0061): the WhatsApp group (wa_groups.id)' }
+        group_name: { type: string, description: 'Group conversations only (ADR-0061 G2): the group''s name' }
+        group_account_id: { type: string, format: uuid, description: 'Group conversations only (ADR-0061 G2): the company (customer account) the group belongs to (wa_groups.account_id); absent when none is linked' }
+        group_account_name: { type: string, description: 'Group conversations only (ADR-0061 G2): that company''s name' }
         has_unclassified_participants: { type: boolean, description: 'At least one participant is not classified yet (or an identity conflict is open)' }
         channel_connection_id: { type: string, format: uuid }
         status: { type: string, example: open }
@@ -8099,6 +8103,10 @@ components:
         media_text_suspicious:
           type: boolean
           description: The text looks like it is giving instructions to an AI model.
+        author_participant_id: { type: string, format: uuid, description: 'Messages of a group conversation only (ADR-0061 G2): the channel participant who wrote it in the group' }
+        author_name: { type: string, description: 'Group messages only: the bound contact''s name, else the name the author declared on WhatsApp (untrusted label)' }
+        author_phone: { type: string, description: 'Group messages only: E.164 of the bound contact, else the number of the author''s WhatsApp address when it carries one; absent for an opaque address (@lid)' }
+        reply_to_message_id: { type: string, format: uuid, description: 'Group messages only: the quoted message, when it is in the same conversation' }
     MessagePage:
       type: object
       required: [items, has_more, count, limit]
@@ -8182,6 +8190,7 @@ components:
           type: object
           description: 'References only. message_received {message_id, direction, status}; message_status {message_id, status}; conversation_updated {reason, assigned_to_user_id, status, control_kind, control_version}.'
           additionalProperties: true
+        group: { type: boolean, description: 'ADR-0061 G2: true on an event of a WhatsApp group''s conversation (set by the server from the database). Such events reach only a person whose role holds `group.read`; never a Hub agent.' }
     CreateConnectionRequest:
       type: object
       required: [risk_acknowledged]
