@@ -7,6 +7,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { render } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderAt } from './testUtils';
+import { setSoftSwitch } from '../lib/workspaceContext';
 
 vi.mock('axios');
 const switchTenant = vi.hoisted(() => vi.fn());
@@ -30,9 +31,12 @@ let hubs: { id: string; name: string; role: string }[] = [{ id: 'hub-1', name: '
 let companiesByHub: Record<string, typeof companies> = {};
 let probeFails = false;
 
+let operations: unknown[] | null = null;
 function serve() {
   vi.mocked(axios.get).mockImplementation(async (url: string) => {
     const u = String(url);
+    if (u.endsWith('/me/operations')) return operations ? { data: operations } : Promise.reject({ response: { status: 404 } });
+    if (u.includes('/inbox/conversations')) return { data: { items: [], has_more: false } };
     if (u.endsWith('/hubs')) return { data: { items: hubs } };
     if (u.endsWith('/tenants')) return { data: mine };
     if (u.includes('/hubs/') && u.endsWith('/inbox')) {
@@ -57,6 +61,8 @@ beforeEach(() => {
   companiesByHub = {};
   hubs = [{ id: 'hub-1', name: 'K3G', role: 'hub_agent' }];
   probeFails = false;
+  operations = null;
+  setSoftSwitch(false);
   switchTenant.mockReset();
   enterDelegatedInstance.mockReset();
   leaveDelegatedInstance.mockReset();
@@ -317,6 +323,46 @@ describe('Conversas tabs', () => {
       await waitFor(() => expect(screen.queryByRole('alert')).not.toBeNull(), { timeout: 3000 });
       expect(screen.getByRole('alert')).toHaveTextContent('Você não tem mais acesso a esta instância');
       expect(screen.queryByText('Caixa completa da instância')).toBeNull();
+    });
+  });
+
+  // W3/W4 (docs/product/PRODUCT-RECOVERY.md §5.1): member AND delegate of the same instance are two operations; `?hub=` names the delegated one.
+  describe('Workspace operations (OMNIRA_WORKSPACE_OPS_ENABLED)', () => {
+    beforeEach(() => {
+      mine = [T1];
+      companies = [{ id: 'T1', name: 'Alfa', full_context: true }];
+      operations = [
+        { key: 'm:T1', tenant_id: 'T1', tenant_name: 'Alfa', acting: 'member' },
+        { key: 'h:hub-1:T1', tenant_id: 'T1', tenant_name: 'Alfa', acting: 'hub:hub-1', hub_id: 'hub-1', hub_name: 'K3G' },
+      ];
+    });
+
+    it('on: the operations panel replaces the tabs on wide screens, and ?hub= enters the delegated operation of an own instance', async () => {
+      setSoftSwitch(true);
+      renderAt(<ConversationsEntry />, '/inbox?instancia=T1&hub=hub-1');
+      await waitFor(() => expect(enterDelegatedInstance).toHaveBeenCalledTimes(1));
+      expect(enterDelegatedInstance.mock.calls[0].slice(0, 3)).toEqual(['T1', 'hub-1', 'Alfa']);
+      expect(switchTenant).not.toHaveBeenCalled();
+      expect(screen.getByRole('navigation', { name: 'Operações' })).toBeInTheDocument();
+    });
+
+    it('on: a ?hub= the Hub no longer opens shows the access-lost notice, never the member view in its place', async () => {
+      setSoftSwitch(true);
+      companies = [{ id: 'T1', name: 'Alfa', full_context: false }];
+      renderAt(<ConversationsEntry />, '/inbox?instancia=T1&hub=hub-1');
+      expect(await screen.findByRole('navigation', { name: 'Operações' })).toBeInTheDocument();
+      await waitFor(() => expect(screen.queryByText('Caixa completa da instância')).toBeNull());
+      expect(enterDelegatedInstance).not.toHaveBeenCalled();
+      expect(switchTenant).not.toHaveBeenCalled();
+    });
+
+    it('off: ?hub= is ignored, no panel, the screen asks nothing new (today behaviour)', async () => {
+      vi.mocked(axios.get).mockClear();
+      renderAt(<ConversationsEntry />, '/inbox?instancia=T1&hub=hub-1');
+      expect(await screen.findByText('Caixa completa da instância')).toBeInTheDocument();
+      expect(screen.queryByRole('navigation', { name: 'Operações' })).toBeNull();
+      expect(enterDelegatedInstance).not.toHaveBeenCalled();
+      expect(vi.mocked(axios.get).mock.calls.some((c) => String(c[0]).endsWith('/me/operations'))).toBe(false);
     });
   });
 });

@@ -147,7 +147,8 @@ export default function ConversationsEntry() {
   const own = mine.data ?? [];
   const run = (n: NonNullable<Nav>) => {
     if (n.kind === 'switch') switchTenant(n.id, () => goToContext(targetUrl(n.id)));
-    else if (n.kind === 'enter') enterDelegatedInstance(n.id, n.hub, n.name, hubOp ? () => goToContext(`${window.location.pathname}${window.location.search}`) : goToContext);
+    else if (n.kind === 'enter' && hubOp) enterDelegatedInstance(n.id, n.hub, n.name, () => goToContext(`${window.location.pathname}${window.location.search}`));
+    else if (n.kind === 'enter') enterDelegatedInstance(n.id, n.hub, n.name);
     else {
       if (!leaveDelegatedInstance(own)) return;
       goToContext(`${window.location.pathname}${window.location.search}`);
