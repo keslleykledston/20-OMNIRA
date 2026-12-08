@@ -13,6 +13,8 @@ import HubInboxPage from './HubInboxPage';
 import InboxWorkspace from './InboxWorkspace';
 import { goToContext, softSwitchEnabled } from '../lib/workspaceContext';
 import OperationsPanel from '../components/workspace/OperationsPanel';
+import AggregateInbox from '../components/workspace/AggregateInbox';
+import { AGGREGATE_VIEW } from '../lib/workspaceAggregate';
 import { OPS_KEY, openOperation, workspaceOpsAPI } from '../lib/workspaceOps';
 
 // "Conversas" (ADR-0039, ADR-0040). A person who serves ONE company keeps the full workspace of that company, unchanged. A person who can serve TWO OR
@@ -29,6 +31,10 @@ import { OPS_KEY, openOperation, workspaceOpsAPI } from '../lib/workspaceOps';
 // Workspace operations (W3/W4, OMNIRA_WORKSPACE_OPS_ENABLED): with 2+ operations (GET /me/operations) the tabs give way, on wide screens, to the
 // operations panel (components/workspace/OperationsPanel.tsx), and `?hub=<id>` names the delegated operation of an instance, so a person who is a
 // member AND a delegate of the same instance has two operations here too. Flag off (route absent): `hub` is ignored and nothing below changes.
+// "Todas as operações" (`?visao=todas`, docs/product/W5-W6-PARITY.md): with the panel (2+ operations) one list of what every operation holds, each
+// row labelled with its operation (components/workspace/AggregateInbox.tsx). It reads each operation with its own acting value and needs no session
+// change: while it is on screen no navigation runs; opening a row hands the conversation to its operation (openOperation, no reload).
+const ALL_TAB = '__todas__';
 const REFRESH_MS = 15_000;
 // One automatic navigation per target: if storage refuses it the page would otherwise reload forever.
 const NAV_TRIED = 'omnira.conversas.navTried';
@@ -127,13 +133,14 @@ export default function ConversationsEntry() {
   const delegated = hubOp || (!!activeInstance && !activeInstance.member && !!activeInstance.fullContext && !!activeInstance.hubId);
   const delegatedHub = hubOp ? wantedHub : activeInstance?.hubId;
   const panelShown = !wantsClassic && !loading && operations.length >= 2;
+  const aggregateShown = panelShown && params.get('visao') === AGGREGATE_VIEW;
 
   // What the session has to be, for the tab on screen, and the one navigation that gets it there (see the header of this file).
   // Tabs for two or more instances; also for a person whose ONLY instance is one they attend through the Hub with the full context (they have no workspace
   // of their own to fall back to, and that instance has to be entered in the delegated context).
   const tabsShown = !wantsClassic && !loading && (instances.length >= 2 || instances.some((i) => !i.member && !!i.fullContext) || panelShown);
   let nav: Nav = null;
-  if (!wantsClassic && !loading && listsTrusted && !hubLost) {
+  if (!wantsClassic && !loading && listsTrusted && !hubLost && !aggregateShown) {
     if (asMember && (acting || active !== current) && tabsShown) nav = { kind: 'switch', id: active };
     else if (delegated && tabsShown && (!acting || actingHub !== delegatedHub || active !== current)) nav = { kind: 'enter', id: active, hub: delegatedHub!, name: activeInstance!.name };
     else if (!delegated && !(asMember && tabsShown) && acting) nav = { kind: 'leave' };
@@ -193,8 +200,13 @@ export default function ConversationsEntry() {
   }
 
   // What waits for an answer, per tab.
-  const items = instances.map((i) => ({ id: i.id, label: i.name, count: i.unanswered }));
+  const items = [...(panelShown ? [{ id: ALL_TAB, label: 'Todas' }] : []), ...instances.map((i) => ({ id: i.id, label: i.name, count: i.unanswered }))];
+  const openAll = () => setParams({ visao: AGGREGATE_VIEW });
   const select = (id: string) => {
+    if (id === ALL_TAB) {
+      openAll();
+      return;
+    }
     const target = instances.find((i) => i.id === id);
     if (target?.member && (id !== current || acting)) {
       // another instance of one's own: a full navigation, as the instance switcher does
@@ -217,8 +229,12 @@ export default function ConversationsEntry() {
     </div>
   );
 
+  const here = { tenantId: current, actingHub: acting ? actingHub : '' };
+  const open = (op: (typeof operations)[number], conversationId?: string) => openOperation(op, conversationId, here, (path) => navigate(path));
   let body: React.ReactNode;
-  if (lost) {
+  if (aggregateShown) {
+    body = <AggregateInbox operations={operations} onOpen={open} />;
+  } else if (lost) {
     body = <AccessLostNotice />;
   } else if (asMember) {
     body = !nav ? <InboxWorkspace key={active} /> : navBlocked ? stuck : <LoadingState message="Abrindo a instância…" />;
@@ -238,7 +254,13 @@ export default function ConversationsEntry() {
   }
 
   const tabs = (
-    <Tabs aria-label="Instâncias" items={items} value={items.some((i) => i.id === active) ? active : ''} onChange={select} className={`shrink-0 px-2${panelShown ? ' lg:hidden' : ''}`} />
+    <Tabs
+      aria-label="Instâncias"
+      items={items}
+      value={aggregateShown ? ALL_TAB : items.some((i) => i.id === active) ? active : ''}
+      onChange={select}
+      className={`shrink-0 px-2${panelShown ? ' lg:hidden' : ''}`}
+    />
   );
   if (!panelShown) {
     return (
@@ -248,15 +270,16 @@ export default function ConversationsEntry() {
       </div>
     );
   }
-  const here = { tenantId: current, actingHub: acting ? actingHub : '' };
   return (
     <div className="flex h-full min-h-0">
       <div className="hidden lg:flex">
         <OperationsPanel
           operations={operations}
           current={here}
-          onOpen={(op, conversationId) => openOperation(op, conversationId, here, (path) => navigate(path))}
+          onOpen={open}
           activeLimited={activeInstance && !activeInstance.member && !delegated ? activeInstance.id : undefined}
+          onOpenAll={openAll}
+          allActive={aggregateShown}
         />
       </div>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">

@@ -54,7 +54,9 @@ async function install(page: Page, opts: { opsRoute: boolean; slowMainListOfA?: 
       // the mock server refuses a request whose acting value does not match the tenant (as the real middleware does)
       const ok = tenant === A ? acting === undefined || acting === 'member' : tenant === B ? acting === `hub:${HUB}` : false;
       if (!ok) return route.fulfill({ status: 404, body: 'not found' });
-      const items = tenant === A ? [conv(A1, 'Cliente Alfa')] : [conv(B1, 'Cliente Beta'), conv(GB, 'x', { conversation_kind: 'group', wa_group_id: 'g', group_name: 'Grupo do Hub' })];
+      const items = tenant === A
+        ? [conv(A1, 'Cliente Alfa', { queue_name: 'Financeiro' })]
+        : [conv(B1, 'Cliente Beta', { queue_name: 'Suporte', assigned_to_user_id: 'u9', assigned_to_name: 'Bia' }), conv(GB, 'x', { conversation_kind: 'group', wa_group_id: 'g', group_name: 'Grupo do Hub' })];
       if (sub === 'inbox/conversations') {
         if (url.searchParams.get('waiting') === 'true') return json(route, { items, has_more: false });
         if (tenant === A && opts.slowMainListOfA) await new Promise((r) => setTimeout(r, opts.slowMainListOfA));
@@ -131,5 +133,44 @@ test('without the Workspace operations route the screen is the one of today (tab
   // only the boot probe asked for the operations; the screen did not
   expect(seen.filter((s) => s.path === '/me/operations').length).toBe(1);
   expect(await page.evaluate(() => sessionStorage.getItem('actingHub') ?? '')).toBe('');
+  expectNoWrongActing(seen);
+});
+
+test('"Todas as operações": one list of every operation, labelled, filtered on the server, opening in its own operation', async ({ page }) => {
+  const seen = await install(page, { opsRoute: true });
+  await page.goto('/inbox');
+  await page.getByRole('navigation', { name: 'Operações' }).getByRole('button', { name: 'Todas as operações' }).click();
+  await expect(page).toHaveURL(/visao=todas/);
+  const all = page.getByRole('region', { name: 'Todas as operações' });
+  await expect(all.getByRole('button', { name: 'Cliente Alfa, ISP Alfa' })).toBeVisible();
+  const beta = all.getByRole('button', { name: 'Cliente Beta, ISP Beta · via K3G Hub' });
+  await expect(beta).toBeVisible();
+  await expect(beta.getByText('Suporte')).toBeVisible();
+  await expect(beta.getByText('Bia')).toBeVisible();
+  await expect(all.getByRole('button', { name: 'Grupo do Hub, ISP Beta · via K3G Hub' })).toBeVisible();
+  // the filters are the list's own parameters, sent to each operation with its own acting value
+  await all.getByLabel('Tipo de conversa').selectOption('group');
+  await expect.poll(() => seen.filter((s) => s.query.includes('conversation_kind=group')).map((s) => `${s.path} ${s.acting}`).sort()).toEqual([
+    `/tenants/${A}/inbox/conversations member`,
+    `/tenants/${B}/inbox/conversations hub:${HUB}`,
+  ]);
+  await all.getByLabel('Tipo de conversa').selectOption('');
+  await page.evaluate(() => ((window as unknown as { __marker: number }).__marker = 7));
+  await beta.click();
+  await expect(page).toHaveURL(new RegExp(`instancia=${B}&hub=${HUB}&conversation_id=${B1}`));
+  expect(await page.evaluate(() => (window as unknown as { __marker?: number }).__marker)).toBe(7);
+  expect(await page.evaluate(() => [sessionStorage.getItem('tenantId'), sessionStorage.getItem('actingHub')])).toEqual([B, HUB]);
+  expectNoWrongActing(seen);
+});
+
+test('"Todas" on a phone: a tab, a full-width list, and a row opens its conversation', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const seen = await install(page, { opsRoute: true });
+  await page.goto('/inbox');
+  await page.getByRole('tablist', { name: 'Instâncias' }).getByRole('tab', { name: /Todas/ }).click();
+  const all = page.getByRole('region', { name: 'Todas as operações' });
+  await expect(all).toBeVisible();
+  await all.getByRole('button', { name: 'Cliente Alfa, ISP Alfa' }).click();
+  await expect(page).toHaveURL(new RegExp(`instancia=${A}&conversation_id=${A1}`));
   expectNoWrongActing(seen);
 });
