@@ -163,3 +163,13 @@ Com `OMNIRA_GROUP_CONVERSATIONS_ENABLED` ligado. Um só mecanismo de envio: o do
   O backfill de contexto continua sem `from_me`.
 - **Pendências.** Tráfego real (WAHA GOWS em grupo: forma do id na resposta e no eco, `reply_to` em mídia, acks por participante) não
   verificado; nenhuma mensagem real enviada.
+
+### Revisão Codex de 000211/000212 (2026-12-08)
+
+Zero CRITICAL/HIGH. Dois MEDIUM, tratados:
+- **Eco de arquivo durante a resposta do envio** podia duplicar a mensagem (a ingestão não via o id ainda não confirmado; o `DELETE` do worker
+  não via a linha da ingestão). Agora os dois lados tomam `pg_advisory_xact_lock` por conversa de grupo (`dropDeviceTwin` e
+  `mirrorDeviceMessage`): o eco espera o commit do envio e se reconhece como nosso. `TestG2bAnEchoDuringTheSendAnswerIsNotDuplicated` falha sem a
+  trava (2 linhas) e passa com ela.
+- **Ordem da reversão da 000212:** primeiro a api/worker sem G2b, depois o down (comentário no `.down.sql`). O inverso perde mensagens do
+  celular, que o gatilho restaurado recusa.

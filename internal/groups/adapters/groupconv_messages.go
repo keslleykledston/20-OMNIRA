@@ -197,6 +197,10 @@ func mirrorDeviceMessage(ctx context.Context, q platformdb.Querier, tenant, conn
 	if err != nil {
 		return err
 	}
+	// the delivery worker takes the same lock while it records the provider id of a send (dropDeviceTwin): the check below then sees it
+	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('omnira.group-echo:' || $1::text, 0))`, conversation.String()); err != nil {
+		return err
+	}
 	tail := wahaIDTail(msg.ProviderMessageID)
 	// The echo of OMNIRA's own send: the stored provider id (after the send), the reserved id (text, committed BEFORE the send), or the bare id
 	// of a message of this conversation. A file's echo that beats the send's answer is recorded here as "device" and removed by the delivery

@@ -548,3 +548,58 @@ func TestG2bTheEchoOfOurSendIsStoredOnceAndPhoneMessagesAreDevice(t *testing.T) 
 		t.Fatalf("a phone message opened an attendance: %d conversations", n)
 	}
 }
+
+// Codex MEDIUM (G2b): a file's echo that arrives WHILE the delivery worker is recording the provider id (its transaction not committed yet)
+// used to miss both guards: the intake could not see the uncommitted id, and the worker's DELETE could not see the intake's row. With the
+// group-echo lock on both sides the intake waits for the worker's commit and then recognizes the message as ours: stored once.
+func TestG2bAnEchoDuringTheSendAnswerIsNotDuplicated(t *testing.T) {
+	g := newG2(t, true)
+	group := g.group(g.tenant, g.conn, jid1, "Grupo NOC", true)
+	g.process("in1", groupMsg(g.conn, jid1, "false_"+jid1+"_IN1_111@lid", "bom dia", time.Now().UTC().Add(-time.Minute)))
+	conv := g.openConversations(group)[0]
+	supervisor := g.member(g.tenant, "tenant_supervisor", "active")
+	file := uuid.New()
+	g.exec(`INSERT INTO messages (id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, status, sent_by_user_id, idempotency_key)
+		VALUES ($1,$2,$3,$4,'outbound','image','print','queued',$5,'g2b-race-1')`, file, g.tenant, conv, g.conn.ID, supervisor)
+	sentID := "true_" + jid1 + "_RACE1_5511900000000@c.us"
+	echoID := "true_" + jid1 + "_RACE1_5511900000000@lid" // the same message under the other participant form: no unique-key collision to hide the race
+
+	ds := delivery.NewPostgresOutboundStore(g.app)
+	marked, release, sent := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		sent <- ds.RunForMessage(g.ctx, file, func(ctx context.Context) error {
+			if err := ds.MarkSent(ctx, file, sentID); err != nil {
+				return err
+			}
+			close(marked)
+			<-release // the worker's transaction stays open while the echo arrives
+			return nil
+		})
+	}()
+	select {
+	case <-marked:
+	case err := <-sent:
+		t.Fatalf("MarkSent: %v", err)
+	}
+	echoed := make(chan error, 1)
+	go func() {
+		m := groupMsg(g.conn, jid1, echoID, "print", time.Now().UTC())
+		m.FromMe, m.AuthorJID = true, "5511900000000@c.us"
+		_, _, err := g.intake.ProcessGroupMessage(g.ctx, g.conn, "race-echo", "message.any", "digest-race-echo", m)
+		echoed <- err
+	}()
+	time.Sleep(500 * time.Millisecond) // the echo now runs (or waits) against the uncommitted send
+	close(release)
+	if err := <-sent; err != nil {
+		t.Fatalf("send transaction: %v", err)
+	}
+	if err := <-echoed; err != nil {
+		t.Fatalf("echo intake: %v", err)
+	}
+	if n := g.count(`SELECT count(*) FROM messages WHERE conversation_id=$1 AND direction='outbound'`, conv); n != 1 {
+		t.Fatalf("the file was stored %d times, want once", n)
+	}
+	if n := g.count(`SELECT count(*) FROM messages WHERE id=$1 AND status='sent' AND provider_message_id=$2 AND sent_by_user_id=$3`, file, sentID, supervisor); n != 1 {
+		t.Fatal("the person's message must keep the provider id and its author")
+	}
+}

@@ -258,7 +258,14 @@ func (s *PostgresOutboundStore) dropDeviceTwin(ctx context.Context, messageID uu
 	if err != nil {
 		return err
 	}
-	_, err = platformdb.QuerierFromContext(ctx, s.pool).Exec(ctx, `
+	q := platformdb.QuerierFromContext(ctx, s.pool)
+	// serialize with the group intake (mirrorDeviceMessage takes the same lock): until this transaction commits the provider id, an echo
+	// waits, and then recognizes the message as ours; an echo recorded before this point is visible to the DELETE below (Codex MEDIUM).
+	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('omnira.group-echo:' || conversation_id::text, 0))
+		FROM messages WHERE tenant_id = $1 AND id = $2 AND in_group_conversation`, tenantID, messageID); err != nil {
+		return fmt.Errorf("channel delivery: lock the group conversation echo: %w", err)
+	}
+	_, err = q.Exec(ctx, `
 		DELETE FROM messages d
 		USING messages m
 		WHERE m.tenant_id = $1 AND m.id = $2 AND m.in_group_conversation

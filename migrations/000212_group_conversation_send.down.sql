@@ -1,4 +1,6 @@
 -- Restores migration 000209's rule: nothing is sent to a group conversation. Rows already written stay.
+-- ORDER (Codex MEDIUM): roll back the api/worker to a build without G2b FIRST, then run this down. With G2b code still running, the group
+-- intake writes phone-typed ("device") outbound rows; this trigger refuses them and the whole group message transaction is lost.
 CREATE OR REPLACE FUNCTION messages_no_group_outbound() RETURNS TRIGGER
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
