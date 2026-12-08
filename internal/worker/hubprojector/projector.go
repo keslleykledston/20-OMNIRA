@@ -59,6 +59,8 @@ func (p *Projector) WithLookbackDays(days int) *Projector {
 //   - src is empty unless the contract is live and the hub active, so a revoked/expired/suspended relationship
 //     removes every row of the pair in the same statement.
 //   - internal (staff) conversations are never projected; closed ones only inside the lookback window.
+//   - a WhatsApp group's conversation (ADR-0061 G4) only when the pair's contract delegates group.read (its ceiling); the name shown is the group's.
+//     Who may read the item is still RLS (group.read through this hub and the contract's queue scope, migration 000214).
 //   - unread_count = customer messages since the last successful operator reply (same rule as the tenant inbox's "waiting").
 //   - sla_due_at is not projected: the platform has no contractual SLA source yet (the tenant inbox only has display thresholds).
 //   - rows are rewritten only when a projected value changed, so an idempotent run does not churn version/updated_at.
@@ -71,9 +73,12 @@ WITH live AS (
     AND c.status = 'active' AND c.valid_from <= now() AND (c.valid_until IS NULL OR c.valid_until > now())
     AND h.status = 'active'
 ),
+groups_delegated AS (
+  SELECT 1 FROM hub_tenant_service_contracts c WHERE c.hub_id = $1 AND c.tenant_id = $2 AND 'group.read' = ANY (c.delegable_permissions)
+),
 src AS (
   SELECT c.id AS conversation_id, c.queue_id, c.assigned_to_user_id AS assigned_user_id,
-         COALESCE(ct.display_name, '') AS customer_name,
+         COALESCE(ct.display_name, wg.name, '') AS customer_name,
          COALESCE(cc.channel, '') AS channel,
          c.status AS status,
          COALESCE(tk.priority, 'normal') AS priority,
@@ -81,6 +86,7 @@ src AS (
          COALESCE(w.unread, 0) AS unread_count
   FROM conversations c
   LEFT JOIN contacts ct ON ct.tenant_id = c.tenant_id AND ct.id = c.contact_id
+  LEFT JOIN wa_groups wg ON wg.tenant_id = c.tenant_id AND wg.id = c.wa_group_id
   LEFT JOIN channel_connections cc ON cc.tenant_id = c.tenant_id AND cc.id = c.channel_connection_id
   LEFT JOIN LATERAL (SELECT m.created_at FROM messages m
         WHERE m.tenant_id = c.tenant_id AND m.conversation_id = c.id
@@ -97,7 +103,7 @@ src AS (
                 '-infinity'::timestamptz)) w ON true
   WHERE c.tenant_id = $2
     AND c.conversation_kind <> 'internal'
-    AND c.wa_group_id IS NULL -- GROUPCONV.1: a WhatsApp group's conversation is never served to a Hub (a trigger on hub_inbox_items refuses it too)
+    AND (c.wa_group_id IS NULL OR EXISTS (SELECT 1 FROM groups_delegated)) -- ADR-0061 G4 (the trigger on hub_inbox_items refuses it otherwise)
     AND (ct.kind IS NULL OR ct.kind <> 'internal') -- a contact declared internal (partner, supplier, team) is not served to a Hub: conversation.read_internal is not delegable
     AND ($4::uuid IS NULL OR c.id = $4::uuid)
     AND (c.status = 'open' OR COALESCE(lm.created_at, c.created_at) > now() - make_interval(days => $3))

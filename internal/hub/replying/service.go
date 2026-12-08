@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	channeldomain "github.com/omnira/omnira/internal/channels/domain"
 	"github.com/omnira/omnira/internal/hub/application"
 	"github.com/omnira/omnira/internal/hub/distribution"
 	"github.com/omnira/omnira/internal/hub/domain"
@@ -154,9 +155,12 @@ func (s *Service) delegationHolds(ctx context.Context, t *Target, actor uuid.UUI
 			return nil, false, fmt.Errorf("pin authorization: %w", err)
 		}
 	}
+	// ADR-0061 G4: a WhatsApp group's conversation also needs group.read through THIS hub (grant AND contract's ceiling, delegated_permissions):
+	// the system session this runs in sees every group, so the key is proven here, under the same pins, not only by the caller's RLS before.
 	var ok bool
-	if err := q.QueryRow(ctx, `SELECT has_active_hub_access($1, $2, $3, $4, true, true)`,
-		actor, t.Item.TenantID, queue, t.Item.HubID).Scan(&ok); err != nil {
+	if err := q.QueryRow(ctx, `SELECT has_active_hub_access($1, $2, $3, $4, true, true)
+	                                 AND (NOT conversation_is_group($2, $5) OR 'group.read' = ANY (delegated_permissions($2, $1, $4)))`,
+		actor, t.Item.TenantID, queue, t.Item.HubID, t.Item.ConversationID).Scan(&ok); err != nil {
 		return nil, false, fmt.Errorf("re-check delegation: %w", err)
 	}
 	if !ok {
@@ -298,7 +302,8 @@ func (s *Service) Candidates(ctx context.Context, actor uuid.UUID, t *Target) ([
 			         AND cv.tenant_id IN (SELECT tenant_id FROM hub_tenant_service_contracts WHERE hub_id = $1))
 			FROM hub_memberships hm JOIN users u ON u.id = hm.user_id AND u.status = 'active'
 			WHERE hm.hub_id = $1 AND u.id <> $2 AND has_active_hub_access(u.id, $3, $4, $1, true, true)
-			ORDER BY 4, lower(COALESCE(u.email, '')), u.id`, t.Item.HubID, actor, t.Item.TenantID, queue)
+			  AND (NOT conversation_is_group($3, $5) OR 'group.read' = ANY (delegated_permissions($3, u.id, $1))) -- ADR-0061 G4
+			ORDER BY 4, lower(COALESCE(u.email, '')), u.id`, t.Item.HubID, actor, t.Item.TenantID, queue, t.Item.ConversationID)
 		if err != nil {
 			return err
 		}
@@ -335,6 +340,13 @@ func (s *Service) Transfer(ctx context.Context, actor uuid.UUID, t *Target, to *
 			ok, err := distribution.CanTake(c, q, t.Item.HubID, t.Item.TenantID, queue, *to)
 			if err != nil {
 				return err
+			}
+			if ok { // ADR-0061 G4: a group's conversation goes only to a person who holds group.read through this hub (pinned by CanTake)
+				err = q.QueryRow(c, `SELECT NOT conversation_is_group($1, $2) OR 'group.read' = ANY (delegated_permissions($1, $3, $4))`,
+					t.Item.TenantID, t.Item.ConversationID, *to, t.Item.HubID).Scan(&ok)
+				if err != nil {
+					return err
+				}
 			}
 			if !ok {
 				return ErrTransferTarget
@@ -437,6 +449,10 @@ type ChannelInfo struct {
 	WindowOpen      bool    `json:"window_open"`
 	LastInboundAt   *string `json:"last_inbound_at,omitempty"`
 	WindowExpiresAt *string `json:"window_expires_at,omitempty"`
+	// Group / GroupSendSupported: the same meaning as the member's channel answer (ADR-0061 G2b); a group's line answers by its address, not a phone,
+	// and a group has no 24 h window (ADR-0061 G4).
+	Group              bool `json:"group"`
+	GroupSendSupported bool `json:"group_send_supported"`
 }
 
 func (s *Service) ChannelInfo(ctx context.Context, t *Target) (ChannelInfo, error) {
@@ -451,8 +467,16 @@ func (s *Service) ChannelInfo(ctx context.Context, t *Target) (ChannelInfo, erro
 		}
 		out.Provider = sc.Provider
 		out.CanSendText = sc.ConnectionID != nil && sc.ConnectionReady && sc.ToE164 != ""
+		if sc.Group {
+			out.Group = true
+			out.GroupSendSupported = channeldomain.GroupSendSupported(sc.Provider)
+			out.CanSendText = sc.ConnectionID != nil && sc.ConnectionReady && out.GroupSendSupported && channeldomain.IsGroupChatID(sc.GroupChatID)
+		}
 		out.CanSendMedia = out.CanSendText && s.attach.CanSendMedia(c, t.Item.TenantID, sc)
 		out.WindowRequired, out.WindowOpen = messagesapp.SessionWindow(sc.Provider, sc.LastInboundAt, time.Now())
+		if sc.Group {
+			out.WindowRequired, out.WindowOpen = false, true
+		}
 		if sc.LastInboundAt != nil {
 			l := sc.LastInboundAt.UTC().Format(time.RFC3339)
 			out.LastInboundAt = &l

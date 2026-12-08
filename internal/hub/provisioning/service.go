@@ -565,7 +565,8 @@ func (s *Service) SetManage(ctx context.Context, hub, tenant, user uuid.UUID, ca
 // account.read; phase 04a); "chamados" is that plus opening the ERP ticket of a conversation the agent holds (ticket.read, ticket.create; phase 04b);
 // "completo" is that plus handing a conversation over to a colleague and the notes of the contact (conversation.transfer, contact.note; phase 04c);
 // "completo_fin" is "completo" plus ending the attendance of a conversation the agent holds (conversation.finalize; phase 05b); "completo_pleno" is every optional key together (transfer and notes, finalize, memory of the contact, AI: phase 07 adds the AI draft of the closing, which needs ai.assist and conversation.finalize); "completo_ia" is "completo" plus the AI summary of a conversation (ai.assist; phase 05): the conversation text goes to the platform's AI provider, so it is never in
-// a preset by default; "leitura" is the read-only part, without claiming or replying.
+// a preset by default; "leitura" is the read-only part, without claiming or replying. No preset carries group.read (ADR-0061 G4): the company's
+// WhatsApp groups are delegated only by naming the key explicitly, in the ceiling AND in the grant.
 var ServingPresets = map[string][]string{
 	"atendimento":    {"conversation.read", "conversation.claim", "conversation.reply", "media.read", "contact.read"},
 	"classificacao":  {"conversation.read", "conversation.claim", "conversation.reply", "media.read", "contact.read", "contact.classify", "account.read"},
@@ -655,6 +656,10 @@ func (s *Service) SetServing(ctx context.Context, hub, tenant, user uuid.UUID, k
 		}
 		if (has("conversation.claim") || has("conversation.reply")) && !has("conversation.read") {
 			return invalid("claiming or replying needs conversation.read")
+		}
+		// ADR-0061 G4: group.read opens the company's WhatsApp group conversations (inside the contract's queue scope) on top of reading conversations
+		if has("group.read") && !has("conversation.read") {
+			return invalid("group.read needs conversation.read")
 		}
 		var grant uuid.UUID
 		var status string
