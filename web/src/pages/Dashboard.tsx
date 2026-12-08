@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import QueuesAttention from '../components/dashboard/QueuesAttention'
+import ReadinessChecklist from '../components/dashboard/ReadinessChecklist'
 import { ErrorState, MetricCard, MetricCardSkeleton, PageHeader } from '../components/primitives'
 import type { IconName, MetricTone } from '../components/primitives'
 import { dashboardAPI, dashboardErrorMessage } from '../lib/dashboard'
@@ -36,6 +37,8 @@ export default function Dashboard() {
   const access = useAccess()
   const canViewDashboard = access.can('dashboard.read')
   const canViewPresence = access.can('agent.read')
+  // the company administrator's setup checklist; the server answers only tenant.manage, so it never reaches agents or supervisors
+  const canManageTenant = access.can('tenant.manage')
 
   const snapshot = useQuery({
     queryKey: ['dashboard-snapshot', tenantId],
@@ -88,6 +91,8 @@ export default function Dashboard() {
         description={greeting ? `Olá, ${greeting} — resumo operacional do seu tenant agora.` : 'Resumo operacional do seu tenant agora.'}
         className="mb-6 border-b-0 bg-transparent p-0"
       />
+
+      {canManageTenant && <ReadinessChecklist />}
 
       {!access.isLoading && !canViewDashboard && (
         <ErrorState title="Sem permissão" message="Você não tem permissão para visualizar o Dashboard." />
