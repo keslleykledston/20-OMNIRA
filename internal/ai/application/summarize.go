@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/omnira/omnira/internal/ai/ports"
 )
 
@@ -249,7 +251,8 @@ type Result struct {
 // contract).
 var ErrEmptyTranscript = fmt.Errorf("ai: no eligible message content to summarize")
 
-func (s *SummarizeService) Summarize(ctx context.Context, messages []Message) (Result, error) {
+// tenantID attributes the call for the platform AI budget guard.
+func (s *SummarizeService) Summarize(ctx context.Context, tenantID uuid.UUID, messages []Message) (Result, error) {
 	transcript, stats := BuildTranscript(messages)
 	if transcript == "" {
 		return Result{}, ErrEmptyTranscript
@@ -258,6 +261,8 @@ func (s *SummarizeService) Summarize(ctx context.Context, messages []Message) (R
 		Instructions:    instructions,
 		Input:           transcript,
 		MaxOutputTokens: s.maxOutputTokens,
+		TenantID:        tenantID,
+		Feature:         "conversation_summary",
 	})
 	if err != nil {
 		return Result{Stats: stats}, err

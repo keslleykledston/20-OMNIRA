@@ -3,6 +3,8 @@ package adapters
 import (
 	"context"
 	"errors"
+	"fmt"
+	"github.com/omnira/omnira/internal/aiusage"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -95,6 +97,8 @@ func translateClosing(res *application.ClosingResult, err error) (attendancedoma
 		return attendancedomain.ClosingSuggestion{}, attendancedomain.ErrSuggestionDisabled
 	case errors.Is(err, application.ErrClosingNothing):
 		return attendancedomain.ClosingSuggestion{}, attendancedomain.ErrNothingToSuggest
+	case errors.Is(err, aiusage.ErrBudgetExceeded):
+		return attendancedomain.ClosingSuggestion{}, fmt.Errorf("%w: %w", attendancedomain.ErrSuggestionUnavailable, err)
 	case errors.Is(err, application.ErrClosingUnavailable), errors.Is(err, application.ErrClosingThrottled):
 		return attendancedomain.ClosingSuggestion{}, attendancedomain.ErrSuggestionUnavailable
 	case err != nil:

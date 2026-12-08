@@ -26,7 +26,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	aiadapters "github.com/omnira/omnira/internal/ai/adapters"
 	channeladapters "github.com/omnira/omnira/internal/channels/adapters"
 	channelcrypto "github.com/omnira/omnira/internal/channels/adapters/crypto"
 	"github.com/omnira/omnira/internal/channels/adapters/waha"
@@ -202,6 +201,10 @@ func main() {
 
 	// Health check
 	hc := health.NewHealthCheck(dbPool, nc)
+	// Platform AI budget guard (simp/ai-cost): every call to the platform's AI key in this process goes through it.
+	aiCounters := aiusage.NewCounters()
+	aiGuard := aiusage.NewGuard(aiusageadapters.NewPostgresBudget(dbPool), aiCounters)
+	hc.ExtraMetrics = aiCounters.Render
 
 	// HTTP handlers for metrics/health
 	mux := http.NewServeMux()
@@ -449,7 +452,11 @@ func main() {
 		fetcher := mediaadapters.NewRoutingFetcher(dbPool, channeladapters.NewPostgresCredentialStore(dbPool, mediaCipher), wahaFetcher, metaMediaClient)
 		av := mediaadapters.NewClamAV(cfg.ClamAVAddr)
 		mediaCounters := mediaapp.NewCounters()
-		hc.ExtraMetrics = mediaCounters.Render
+		if prev := hc.ExtraMetrics; prev != nil {
+			hc.ExtraMetrics = func() string { return prev() + mediaCounters.Render() }
+		} else {
+			hc.ExtraMetrics = mediaCounters.Render
+		}
 		mediaProc, err := mediaapp.NewProcessor(mediaadapters.NewPostgresRepository(dbPool), store, fetcher, av, mediaapp.DefaultConfig(), mediaCounters)
 		if err != nil {
 			log.Fatalf("media processor error: %v", err)
@@ -578,13 +585,13 @@ func main() {
 		if intelligenceFlags.TopicSummariesEnabled {
 			// best-effort extra step: a summary problem never fails or delays message processing
 			summarySvc := intelligenceapp.NewSummaryService(topicRepo, intelligenceadapters.NewPostgresSummaryRepository(dbPool), intelligenceadapters.NewPostgresContextRepository(dbPool),
-				intelligenceadapters.NewPostgresRoutingRepository(dbPool), intelligenceadapters.NewTopicSummarizerFromConfig(cfg), intelligenceFlags).WithLedger(aiusageadapters.NewPostgresLedger(dbPool))
+				intelligenceadapters.NewPostgresRoutingRepository(dbPool), intelligenceadapters.NewTopicSummarizerFromConfig(cfg, aiGuard), intelligenceFlags).WithLedger(aiusageadapters.NewPostgresLedger(dbPool))
 			pipeline = intelligenceapp.SummaryPipeline{Next: pipeline, Summaries: summarySvc}
 		}
 		if intelligenceFlags.TopicAIRoutingEnabled {
 			// shadow only: the proposal is recorded, never applied; a failure never touches the routing
 			pipeline = intelligenceapp.ShadowPipeline{Next: pipeline, Classifier: intelligenceapp.NewTopicClassifier(intelligenceadapters.NewPostgresRoutingRepository(dbPool),
-				intelligenceadapters.NewPostgresContextRepository(dbPool), intelligenceadapters.NewPostgresSummaryRepository(dbPool), intelligenceadapters.NewModelRouterFromConfig(cfg), intelligenceFlags, intelligenceCounters).WithLedger(aiusageadapters.NewPostgresLedger(dbPool))}
+				intelligenceadapters.NewPostgresContextRepository(dbPool), intelligenceadapters.NewPostgresSummaryRepository(dbPool), intelligenceadapters.NewModelRouterFromConfig(cfg, aiGuard), intelligenceFlags, intelligenceCounters).WithLedger(aiusageadapters.NewPostgresLedger(dbPool))}
 		}
 		if intelligenceFlags.AutoTicketPolicyEnabled {
 			// only the unambiguous policy actions, and a problem here never fails the job
@@ -619,7 +626,7 @@ func main() {
 	if os.Getenv("OMNIRA_GROUP_AI_OBSERVER_ENABLED") == "true" {
 		if !cfg.AIReady() {
 			log.Printf("Group AI observer disabled: OMNIRA_AI_* is not configured\n")
-		} else if gen, gerr := aiadapters.NewTextGenerator(cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second); gerr != nil {
+		} else if gen, gerr := aiusageadapters.PlatformGenerator(aiGuard, cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second); gerr != nil {
 			log.Printf("Group AI observer disabled: %v\n", gerr)
 		} else {
 			observerCfg := groupsapp.Config{Provider: cfg.AIProvider, Model: cfg.AIModel, MaxOutputTokens: 200, Timeout: time.Duration(cfg.AITimeoutSeconds) * time.Second}
@@ -649,7 +656,7 @@ func main() {
 		sweepSession := func(ctx context.Context, tenantID uuid.UUID, fn func(context.Context) error) error {
 			return platformdb.WithSystemTenantSession(ctx, dbPool, tenantID, fn)
 		}
-		groupAIEngine := groupaiapp.NewEngine(groupaiadapters.NewStore(dbPool), groupAISession, intelligenceadapters.NewModelRouterFromConfig(cfg), groupAIFlags).
+		groupAIEngine := groupaiapp.NewEngine(groupaiadapters.NewStore(dbPool), groupAISession, intelligenceadapters.NewModelRouterFromConfig(cfg, aiGuard), groupAIFlags).
 			WithLedger(aiusageadapters.NewPostgresLedger(dbPool)).WithSweepSessions(sweepSession)
 		go groupAIEngine.RunSweep(workerCtx, time.Minute)
 		if groupAIFlags.MemoryEnabled {
@@ -682,7 +689,7 @@ func main() {
 				return fn(c)
 			})
 		}
-		windowModels := intelligenceadapters.NewModelRouterFromConfig(cfg)
+		windowModels := intelligenceadapters.NewModelRouterFromConfig(cfg, aiGuard)
 		windowLedger := aiusageadapters.NewPostgresLedger(dbPool)
 		// WithMediaPipelines: whether each media pipeline can ever actually settle a "pending" row right now —
 		// without this, a tenant that never opted into vision (or a deployment with transcription off) would
@@ -754,7 +761,7 @@ func main() {
 		// AI nodes (ADR-0019): only with OMNIRA_FLOWS_AI_ENABLED=true AND a ready platform model; otherwise they take their error port.
 		var flowAI flowsports.AIGateway
 		if cfg.FlowsAIEnabled && cfg.AIReady() {
-			gen, gerr := aiadapters.NewTextGenerator(cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second)
+			gen, gerr := aiusageadapters.PlatformGenerator(aiGuard, cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second)
 			if gerr != nil {
 				log.Printf("Flow AI nodes disabled: %v\n", gerr)
 			} else {

@@ -157,10 +157,11 @@ func (s *CopilotService) Suggest(ctx context.Context, topicID uuid.UUID) (*Copil
 	if !in.Memory.Empty() {
 		instructions, version = instructions+"\n\n"+domain.CopilotMemoryInstructions, CopilotPromptVersionMemory
 	}
-	resp, err := route.Generator.Generate(callCtx, aiports.GenerateRequest{Instructions: instructions, Input: input, MaxOutputTokens: route.MaxOutputTokens})
+	resp, err := route.Generator.Generate(callCtx, aiports.GenerateRequest{Instructions: instructions, Input: input, MaxOutputTokens: route.MaxOutputTokens,
+		TenantID: tc.TenantID, Feature: string(TaskCopilotReply)})
 	if err != nil {
-		s.account(ctx, tc.TenantID, route, resp, topicID, false, "provider_error")
-		return nil, ErrCopilotUnavailable
+		s.account(ctx, tc.TenantID, route, resp, topicID, false, failReason(err))
+		return nil, unavailable(ErrCopilotUnavailable, err)
 	}
 	sug, err := domain.ParseCopilotSuggestion(resp.OutputText)
 	if err != nil {

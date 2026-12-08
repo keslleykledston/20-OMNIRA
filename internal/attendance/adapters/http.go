@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/omnira/omnira/internal/aiusage"
 	"net/http"
 	"strconv"
 	"time"
@@ -133,6 +134,8 @@ func fail(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusUnprocessableEntity, "not_a_contact_conversation", "only a conversation with a contact can be finalized")
 	case errors.Is(err, domain.ErrSuggestionDisabled):
 		writeErr(w, http.StatusServiceUnavailable, "ai_disabled", "the AI suggestion is not enabled")
+	case errors.Is(err, aiusage.ErrBudgetExceeded):
+		writeErr(w, http.StatusTooManyRequests, "ai_budget_exceeded", "the AI budget limit for this period was reached")
 	case errors.Is(err, domain.ErrSuggestionUnavailable):
 		writeErr(w, http.StatusServiceUnavailable, "ai_unavailable", "the AI suggestion is not available right now")
 	case errors.Is(err, domain.ErrDraftRateLimited):

@@ -16,6 +16,8 @@ import (
 	accountsadapters "github.com/omnira/omnira/internal/accounts/adapters"
 	aiadapters "github.com/omnira/omnira/internal/ai/adapters"
 	aiports "github.com/omnira/omnira/internal/ai/ports"
+	"github.com/omnira/omnira/internal/aiusage"
+	aiusageadapters "github.com/omnira/omnira/internal/aiusage/adapters"
 	attendanceadapters "github.com/omnira/omnira/internal/attendance/adapters"
 	auditadapters "github.com/omnira/omnira/internal/audit/adapters"
 	auditapplication "github.com/omnira/omnira/internal/audit/application"
@@ -94,6 +96,8 @@ type Server struct {
 	valkeyClient   *redis.Client
 	// claimHook tells the optional Service Context module that a person assumed a conversation (ADR-0049); main installs the module's function on it.
 	claimHook claimhook.Hook
+	// aiGuard is the platform AI budget guard (simp/ai-cost); without it the platform AI routes stay off.
+	aiGuard *aiusage.Guard
 	// outboundAttachments / uploadBuffer are set by RegisterInboxHandlers when outbound media is on (ADR-0024); the Hub's routes (registered after) reuse them for a Hub agent's files.
 	outboundAttachments *messagesapplication.Attachments
 	uploadBuffer        func(http.Handler) http.Handler
@@ -148,6 +152,21 @@ func (s *Server) SetupRateLimiting() {
 func (s *Server) SetupHealth(dbPool *pgxpool.Pool, natsConn *nats.Conn) {
 	s.natsConn = natsConn
 	s.health = health.NewHealthCheck(dbPool, natsConn)
+}
+
+// SetAIGuard installs the platform AI budget guard (every platform AI call goes through it) and appends its metrics to /metrics.
+// Call after SetupHealth and before RegisterInboxHandlers.
+func (s *Server) SetAIGuard(g *aiusage.Guard, metrics func() string) {
+	s.aiGuard = g
+	if s.health != nil && metrics != nil {
+		prev := s.health.ExtraMetrics
+		s.health.ExtraMetrics = func() string {
+			if prev != nil {
+				return prev() + metrics()
+			}
+			return metrics()
+		}
+	}
 }
 
 // RegisterHealthHandlers — registra handlers de health/ready check.
@@ -1021,7 +1040,7 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	// else this function registers.
 	var aiGenerator aiports.TextGenerator
 	if cfg.AIReady() {
-		if gen, err := aiadapters.NewTextGenerator(cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second); err == nil {
+		if gen, err := aiusageadapters.PlatformGenerator(s.aiGuard, cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second); err == nil {
 			aiGenerator = gen
 		}
 	}

@@ -117,7 +117,7 @@ func (s *SummaryService) Generate(ctx context.Context, topicID uuid.UUID) (summa
 	}
 	res, err := s.summarizer.SummarizeTopic(ctx, in)
 	if err != nil {
-		s.account(ctx, tc.TenantID, res, topicID, false, "provider_error")
+		s.account(ctx, tc.TenantID, res, topicID, false, failReason(err))
 		return nil, false, err
 	}
 	text := domain.SanitizeDerivedText(res.Text)

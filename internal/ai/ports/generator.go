@@ -4,7 +4,11 @@
 // internal/ai/application or any inbox/domain package.
 package ports
 
-import "context"
+import (
+	"context"
+
+	"github.com/google/uuid"
+)
 
 // GenerateRequest is the provider-neutral input to a text generation call.
 // Instructions is the fixed, server-owned system prompt (PRODUCT.7C0 §8/9);
@@ -14,6 +18,10 @@ type GenerateRequest struct {
 	Instructions    string
 	Input           string
 	MaxOutputTokens int
+	// TenantID and Feature attribute the call for the platform AI budget guard (internal/aiusage.Guard). They never reach the
+	// provider. A platform call without them is refused by the guard.
+	TenantID uuid.UUID
+	Feature  string
 }
 
 // GenerateResponse is the provider-neutral output. OutputText is the only
