@@ -32,6 +32,7 @@ import (
 	groupaiadapters "github.com/omnira/omnira/internal/groupai/adapters"
 	groupsadapters "github.com/omnira/omnira/internal/groups/adapters"
 	hubadapters "github.com/omnira/omnira/internal/hub/adapters"
+	"github.com/omnira/omnira/internal/hub/provisioning"
 	identityadapters "github.com/omnira/omnira/internal/identity/adapters"
 	identityapp "github.com/omnira/omnira/internal/identity/application"
 	inboxadapters "github.com/omnira/omnira/internal/inbox/adapters"
@@ -68,12 +69,14 @@ const (
 )
 
 type Server struct {
-	srv           *http.Server
-	mux           *http.ServeMux
-	addr          string
-	ln            net.Listener
-	closed        chan struct{}
-	closedOnce    bool
+	srv        *http.Server
+	mux        *http.ServeMux
+	addr       string
+	ln         net.Listener
+	closed     chan struct{}
+	closedOnce bool
+	// invitations is the tenant invitation flow, kept for the control plane's first-administrator invitation (set by RegisterInvitationHandlers).
+	invitations   *tenancyadapters.InvitationsHandler
 	health        *health.HealthCheck
 	rateLimiter   *ratelimit.Limiter
 	privateKey    *rsa.PrivateKey
@@ -243,11 +246,8 @@ func (s *Server) RegisterAuthHandlers(dbPool *pgxpool.Pool, devAuthEnabled bool,
 	s.mux.HandleFunc("GET /api/v1/auth/health", authHandler.HealthCheck)
 	s.mux.HandleFunc("POST /api/v1/auth/logout", authHandler.Logout)
 
-	// Password reset handlers
-	passwordHandler := authn.NewPasswordHandler(dbPool, nil) // emailSender nil por enquanto (será wired depois)
-	s.mux.HandleFunc("POST /api/v1/auth/password-reset-request", passwordHandler.PasswordResetRequest)
-	s.mux.HandleFunc("POST /api/v1/auth/password-reset", passwordHandler.PasswordReset)
-	s.mux.Handle("POST /api/v1/auth/password-change", authn.WebMiddleware(s.authenticator, sessionStore)(http.HandlerFunc(passwordHandler.PasswordChange)))
+	// No local password routes (reset, reset-request, change): the password lives only in Keycloak (its "forgot password" and the account's
+	// UPDATE_PASSWORD action, GET /api/v1/auth/oidc/start?action=password). The old routes wrote users.password_hash, which sign-in never reads.
 
 	mode := "unavailable"
 	if devAuthEnabled {
@@ -611,9 +611,13 @@ func (s *Server) RegisterHubHandlers(dbPool *pgxpool.Pool, adminAPI, accessAPI, 
 	if adminAPI {
 		// Control plane (ADR-0038 phase 1): only an active platform operator who administers the hub gets past the handler.
 		a := hubadapters.NewAdminHandler(dbPool)
+		if s.invitations != nil {
+			a.WithFirstAdminInviter(s.invitations)
+		}
 		s.mux.Handle("GET /api/v1/hubs/{hub_id}/companies", authnMiddleware(userSession(http.HandlerFunc(a.ListCompanies))))
 		s.mux.Handle("POST /api/v1/hubs/{hub_id}/companies", authnMiddleware(userSession(http.HandlerFunc(a.CreateCompany))))
 		s.mux.Handle("PATCH /api/v1/hubs/{hub_id}/companies/{tenant_id}", authnMiddleware(userSession(http.HandlerFunc(a.UpdateCompany))))
+		s.mux.Handle("POST /api/v1/hubs/{hub_id}/companies/{tenant_id}/initial-admin", authnMiddleware(userSession(http.HandlerFunc(a.InviteInitialAdmin))))
 	}
 }
 
@@ -789,6 +793,8 @@ func (s *Server) RegisterInvitationHandlers(dbPool *pgxpool.Pool, devExposeInvit
 	if logins != nil {
 		h.WithLoginPreparer(logins)
 	}
+	// the control plane invites a new company's first administrator through this same flow (RegisterHubHandlers runs after this)
+	s.invitations = h
 
 	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/team/invitations", authnMiddleware(tenantSession(http.HandlerFunc(h.CreateInvitation))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/team/invitations", authnMiddleware(tenantSession(http.HandlerFunc(h.ListInvitations))))
@@ -1212,6 +1218,29 @@ func (s *Server) RegisterOperatorStatusHandlers(dbPool *pgxpool.Pool, h *hubadap
 	userSession := tenancyadapters.UserSessionMiddleware(dbPool)
 	wrap := func(fn http.HandlerFunc) http.Handler { return authnMiddleware(userSession(fn)) }
 	s.mux.Handle("GET /api/v1/platform/operator-status", wrap(h.Get))
+}
+
+// RegisterPlatformPeopleHandlers mounts the platform operator's "deactivate / reactivate a person on the whole platform" (ADR-0038). Like
+// operator-status it depends on no other feature flag; anybody who is not an active platform operator gets the uniform 404.
+// logins is nil when OMNIRA does not manage the Keycloak accounts (the answer then says sign_in=not_configured).
+func (s *Server) RegisterPlatformPeopleHandlers(dbPool *pgxpool.Pool, logins *tenancyadapters.KeycloakLogins) {
+	if s.authenticator == nil {
+		return
+	}
+	var idp provisioning.SignInSwitch
+	if logins != nil {
+		idp = logins
+	}
+	h, err := hubadapters.NewPeopleHandler(dbPool, idp)
+	if err != nil {
+		log.Printf("platform people API disabled: %v", err)
+		return
+	}
+	authnMiddleware := authn.WebMiddleware(s.authenticator, s.sessionStore)
+	userSession := tenancyadapters.UserSessionMiddleware(dbPool)
+	wrap := func(fn http.HandlerFunc) http.Handler { return authnMiddleware(userSession(fn)) }
+	s.mux.Handle("POST /api/v1/platform/people/deactivate", wrap(h.Deactivate))
+	s.mux.Handle("POST /api/v1/platform/people/reactivate", wrap(h.Reactivate))
 }
 
 // RegisterGroupAIHandlers exposes the group copilot (ADR-0060): the AI opt-in of a group, its memory, the imports and the proposals. Authorization is the

@@ -71,9 +71,10 @@ type SessionProfile struct {
 }
 
 type SessionUser struct {
-	ID                string     `json:"id"`
-	Email             string     `json:"email,omitempty"`
-	Name              string     `json:"name,omitempty"`
+	ID    string `json:"id"`
+	Email string `json:"email,omitempty"`
+	Name  string `json:"name,omitempty"`
+	// PasswordExpiresAt is no longer filled (the password lives only in Keycloak); kept so older clients keep decoding the same shape.
 	PasswordExpiresAt *time.Time `json:"password_expires_at,omitempty"`
 }
 
@@ -374,6 +375,11 @@ func (h *OIDCHandler) Start(w http.ResponseWriter, r *http.Request) {
 		"response_type": {"code"}, "client_id": {h.clientID}, "redirect_uri": {h.redirectURL},
 		"scope": {"openid email profile"}, "state": {state}, "nonce": {nonce},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}, "code_challenge_method": {"S256"},
+	}
+	// "Trocar senha" (/settings/password): the password lives only in Keycloak, so the screen sends the person through this same sign-in
+	// with Keycloak's UPDATE_PASSWORD action (application initiated action). Only this one value is accepted; it adds nothing else.
+	if r.URL.Query().Get("action") == "password" {
+		params.Set("kc_action", "UPDATE_PASSWORD")
 	}
 	http.Redirect(w, r, h.discovery.AuthorizationEndpoint+"?"+params.Encode(), http.StatusFound)
 }

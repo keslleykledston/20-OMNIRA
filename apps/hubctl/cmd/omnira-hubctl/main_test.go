@@ -35,6 +35,10 @@ func TestParse(t *testing.T) {
 			return c.group == "platform-operator" && c.action == "add" && c.email == "a@b.c" && c.hub == uuid.Nil
 		}},
 		{"platform operator list needs nothing", []string{"--operator", "ana", "platform-operator", "list"}, func(c command) bool { return c.action == "list" }},
+		{"person deactivate by e-mail", []string{"--operator", "ana", "person", "deactivate", "--email", "a@b.c"}, func(c command) bool {
+			return c.group == "person" && c.action == "deactivate" && c.email == "a@b.c" && c.hub == uuid.Nil
+		}},
+		{"person reactivate by id", []string{"--operator", "ana", "person", "reactivate", "--user", user.String()}, func(c command) bool { return c.action == "reactivate" && c.user == user }},
 		{"serving ceiling by preset", []string{"--operator", "ana", "serving", "ceiling", "--hub", hub.String(), "--tenant", tenant.String(), "--preset", "atendimento"},
 			func(c command) bool {
 				return c.group == "serving" && c.action == "ceiling" && len(c.servingKeys()) == 5 && c.tenant == tenant
@@ -66,6 +70,8 @@ func TestParse(t *testing.T) {
 		"grant without tenant":       {"--operator", "ana", "grant", "add", "--hub", hub.String(), "--user", user.String()},
 		"operator add without user":  {"--operator", "ana", "platform-operator", "add"},
 		"operator unknown action":    {"--operator", "ana", "platform-operator", "promote", "--user", user.String()},
+		"person without user":        {"--operator", "ana", "person", "deactivate"},
+		"person unknown action":      {"--operator", "ana", "person", "delete", "--user", user.String()},
 		"bad uuid":                   {"--operator", "ana", "show", "--hub", "not-a-uuid"},
 		"nil uuid":                   {"--operator", "ana", "show", "--hub", uuid.Nil.String()},
 		"bad date":                   {"--operator", "ana", "grant", "add", "--hub", hub.String(), "--tenant", tenant.String(), "--user", user.String(), "--valid-until", "tomorrow"},

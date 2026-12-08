@@ -218,6 +218,8 @@ func main() {
 		log.Printf("invitations: sign-in accounts are prepared at Keycloak realm %s by client %s", realm, cfg.KeycloakProvisionerClientID)
 	}
 	srv.RegisterInvitationHandlers(dbPool, cfg.DevAuthActive(), cfg.WebBaseURL, invitationSender, invitationLogins)
+	// ADR-0038: a platform operator deactivates / reactivates a person on the whole platform (with the Keycloak account when OMNIRA manages it)
+	srv.RegisterPlatformPeopleHandlers(dbPool, invitationLogins)
 	crmHandler := srv.RegisterInboxHandlers(dbPool, cfg)
 	if cfg.WorkspaceOpsEnabled {
 		srv.RegisterWorkspaceHandlers(dbPool)

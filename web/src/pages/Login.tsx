@@ -90,11 +90,8 @@ export default function Login() {
         const tenantId = await resolveSessionTenant(tenant?.id)
         saveSession('', tenantId, user)
         forgetAutoSignIn()
-        // Se password_expires_at existe, força troca de senha antes de entrar
-        if (user.password_expires_at) {
-          navigate('/settings/password', { replace: true })
-          return true
-        }
+        // (password_expires_at is no longer a reason to stop here: the password lives only in Keycloak, whose UPDATE_PASSWORD already
+        // ran before the person came back)
         // The console (ADR-0041) sent them here to sign in: take them back to the address they wanted (a console address only).
         const back = takeAfterLogin()
         if (back && (tenantId || session.data.hub_only)) {

@@ -75,3 +75,19 @@ func TestLegacyLoginRouteIsGone(t *testing.T) {
 		}
 	}
 }
+
+// Senha só no Keycloak (docs/product/AUDIT-AUTH-ONBOARDING-ADMIN.md, prioridade 4): as rotas locais de reset/troca gravavam
+// users.password_hash, que o login OIDC não usa, e o reset não tinha remetente. Nenhuma delas existe mais, em nenhum modo.
+func TestLocalPasswordRoutesAreGone(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		s := New("127.0.0.1:0")
+		s.RegisterAuthHandlers(nil, enabled, nil, 0)
+		for _, path := range []string{"/api/v1/auth/password-reset-request", "/api/v1/auth/password-reset", "/api/v1/auth/password-change"} {
+			rec := httptest.NewRecorder()
+			s.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("devAuth=%v: POST %s = %d, queria 404", enabled, path, rec.Code)
+			}
+		}
+	}
+}

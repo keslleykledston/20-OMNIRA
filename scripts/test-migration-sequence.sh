@@ -241,6 +241,15 @@ SQL
       echo "   refused (assignment_events) OK"
       sql -c "DELETE FROM assignment_events WHERE conversation_id='77777777-7777-7777-7777-777777777777'"
       ;;
+    000222_*)
+      echo "== down $v must refuse while a first-administrator invitation is pending"
+      sql -c "INSERT INTO membership_invitations(tenant_id, email, role_id, token_hash, created_by, expires_at, first_admin)
+              SELECT '$T','first-admin@invalid', id, 'seq-first-admin', '$U', now() + interval '1 day', true FROM roles WHERE key='tenant_admin' AND tenant_id IS NULL"
+      if mig "$PWD/migrations" down "$v" >"$WORK/refuse.log" 2>&1; then fail "$v down dropped a pending first-administrator invitation's marker"; fi
+      grep -q "pending first-administrator invitation" "$WORK/refuse.log" || { cat "$WORK/refuse.log"; fail "$v refused for another reason"; }
+      echo "   refused (pending first-administrator invitation) OK"
+      sql -c "DELETE FROM membership_invitations WHERE token_hash='seq-first-admin'"
+      ;;
   esac
   echo "== down $v"
   mig "$PWD/migrations" down "$v" | tail -1

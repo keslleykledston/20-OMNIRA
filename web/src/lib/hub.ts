@@ -288,6 +288,8 @@ export interface HubCompany {
   /** Which queues of the instance the Hub serves (migration 000216). Absent from older servers. */
   queue_scope?: HubQueueScope
   created_at: string
+  /** Only in the answer of a creation that named a first administrator: always 'requested', whether the e-mail had an account or not. */
+  initial_admin?: 'requested'
 }
 
 /** all = every queue (explicit choice); listed = only queue_ids; none = no queue (default of a new instance); legacy_all = predates the choice, needs review. */

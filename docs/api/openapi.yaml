@@ -641,6 +641,110 @@ paths:
         '403':
           description: Forbidden
 
+  /api/v1/auth/oidc/start:
+    get:
+      operationId: startOIDCLogin
+      summary: Start the OIDC sign-in (PKCE); with action=password, Keycloak's UPDATE_PASSWORD
+      tags:
+        - Auth
+      description: |
+        Redirects to the identity provider. `action=password` (the only accepted value) adds `kc_action=UPDATE_PASSWORD`: the
+        password lives only in Keycloak. There are no local password routes (`/auth/password-reset-request`, `/auth/password-reset`,
+        `/auth/password-change` answer 404 since 2026-12-08).
+      parameters:
+        - name: action
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [password]
+        - name: return_to
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '302':
+          description: Redirect to the identity provider
+
+  /api/v1/hubs/{hub_id}/companies/{tenant_id}/initial-admin:
+    post:
+      operationId: inviteCompanyInitialAdmin
+      summary: Name (again) the first administrator of a company that has none (ADR-0038)
+      tags:
+        - Hub control plane
+      description: |
+        Platform operator who administers the hub only (uniform 404 otherwise). Every e-mail, with or without an account, gets the
+        company's one first-administrator tenant_admin invitation (replacing any pending one, whatever its e-mail); accepting needs an
+        e-mail verified by the identity provider and is refused (409) once the company has an administrator. The answer is the same
+        either way. 422 when the company already has an administrator. POST /api/v1/hubs/{hub_id}/companies accepts `initial_admin_email`
+        with the same rule and answers `initial_admin: requested`.
+      parameters:
+        - {name: hub_id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: tenant_id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: {type: string, format: email}
+      responses:
+        '200':
+          description: Requested
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  initial_admin: {type: string, enum: [requested]}
+        '404':
+          description: Not a platform operator administering this hub, or not a company of this hub
+        '422':
+          description: Invalid e-mail, or the company already has an administrator
+
+  /api/v1/platform/people/deactivate:
+    post:
+      operationId: deactivatePlatformPerson
+      summary: Take a person out of the whole platform (ADR-0038)
+      tags:
+        - Platform
+      description: |
+        Platform operator only (uniform 404 otherwise, tenant_admin included). Sets users.status=inactive, revokes every browser
+        session and app installation, turns the Keycloak account off, audits platform.person.deactivated. Memberships are kept.
+        `/api/v1/platform/people/reactivate` (same body and answer) reverses it; old credentials stay revoked.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: {type: string, format: email}
+      responses:
+        '200':
+          description: Done
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user_id: {type: string, format: uuid}
+                  email: {type: string}
+                  status: {type: string, enum: [active, inactive]}
+                  sessions_revoked: {type: integer}
+                  devices_revoked: {type: integer}
+                  sign_in: {type: string, enum: [disabled, enabled, unchanged, failed, not_configured]}
+        '404':
+          description: Not a platform operator
+        '422':
+          description: No account with this e-mail, self-deactivation, or an active platform operator
+
   /internal/health/live:
     get:
       operationId: getLivenessProbe

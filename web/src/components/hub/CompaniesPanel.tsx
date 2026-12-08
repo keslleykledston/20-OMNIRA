@@ -60,7 +60,15 @@ export default function CompaniesPanel({ hubId, extra }: { hubId: string; extra?
           onStatus={() => (c.status === 'active' ? setConfirm(c) : update.mutate({ id: c.id, body: { status: 'active' } }))} />
       ))}
       <NewCompanyModal open={creating} hubId={hubId} onClose={() => setCreating(false)}
-        onCreated={(c) => { setCreating(false); setNotice({ tone: 'ok', text: `Instância “${c.display_name}” criada. Ninguém tem acesso a ela ainda: conceda o acesso aos atendentes.` }); void refresh(); }} />
+        onCreated={(c, adminEmail) => {
+          setCreating(false);
+          // the server answers the same whether the e-mail had an account or not (no probe for which e-mails exist): so does the notice
+          const admin = c.initial_admin === 'requested' && adminEmail
+            ? ` Convite de administrador enviado para ${adminEmail}: a pessoa recebe um e-mail e passa a administrar a instância ao aceitar (vale 72 h).`
+            : ' Ninguém tem acesso a ela ainda: conceda o acesso aos atendentes.';
+          setNotice({ tone: 'ok', text: `Instância “${c.display_name}” criada.${admin}` });
+          void refresh();
+        }} />
       <ConfirmDialog open={!!confirm} title={`Suspender ${confirm?.display_name ?? ''}?`} destructive isPending={update.isPending} confirmLabel="Suspender instância"
         message="A instância deixa de ser atendida: os membros dela e os atendentes do Hub perdem o acesso na hora. Nada é apagado e ela pode ser reativada."
         onCancel={() => setConfirm(null)} onConfirm={() => confirm && update.mutate({ id: confirm.id, body: { status: 'suspended' } })} />
@@ -164,7 +172,7 @@ function Fact({ label, value }: { label: string; value: number }) {
   );
 }
 
-function NewCompanyModal({ open, hubId, onClose, onCreated }: { open: boolean; hubId: string; onClose: () => void; onCreated: (c: HubCompany) => void }) {
+function NewCompanyModal({ open, hubId, onClose, onCreated }: { open: boolean; hubId: string; onClose: () => void; onCreated: (c: HubCompany, adminEmail: string) => void }) {
   const [legal, setLegal] = useState('');
   const [trade, setTrade] = useState('');
   const [taxId, setTaxId] = useState('');
@@ -183,7 +191,7 @@ function NewCompanyModal({ open, hubId, onClose, onCreated }: { open: boolean; h
       if (!key.current || key.current.sig !== sig) key.current = { sig, id: `new-company-${crypto.randomUUID()}` };
       return hubAdminAPI.create(hubId, { legal_name: legal.trim(), trade_name: trade.trim() || undefined, tax_id: taxId.trim() || undefined, initial_admin_email: admin.trim() || undefined }, key.current.id);
     },
-    onSuccess: (c) => onCreated(c),
+    onSuccess: (c) => onCreated(c, admin.trim()),
     onError: (err) => setError(describeHubAdminError(err)),
   });
   const valid = legal.trim().length >= 2;
@@ -199,7 +207,7 @@ function NewCompanyModal({ open, hubId, onClose, onCreated }: { open: boolean; h
         <Input label="Nome fantasia (opcional)" value={trade} onChange={(e) => setTrade(e.target.value)} maxLength={200} />
         <Input label="CNPJ (opcional)" value={taxId} onChange={(e) => setTaxId(e.target.value)} maxLength={32} />
         <Input label="E-mail do primeiro administrador (opcional)" type="email" value={admin} onChange={(e) => setAdmin(e.target.value)} maxLength={254}
-          helperText="Precisa ser alguém que já tem conta no OMNIRA. Para convidar uma pessoa nova, use a equipe da própria instância depois." />
+          helperText="A pessoa recebe um convite por e-mail e vira administradora ao aceitar. Um novo convite substitui o anterior." />
         {error && <p role="alert" className="text-sm text-status-danger">{error}</p>}
       </form>
     </Modal>
