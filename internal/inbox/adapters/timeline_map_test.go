@@ -34,6 +34,7 @@ func TestToTimelineEventNamesEachKindOfChange(t *testing.T) {
 		{"control change between people is not told here", timelineRow{src: "control", code: ""}, false, "", "", "", false},
 		{"protocol opened", timelineRow{src: "protocol_opened", code: "KTG-1007", by: "Ana"}, true, "protocol_opened", "Ana", "", false},
 		{"finalized by the system", timelineRow{src: "finalized", code: "no_response", from: "KTG-1007", extra: "system"}, true, "finalized", "", "", true},
+		{"the CRM moved a ticket", timelineRow{src: "ticket_status", code: "5", from: "28180", to: "Resolvido", extra: "poll"}, true, "ticket_status_changed", "", "", true},
 		{"something else", timelineRow{src: "other"}, false, "", "", "", false},
 	}
 	for _, c := range cases {

@@ -1011,6 +1011,9 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	// ADR-0059 addendum 3: "group.manage" added so an operator of a groups-only tenant (no ticket.create nor
 	// contact.classify — e.g. K3G_Grupos) can also read it, to link a group straight to a CRM company. Read-only
 	// (names/CNPJ of this tenant's own active companies; the handler never writes), so this never weakens anything.
+	// K3G-CRM-INTEGRATION.md: the customer of the conversation, the company's open CRM tickets and the conversation's own tickets. Read-only; a
+	// Hub agent too, with the same keys that read/open the ticket.
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/context", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.GetCRMContext))), "ticket.read", "ticket.create"))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/crm/companies", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.ListCompanies))), "ticket.create", "contact.classify", "group.manage"))
 
 	// PRODUCT.7C1: AI conversation summary. generator is nil whenever AI is

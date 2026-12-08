@@ -25,7 +25,8 @@ type TimelineEvent struct {
 	TargetID string    `json:"target_id,omitempty"`
 	Protocol string    `json:"protocol,omitempty"` // the protocol number, for protocol events and a finalization
 	Detail   string    `json:"detail,omitempty"`   // finalization: the reason code (resolved, no_response, duplicate, spam, transferred, other)
-	System   bool      `json:"system,omitempty"`   // done by the platform itself (distribution, a timer, a rule), not by a person
+	System   bool      `json:"system,omitempty"`
+	Ticket   string    `json:"ticket,omitempty"` // ticket_status_changed: the CRM ticket number (Detail carries the CRM's status label, or its code)   // done by the platform itself (distribution, a timer, a rule), not by a person
 }
 
 // timelineRow is the raw shape every source is reduced to before the kind is decided in Go (so the decision is plain code, not SQL).
@@ -87,6 +88,12 @@ func toTimelineEvent(r timelineRow) (TimelineEvent, bool) {
 	case "finalized":
 		ev.Kind, ev.Detail, ev.Protocol = "finalized", r.code, r.from
 		ev.System = r.extra == "system"
+	case "ticket_status":
+		// the CRM moved a ticket of this conversation (seen by the poller or a refresh): K3G-CRM-INTEGRATION.md
+		ev.Kind, ev.Ticket, ev.Detail, ev.System = "ticket_status_changed", r.from, r.to, true
+		if ev.Detail == "" {
+			ev.Detail = r.code
+		}
 	default:
 		return ev, false
 	}
@@ -137,6 +144,10 @@ SELECT src, id, at, code, by_name, by_id, from_name, to_name, to_id, extra FROM 
          '', '', cc.source
     FROM conversation_closures cc LEFT JOIN users u ON u.id = cc.closed_by_user_id
    WHERE cc.tenant_id = $1 AND cc.conversation_id = $2
+  UNION ALL
+  SELECT 'ticket_status', te.id::text, te.observed_at, te.to_status, '', '', te.external_ticket_id, COALESCE(te.to_status_label, ''), '', te.source
+    FROM ticket_external_status_events te
+   WHERE te.tenant_id = $1 AND te.conversation_id = $2
 ) t ORDER BY at DESC, id DESC LIMIT ` + strconv.Itoa(timelineLimit)
 
 // ListTimeline answers GET .../inbox/conversations/{conversation_id}/timeline: the events of the attendance, oldest first. Who may read it is who may read the

@@ -395,7 +395,7 @@ func main() {
 			toolExecutors[name] = run
 		}
 		if cfg.ServiceContextEnabled { // ADR-0049: the AI reads the service session and only PROPOSES a task / a classification (a person approves it)
-			bridgeSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{ExternalOrders: cfg.ServiceExternalOrdersEnabled})
+			bridgeSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{ExternalOrders: false})
 			for name, run := range intelligenceapp.NewServiceExecutors(topicRepo, servicectxadapters.NewAIBridge(bridgeSvc)) {
 				toolExecutors[name] = run
 			}
@@ -449,7 +449,7 @@ func main() {
 			}
 		}
 		if groupAIFlags.ProposalsEnabled && cfg.ServiceContextEnabled {
-			proposalSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{ExternalOrders: cfg.ServiceExternalOrdersEnabled})
+			proposalSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{ExternalOrders: false})
 			groupAIService.WithBridge(groupaiadapters.NewServiceBridge(proposalSvc))
 		}
 		srv.RegisterGroupAIHandlers(dbPool, groupaiadapters.NewHandler(dbPool, groupAIService, auditadapters.NewPostgresAuditEventRepository(dbPool)))
@@ -461,7 +461,7 @@ func main() {
 	// dark just because an unrelated platform feature happens to be disabled on this host.
 	srv.RegisterOperatorStatusHandlers(dbPool, hubadapters.NewOperatorStatusHandler(dbPool))
 	if cfg.ServiceContextEnabled {
-		serviceSvc, _, serviceHandler := servicectxadapters.Build(dbPool, servicectxadapters.Options{ExternalOrders: cfg.ServiceExternalOrdersEnabled})
+		serviceSvc, _, serviceHandler := servicectxadapters.Build(dbPool, servicectxadapters.Options{ExternalOrders: false})
 		if cfg.ServiceFinalizeHookEnabled {
 			attendanceService.WithSessionCloser(servicectxadapters.FinalizeHook(dbPool, serviceSvc)) // ADR-0049: finalizing also closes the service session
 		}
@@ -575,6 +575,12 @@ func main() {
 			externalTicketService = externalTicketService.WithAccounts(accountsadapters.NewTicketAccountResolver(dbPool))
 		}
 		crmHandler.SetExternalTicketService(externalTicketService)
+		crmHandler.SetCRMContextService(ticketsapplication.NewCRMContextService(
+			channeladapters.NewPostgresPermissionChecker(dbPool),
+			ticketsadapters.NewConversationAuthorizer(dbPool),
+			ticketsadapters.NewLocalTicketStore(dbPool),
+			ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials),
+		))
 		// ADR-0013 addendum: the reconciliation action of a stuck create attempt names the provider from the SAME tenant-scoped
 		// resolver (and may verify with one GetTicket read). Never CreateTicket.
 		if th := srv.Tickets(); th != nil {

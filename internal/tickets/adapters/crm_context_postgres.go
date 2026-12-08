@@ -1,0 +1,148 @@
+package adapters
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+
+	platformdb "github.com/omnira/omnira/internal/platform/db"
+	"github.com/omnira/omnira/internal/tickets/domain"
+	"github.com/omnira/omnira/internal/tickets/ports"
+)
+
+var (
+	_ ports.StatusPollStore     = (*LocalTicketStore)(nil)
+	_ ports.CRMContextStore     = (*LocalTicketStore)(nil)
+	_ ports.StatusEventRecorder = (*LocalTicketStore)(nil)
+)
+
+// DueLinkedTickets runs in a PLATFORM session (it lists every tenant): ids only, nothing else leaves this query.
+func (s *LocalTicketStore) DueLinkedTickets(ctx context.Context, closedCodes []string, minAge time.Duration, limit int) ([]ports.DueLinkedTicket, error) {
+	rows, err := platformdb.QuerierFromContext(ctx, s.pool).Query(ctx, `
+		SELECT tenant_id, id FROM tickets
+		WHERE external_ticket_id IS NOT NULL AND provider IS NOT NULL
+		  AND status IN ('open', 'in_progress', 'waiting')
+		  AND NOT (COALESCE(external_status, '') = ANY($1))
+		  AND (last_synced_at IS NULL OR last_synced_at < now() - make_interval(secs => $2))
+		ORDER BY last_synced_at NULLS FIRST, id LIMIT $3`, closedCodes, minAge.Seconds(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("tickets: due linked tickets: %w", err)
+	}
+	defer rows.Close()
+	var out []ports.DueLinkedTicket
+	for rows.Next() {
+		var d ports.DueLinkedTicket
+		if err := rows.Scan(&d.TenantID, &d.TicketID); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func (s *LocalTicketStore) GetLinkedTicket(ctx context.Context, ticketID uuid.UUID) (*domain.Ticket, error) {
+	tenantID, err := attemptTenantOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return scanLocalTicket(platformdb.QuerierFromContext(ctx, s.pool).QueryRow(ctx,
+		`SELECT `+caseTicketColumns+` FROM tickets WHERE tenant_id = $1 AND id = $2`, tenantID, ticketID))
+}
+
+func (s *LocalTicketStore) TouchSynced(ctx context.Context, ticketID uuid.UUID, at time.Time) error {
+	tenantID, err := attemptTenantOf(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = platformdb.QuerierFromContext(ctx, s.pool).Exec(ctx,
+		`UPDATE tickets SET last_synced_at = $3, sync_status = 'synced' WHERE tenant_id = $1 AND id = $2 AND external_ticket_id IS NOT NULL`, tenantID, ticketID, at)
+	return err
+}
+
+// RecordExternalStatusChange appends to ticket_external_status_events (000230).
+func (s *LocalTicketStore) RecordExternalStatusChange(ctx context.Context, t *domain.Ticket, toStatus, toLabel, source string, at time.Time) error {
+	tenantID, err := attemptTenantOf(ctx)
+	if err != nil {
+		return err
+	}
+	if t == nil || t.Provider == nil || t.ExternalTicketID == nil || toStatus == "" {
+		return nil
+	}
+	var label *string
+	if toLabel != "" {
+		label = &toLabel
+	}
+	_, err = platformdb.QuerierFromContext(ctx, s.pool).Exec(ctx, `
+		INSERT INTO ticket_external_status_events (tenant_id, ticket_id, conversation_id, provider, external_ticket_id, from_status, to_status, to_status_label, source, observed_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		tenantID, t.ID, t.ConversationID, *t.Provider, *t.ExternalTicketID, t.ExternalStatus, toStatus, label, source, at)
+	if err != nil {
+		return fmt.Errorf("tickets: record status change: %w", err)
+	}
+	return nil
+}
+
+// CompanyCandidates: the provider companies tied to the conversation on this connection. A group: its company and additional companies
+// (ADR-0059); a private conversation: the ACTIVE company links of its contact (ADR-0018). Never derived from a phone number.
+func (s *LocalTicketStore) CompanyCandidates(ctx context.Context, conversationID, connectionID uuid.UUID) ([]ports.CompanyCandidate, error) {
+	tenantID, err := attemptTenantOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := platformdb.QuerierFromContext(ctx, s.pool).Query(ctx, `
+		WITH c AS (SELECT tenant_id, id, contact_id, wa_group_id, conversation_kind FROM conversations WHERE tenant_id = $1 AND id = $2),
+		acc AS (
+		  SELECT w.account_id, true AS is_primary, 'group' AS src FROM c JOIN wa_groups w ON w.tenant_id = c.tenant_id AND w.id = c.wa_group_id
+		   WHERE c.conversation_kind = 'group' AND w.account_id IS NOT NULL
+		  UNION
+		  SELECT a.account_id, false, 'group' FROM c JOIN wa_group_additional_accounts a ON a.tenant_id = c.tenant_id AND a.group_id = c.wa_group_id
+		   WHERE c.conversation_kind = 'group'
+		  UNION
+		  SELECT l.account_id, l.is_primary, 'contact' FROM c JOIN contact_account_links l ON l.tenant_id = c.tenant_id AND l.contact_id = c.contact_id
+		   WHERE c.conversation_kind <> 'group' AND l.status = 'active')
+		SELECT DISTINCT ON (x.external_company_id) x.external_company_id, acc.is_primary, acc.src
+		FROM acc JOIN account_external_links x ON x.tenant_id = $1 AND x.account_id = acc.account_id
+		WHERE x.connection_id = $3 AND x.status = 'active'
+		ORDER BY x.external_company_id, acc.is_primary DESC`, tenantID, conversationID, connectionID)
+	if err != nil {
+		return nil, fmt.Errorf("tickets: company candidates: %w", err)
+	}
+	defer rows.Close()
+	var out []ports.CompanyCandidate
+	for rows.Next() {
+		var c ports.CompanyCandidate
+		if err := rows.Scan(&c.ExternalID, &c.Primary, &c.Source); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// ConversationTickets: the conversation's tickets (its own and one per demand), newest first.
+func (s *LocalTicketStore) ConversationTickets(ctx context.Context, conversationID uuid.UUID, limit int) ([]ports.LinkedTicket, error) {
+	tenantID, err := attemptTenantOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := platformdb.QuerierFromContext(ctx, s.pool).Query(ctx, `
+		SELECT `+caseTicketColumns+`, service_case_id FROM tickets
+		WHERE tenant_id = $1 AND conversation_id = $2 ORDER BY created_at DESC, id DESC LIMIT $3`, tenantID, conversationID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("tickets: conversation tickets: %w", err)
+	}
+	defer rows.Close()
+	var out []ports.LinkedTicket
+	for rows.Next() {
+		var l ports.LinkedTicket
+		t := &l.Ticket
+		if err := rows.Scan(&t.ID, &t.TenantID, &t.ConversationID, &t.Status, &t.Priority, &t.Subject, &t.AssignedTo, &t.CreatedAt, &t.UpdatedAt,
+			&t.ResolvedAt, &t.ClosedAt, &t.Provider, &t.ExternalTicketID, &t.ExternalStatus, &t.ExternalStatusLabel, &t.SyncStatus, &t.LastSyncedAt, &l.ServiceCaseID); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}

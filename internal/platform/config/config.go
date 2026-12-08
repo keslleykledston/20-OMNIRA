@@ -115,9 +115,9 @@ type Config struct {
 	// ServiceProtocolNoticeEnabled installs the notice that tells the customer, in the conversation, when the protocol opens and when it ends (ADR-0049 addendum).
 	// Which companies get it is each company's own switch (entitlement service_protocol_notice, off by default). Needs ServiceContextEnabled.
 	ServiceProtocolNoticeEnabled bool
-	// ServiceExternalOrdersEnabled mounts the routes that ask the ERP/CRM to create a service order and to reconcile one (ADR-0049 phase 4). Off by default; also needs a
-	// gateway adapter for the company's integration, otherwise those routes answer 503 not_configured.
-	ServiceExternalOrdersEnabled bool
+	// TicketStatusPollEnabled (worker) reads, every few minutes, the CRM status of linked tickets that are still open, with each tenant's own
+	// credential, and records the changes the agent sees in the conversation timeline (K3G-CRM-INTEGRATION.md; the K3G CRM has no webhook). Off by default.
+	TicketStatusPollEnabled bool
 	// GroupConversationsEnabled (GROUPCONV.1) lets a person with group.read AND group.manage open an attendance for a WhatsApp group: the group gets a
 	// conversation (conversation_kind 'group') that the Inbox lists and the routing endpoints assign/transfer. Off by default: the endpoint answers 404 and
 	// the Inbox never lists a group conversation, exactly as before. Never sends anything to the group.
@@ -276,7 +276,7 @@ func Load() *Config {
 		ServiceFinalizeHookEnabled:           getEnv("OMNIRA_SERVICE_FINALIZE_HOOK_ENABLED", "false") == "true",
 		ServiceAutoOpenOnClaimEnabled:        getEnv("OMNIRA_SERVICE_AUTO_OPEN_ON_CLAIM_ENABLED", "false") == "true",
 		ServiceProtocolNoticeEnabled:         getEnv("OMNIRA_SERVICE_PROTOCOL_NOTICE_ENABLED", "false") == "true",
-		ServiceExternalOrdersEnabled:         getEnv("OMNIRA_SERVICE_EXTERNAL_ORDERS_ENABLED", "false") == "true",
+		TicketStatusPollEnabled:              getEnv("OMNIRA_TICKET_STATUS_POLL_ENABLED", "false") == "true",
 		GroupConversationsEnabled:            getEnv("OMNIRA_GROUP_CONVERSATIONS_ENABLED", "false") == "true",
 		FlowsEnabled:                         getEnv("OMNIRA_FLOWS_ENABLED", "false") == "true",
 		FlowsAIEnabled:                       getEnv("OMNIRA_FLOWS_AI_ENABLED", "false") == "true",

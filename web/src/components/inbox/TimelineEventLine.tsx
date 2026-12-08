@@ -15,6 +15,7 @@ const ICON: Record<TimelineEventKind, IconName> = {
   protocol_opened: 'tickets',
   protocol_closed: 'tickets',
   finalized: 'check-circle',
+  ticket_status_changed: 'tickets',
 }
 
 /** One discreet centered line between the messages: what happened to the attendance (taken, handed over, protocol, finalized). */
