@@ -68,12 +68,22 @@ flowchart LR
 | `servicectx` (ocorrências/tarefas) | Testes Postgres de concorrência e isolamento | KEEP, núcleo de demandas | H1 |
 | Meta Cloud API | Implementado e congelado; grupo Meta seria ingerido como 1:1 | FIX (ignorar grupo Meta até suporte) | H2 |
 | Templates/interativos WAHA | Ausentes | DEFER | H2 |
-| Conectores ERP (IXC etc.) | IXC sem validação real | FIX só o requerido pelo piloto | H1/H2 |
+| K3G CRM (`k3gcrm` /api/crm/*, `k3g_ticketing` /api/support/*) | Contratos verificados contra o real (2026-09-20; 1 POST autorizado PRODUCT.6-H1); primeira integração operacional | FIX/EXTEND (identificação, contexto, chamados, eventos; grupo→empresa→id externo) | **P0** |
+| OS externa do `servicectx` | Gateways nunca ligados (503) | MERGE no mecanismo de chamados (uma ação "registrar no CRM/ERP") | P0 |
+| Outros ERPs/CRMs (IXC, SGP, MikWeb, HubSoft, MK-Auth, MK Solutions, Voalle, ISPFY, RouterBox) | IXC escrito pela doc pública, nunca validado, listado indisponível | DEFER; usar o contrato validado com o K3G CRM | P2 |
 | IA de grupos (observador, copiloto) | Em produção, opcional | KEEP; ler só grupos `enabled` | H2 |
 | Flow Builder | Implantado, flag | KEEP | H2 |
 | API externa / headless | ADR-0048..0053 | KEEP; filtrar `kind='group'` até o escopo existir | H2 |
 | Credenciais versionadas no Compose lab | Chave WAHA externalizada (`768cbc43`); chave de criptografia exposta | FIX com plano de recriptografia (sem rotação em produção sem ordem) | H1 |
 | Canais novos, telefonia, campanhas, white-label, billing | — | DEFER | H3 |
+
+### Prioridades (dono, 2026-12-08 — prevalece sobre a coluna H1/H2/H3 acima onde conflitar)
+
+- **P0 — piloto K3G:** WhatsApp Oficial, WAHA, atendimento privado e em grupos, Workspace único, empresas e contatos, operações próprias e
+  terceirizadas, **integração K3G CRM**, chamados, demandas, segurança, autenticação, onboarding, instalação/atualização, jornadas completas.
+- **P1 — eficiência:** automações, Flow Builder (nó HTTP), inteligência contextual, indicadores, APIs/webhooks, assistência ao agente, UX.
+- **P2 — expansão de integrações:** IXC, SGP, HubSoft, MikWeb e demais. Nunca dependência de P0. O núcleo não depende do K3G CRM: a
+  organização pode operar sem CRM, com o K3G CRM, com outro CRM/ERP ou como backend headless; credencial e CRM por organização/operação.
 
 ## 5. Plano em fatias (cada uma aditiva, com flag e teste em Postgres real)
 

@@ -44,6 +44,12 @@ plataforma aciona).
 Delegado conclui tarefas; escopo de filas explícito (contratos antigos preservados e sinalizados); delegado vê autor da mensagem de grupo
 (mínimo); um Workspace operacional com painel recolhível; recibos fora do escopo = falha; G3b e W5/W6 autorizados.
 
+**2026-12-08 (2ª rodada):** CRM P0 = **K3G CRM**; IXC e demais ERPs = P2 (roadmap, não bloqueiam o piloto). Prioridades P0/P1/P2 em
+`product/PRODUCT-RECOVERY.md` §4. Autorizados: transição das concessões da tela de Acessos (sem ampliar; acesso novo vai para revisão),
+revisão dos contratos `legacy_all` na gestão existente, preparação WAHA (sem execução real), 2FA/Keycloak só em ambiente isolado, leitura
+agregada em produção só com papel somente leitura (não existe: SQL preparado para o administrador), OS externa → chamados, nó HTTP, retirada
+do roteamento antigo após paridade, Compose de produção, teto de custo de IA, visão agregada no Workspace, 22 jornadas executadas.
+
 ## Pendências
 
 - **Dono:** (1) instâncias atendidas pelo Hub sem `conversation.read` (liberadas pela tela de Acessos, que grava só `can_reply`) ainda usam a
@@ -52,8 +58,8 @@ Delegado conclui tarefas; escopo de filas explícito (contratos antigos preserva
   nginx público (configuração em produção). (5) Leitura em produção para contar grants sem `conversation.read`.
 - Desempenho aberto (medido, não corrigido): sessões de serviço vistas pelo delegado custam ~5 ms/linha (`service_conversation_visible`, 000154); lista de 50 ok (281 ms), contagem total 12–14 s (nenhuma rota faz).
 - Remoção final do inbox legado do Hub e da autorização Go duplicada (`queueAllowed`) depende do item (1) do dono.
-- Escopo original restante: IXC real (piloto), OS externa (servicectx) sem gateway — unificar com chamados ou adiar; nó HTTP no Flow
-  Builder; dois caminhos de roteamento (aposentar o antigo após prova); `docker-compose.prod.yml` sobe em modo mock (renomear para lab,
+- Escopo original restante (em andamento em fatias `simp/*`): K3G CRM (P0), OS externa → chamados; nó HTTP no Flow
+  Builder; IXC = P2; dois caminhos de roteamento (aposentar o antigo após prova); `docker-compose.prod.yml` sobe em modo mock (renomear para lab,
   com ordem); teto global de custo da IA da plataforma; 22 jornadas e medições antes/depois.
 - Chave de criptografia do Compose lab no histórico: rotação só com plano de recriptografia e ordem do dono.
 - Publicar a branch só após revisão de segredos e com destino autorizado pelo dono.
