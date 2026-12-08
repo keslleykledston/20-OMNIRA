@@ -143,3 +143,17 @@ func TestParseEventsKeepsTheRepliedMessageAndTheSenderID(t *testing.T) {
 		t.Fatalf("a malformed context id must be dropped, got %q", m.ReplyToExternalID)
 	}
 }
+
+// A Cloud API group message (Groups API: messages[].group_id) is never ingested as a 1:1 chat with the participant.
+func TestParseEventsSkipsGroupMessages(t *testing.T) {
+	body := `{"entry":[{"changes":[{"value":{"metadata":{"phone_number_id":"pn1"},"messages":[
+	 {"from":"16505551234","group_id":"HBgLMTY1MDM4","id":"wamid.g1","timestamp":"1744344496","type":"text","text":{"body":"oi grupo"}},
+	 {"from":"16505551234","id":"wamid.p1","timestamp":"1744344497","type":"text","text":{"body":"oi privado"}}]}}]}]}`
+	evs, err := meta.ParseEvents(domain.ChannelConnection{ID: uuid.New()}, []byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].Message == nil || evs[0].Message.ProviderMessageID != "wamid.p1" {
+		t.Fatalf("want only the private message, got %+v", evs)
+	}
+}

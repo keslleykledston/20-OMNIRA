@@ -8,7 +8,11 @@ import (
 	"time"
 
 	"github.com/omnira/omnira/internal/channels/domain"
+	"github.com/omnira/omnira/internal/platform/opsmetrics"
 )
+
+// groupSkipped counts Cloud API group messages acknowledged without being stored (no group support through Meta yet).
+var groupSkipped = opsmetrics.NewCounter("omnira_meta_group_messages_skipped_total", "Meta group messages acknowledged and not stored", "kind", "group_message")
 
 // Event is one canonical webhook effect extracted from a Meta payload. Exactly
 // one of Message or Status is set. Key is the provider id (wamid) used for
@@ -30,8 +34,11 @@ type payload struct {
 		Changes []struct {
 			Value struct {
 				Messages []struct {
-					From      string `json:"from"`
-					ID        string `json:"id"`
+					From string `json:"from"`
+					ID   string `json:"id"`
+					// GroupID is set when the message was sent inside a WhatsApp group (Groups API); "from" is then the
+					// participant, not a 1:1 customer.
+					GroupID   string `json:"group_id"`
 					Timestamp string `json:"timestamp"`
 					Type      string `json:"type"`
 					// Context is present when the customer replied to a specific message (context.id is its wamid).
@@ -78,6 +85,13 @@ func ParseEvents(conn domain.ChannelConnection, body []byte) ([]Event, error) {
 		for _, change := range entry.Changes {
 			for _, m := range change.Value.Messages {
 				if m.ID == "" || m.From == "" {
+					continue
+				}
+				// Groups through the Cloud API are not supported yet (ADR-0061: groups come through WAHA). Ingesting one as a
+				// 1:1 chat would open a conversation with the participant and could run flows and auto-replies to them.
+				// Skipped (acknowledged), counted, never stored.
+				if m.GroupID != "" {
+					groupSkipped.Inc("group_message")
 					continue
 				}
 				msg := &domain.InboundMessage{
