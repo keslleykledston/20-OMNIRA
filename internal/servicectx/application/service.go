@@ -17,13 +17,14 @@ import (
 
 // Permissions (migration 000150).
 const (
-	PermRead            = "service.read"
-	PermCreate          = "service.create"
-	PermUpdate          = "service.update"
-	PermClose           = "service.close"
-	PermAssign          = "service.assign"
-	PermLinkExternal    = "service.link_external"
-	PermRequestExternal = "service.request_external"
+	PermRead         = "service.read"
+	PermCreate       = "service.create"
+	PermUpdate       = "service.update"
+	PermClose        = "service.close"
+	PermAssign       = "service.assign"
+	PermLinkExternal = "service.link_external"
+	// service.request_external stays a permission key in the database (roles hold it) but nothing checks it any more: asking the CRM to create
+	// something is ticket.create on the tickets flow (K3G-CRM-INTEGRATION.md).
 )
 
 // Audit actions and resource types (plain strings: the shared audit domain file stays untouched).
