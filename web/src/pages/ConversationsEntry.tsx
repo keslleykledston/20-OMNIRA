@@ -11,6 +11,7 @@ import { LoadingState, Tabs } from '../components/primitives';
 import AccessLostNotice from '../components/hub/AccessLostNotice';
 import HubInboxPage from './HubInboxPage';
 import InboxWorkspace from './InboxWorkspace';
+import { goToContext } from '../lib/workspaceContext';
 
 // "Conversas" (ADR-0039, ADR-0040). A person who serves ONE company keeps the full workspace of that company, unchanged. A person who can serve TWO OR
 // MORE instances (their own memberships plus whatever the Hub authorized) gets one tab per instance and, when a Hub serves them in 2+ instances, an
@@ -116,11 +117,11 @@ export default function ConversationsEntry() {
   })();
   const own = mine.data ?? [];
   const run = (n: NonNullable<Nav>) => {
-    if (n.kind === 'switch') switchTenant(n.id, () => window.location.assign(targetUrl(n.id)));
+    if (n.kind === 'switch') switchTenant(n.id, () => goToContext(targetUrl(n.id)));
     else if (n.kind === 'enter') enterDelegatedInstance(n.id, n.hub, n.name);
     else {
       leaveDelegatedInstance(own);
-      window.location.assign(`${window.location.pathname}${window.location.search}`);
+      goToContext(`${window.location.pathname}${window.location.search}`);
     }
   };
   useEffect(() => {
@@ -168,7 +169,7 @@ export default function ConversationsEntry() {
     const target = instances.find((i) => i.id === id);
     if (target?.member && (id !== current || acting)) {
       // another instance of one's own: a full navigation, as the instance switcher does
-      switchTenant(id, () => window.location.assign(targetUrl(id)));
+      switchTenant(id, () => goToContext(targetUrl(id)));
       return;
     }
     if (target && !target.member && target.fullContext && target.hubId && (id !== current || actingHub !== target.hubId)) {

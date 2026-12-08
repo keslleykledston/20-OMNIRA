@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { API_BASE } from './config'
 import { authHeaders, getTenantId } from './session'
+import { ctxGet, ctxRemove, ctxSet } from './workspaceContext'
 
 // Delegated serving (ADR-0040). A person who attends an instance only through the Hub works in the SAME workspace as its members, but
 // every request for that instance declares the context it acts in: `X-Omnira-Acting-As: hub:<id>`. The header grants nothing; the server proves
@@ -9,34 +10,21 @@ export const ACTING_KEY = 'actingHub'
 export const ACTING_NAME_KEY = 'actingName'
 export const ACTING_HEADER = 'X-Omnira-Acting-As'
 
-function read(key: string): string {
-  try {
-    return localStorage.getItem(key) || ''
-  } catch {
-    return ''
-  }
-}
+// per tab (lib/workspaceContext.ts): one tab acting for a hub never makes another tab act for it
+const read = (key: string): string => ctxGet(key)
 
 export const getActingHub = (): string => read(ACTING_KEY)
 export const getActingName = (): string => read(ACTING_NAME_KEY)
 export const isActing = (): boolean => !!read(ACTING_KEY)
 
 export function setActing(hubId: string, instanceName: string): void {
-  try {
-    localStorage.setItem(ACTING_KEY, hubId)
-    localStorage.setItem(ACTING_NAME_KEY, instanceName)
-  } catch {
-    // storage blocked: the session simply does not act for a hub
-  }
+  ctxSet(ACTING_KEY, hubId)
+  ctxSet(ACTING_NAME_KEY, instanceName)
 }
 
 export function clearActing(): void {
-  try {
-    localStorage.removeItem(ACTING_KEY)
-    localStorage.removeItem(ACTING_NAME_KEY)
-  } catch {
-    // nothing to clear
-  }
+  ctxRemove(ACTING_KEY)
+  ctxRemove(ACTING_NAME_KEY)
 }
 
 /** Where an <img>/<audio>/<video> loads a message's file from. They cannot send the acting header, so the delegated path names the hub in the URL. */

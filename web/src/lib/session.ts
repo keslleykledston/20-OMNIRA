@@ -1,3 +1,4 @@
+import { ctxForget, ctxGet, ctxRemove, ctxSet } from './workspaceContext'
 import { forgetAllTabs } from './hubTabs'
 import { queryClient } from './queryClient'
 
@@ -13,7 +14,7 @@ export function getAuthToken(): string {
 }
 
 export function getTenantId(): string {
-  return localStorage.getItem(TENANT_KEY) || '';
+  return ctxGet(TENANT_KEY);
 }
 
 export function authHeaders(): Record<string, string> {
@@ -27,8 +28,8 @@ export function saveSession(token: string, tenantId: string | undefined, user: u
 	if (token) localStorage.setItem(TOKEN_KEY, token);
 	else localStorage.removeItem(TOKEN_KEY);
 	// a person with no company of their own (Hub only) must not inherit the company of whoever was here before
-	if (tenantId) localStorage.setItem(TENANT_KEY, tenantId);
-	else localStorage.removeItem(TENANT_KEY);
+	if (tenantId) ctxSet(TENANT_KEY, tenantId);
+	else ctxRemove(TENANT_KEY);
 	localStorage.setItem(USER_KEY, JSON.stringify(user));
 	localStorage.setItem(SESSION_KEY, 'true');
 }
@@ -49,6 +50,8 @@ const PER_PERSON_PREFIXES = ['omnira.ticket-'];
 export function clearSession(): void {
 	// 'actingHub'/'actingName': the delegated context (lib/acting.ts) never survives a sign-out
 	[TOKEN_KEY, TENANT_KEY, USER_KEY, SESSION_KEY, 'jwtToken', 'actingHub', 'actingName'].forEach((k) => localStorage.removeItem(k));
+	// the operation this tab worked in goes too (lib/workspaceContext.ts keeps it per tab)
+	ctxForget([TENANT_KEY, 'actingHub', 'actingName']);
 	// the attendances open as tabs in the Hub inbox (ids only, lib/hubTabs.ts) do not outlive the sign-in either
 	forgetAllTabs();
 	try {
