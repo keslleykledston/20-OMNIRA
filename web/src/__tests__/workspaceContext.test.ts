@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getTenantId, TENANT_KEY } from '../lib/session'
 import { ACTING_KEY, ACTING_NAME_KEY, getActingHub } from '../lib/acting'
-import { enterDelegatedInstance, switchTenant } from '../lib/tenants'
+import { enterDelegatedInstance, leaveDelegatedInstance, switchTenant } from '../lib/tenants'
 import { queryClient } from '../lib/queryClient'
 import { getEpoch, goToContext, pinTabContext, registerNavigator, registerUnsavedWork, setSoftSwitch, subscribeEpoch } from '../lib/workspaceContext'
 import { saveSession } from '../lib/session'
@@ -126,6 +126,21 @@ describe('switching without a reload', () => {
     switchTenant(B)
     expect(getTenantId()).toBe(B)
     expect(nav).toHaveBeenCalledWith('/')
+    release()
+    confirm.mockRestore()
+  })
+
+  it('unsaved work: leaving a delegated instance asks too, and declining keeps acting', () => {
+    localStorage.setItem(TENANT_KEY, A)
+    pinTabContext(KEYS)
+    enterDelegatedInstance(B, 'hub-1', 'Hub', () => undefined)
+    const release = registerUnsavedWork()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    expect(leaveDelegatedInstance([{ id: A, legal_name: 'A' }])).toBe(false)
+    expect(getActingHub()).toBe('hub-1')
+    confirm.mockReturnValue(true)
+    expect(leaveDelegatedInstance([{ id: A, legal_name: 'A' }])).toBe(true)
+    expect(getActingHub()).toBe('')
     release()
     confirm.mockRestore()
   })

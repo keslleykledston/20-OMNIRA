@@ -120,7 +120,7 @@ export default function ConversationsEntry() {
     if (n.kind === 'switch') switchTenant(n.id, () => goToContext(targetUrl(n.id)));
     else if (n.kind === 'enter') enterDelegatedInstance(n.id, n.hub, n.name);
     else {
-      leaveDelegatedInstance(own);
+      if (!leaveDelegatedInstance(own)) return;
       goToContext(`${window.location.pathname}${window.location.search}`);
     }
   };

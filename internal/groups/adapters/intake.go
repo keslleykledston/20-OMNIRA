@@ -116,7 +116,8 @@ func (i *Intake) resolveGroup(ctx context.Context, q platformdb.Querier, conn ch
 		var state string
 		err := q.QueryRow(ctx, `
 			SELECT id, reading_state FROM wa_groups
-			WHERE tenant_id = $1 AND channel_connection_id = $2 AND provider_group_id = $3`,
+			WHERE tenant_id = $1 AND channel_connection_id = $2 AND provider_group_id = $3
+			FOR SHARE`, // serializes with an administrator excluding the group: the state read here holds until commit
 			conn.TenantID, conn.ID, jid).Scan(&id, &state)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return uuid.Nil, "", false, nil

@@ -66,6 +66,10 @@ func (h *Handler) OpenAttendance(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "body must be {\"queue_id\": <uuid, optional>}", http.StatusBadRequest)
 		return
 	}
+	if dec.More() {
+		http.Error(w, "body must be one JSON object", http.StatusBadRequest)
+		return
+	}
 	ctx := r.Context()
 	q := platformdb.QuerierFromContext(ctx, h.pool)
 
@@ -98,30 +102,38 @@ func (h *Handler) OpenAttendance(w http.ResponseWriter, r *http.Request) {
 	}
 	// One open conversation per group (conversations_open_group_uq): ON CONFLICT DO NOTHING makes two simultaneous calls converge on the same row.
 	var out groupAttendance
-	var conversationID uuid.UUID
-	err = q.QueryRow(ctx, `
+	// The open conversation found on a conflict can be finalized before it is read back: then try again (bounded), so a
+	// retry never answers 500 nor races into a second attendance.
+	for attempt := 0; ; attempt++ {
+		var conversationID uuid.UUID
+		err = q.QueryRow(ctx, `
 		INSERT INTO conversations (tenant_id, wa_group_id, channel_connection_id, conversation_kind, title, queue_id, status, automation_mode)
 		VALUES ($1, $2, $3, 'group', $4, $5, 'open', 'none')
 		ON CONFLICT (tenant_id, wa_group_id) WHERE status = 'open' AND wa_group_id IS NOT NULL DO NOTHING
 		RETURNING id`, tc.TenantID, id, conn, name, req.QueueID).Scan(&conversationID)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		out.Created = false
-	case err != nil:
-		http.Error(w, "failed to open the attendance", http.StatusInternalServerError)
-		return
-	default:
-		out.Created = true
-		// GROUPCONV.2: the new conversation starts with the group's recent history (idempotent, see BackfillGroupConversation)
-		if _, err := BackfillGroupConversation(ctx, q, tc.TenantID, id, conversationID); err != nil {
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			out.Created = false
+		case err != nil:
 			http.Error(w, "failed to open the attendance", http.StatusInternalServerError)
 			return
+		default:
+			out.Created = true
+			// GROUPCONV.2: the new conversation starts with the group's recent history (idempotent, see BackfillGroupConversation)
+			if _, err := BackfillGroupConversation(ctx, q, tc.TenantID, id, conversationID); err != nil {
+				http.Error(w, "failed to open the attendance", http.StatusInternalServerError)
+				return
+			}
 		}
-	}
-	err = q.QueryRow(ctx, `
+		err = q.QueryRow(ctx, `
 		SELECT id, wa_group_id, status, title, queue_id, assigned_to_user_id, created_at
 		FROM conversations WHERE tenant_id = $1 AND wa_group_id = $2 AND status = 'open'`, tc.TenantID, id).
-		Scan(&out.ConversationID, &out.GroupID, &out.Status, &out.Title, &out.QueueID, &out.AssignedTo, &out.CreatedAt)
+			Scan(&out.ConversationID, &out.GroupID, &out.Status, &out.Title, &out.QueueID, &out.AssignedTo, &out.CreatedAt)
+		if errors.Is(err, pgx.ErrNoRows) && !out.Created && attempt < 2 {
+			continue
+		}
+		break
+	}
 	if err != nil {
 		http.Error(w, "failed to read the attendance", http.StatusInternalServerError)
 		return
