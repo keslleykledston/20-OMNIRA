@@ -227,6 +227,7 @@ type TimelineRepository interface {
 // ---- cases and tasks (ADR-0049 phase 3) ----
 
 type CaseFilter struct {
+	GroupID         *uuid.UUID
 	Status          domain.CaseStatus
 	CustomerID      *uuid.UUID
 	AssignedAgentID *uuid.UUID
@@ -240,6 +241,7 @@ type CaseFilter struct {
 }
 
 type CaseRepository interface {
+	GroupExists(ctx context.Context, id uuid.UUID) (bool, error)
 	// LockCase reads FOR UPDATE. GetCase is the plain read.
 	LockCase(ctx context.Context, id uuid.UUID) (*domain.Case, error)
 	GetCase(ctx context.Context, id uuid.UUID) (*domain.Case, error)

@@ -88,6 +88,7 @@ type Case struct {
 	Status           CaseStatus
 	AssignedTeamID   *uuid.UUID
 	AssignedAgentID  *uuid.UUID
+	OriginGroupID    *uuid.UUID
 	OriginSessionID  *uuid.UUID
 	Resolution       *string
 	CancelReason     *string
@@ -112,6 +113,7 @@ type CaseOpenInput struct {
 	Priority        Priority
 	AssignedTeamID  *uuid.UUID
 	AssignedAgentID *uuid.UUID
+	GroupID         *uuid.UUID
 	SessionID       *uuid.UUID // the session it was opened from (kept as the origin link)
 	IdempotencyKey  string
 }
@@ -142,6 +144,9 @@ func (in CaseOpenInput) Normalize() (CaseOpenInput, error) {
 }
 
 func (in CaseOpenInput) Hash() string {
+	if in.GroupID != nil {
+		return fingerprint("case-group", in.Title, in.Description, id(in.CustomerID), id(in.CategoryID), string(in.Priority), id(in.AssignedTeamID), id(in.AssignedAgentID), id(in.SessionID), id(in.GroupID))
+	}
 	return fingerprint("case", in.Title, in.Description, id(in.CustomerID), id(in.CategoryID), string(in.Priority), id(in.AssignedTeamID), id(in.AssignedAgentID), id(in.SessionID))
 }
 

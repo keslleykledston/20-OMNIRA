@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnira/omnira/internal/servicectx/domain"
 	"github.com/omnira/omnira/internal/servicectx/ports"
+	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 )
 
 // Audit actions for cases and tasks.
@@ -112,6 +113,24 @@ func (s *Service) OpenCase(ctx context.Context, raw domain.CaseOpenInput) (CaseR
 			return CaseResult{}, err
 		}
 	}
+	if in.GroupID != nil {
+		if c.tc.Source != tenancydomain.AccessSourceDirect {
+			return CaseResult{}, domain.ErrForbidden
+		}
+		if *in.GroupID == uuid.Nil || in.SessionID != nil {
+			return CaseResult{}, domain.Invalid("invalid group or conflicting session")
+		}
+		if err := s.allow(ctx, c, "group.read"); err != nil {
+			return CaseResult{}, err
+		}
+		ok, err := s.cases.GroupExists(ctx, *in.GroupID)
+		if err != nil {
+			return CaseResult{}, err
+		}
+		if !ok {
+			return CaseResult{}, domain.ErrNotFound
+		}
+	}
 	hash := in.Hash()
 	rec, err := s.replay(ctx, ports.ScopeCaseOpen, in.IdempotencyKey, hash)
 	if err != nil {
@@ -149,7 +168,7 @@ func (s *Service) OpenCase(ctx context.Context, raw domain.CaseOpenInput) (CaseR
 	cs := &domain.Case{
 		ID: uuid.New(), TenantID: c.tc.TenantID, CaseNumber: domain.FormatProtocol(prefix, seq), CaseSequence: seq, Title: in.Title, Description: in.Description,
 		CustomerID: customer, CategoryID: in.CategoryID, Priority: in.Priority, Status: domain.CaseOpen, AssignedTeamID: in.AssignedTeamID, AssignedAgentID: in.AssignedAgentID,
-		OriginSessionID: in.SessionID, CreatedBy: c.actorID(), OpenedAt: now, Version: 1, CreatedAt: now, UpdatedAt: now,
+		OriginGroupID: in.GroupID, OriginSessionID: in.SessionID, CreatedBy: c.actorID(), OpenedAt: now, Version: 1, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.cases.InsertCase(ctx, cs); err != nil {
 		return CaseResult{}, err
@@ -390,6 +409,9 @@ func (s *Service) LinkSessionToCase(ctx context.Context, caseID, sessionID uuid.
 	cs, err := s.cases.LockCase(ctx, caseID)
 	if err != nil {
 		return false, err
+	}
+	if cs.OriginGroupID != nil {
+		return false, domain.Invalid("a group case cannot be linked to a session")
 	}
 	if cs.Status.Final() {
 		return false, domain.ErrInvalidTransition
