@@ -27,7 +27,7 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 
 - Chave de criptografia do Compose lab exposta no histórico: rotação exige plano de recriptografia; não rotacionar produção sem ordem.
 - Perdas silenciosas restantes: Meta ignora location/contacts/reactions com 200; lote Meta com vários números atribuído ao primeiro.
-- CRM `CreateContact` HTTP dentro da transação de ingestão pode duplicar contato no CRM em reentrega.
+- CRM `CreateContact` (internal/inbox/application/inbound.go ~236) roda dentro da transação de ingestão. Reentrega simples não duplica (busca por telefone antes de criar). Duplica só em: duas mensagens simultâneas do mesmo contato novo, ou timeout depois de o CRM criar. Também segura a transação durante HTTP. Correção: sincronizar fora da transação (job via outbox, com chave de idempotência se o CRM aceitar). Não feito: muda contrato com sistema externo.
 - Jornadas E2E reais (telefone, WAHA, ERP) não executadas; IXC sem validação real.
 
 ## Próximo passo executável
