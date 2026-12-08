@@ -1,0 +1,3 @@
+# Workspace: painel de operações na tela Conversas (W3/W4)
+
+Com `OMNIRA_WORKSPACE_OPS_ENABLED` ligada e duas ou mais operações, a tela Conversas mostra, em telas largas, um painel à esquerda com uma seção por operação (instância própria ou atendida pelo Hub): quantas conversas esperam resposta e a lista delas. Clicar numa conversa troca a operação da aba sem recarregar a página. Cada operação é lida pela rota que já existia, com o contexto de atuação dela; uma operação com erro mostra o aviso só nela. Operações do Hub não mostram grupos. Sem endpoint nem migration novos. Com a flag desligada a tela continua com as abas de hoje. Não validado com dados reais nem em produção.
