@@ -18,7 +18,7 @@ import (
 	"github.com/omnira/omnira/internal/external/adapters"
 	"github.com/omnira/omnira/internal/external/domain"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
-	routingadapters "github.com/omnira/omnira/internal/routing/adapters"
+	routingengine "github.com/omnira/omnira/internal/routing/engine"
 )
 
 // ADR-0048 H4: the durable journal. Real PostgreSQL as omnira_app.
@@ -486,7 +486,7 @@ func TestProducersAddNoLockSoNothingDeadlocks(t *testing.T) {
 		}()
 	}
 	svc := conversationcontrol.Service{}
-	rrRepo := routingadapters.NewPostgresAssignmentRepository(e.app, nil)
+	rrRepo := routingengine.NewRepository(e.app, nil)
 	loop(func(i int) { // claim / release by the application
 		c := convs[i%len(convs)]
 		note(platformdb.WithSystemTenantSession(e.ctx, e.app, a, func(ctx context.Context) error {
@@ -499,7 +499,7 @@ func TestProducersAddNoLockSoNothingDeadlocks(t *testing.T) {
 			return err
 		}))
 	})
-	loop(func(i int) { // the legacy round robin
+	loop(func(i int) { // the automatic distribution (routing engine)
 		c := convs[(i+3)%len(convs)]
 		note(platformdb.WithSystemTenantSession(e.ctx, e.app, a, func(ctx context.Context) error {
 			_, _, err := rrRepo.AssignRoundRobin(ctx, c, "round_robin")

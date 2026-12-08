@@ -122,8 +122,7 @@ func main() {
 			srv.SetupPresence(valkeyClient)
 		}
 	}
-	tenancyadapters.EnableDelegatedServing(cfg.HubServeEnabled)   // ADR-0040 phase 02; off by default
-	tenancyadapters.LeastLoadedEnabled = cfg.RoutingEngineEnabled // ADR-0044: least_loaded is only honoured by the central routing engine
+	tenancyadapters.EnableDelegatedServing(cfg.HubServeEnabled) // ADR-0040 phase 02; off by default
 	srv.ConfigureRateLimits(cfg.RateLimitUserPerMin, cfg.RateLimitTenantPerMin)
 	srv.SetupRateLimiting()
 	srv.SetupRequestMeta() // outermost: request id on every response, opt-in error envelope (see httpserver/requestmeta.go)
@@ -330,7 +329,7 @@ func main() {
 			log.Fatalf("WAHA provider descriptor error: %v", err)
 		}
 		resolver := channeladapters.NewWahaWebhookConnectionResolver(dbPool, connectionRepo)
-		inboundStore := inboxadapters.NewPostgresInboundStore(dbPool).WithConversationKind(identityFlags.ConversationKindEnabled).WithEngineRouting(cfg.RoutingEngineEnabled)
+		inboundStore := inboxadapters.NewPostgresInboundStore(dbPool).WithConversationKind(identityFlags.ConversationKindEnabled)
 		inboundService := inboxapplication.NewInboundService(inboundStore, inboundStore, inboundStore, inboxadapters.TicketStore{PostgresInboundStore: inboundStore}, inboundStore).
 			WithParticipants(inboxadapters.NewPostgresParticipantRecorder(dbPool)).
 			// ADR-0018: only VERIFIED internal identities make a sender "staff" (nothing matches until one is verified).
@@ -374,7 +373,7 @@ func main() {
 		summarySvc := intelligenceapp.NewSummaryService(topicRepo, summaryRepo, intelligenceadapters.NewPostgresContextRepository(dbPool), routingRepo,
 			intelligenceadapters.NewTopicSummarizerFromConfig(cfg), intelligenceFlags).WithLedger(aiusageadapters.NewPostgresLedger(dbPool))
 		ticketPolicySvc := intelligenceapp.NewTopicTicketService(topicRepo, intelligenceadapters.NewPostgresTicketPolicyRepository(dbPool), routingRepo,
-			inboxadapters.TicketStore{PostgresInboundStore: inboxadapters.NewPostgresInboundStore(dbPool).WithEngineRouting(cfg.RoutingEngineEnabled)}, intelligenceapp.NewTopicService(topicRepo), intelligenceFlags)
+			inboxadapters.TicketStore{PostgresInboundStore: inboxadapters.NewPostgresInboundStore(dbPool)}, intelligenceapp.NewTopicService(topicRepo), intelligenceFlags)
 		contactMemory := intelligenceadapters.NewContactMemory(dbPool, attendanceService)
 		// ADR-0020: the AI closing suggestion (a draft only; runs on the copilot flag and the model router)
 		attendanceService.WithSuggester(intelligenceadapters.NewClosingSuggestAdapter(
@@ -507,7 +506,7 @@ func main() {
 	if cfg.MetaEnabled {
 		connectionRepo := channeladapters.NewPostgresChannelConnectionRepository(dbPool)
 		eventStore := channeladapters.NewPostgresWebhookEventStore(dbPool)
-		inboundStore := inboxadapters.NewPostgresInboundStore(dbPool).WithConversationKind(identityFlags.ConversationKindEnabled).WithEngineRouting(cfg.RoutingEngineEnabled)
+		inboundStore := inboxadapters.NewPostgresInboundStore(dbPool).WithConversationKind(identityFlags.ConversationKindEnabled)
 		inboundService := inboxapplication.NewInboundService(inboundStore, inboundStore, inboundStore, inboxadapters.TicketStore{PostgresInboundStore: inboundStore}, inboundStore).
 			WithParticipants(inboxadapters.NewPostgresParticipantRecorder(dbPool)).
 			WithIdentity(identityadapters.NewSenderResolver(dbPool, identityFlags.InternalChannelIdentityEnabled), inboundStore)

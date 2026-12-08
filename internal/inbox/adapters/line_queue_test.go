@@ -82,8 +82,8 @@ func TestRouteNewUsesTheQueueOfTheLineTheConversationCameThrough(t *testing.T) {
 		if q := queueOf(conv); q == nil || *q != def {
 			t.Errorf("%s must keep going to the default queue, got %v", name, q)
 		}
-		if jobs(conv) != 0 {
-			t.Errorf("%s: the default queue is manual, no assign job expected", name)
+		if jobs(conv) != 1 {
+			t.Errorf("%s: every queue mode gets its routing job (the default queue is manual: the engine assigns nobody there), got %d", name, jobs(conv))
 		}
 	}
 
@@ -104,9 +104,9 @@ func TestRouteNewUsesTheQueueOfTheLineTheConversationCameThrough(t *testing.T) {
 	}
 }
 
-// ADR-0044: with the central routing engine on, a conversation of a MANUAL queue also gets its routing job (the engine never assigns inside a
-// manual queue: it applies the closed-hours notice, the SLA clocks and the overflow chain). With the engine off nothing changes.
-func TestRouteNewGivesManualQueuesTheirRoutingJobOnlyWhenTheEngineIsOn(t *testing.T) {
+// ADR-0044: a new conversation gets its routing job whatever the mode of its queue (the engine never assigns inside a manual queue: it applies the
+// closed-hours notice, the SLA clocks and the overflow chain), and the mark that lets the safety sweep recover it while the engine never saw it.
+func TestRouteNewGivesEveryQueueModeItsRoutingJob(t *testing.T) {
 	e := newKindEnv(t)
 	route := func(store *inboxadapters.PostgresInboundStore, tenant, user, conv uuid.UUID) {
 		t.Helper()
@@ -128,28 +128,17 @@ func TestRouteNewGivesManualQueuesTheirRoutingJobOnlyWhenTheEngineIsOn(t *testin
 		_ = e.seed.QueryRow(e.ctx, `SELECT routing_retry_at IS NOT NULL FROM conversations WHERE id=$1`, conv).Scan(&set)
 		return
 	}
-	for _, tc := range []struct {
-		name        string
-		engine      bool
-		mode        string
-		wantJob     int
-		wantRetrySt bool
-	}{
-		{"engine off, manual: unchanged", false, "manual", 0, false},
-		{"engine on, manual: the engine gets it, and the sweep may recover it while the engine has never seen it", true, "manual", 1, true},
-		{"engine off, round robin: unchanged", false, "round_robin", 1, true},
-		{"engine on, round robin: unchanged", true, "round_robin", 1, true},
-	} {
+	for _, mode := range []string{"manual", "round_robin", "least_loaded"} {
 		tenant := e.tenant()
 		user := e.member(tenant, "tenant_agent")
-		e.exec(`INSERT INTO queues(id,tenant_id,name,mode,is_default) VALUES($1,$2,'Default',$3,true)`, uuid.New(), tenant, tc.mode)
+		e.exec(`INSERT INTO queues(id,tenant_id,name,mode,is_default) VALUES($1,$2,'Default',$3,true)`, uuid.New(), tenant, mode)
 		conv := e.conversation(tenant, "Cliente", "other", "+55929"+fmt.Sprintf("%08d", time.Now().UnixNano()/1000%100000000))
-		route(inboxadapters.NewPostgresInboundStore(e.app).WithEngineRouting(tc.engine), tenant, user, conv)
-		if got := jobs(conv); got != tc.wantJob {
-			t.Errorf("%s: routing jobs = %d, want %d", tc.name, got, tc.wantJob)
+		route(inboxadapters.NewPostgresInboundStore(e.app), tenant, user, conv)
+		if got := jobs(conv); got != 1 {
+			t.Errorf("%s: routing jobs = %d, want 1", mode, got)
 		}
-		if got := retry(conv); got != tc.wantRetrySt {
-			t.Errorf("%s: safety-sweep retry set = %v, want %v", tc.name, got, tc.wantRetrySt)
+		if !retry(conv) {
+			t.Errorf("%s: safety-sweep mark not set", mode)
 		}
 	}
 }

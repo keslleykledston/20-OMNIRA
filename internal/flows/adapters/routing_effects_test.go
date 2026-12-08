@@ -183,27 +183,27 @@ func TestAFlowCannotMoveAConversationTheChainIsWorking(t *testing.T) {
 	_ = q
 }
 
-// ADR-0044: a conversation a flow puts in a MANUAL queue gets its routing job only when the engine is on (it applies the notice, SLA and chain).
-func TestAssignQueueEmitsTheRoutingJobForManualQueuesOnlyWithTheEngine(t *testing.T) {
+// ADR-0044: a conversation a flow puts in a queue gets its routing job whatever the mode (in a manual queue the engine assigns nobody but applies
+// the notice, SLA and chain), and the mark that lets the safety sweep recover it while the engine has never seen it.
+func TestAssignQueueEmitsTheRoutingJobForEveryQueueMode(t *testing.T) {
 	f := newFx(t)
 	env := f.env
-	manual := f.queue(env.TenantA, "Manual", "manual", false)
 	jobs := func(conv uuid.UUID) int {
 		return f.count(`SELECT count(*) FROM outbox_events WHERE event_type='job.routing.assign.v1' AND aggregate_id=$1`, conv.String())
 	}
-	for _, engine := range []bool{false, true} {
+	for _, mode := range []string{"manual", "round_robin"} {
+		q := f.queue(env.TenantA, "Fila "+mode, mode, false)
 		conv, _ := env.SeedConversation(t, env.TenantA, "bot")
 		f.sys(env.TenantA, func(ctx context.Context) {
-			if err := f.effects.WithEngineRouting(engine).AssignQueue(ctx, conv, &manual); err != nil {
+			if err := f.effects.AssignQueue(ctx, conv, &q); err != nil {
 				t.Fatal(err)
 			}
 		})
-		want := 0
-		if engine {
-			want = 1
+		if got := jobs(conv); got != 1 {
+			t.Errorf("%s: routing jobs = %d, want 1", mode, got)
 		}
-		if got := jobs(conv); got != want {
-			t.Errorf("engine=%v: routing jobs = %d, want %d", engine, got, want)
+		if f.count(`SELECT count(*) FROM conversations WHERE id=$1 AND routing_retry_at IS NOT NULL`, conv) != 1 {
+			t.Errorf("%s: the sweep mark is missing", mode)
 		}
 	}
 }

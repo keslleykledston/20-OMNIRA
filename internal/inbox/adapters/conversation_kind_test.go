@@ -200,10 +200,7 @@ func TestRouteNewSkipsSpamContactsInManualAndRoundRobinQueues(t *testing.T) {
 		if q := queueOf(spam); q != nil {
 			t.Errorf("%s: spam conversation must stay unrouted, got queue %v", mode, *q)
 		}
-		wantJobs := 0
-		if mode == "round_robin" {
-			wantJobs = 1
-		}
+		wantJobs := 1 // every mode gets the routing job (ADR-0044: the engine applies hours/SLA/chain even in a manual queue); spam never does
 		if jobs(normal) != wantJobs || jobs(customer) != wantJobs || jobs(spam) != 0 {
 			t.Errorf("%s: assignment jobs normal=%d customer=%d spam=%d, want %d/%d/0", mode, jobs(normal), jobs(customer), jobs(spam), wantJobs, wantJobs)
 		}

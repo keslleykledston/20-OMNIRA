@@ -191,15 +191,15 @@ func TestAssignQueueHandoffAndRoundRobinJob(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if f.count(`SELECT count(*) FROM conversations WHERE id=$1 AND queue_id=$2`, conv, manual) != 1 || f.count(`SELECT count(*) FROM outbox_events WHERE aggregate_id=$1 AND event_type='job.routing.assign.v1'`, conv.String()) != 0 {
-		t.Fatal("manual queue: assigned, no routing job")
+	if f.count(`SELECT count(*) FROM conversations WHERE id=$1 AND queue_id=$2`, conv, manual) != 1 || f.count(`SELECT count(*) FROM outbox_events WHERE aggregate_id=$1 AND event_type='job.routing.assign.v1'`, conv.String()) != 1 {
+		t.Fatal("manual queue: assigned, with its routing job (the engine assigns nobody there but applies hours, SLA and the chain)")
 	}
 	f.sys(env.TenantA, func(ctx context.Context) {
 		if err := f.effects.AssignQueue(ctx, conv, &rr); err != nil {
 			t.Fatal(err)
 		}
 	})
-	if f.count(`SELECT count(*) FROM outbox_events WHERE aggregate_id=$1 AND event_type='job.routing.assign.v1'`, conv.String()) != 1 {
+	if f.count(`SELECT count(*) FROM outbox_events WHERE aggregate_id=$1 AND event_type='job.routing.assign.v1'`, conv.String()) != 2 {
 		t.Fatal("a round-robin queue must enqueue the same routing job the ingest enqueues")
 	}
 	// Handoff without an explicit queue keeps the choice already made (it must not revert to the default).

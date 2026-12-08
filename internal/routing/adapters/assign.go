@@ -309,7 +309,7 @@ func (r *PostgresConversationAssigner) MoveToQueue(ctx context.Context, conversa
 		WHERE tenant_id=$1 AND id=$2`, tenantID, conversationID, queueID, mode); err != nil {
 		return ports.QueueMove{}, true, fmt.Errorf("routing: set queue: %w", err)
 	}
-	// the same job a new conversation gets: the engine (or the legacy distributor) places it inside the new queue
+	// the same job a new conversation gets: the routing engine places it inside the new queue
 	if _, err := q.Exec(ctx, `INSERT INTO outbox_events (id, tenant_id, event_type, aggregate_type, aggregate_id, correlation_id, payload)
 		VALUES (uuid_generate_v4(), $1, 'job.routing.assign.v1', 'conversation', $2::text, uuid_generate_v4(), '{}'::jsonb)`, tenantID, conversationID); err != nil {
 		return ports.QueueMove{}, true, fmt.Errorf("routing: queue the routing job: %w", err)

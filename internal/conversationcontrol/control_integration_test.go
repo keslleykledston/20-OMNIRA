@@ -557,8 +557,8 @@ func TestNoLegacyPathStealsOrSpeaksOverAnApplicationHold(t *testing.T) {
 		return n
 	}
 
-	// 1. the legacy round robin
-	rrRepo := routingadapters.NewPostgresAssignmentRepository(e.app, nil)
+	// 1. the automatic distribution (the central routing engine)
+	rrRepo := routingengine.NewRepository(e.app, nil)
 	roundRobin := func(conv uuid.UUID) (uuid.UUID, bool, error) {
 		var u uuid.UUID
 		var ok bool

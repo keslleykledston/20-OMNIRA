@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -12,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
-	routingadapters "github.com/omnira/omnira/internal/routing/adapters"
 	"github.com/omnira/omnira/internal/routing/engine"
 	"github.com/omnira/omnira/internal/routing/ports"
 	sectorsadapters "github.com/omnira/omnira/internal/sectors/adapters"
@@ -204,52 +204,27 @@ func TestManualClosedAndAssignedConversationsAreLeftAlone(t *testing.T) {
 	}
 }
 
-// The engine must pick, conversation after conversation, exactly the agents the legacy round-robin picks.
-func TestRoundRobinOrderMatchesTheLegacyRepository(t *testing.T) {
+// The round-robin order the legacy distributor had (kept by the engine): never assigned first, then the least recently assigned, ties by user
+// id - so the queue cycles through its members in a fixed order.
+func TestRoundRobinOrderIsTheLegacyRotation(t *testing.T) {
 	e := newEnv(t, nil)
-	legacyT, engineT := e.tenant(t), e.tenant(t)
-	lq, eq := e.queue(t, legacyT, "RR", "round_robin"), e.queue(t, engineT, "RR", "round_robin")
-	// the SAME people are members of both companies, so the user-id tie-break is identical
-	var users []uuid.UUID
+	a := e.tenant(t)
+	q := e.queue(t, a, "RR", "round_robin")
+	var users []string
 	for i := 0; i < 3; i++ {
-		u, _ := e.attendant(t, legacyT, &lq, 5)
-		users = append(users, u)
-		var role uuid.UUID
-		_ = e.seed.QueryRow(e.ctx, `SELECT id FROM roles WHERE key='tenant_agent' AND tenant_id IS NULL LIMIT 1`).Scan(&role)
-		m := uuid.New()
-		e.exec(t, `INSERT INTO memberships (id, tenant_id, user_id, role_id, status) VALUES ($1,$2,$3,$4,'active')`, m, engineT, u, role)
-		e.exec(t, `INSERT INTO agent_profiles (tenant_id, membership_id, status) VALUES ($1,$2,'active')`, engineT, m)
-		e.exec(t, `INSERT INTO queue_members (tenant_id, queue_id, user_id, active, available, capacity) VALUES ($1,$2,$3,true,true,5)`, engineT, eq, u)
+		u, _ := e.attendant(t, a, &q, 5)
+		users = append(users, u.String())
 	}
-	legacy := routingadapters.NewPostgresAssignmentRepository(e.app, nil)
-	var want, got []uuid.UUID
+	sort.Strings(users) // nobody was ever assigned: the tie-break is the user id
 	for i := 0; i < 7; i++ {
-		lc, ec := e.conversation(t, legacyT, &lq), e.conversation(t, engineT, &eq)
-		err := platformdb.WithSystemTenantSession(e.ctx, e.app, legacyT, func(c context.Context) error {
-			u, ok, err := legacy.AssignRoundRobin(c, lc, "round_robin")
-			if err != nil || !ok {
-				return errors.New("legacy did not assign")
-			}
-			want = append(want, u)
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		d, err := e.decide(t, engineT, ec, "")
+		d, err := e.decide(t, a, e.conversation(t, a, &q), "")
 		if err != nil || d.Kind != engine.AssignAgent {
 			t.Fatalf("engine: %+v %v", d, err)
 		}
-		got = append(got, d.AssignedUser)
-		time.Sleep(5 * time.Millisecond) // last_assigned_at must differ between steps
-	}
-	for i := range want {
-		if want[i] != got[i] {
-			t.Fatalf("assignment %d: legacy picked %s, engine picked %s\nlegacy %v\nengine %v", i, want[i], got[i], want, got)
+		if got, want := d.AssignedUser.String(), users[i%3]; got != want {
+			t.Fatalf("assignment %d: got %s, want %s (rotation %v)", i, got, want, users)
 		}
-	}
-	if len(users) != 3 {
-		t.Fatal("fixture")
+		time.Sleep(5 * time.Millisecond) // last_assigned_at must differ between steps
 	}
 }
 
@@ -746,37 +721,6 @@ func TestRoutingTimersAndReplanningDoNotDeadlockAndNeverOverwriteAnAssignment(t 
 	}
 	if n := e.count(t, `SELECT count(*) FROM routing_engine_state WHERE tenant_id=$1 AND state<>'assigned'`, a); n != 0 {
 		t.Fatalf("a late re-plan must not overwrite an assignment: %d states differ", n)
-	}
-}
-
-// KNOWN, PRE-EXISTING (not introduced by ADR-0044): the legacy round-robin SQL counts the agent's open conversations with its statement
-// snapshot and only then takes the member-row lock (FOR UPDATE ... SKIP LOCKED), so two legacy workers - or a legacy worker and an engine
-// worker - that run AT THE SAME INSTANT on the last slot of an agent can both pass the count and overshoot capacity by one. The engine
-// itself re-counts with a fresh statement after the lock (TestConcurrentWorkersNeverExceedCapacityNorAssignTwice). This test therefore proves
-// what is guaranteed: the two paths share one count and one lock row, so a legacy worker followed by an engine worker (the flag-flip
-// window, workers restarted one after the other) never exceeds capacity. Do not run legacy and engine workers concurrently on a queue.
-func TestLegacyAndEngineWorkersShareTheLastSlotOfAnAgent(t *testing.T) {
-	e := newEnv(t, nil)
-	a := e.tenant(t)
-	q := e.queue(t, a, "RR", "round_robin")
-	u, _ := e.attendant(t, a, &q, 5)
-	legacy := routingadapters.NewPostgresAssignmentRepository(e.app, nil)
-	var convs []uuid.UUID
-	for i := 0; i < 12; i++ {
-		convs = append(convs, e.conversation(t, a, &q))
-	}
-	for i, c := range convs { // alternating, one after the other
-		if i%2 == 0 {
-			_ = platformdb.WithSystemTenantSession(e.ctx, e.app, a, func(ctx context.Context) error {
-				_, _, err := legacy.AssignRoundRobin(ctx, c, "round_robin")
-				return err
-			})
-		} else {
-			_, _ = e.decide(t, a, c, "")
-		}
-	}
-	if n := e.count(t, `SELECT count(*) FROM conversations WHERE tenant_id=$1 AND assigned_to_user_id=$2 AND status='open'`, a, u); n != 5 {
-		t.Fatalf("capacity is 5: the agent holds %d (legacy and engine must share the count)", n)
 	}
 }
 

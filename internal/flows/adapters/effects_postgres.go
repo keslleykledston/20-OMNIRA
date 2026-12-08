@@ -28,15 +28,6 @@ type PostgresEffects struct {
 	sender  SystemSender
 	closer  AttendanceCloser
 	service ports.ServiceFlow
-	// engineRouting: the central routing engine is on, so a conversation a flow puts in a MANUAL queue also gets its routing job (the engine
-	// never assigns inside a manual queue; it applies the closed-hours notice, the SLA clocks and the overflow chain).
-	engineRouting bool
-}
-
-// WithEngineRouting says the central routing engine is enabled (OMNIRA_ROUTING_ENGINE_ENABLED).
-func (e *PostgresEffects) WithEngineRouting(enabled bool) *PostgresEffects {
-	e.engineRouting = enabled
-	return e
 }
 
 var _ ports.Effects = (*PostgresEffects)(nil)
@@ -299,7 +290,7 @@ func (e *PostgresEffects) EnsureTicket(ctx context.Context, conversationID uuid.
 	return id, true, nil
 }
 
-// assignQueueSQL mirrors the ingest's RouteNew (same columns, same round-robin job) but accepts an explicit queue. A NULL
+// assignQueueSQL mirrors the ingest's RouteNew (same columns, same routing job) but accepts an explicit queue. A NULL
 // $3 means "the tenant's default queue, only when the conversation has none yet" so a handoff never reverts an earlier choice.
 const assignQueueSQL = `
 	WITH q AS (
@@ -308,15 +299,15 @@ const assignQueueSQL = `
 	  ORDER BY id LIMIT 1
 	), routed AS (
 	  UPDATE conversations c SET queue_id = q.id, updated_at = now(),
-	    routing_retry_at = CASE WHEN q.mode IN ('round_robin','least_loaded') OR $6::boolean THEN now() + interval '90 seconds' ELSE NULL END
+	    routing_retry_at = now() + interval '90 seconds' -- every mode: the engine decides (and marks the conversation as the engine's for the sweep)
 	  FROM q
 	  WHERE c.tenant_id = $1 AND c.id = $2 AND ($3::uuid IS NOT NULL OR c.queue_id IS NULL)
 	    AND c.internal_user_id IS NULL
 	    AND c.control_kind IS NULL -- an external application's hold is not requeued by a flow (ADR-0048)
-	  RETURNING c.id, q.mode
+	  RETURNING c.id
 	), job AS (
 	  INSERT INTO outbox_events (id, tenant_id, event_type, aggregate_type, aggregate_id, correlation_id, payload)
-	  SELECT $4, $1, 'job.routing.assign.v1', 'conversation', id::text, $5, '{}'::jsonb FROM routed WHERE mode IN ('round_robin','least_loaded') OR $6::boolean
+	  SELECT $4, $1, 'job.routing.assign.v1', 'conversation', id::text, $5, '{}'::jsonb FROM routed
 	  RETURNING id
 	)
 	SELECT count(*) FROM routed`
@@ -327,7 +318,7 @@ func (e *PostgresEffects) AssignQueue(ctx context.Context, conversationID uuid.U
 		return err
 	}
 	var n int
-	if err := e.q(ctx).QueryRow(ctx, assignQueueSQL, tenantID, conversationID, queueID, uuid.New(), uuid.New(), e.engineRouting).Scan(&n); err != nil {
+	if err := e.q(ctx).QueryRow(ctx, assignQueueSQL, tenantID, conversationID, queueID, uuid.New(), uuid.New()).Scan(&n); err != nil {
 		return err
 	}
 	if n == 0 && queueID != nil {

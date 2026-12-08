@@ -40,12 +40,6 @@ type Config struct {
 	// HubProjectorEnabled makes the worker keep hub_inbox_items in step with the tenants' conversations every
 	// HubProjectorIntervalSeconds. Off by default; needs the Hub migrations (093+).
 	HubProjectorEnabled bool
-	// RoutingEngineEnabled switches the automatic assignment from the legacy round-robin to the central routing engine (ADR-0044, phase 4):
-	// sector calendar, agent shifts, on-call, least_loaded, durable open-wakeup timers. Default off: the legacy path is byte-for-byte unchanged.
-	RoutingEngineEnabled bool
-	// RoutingEngineSince (OMNIRA_ROUTING_ENGINE_SINCE, RFC 3339) is the creation-date floor of the engine's recovery of MANUAL-queue conversations it never saw.
-	// Unset = that recovery is off: conversations already open when the engine is switched on are not pulled into it.
-	RoutingEngineSince time.Time
 	// HeadlessEnabled mounts the external (CRM) API under /api/v1/external and the administration of external applications (ADR-0048).
 	// Default off: with it off none of those routes exists and the domain-event triggers emit nothing.
 	HeadlessEnabled bool
@@ -233,8 +227,6 @@ func Load() *Config {
 		OutboundMediaEnabled:       getEnv("OMNIRA_OUTBOUND_MEDIA_ENABLED", "false") == "true",
 		HubAPIEnabled:              getEnv("OMNIRA_HUB_API_ENABLED", "false") == "true",
 		HubProjectorEnabled:        getEnv("OMNIRA_HUB_PROJECTOR_ENABLED", "false") == "true",
-		RoutingEngineEnabled:       getEnv("OMNIRA_ROUTING_ENGINE_ENABLED", "false") == "true",
-		RoutingEngineSince:         parseRFC3339(os.Getenv("OMNIRA_ROUTING_ENGINE_SINCE")),
 		HeadlessEnabled:            getEnv("OMNIRA_HEADLESS_ENABLED", "false") == "true",
 		HeadlessWriteEnabled:       getEnv("OMNIRA_HEADLESS_WRITE_ENABLED", "false") == "true",
 		HeadlessEventRetentionDays: getEnvInt("OMNIRA_HEADLESS_EVENT_RETENTION_DAYS", 30),
@@ -326,15 +318,6 @@ func getEnv(key, defaultVal string) string {
 		return v
 	}
 	return defaultVal
-}
-
-// parseRFC3339 reads a timestamp; empty or malformed gives the zero time (callers treat zero as "not set", the safe side).
-func parseRFC3339(v string) time.Time {
-	t, err := time.Parse(time.RFC3339, strings.TrimSpace(v))
-	if err != nil {
-		return time.Time{}
-	}
-	return t
 }
 
 func getEnvInt(key string, defaultVal int) int {
