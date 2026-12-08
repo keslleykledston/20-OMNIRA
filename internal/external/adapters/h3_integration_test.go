@@ -795,6 +795,9 @@ func TestReadAPIListLatencyOnAMidSizeCompany(t *testing.T) {
 	e.exec(`INSERT INTO conversations(id,tenant_id,contact_id,status,created_at,updated_at)
 	        SELECT uuid_generate_v4(), $1, c.id, 'open', now() - (row_number() OVER (ORDER BY c.id)) * interval '1 second', now() FROM contacts c WHERE c.tenant_id = $1`, a)
 	e.exec(`INSERT INTO messages(id,tenant_id,conversation_id,direction,message_type,body,status) SELECT uuid_generate_v4(), tenant_id, id, 'inbound', 'text', 'oi', 'received' FROM conversations WHERE tenant_id = $1`, a)
+	// A bulk load right before measuring leaves the planner without statistics (autovacuum may or may not have run yet):
+	// the plan then depends on timing, not on the query. Production keeps statistics; so does this measurement.
+	e.exec(`ANALYZE contacts, conversations, messages`)
 	var times []time.Duration
 	cursor := ""
 	for i := 0; i < 20; i++ {
