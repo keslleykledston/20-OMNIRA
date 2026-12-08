@@ -308,8 +308,13 @@ Fim da gravação dupla. Toda mensagem de grupo é gravada **uma vez**. Nada é 
   A linha da captura fica: guarda o arquivo do pipeline do grupo (o backfill não baixa de novo) e é a fonte do rollback. Sem sincronizador.
 - **Leitura única.** A view `group_message_log` (security_invoker) junta a captura não promovida e as mensagens de conversa de grupo que o
   grupo veria (sem nota privada, sem envio não enviado). Aba Grupos (lista, prévia, participantes, mídia), observador, resumos (groupai), API
-  externa, inteligência e o tipo do grupo (`recompute_group_kind`, via função de remetentes que não depende do `group.read` de quem chama) leem
-  dela. O id de uma mensagem em atendimento é o de `messages`.
+  externa e inteligência leem dela. O id interno de uma mensagem em atendimento é o de `messages`; a coluna `external_id` mantém o id da
+  captura para a mensagem promovida, e a API externa (`/external/groups/{id}/messages`: id, ordenação e cursor) usa `external_id`, então um id
+  ou cursor entregue antes da promoção continua valendo depois.
+- **Tipo do grupo.** `recompute_group_kind`/`recompute_groups_for_contact` são SECURITY DEFINER (search_path fixo) e contam os remetentes da
+  captura e do atendimento, para que a reclassificação feita por quem não tem `group.read` não calcule com metade dos participantes. Só sai o tipo
+  (nenhum id de participante ou de grupo), e só para quem pode alterar a linha do grupo (política de UPDATE de `wa_groups`: membro ativo ou
+  sessão de sistema; login superuser/BYPASSRLS de operador). Os demais, inclusive sessão atuando pelo Hub, recebem NULL e nada muda.
 - **Chaves (as 8 FKs para `wa_group_messages`).** `intelligence_jobs`, `routing_decisions`, `ambiguity_cases`: usam o `message_id` que já tinham
   (mensagem de conversa de grupo = tipo `group`, decidido por `messages.in_group_conversation`). `group_message_topic_links` e
   `wa_group_message_suggestions`: ganham `message_id`, exatamente uma das duas referências, unicidade por `message_ref`. Ficam na captura:
@@ -321,9 +326,19 @@ Fim da gravação dupla. Toda mensagem de grupo é gravada **uma vez**. Nada é 
   grupo; eco do nosso envio também pelo id curto do WAHA), move as linhas dependentes e confere: contagens iguais antes/depois e nenhuma linha
   dependente apontando para captura promovida (senão aborta). Linha sem cópia fica como está. Pelo status deste ADR a G2 não foi implantada:
   em produção não se esperam pares (a migration não supõe isso, só confere).
-- **Rollback.** O down recria a linha da captura de toda mensagem que só existe em `messages`, devolve as dependentes à captura e recusa
-  (sem perder linha) se alguma não puder voltar (ex.: mensagem sem id do provedor). Provado em `scripts/test-migration-sequence.sh`.
-- **Mudanças visíveis.** "Apagar histórico" apaga a captura; as mensagens de atendimento seguem a retenção de conversas e continuam na aba
-  Grupos. Pessoa sem `group.read` não vê, pelo contexto de tópicos, mensagem de grupo em atendimento (RLS da 000210). Custo da view (UNION com
-  ordenação por data) não medido.
-
+- **"Apagar histórico": arquivo do grupo × histórico de atendimento.** O arquivo do grupo (aba Grupos, API externa, IA do grupo) é esvaziado até
+  o momento do pedido: a captura é apagada como antes e `wa_groups.history_cleared_at` marca o corte, então `group_message_log` deixa de mostrar
+  as mensagens de atendimento anteriores; sugestões, vínculos de tópico, decisões de roteamento e ambiguidades dessas mensagens são apagados
+  (como o CASCADE da captura fazia). As mensagens do atendimento **não** são apagadas: são o histórico da conversa e seguem a retenção de
+  conversas. `intelligence_jobs` dessas mensagens fica (só sessão de sistema apaga) e não volta ao arquivo. `archive_purge_requested_at` não
+  serve de marca: é o pedido ao job de arquivo, zerado quando os arquivos somem.
+- **Rollback.** O down recria a linha da captura de toda mensagem que só existe em `messages` e está depois da marca, devolve as dependentes à
+  captura e **recusa** com mensagem, sem perder nada, se alguma mensagem não couber inteira na captura (sem id do provedor, id com mais de 300
+  caracteres, texto com mais de 20000, tipo desconhecido, id já ocupado) ou se alguma linha de IA não puder voltar (ex.: job numa mensagem apagada
+  do arquivo). Provado em `scripts/test-migration-sequence.sh`.
+- **Locks e janela.** A migration altera `wa_groups`, `wa_group_messages`, `wa_group_message_suggestions` e `group_message_topic_links`
+  (colunas, colunas geradas STORED que reescrevem a tabela, troca de PK/unique, índices sem CONCURRENTLY) e promove em um UPDATE por grupo, tudo
+  numa transação com ACCESS EXCLUSIVE nessas tabelas. Antes de aplicar: medir `pg_total_relation_size` e contagem dessas tabelas e de `messages`
+  de grupo; acima de poucos milhões de linhas, aplicar em janela de manutenção com ingestão de grupos parada. O down tem o mesmo perfil.
+- **Mudanças visíveis.** Pessoa sem `group.read` não vê, pelo contexto de tópicos, mensagem de grupo em atendimento (RLS da 000210). Custo da
+  view (UNION com ordenação por data) não medido.
