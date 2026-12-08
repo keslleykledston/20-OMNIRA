@@ -15,6 +15,11 @@ import (
 
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 	"github.com/omnira/omnira/internal/platform/sessionctx"
+	servicectxadapters "github.com/omnira/omnira/internal/servicectx/adapters"
+	servicectxapplication "github.com/omnira/omnira/internal/servicectx/application"
+	servicectxdomain "github.com/omnira/omnira/internal/servicectx/domain"
+	servicectxports "github.com/omnira/omnira/internal/servicectx/ports"
+	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 )
 
 type groupConvWorld struct {
@@ -305,5 +310,87 @@ func TestACaseNeverBridgesAGroupSessionAndAnOrdinaryOne(t *testing.T) {
 	}
 	if err := try(`UPDATE conversations SET wa_group_id = NULL, conversation_kind = 'unclassified' WHERE id = $1`, g.conv); pgErrCode(err) != "23514" {
 		t.Fatalf("a group conversation stops being one: want 23514, got %v", err)
+	}
+}
+
+// ADR-0061 "Demandas no grupo": the service module's own use cases, called by a Hub delegate acting for the instance (a live grant with every
+// service key and group.read, the contract covering the group's queue, AND a tenant_agent membership of their own), find nothing of the group's
+// attendance and change nothing of it; the same person as a member sees it all.
+func TestHubDelegateGetsNothingOfAGroupsDemandsThroughTheServiceModule(t *testing.T) {
+	g := newGroupConvWorld(t)
+	g.queueScope("A", g.queue1["A"])
+	keys := []string{"conversation.read", "service.read", "service.create", "service.update", "service.close", "group.read"}
+	g.ceiling("A", keys...)
+	person := g.hubAgent("demands-delegate")
+	g.grantKeys(g.grant(person, "A"), keys...)
+	g.directMember(person, "A")
+	svc, _, _ := servicectxadapters.Build(g.app, servicectxadapters.Options{})
+	a := g.tenant["A"]
+
+	delegated := func(fn func(ctx context.Context) error) error {
+		var out error
+		g.inSession(person, func(ctx context.Context, q platformdb.Querier) {
+			if !g.enter(ctx, q, person, "A") {
+				t.Fatal("could not enter the delegated context")
+			}
+			tc := &tenancydomain.TenantContext{TenantID: a, ActorID: person, Source: tenancydomain.AccessSourceHubServe, HubID: &g.hub}
+			out = fn(tenancydomain.WithTenantContext(ctx, tc))
+		})
+		return out
+	}
+	if err := delegated(func(ctx context.Context) error {
+		sess, _, err := svc.ForConversation(ctx, g.conv)
+		if sess != nil {
+			return errors.New("the delegate read the group's session")
+		}
+		return err
+	}); !errors.Is(err, servicectxdomain.ErrNotFound) {
+		t.Fatalf("delegate reading the group's attendance: want ErrNotFound, got %v", err)
+	}
+	if err := delegated(func(ctx context.Context) error {
+		_, err := svc.Open(ctx, servicectxdomain.OpenInput{ConversationID: &g.conv})
+		return err
+	}); !errors.Is(err, servicectxdomain.ErrNotFound) {
+		t.Fatalf("delegate opening the group's attendance: want ErrNotFound, got %v", err)
+	}
+	if err := delegated(func(ctx context.Context) error {
+		_, err := svc.CreateTask(ctx, servicectxdomain.TaskOpenInput{Title: "pelo Hub", SessionID: &g.session})
+		return err
+	}); !errors.Is(err, servicectxdomain.ErrNotFound) {
+		t.Fatalf("delegate adding a demand: want ErrNotFound, got %v", err)
+	}
+	if err := delegated(func(ctx context.Context) error {
+		_, err := svc.ActTask(ctx, g.task, servicectxapplication.TaskComplete, "", 1)
+		return err
+	}); !errors.Is(err, servicectxdomain.ErrNotFound) {
+		t.Fatalf("delegate concluding a demand: want ErrNotFound, got %v", err)
+	}
+	if err := delegated(func(ctx context.Context) error {
+		tasks, _, err := svc.ListTasks(ctx, servicectxports.TaskFilter{SessionID: &g.session})
+		if err == nil && len(tasks) != 0 {
+			return errors.New("the delegate listed the group's demands")
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("delegate listing demands: %v", err)
+	}
+	if n := g.count(`SELECT count(*) FROM service_tasks WHERE session_id = $1`, g.session); n != 1 {
+		t.Fatalf("the delegate changed the group's demands: %d", n)
+	}
+	if n := g.count(`SELECT count(*) FROM service_tasks WHERE id = $1 AND status = 'open'`, g.task); n != 1 {
+		t.Fatal("the delegate concluded the group's demand")
+	}
+
+	// the same person as a member of A (tenant_agent: group.read) sees the attendance and its demand
+	var seen int
+	g.inSession(person, func(ctx context.Context, q platformdb.Querier) {
+		tc, err := tenancydomain.NewTenantContext(a, person, tenancydomain.AccessSourceDirect)
+		g.must(err)
+		tasks, _, err := svc.ListTasks(tenancydomain.WithTenantContext(ctx, tc), servicectxports.TaskFilter{SessionID: &g.session})
+		g.must(err)
+		seen = len(tasks)
+	})
+	if seen != 1 {
+		t.Fatalf("as a member: %d demands", seen)
 	}
 }
