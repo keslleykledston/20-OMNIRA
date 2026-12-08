@@ -21,6 +21,7 @@ import (
 	inboxadapters "github.com/omnira/omnira/internal/inbox/adapters"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
+	"github.com/omnira/omnira/internal/worker/delivery"
 )
 
 type g2 struct {
@@ -156,14 +157,18 @@ func TestG2EnabledGroupMessageReachesItsConversationOnceWithAuthorAndReply(t *te
 		t.Fatalf("tickets for the group conversation: %d", n)
 	}
 
-	// from-me messages stay in the group store only (an outbound row in a group conversation is refused until the send slice)
+	// a from-me message typed on the phone (no OMNIRA send matches it) is copied as a "device" outbound message (G2b), and stays in the group store
 	mine := groupMsg(g.conn, jid1, "true_"+jid1+"_CCC", "nós respondemos pelo celular", now.Add(2*time.Second))
 	mine.FromMe = true
 	if ing, _ := g.process("k3", mine); !ing {
 		t.Fatal("from-me group message not stored in the group store")
 	}
-	if n := g.count(`SELECT count(*) FROM messages WHERE conversation_id=$1`, conv); n != 2 {
-		t.Fatalf("from-me message copied: %d rows", n)
+	if n := g.count(`SELECT count(*) FROM messages WHERE conversation_id=$1 AND provider_message_id=$2 AND direction='outbound' AND status='sent'
+		AND sent_by_user_id IS NULL AND sent_by_installation_id IS NULL AND idempotency_key IS NULL`, conv, mine.ProviderMessageID); n != 1 {
+		t.Fatal("the phone's message is not in the conversation as a device message")
+	}
+	if n := g.count(`SELECT count(*) FROM messages WHERE conversation_id=$1`, conv); n != 3 {
+		t.Fatalf("messages in the conversation: %d, want 3", n)
 	}
 }
 
@@ -436,5 +441,102 @@ func TestG2GroupMessagesAreOnlyForWhoMayReadGroups(t *testing.T) {
 	}
 	if code, _, msgs := list(agent); code != http.StatusNotFound || len(msgs) != 0 {
 		t.Fatalf("agent DTO: %d, %d messages", code, len(msgs))
+	}
+}
+
+// G2b: WAHA echoes what OMNIRA sends to a group as a from-me group message. The message is stored ONCE (by the send path, with its author):
+// the echo matches the reserved id (text, before or after the send's answer) or the stored provider id; a file's echo that beats the send's
+// answer is a "device" row until the delivery worker names the id and removes it. The raw echo always stays in wa_group_messages. A message
+// typed on the phone itself appears as "device", the kind the inbox already shows, and the inbox reads it so.
+func TestG2bTheEchoOfOurSendIsStoredOnceAndPhoneMessagesAreDevice(t *testing.T) {
+	g := newG2(t, true)
+	group := g.group(g.tenant, g.conn, jid1, "Grupo NOC", true)
+	g.process("in1", groupMsg(g.conn, jid1, "false_"+jid1+"_IN1_111@lid", "bom dia", time.Now().UTC().Add(-time.Minute)))
+	conv := g.openConversations(group)[0]
+	supervisor := g.member(g.tenant, "tenant_supervisor", "active")
+	echo := func(key, id, body string) {
+		m := groupMsg(g.conn, jid1, id, body, time.Now().UTC())
+		m.FromMe, m.AuthorJID = true, "5511900000000@c.us"
+		if ing, dup := g.process(key, m); !ing && !dup {
+			t.Fatalf("%s: the echo must be kept in the group store", key)
+		}
+	}
+	rows := func() int { return g.count(`SELECT count(*) FROM messages WHERE conversation_id=$1`, conv) }
+
+	// text: the reserved id is committed before WAHA is called, so the echo is recognized even before the answer
+	text := uuid.New()
+	g.exec(`INSERT INTO messages (id, tenant_id, conversation_id, channel_connection_id, direction, body, status, sent_by_user_id, idempotency_key, reserved_provider_message_id)
+		VALUES ($1,$2,$3,$4,'outbound','já verificamos','queued',$5,'g2b-echo-1','RSV77')`, text, g.tenant, conv, g.conn.ID, supervisor)
+	echo("e1", "true_"+jid1+"_RSV77_5511900000000@c.us", "já verificamos")
+	if n := rows(); n != 2 {
+		t.Fatalf("text echo before the answer duplicated the message: %d rows", n)
+	}
+	g.exec(`UPDATE messages SET status='sent', provider_message_id=$2 WHERE id=$1`, text, "true_"+jid1+"_RSV77_5511900000000@c.us")
+	echo("e1-again", "true_"+jid1+"_RSV77_5511900000000@lid", "já verificamos") // the same message under another event and participant form
+	if n := rows(); n != 2 {
+		t.Fatalf("text echo after the answer duplicated the message: %d rows", n)
+	}
+
+	// a file: no reserved id; its echo arrives while the delivery still waits for WAHA's answer
+	file := uuid.New()
+	g.exec(`INSERT INTO messages (id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, status, sent_by_user_id, idempotency_key)
+		VALUES ($1,$2,$3,$4,'outbound','image','print','queued',$5,'g2b-echo-2')`, file, g.tenant, conv, g.conn.ID, supervisor)
+	fileID := "true_" + jid1 + "_MED77_5511900000000@c.us"
+	echo("e2", fileID, "print")
+	if n := g.count(`SELECT count(*) FROM messages WHERE conversation_id=$1 AND provider_message_id=$2 AND sent_by_user_id IS NULL`, conv, fileID); n != 1 {
+		t.Fatal("the early file echo must be a device row for now")
+	}
+	ds := delivery.NewPostgresOutboundStore(g.app)
+	if err := ds.RunForMessage(g.ctx, file, func(ctx context.Context) error { return ds.MarkSent(ctx, file, fileID) }); err != nil {
+		t.Fatalf("MarkSent with an early echo: %v", err)
+	}
+	if n := g.count(`SELECT count(*) FROM messages WHERE conversation_id=$1 AND provider_message_id=$2`, conv, fileID); n != 1 {
+		t.Fatal("the file must be stored once")
+	}
+	if n := g.count(`SELECT count(*) FROM messages WHERE id=$1 AND provider_message_id=$2 AND status='sent' AND sent_by_user_id=$3`, file, fileID, supervisor); n != 1 {
+		t.Fatal("the person's file message must keep the provider id and its author")
+	}
+	echo("e2-late", fileID, "print") // a late redelivery of the same echo (a duplicate for the group store too)
+	if n := rows(); n != 3 {
+		t.Fatalf("after the file: %d rows, want 3 (inbound, text, file)", n)
+	}
+	if n := g.count(`SELECT count(*) FROM wa_group_messages WHERE group_id=$1 AND from_me`, group); n != 3 {
+		t.Fatalf("the raw echoes must stay in the group store: %d", n)
+	}
+
+	// typed on the phone: a device message, read by the inbox as sender_kind "device"
+	phone := "true_" + jid1 + "_PHN77_5511900000000@c.us"
+	echo("e3", phone, "respondi pelo celular")
+	if n := rows(); n != 4 {
+		t.Fatalf("the phone's message: %d rows, want 4", n)
+	}
+	var kinds map[string]string
+	g.as(g.tenant, supervisor, func(ctx context.Context, _ platformdb.Querier) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/x", nil).WithContext(ctx)
+		req.SetPathValue("conversation_id", conv.String())
+		inboxadapters.NewInboxAPIHandler(g.app).WithGroupConversations(true).ListMessages(rec, req)
+		var page struct {
+			Items []struct {
+				ID         string `json:"id"`
+				Body       string `json:"body"`
+				SenderKind string `json:"sender_kind"`
+			} `json:"items"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &page)
+		kinds = map[string]string{}
+		for _, it := range page.Items {
+			kinds[it.Body] = it.SenderKind
+		}
+	})
+	if kinds["respondi pelo celular"] != "device" || kinds["já verificamos"] != "agent" || kinds["print"] != "agent" || kinds["bom dia"] != "" {
+		t.Fatalf("sender kinds in the inbox: %v", kinds)
+	}
+
+	// with no attendance open, a phone message never opens one
+	g.exec(`UPDATE conversations SET status='closed' WHERE id=$1`, conv)
+	echo("e4", "true_"+jid1+"_PHN78_5511900000000@c.us", "depois de encerrar")
+	if n := g.count(`SELECT count(*) FROM conversations WHERE tenant_id=$1 AND wa_group_id=$2`, g.tenant, group); n != 1 {
+		t.Fatalf("a phone message opened an attendance: %d conversations", n)
 	}
 }

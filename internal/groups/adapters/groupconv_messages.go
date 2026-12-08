@@ -3,6 +3,8 @@ package adapters
 import (
 	"context"
 	"errors"
+	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -23,8 +25,11 @@ import (
 //     default queue: the same fallbacks the 1:1 path uses, without the routing engine.
 //   - Media: ONE download, by the 1:1 pipeline (message_media: fetch, antivirus, transcript; what the inbox serves). The group pipeline's pending
 //     row for that same message is removed in the same transaction, so WAHA is never asked twice.
-//   - From-me messages (sent from the phone of the tenant's own number) are not copied: an outbound row in a group conversation is refused by
-//     messages_no_group_outbound until the send slice. They stay in wa_group_messages.
+//   - From-me messages (G2b, migration 000212): WAHA echoes every message of the tenant's own number, including what OMNIRA itself sent. An
+//     echo of an OMNIRA send (same provider id, or its reserved id) is not copied again: the send path already stored that message once, with
+//     its author. Anything else was typed on the phone itself and is copied as an outbound "device" message (no person, no key, status sent),
+//     the kind the inbox already shows as sent from the device. Only into an OPEN conversation: a phone message never opens an attendance.
+//     The raw message always stays in wa_group_messages.
 //   - Backfill: when a conversation is created (here or by the attendance endpoint) the last GroupBackfillLimit messages of the group are copied
 //     (idempotent: the 1:1 dedup key). Copied media is NOT downloaded again (WAHA keeps a file for minutes; the group pipeline already has it).
 
@@ -152,7 +157,7 @@ func BackfillGroupConversation(ctx context.Context, q platformdb.Querier, tenant
 func (i *Intake) mirrorIntoConversation(ctx context.Context, q platformdb.Querier, conn channeldomain.ChannelConnection, groupID, groupMessageID uuid.UUID,
 	msg channeldomain.InboundGroupMessage, sender *uuid.UUID, mediaRef, mimeType string) error {
 	if msg.FromMe {
-		return nil
+		return mirrorDeviceMessage(ctx, q, conn.TenantID, conn.ID, groupID, msg, sender)
 	}
 	conversation, created, err := openGroupConversation(ctx, q, conn.TenantID, groupID)
 	if err != nil {
@@ -174,4 +179,67 @@ func (i *Intake) mirrorIntoConversation(ctx context.Context, q platformdb.Querie
 		_, err = BackfillGroupConversation(ctx, q, conn.TenantID, groupID, conversation)
 	}
 	return err
+}
+
+// mirrorDeviceMessage handles a from-me message of an enabled group (see the decisions above): the echo of an OMNIRA send is skipped, a message
+// typed on the phone goes into the group's open conversation as an outbound "device" message. Its media stays with the group pipeline (the
+// inbox pipeline only downloads inbound files): the row keeps the type and the caption.
+func mirrorDeviceMessage(ctx context.Context, q platformdb.Querier, tenant, connection, group uuid.UUID, msg channeldomain.InboundGroupMessage,
+	sender *uuid.UUID) error {
+	if msg.ProviderMessageID == "" {
+		return nil
+	}
+	var conversation uuid.UUID
+	err := q.QueryRow(ctx, `SELECT id FROM conversations WHERE tenant_id = $1 AND wa_group_id = $2 AND status = 'open'`, tenant, group).Scan(&conversation)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // no attendance open: the phone message stays in the group store only
+	}
+	if err != nil {
+		return err
+	}
+	tail := wahaIDTail(msg.ProviderMessageID)
+	// The echo of OMNIRA's own send: the stored provider id (after the send), the reserved id (text, committed BEFORE the send), or the bare id
+	// of a message of this conversation. A file's echo that beats the send's answer is recorded here as "device" and removed by the delivery
+	// worker when the provider names the id (dropDeviceTwin).
+	var ours bool
+	if err := q.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM messages WHERE tenant_id = $1 AND channel_connection_id = $2 AND provider_message_id = $3)
+		    OR ($4 <> '' AND EXISTS (SELECT 1 FROM messages WHERE tenant_id = $1 AND channel_connection_id = $2 AND reserved_provider_message_id = $4))
+		    OR ($4 <> '' AND EXISTS (SELECT 1 FROM messages WHERE tenant_id = $1 AND conversation_id = $5 AND direction = 'outbound'
+		                              AND split_part(provider_message_id, '_', 3) = $4))`,
+		tenant, connection, msg.ProviderMessageID, tail, conversation).Scan(&ours); err != nil {
+		return err
+	}
+	if ours || msg.Text == "" && msg.Media == nil {
+		return nil
+	}
+	_, err = q.Exec(ctx, `
+		INSERT INTO messages (tenant_id, conversation_id, channel_connection_id, direction, message_type, body, provider_message_id, status,
+		  sender_channel_participant_id, reply_to_external_message_id, reply_to_message_id, created_at, updated_at)
+		VALUES ($1, $2, $3, 'outbound', $4, $5, $6, 'sent', $7, $8,
+		  CASE WHEN $8 = '' THEN NULL ELSE COALESCE(
+		    (SELECT m.id FROM messages m WHERE m.tenant_id = $1 AND m.channel_connection_id = $3 AND m.provider_message_id = $8 AND m.conversation_id = $2),
+		    (SELECT m.id FROM messages m WHERE m.tenant_id = $1 AND m.conversation_id = $2 AND split_part(m.provider_message_id, '_', 3) = $8
+		      ORDER BY m.created_at DESC LIMIT 1)) END,
+		  $9, $9)
+		ON CONFLICT (tenant_id, channel_connection_id, provider_message_id) WHERE provider_message_id <> '' AND channel_connection_id IS NOT NULL DO NOTHING`,
+		tenant, conversation, connection, inboxMessageType(msg.Type), msg.Text, msg.ProviderMessageID, sender, msg.ReplyToExternalID, deviceTime(msg.SentAt))
+	return err
+}
+
+// deviceTime: when the phone sent it (the provider's timestamp), never in the future.
+func deviceTime(sent time.Time) time.Time {
+	if now := time.Now(); sent.IsZero() || sent.After(now) {
+		return now
+	}
+	return sent
+}
+
+// wahaIDTail is the bare id of WAHA's serialized form "<fromMe>_<chatId>_<id>[_<participant>]" ("" for any other shape).
+func wahaIDTail(id string) string {
+	parts := strings.Split(id, "_")
+	if len(parts) >= 3 && (parts[0] == "true" || parts[0] == "false") && parts[2] != "" {
+		return parts[2]
+	}
+	return ""
 }
