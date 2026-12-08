@@ -343,18 +343,20 @@ again = [x for x in sends() if x["chatId"] == GROUP and x["answered"] != 201]
 record("10", "SIM_PASS" if s10 and s10.split("|")[0] in ("failed", "uncertain") and len(again) == 1 else "SIM_FAIL",
        "WAHA simulado responde 422 com a sessão parada: estado=%s motivo=%s; tentativas ao WAHA=%d (sem reenvio automático)" % ((s10 or "").split("|")[0], (s10 or "||").split("|")[1], len(again)))
 
-# guard: a private contact OUTSIDE the allowlist writes; an admin replies; the worker must refuse before WAHA
+# guard: a private contact OUTSIDE the allowlist writes; the agent replies; the worker must refuse before WAHA
 before_calls = len(sends())
 inbound(chat=OUTSIDER + "@c.us", push_name="Fora da lista", body="Olá (simulado)")
 PCONV = wait(lambda: one("SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ct.phone_e164=:'a0' ORDER BY c.created_at DESC LIMIT 1", "+" + OUTSIDER))
-admin.call("POST", "/api/v1/tenants/%s/inbox/conversations/%s/assign" % (TENANT, PCONV), {})
-st, mg, _ = admin.call("POST", "/api/v1/tenants/%s/inbox/conversations/%s/messages" % (TENANT, PCONV), {"text": "Resposta que a guarda deve barrar (simulado)"}, {"Idempotency-Key": "sim-guard-" + uuid.uuid4().hex[:8]})
+agent.call("POST", "/api/v1/tenants/%s/inbox/conversations/%s/assign" % (TENANT, PCONV), {})
+st, mg, _ = agent.call("POST", "/api/v1/tenants/%s/inbox/conversations/%s/messages" % (TENANT, PCONV), {"text": "Resposta que a guarda deve barrar (simulado)"}, {"Idempotency-Key": "sim-guard-" + uuid.uuid4().hex[:8]})
 sg = wait_final(mg.get("id")) if isinstance(mg, dict) and mg.get("id") else str(mg)[:120]
 outsider_calls = [x for x in sends()[before_calls:] if x["chatId"].startswith(OUTSIDER)]
 record("G", "SIM_PASS" if sg and sg.startswith("failed|recipient_not_allowlisted") and not outsider_calls else "SIM_FAIL",
        "contato fora da allowlist: estado=%s; chamadas ao WAHA para ele=%d" % ("|".join((sg or "").split("|")[:2]), len(outsider_calls)))
 
 # ------------------------------------------------------------------------------------------------------------------- 11
+# the tenant agent releases the group conversation so the Hub agent can take it (ADR-0061 G4: one holder at a time)
+st_un, _, _ = agent.call("POST", "/api/v1/tenants/%s/inbox/conversations/%s/unassign" % (TENANT, CONV), {})
 hub_seen = wait(lambda: one("SELECT count(*) FROM hub_inbox_items WHERE hub_id=:'a0' AND conversation_id=:'a1'", HUB, CONV) not in (None, "0"), 30)
 sup = Client("supervisor@omnira.local", acting="hub:" + HUB)
 st_r, msgs, _ = sup.call("GET", "/api/v1/tenants/%s/inbox/conversations/%s/messages" % (TENANT, CONV))
@@ -373,8 +375,8 @@ e11 = evidence("11-hub-agent")
 hub_audit = {k: v for k, v in e11.items() if k.startswith("audit.hub_agent.")}
 ok11 = st_r == 200 and st_a == 200 and s11 and s11.split("|")[0] in ("sent", "delivered") and sender11 == SUPERVISOR and st_t == 201 and st_c in (200, 204)
 record("11", "SIM_PASS" if ok11 else ("SIM_PARTIAL" if st_r == 200 else "SIM_FAIL"),
-       "projeção no Hub=%s; ler=%s assumir=%s responder=%s(%s, autor=agente do Hub:%s); sessão de serviço=%s tarefa=%s concluir=%s; auditoria do agente=%s"
-       % (bool(hub_seen), st_r, st_a, st_s, (s11 or "").split("|")[0], sender11 == SUPERVISOR, st_ss, st_t, st_c, hub_audit))
+       "agente do tenant liberou=%s; projeção no Hub=%s; ler=%s assumir=%s responder=%s(%s, autor=agente do Hub:%s); sessão de serviço=%s tarefa=%s concluir=%s; auditoria do agente=%s"
+       % (st_un, bool(hub_seen), st_r, st_a, st_s, (s11 or "").split("|")[0], sender11 == SUPERVISOR, st_ss, st_t, st_c, hub_audit))
 
 # ------------------------------------------------------------------------------------------------------------------- 12
 st_f, fin, _ = sup.call("POST", "/api/v1/tenants/%s/inbox/conversations/%s/finalize" % (TENANT, CONV), {"reason": "resolved"})
