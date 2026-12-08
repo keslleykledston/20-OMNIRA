@@ -360,3 +360,25 @@ func TestHubAdmin_FirstAdministratorMayAlreadyWorkElsewhere(t *testing.T) {
 		}
 	})
 }
+
+// Only the control plane writes a first-administrator invitation: an administrator of a company, on their own session, can invite people
+// (000135) but cannot mark the invitation first_admin, which would skip the ADR-0039 check at acceptance.
+func TestHubAdmin_OrdinaryInvitationCannotBeFirstAdmin(t *testing.T) {
+	w := newWorld(t)
+	admin := w.user("tenant-admin")
+	w.exec(`INSERT INTO memberships (tenant_id, user_id, role_id, status) VALUES ($1, $2, $3, 'active')`, w.tenant["A"], admin, w.role("tenant_admin"))
+	insert := func(firstAdmin bool) error {
+		return platformdb.WithTenantSession(w.ctx, w.app, admin, false, func(c context.Context) error {
+			_, err := platformdb.QuerierFromContext(c, w.app).Exec(c, `INSERT INTO membership_invitations (tenant_id, email, role_id, token_hash, created_by, expires_at, first_admin)
+				SELECT $1, $3, id, md5(random()::text), $2, now() + interval '1 day', $4 FROM roles WHERE key = 'tenant_admin' AND tenant_id IS NULL`,
+				w.tenant["A"], admin, uuid.NewString()[:8]+"@example.test", firstAdmin)
+			return err
+		})
+	}
+	if err := insert(false); err != nil {
+		t.Fatalf("an ordinary invitation from the company's administrator: %v", err)
+	}
+	if insert(true) == nil {
+		t.Error("the company's administrator wrote a first-administrator invitation")
+	}
+}

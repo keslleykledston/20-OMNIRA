@@ -847,6 +847,18 @@ func (h *InvitationsHandler) AcceptInvitation(w http.ResponseWriter, r *http.Req
 		var firstAdmin bool
 		var expiresAt time.Time
 		var plan Invitation
+		// Lock order (Codex): the company's tenant-admins lock BEFORE the invitation row, the order a new first-administrator request takes
+		// (InviteInitialAdmin locks the company, then revokes pending invitations). The kind and tenant of an invitation never change, so the
+		// unlocked read is enough to pick the lock; everything else is re-read under FOR UPDATE below.
+		var lockTenant uuid.UUID
+		var lockFirst bool
+		if err := q.QueryRow(ctx, `SELECT tenant_id, first_admin FROM membership_invitations WHERE token_hash = $1`, hash).Scan(&lockTenant, &lockFirst); err == nil && lockFirst {
+			if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('omnira.tenant-admins:' || $1::text, 0))`, lockTenant); err != nil {
+				return err
+			}
+		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		err := q.QueryRow(ctx, `
 			SELECT i.id, i.tenant_id, i.email, i.status, i.expires_at, i.role_id, i.temporary_password_hash, r.key,
 			       i.attends, i.queue_ids, i.queue_capacity, i.created_by, i.first_admin
@@ -878,11 +890,12 @@ func (h *InvitationsHandler) AcceptInvitation(w http.ResponseWriter, r *http.Req
 			return errInvitationExpired
 		}
 
-		// A company's first administrator is one person (hub/companies, Codex HIGH): under the same lock PATCH /team and the control plane
-		// take for "the admins of this tenant", a first-administrator invitation is refused, and closed, once the company has an administrator.
+		// A company's first administrator is one person (hub/companies, Codex HIGH): under the tenant-admins lock taken above (the one
+		// PATCH /team and the control plane take), a first-administrator invitation is refused, and closed, once the company has an
+		// administrator.
 		if firstAdmin {
-			if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('omnira.tenant-admins:' || $1::text, 0))`, tenantID); err != nil {
-				return err
+			if !lockFirst || lockTenant != tenantID {
+				return errors.New("invitation changed kind between reads")
 			}
 			if err := q.QueryRow(ctx, `SELECT first_admin_invitation_taken($1)`, invitationID).Scan(&firstAdminTaken); err != nil {
 				return err

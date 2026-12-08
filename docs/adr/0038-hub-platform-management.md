@@ -221,7 +221,12 @@ Pergunta do ADR §5: os handlers de canal/integração dependem só do `TenantCo
   convite). No aceite vale a regra da antiga promoção direta, não a do ADR-0039: a pessoa tem de ser a única conta ativa com o
   e-mail (`first_admin_account_eligible`), mas pode já atuar em outras empresas/Hub (ex.: admin da K3G que administra várias).
   Migration 000222: a sessão de sistema só insere convite `first_admin`, papel `tenant_admin`, criado por operador de
-  plataforma ativo; a política de 000135 não muda. Falha do Keycloak/SMTP não desfaz a empresa (auditado em
+  plataforma ativo; a via comum de 000135 ganha `NOT first_admin` (só o plano de controle escreve esse tipo). O down de 000222 é
+  recusado enquanto houver convite `first_admin` pendente. Ordem de locks no aceite: lock da empresa, depois a linha do convite (a
+  mesma ordem do novo pedido).
+  **Risco aceito (Codex, MEDIUM residual):** o tempo de resposta ainda pode variar conforme a conta já exista no Keycloak (preparo do
+  login em `KeycloakLogins.Prepare`). Só o operador de plataforma aciona essa rota, e ele já administra o Keycloak e enxerga as contas
+  por lá; não há o que vazar para ele. Falha do Keycloak/SMTP não desfaz a empresa (auditado em
   `platform.company.created.metadata.initial_admin_delivery`).
 - **Desligar pessoa da plataforma:** `POST /api/v1/platform/people/{deactivate,reactivate}` `{"email"}` (só operador de plataforma; 404
   uniforme para os outros, inclusive `tenant_admin`) e `omnira-hubctl person deactivate|reactivate`. Desligar = `users.status=inactive`

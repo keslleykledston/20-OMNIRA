@@ -44,3 +44,17 @@ $$ LANGUAGE SQL STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg
 
 REVOKE EXECUTE ON FUNCTION first_admin_account_eligible(UUID) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION first_admin_account_eligible(UUID) TO omnira_app;
+
+-- The ordinary insert (000135: membership.manage in the invitation's own tenant) never writes a first-administrator invitation: only the
+-- control plane does, through the system-session policy above.
+DROP POLICY IF EXISTS membership_invitations_insert ON membership_invitations;
+CREATE POLICY membership_invitations_insert ON membership_invitations FOR INSERT
+  WITH CHECK (
+    NOT first_admin
+    AND EXISTS (
+      SELECT 1 FROM memberships m
+      JOIN role_permissions rp ON rp.role_id = m.role_id
+      WHERE m.tenant_id = membership_invitations.tenant_id AND m.user_id = current_user_id()
+        AND m.status = 'active' AND rp.permission_key = 'membership.manage'
+    )
+  );
