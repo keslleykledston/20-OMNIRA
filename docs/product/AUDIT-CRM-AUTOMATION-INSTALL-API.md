@@ -6,7 +6,7 @@ Somente leitura em `b6d73f50`. Testes Postgres citados existem; não foram rodad
 
 | Área | Estado | Decisão |
 |---|---|---|
-| IXC | conector escrito pela doc pública, nunca validado; **não ligado** (`inbox/adapters/crm_handlers.go:99-107`), mas cadastrável e "testar conexão" passa | DEFER (P2, dono 2026-12-08); listado indisponível; o CRM P0 é o K3G CRM |
+| IXC | conector escrito pela doc pública, nunca validado; **não ligado**; descritor indisponível; "testar conexão" exige listagem autenticada válida; divergências com a doc em `docs/ops/IXC-HOMOLOGATION.md` | DEFER (P2, dono 2026-12-08); o CRM P0 é o K3G CRM |
 | k3gcrm (consultas) + k3g_ticketing (chamados) | mapeado contra o real em 2026-09-20; primeira integração operacional (P0) | KEEP/EXTEND (fatia `simp/k3gcrm`) |
 | Chamado ERP (abertura) | idempotência forte; timeout → `outcome_unknown`, nunca repete | KEEP |
 | Reconciliação de chamado | só leitura; tentativa presa bloqueia a conversa até intervenção no banco (`create_external_ticket.go:300-307,415-419`) | FIX |
