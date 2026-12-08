@@ -11,6 +11,8 @@
 # own image tags (omnira-pv-*). Everything is removed at the end (`down -v`, images), unless --keep. Never touches the omnira-* containers.
 #
 #   scripts/cleanroom-production.sh [--keep]        FROM_REF=<git ref> (default main)
+#   PV_KEEP_IMAGES=1   keep the omnira-pv-* images at the end; a later run reuses the v1 (FROM_REF) images instead of rebuilding them
+#                      (v2 is always rebuilt from HEAD). Builds take long on a loaded host.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO=$PWD
@@ -38,7 +40,7 @@ cleanup() {
   echo; echo "== cleanup: down -v (containers, network, volumes) and the test images"
   TREE=v2; [ -f "$WORK/v2/docker-compose.yml" ] || TREE=v1
   dc down -v --remove-orphans >/dev/null 2>&1 || true
-  docker rmi omnira-pv-api:v1 omnira-pv-worker:v1 omnira-pv-api:v2 omnira-pv-worker:v2 omnira-pv-web:v2 >/dev/null 2>&1 || true
+  [ "${PV_KEEP_IMAGES:-}" = 1 ] || docker rmi omnira-pv-api:v1 omnira-pv-worker:v1 omnira-pv-api:v2 omnira-pv-worker:v2 omnira-pv-web:v2 >/dev/null 2>&1 || true
   left=$(docker ps -a --filter "label=com.docker.compose.project=$P" -q | wc -l); vols=$(docker volume ls -q --filter "label=com.docker.compose.project=$P" | wc -l)
   echo "   left behind: $left container(s), $vols volume(s)"
   shred -u "$WORK/prod.env" "$WORK/realm.json" 2>/dev/null || true
@@ -55,8 +57,11 @@ echo "   migrations: v1 up to $(ls "$WORK/v1/migrations" | grep -o '^[0-9]*' | s
 step "build images (api/worker for both versions, web once)"
 for v in v1 v2; do
   sha=$([ $v = v1 ] && echo "$FROM_SHA" || echo "$TO_SHA")
-  docker build -q --build-arg COMMIT="$sha" -f "$WORK/$v/Dockerfile.api" -t omnira-pv-api:$v "$WORK/$v" >/dev/null
-  docker build -q --build-arg COMMIT="$sha" -f "$WORK/$v/Dockerfile.worker" -t omnira-pv-worker:$v "$WORK/$v" >/dev/null
+  if [ $v = v1 ] && [ "${PV_KEEP_IMAGES:-}" = 1 ] && [ "$(docker image inspect -f '{{index .Config.Labels "omnira.pv.commit"}}' omnira-pv-api:v1 omnira-pv-worker:v1 2>/dev/null | sort -u)" = "$FROM_SHA" ]; then
+    echo "   reusing omnira-pv-{api,worker}:v1 ($FROM_SHA)"; continue
+  fi
+  docker build -q --label omnira.pv.commit="$sha" --build-arg COMMIT="$sha" -f "$WORK/$v/Dockerfile.api" -t omnira-pv-api:$v "$WORK/$v" >/dev/null
+  docker build -q --label omnira.pv.commit="$sha" --build-arg COMMIT="$sha" -f "$WORK/$v/Dockerfile.worker" -t omnira-pv-worker:$v "$WORK/$v" >/dev/null
 done
 docker build -q -t omnira-pv-web:v2 "$WORK/v2/web" >/dev/null
 ok "omnira-pv-{api,worker}:{v1,v2}, omnira-pv-web:v2"
