@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added (Respostas rápidas — migration 000225)
+- Tabela `quick_replies` (FORCE RLS): atalho único por empresa+escopo (empresa inteira ou uma fila), título, texto, ativa/inativa; nada é apagado. Lê quem é membro ativo; um agente do Hub com `conversation.reply` lê só as ativas da instância atendida e, das de fila, só as do escopo do contrato; escreve quem tem `tenant.manage` (não delegável).
+- API `GET/POST /tenants/{t}/quick-replies`, `PATCH /tenants/{t}/quick-replies/{id}` (OpenAPI), auditoria `quick_reply.created/updated`.
+- Composer (Conversas e Hub): `/` abre a lista filtrável (setas, Enter/Tab, Esc), insere o texto sem enviar; `{nome_cliente}` e `{nome_agente}` vêm de dados já carregados (sem valor, ficam como estão). Gestão em Configurações > Respostas rápidas.
+
 ### Added (Sistema de release engineering e atualização autônoma — ADR-0054, F0-F10)
 - Novo módulo `internal/platformrelease/` (domínio, ledger, executor, backend) implementando o ciclo completo de release/update descrito em `docs/release/spec/OMNIRA_RELEASE_ENGINEERING_PACOTE_EXECUCAO.md`: build/assinatura de release (`apps/releasectl`), Update Manager API (`/api/v1/platform/*`, atrás de `OMNIRA_PLATFORM_RELEASE_API_ENABLED`, sempre autorizada por `platform_operator`/ADR-0038, nunca por `tenant_id`/membership), e um **Update Agent independente** (`apps/update-agent`, systemd) com CLI local (`apps/updatectl`) que opera inteiramente sobre um ledger SQLite local — nunca depende da API/Postgres estarem disponíveis para decidir seu próximo passo seguro.
 - Máquina de estados e classes de recuperação R0-R4 (abortar limpo, reimplantar digest antigo, reimplantar código mantendo schema, `RECOVERY_REQUIRED` com restore manual aprovado, isolar release revogada) — nunca um rollback automático de dados; `*.down.sql` nunca autoriza isso.

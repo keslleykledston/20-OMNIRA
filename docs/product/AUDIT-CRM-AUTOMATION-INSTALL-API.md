@@ -15,7 +15,7 @@ Somente leitura em `b6d73f50`. Testes Postgres citados existem; não foram rodad
 | Flow Builder | 30+ nós; sem nó HTTP; `create_ticket` é local | KEEP; documentar |
 | Templates ISP | 12 ISP/NOC + K3G; sem varejo (2ª via, desbloqueio) | KEEP |
 | Roteamento | dois caminhos (antigo e motor ADR-0044) | SIMPLIFY após prova na K3G |
-| Respostas rápidas | não encontradas | FIX (item básico de mercado) |
+| Respostas rápidas | implementadas na branch `simp/quick-replies` (migration 000225, `/quick-replies`, `/` no composer, Configurações > Respostas rápidas); não implantado | DONE (branch) |
 | Instalação | `docker-compose.prod.yml` sobe em modo mock (é lab); override versionado | SIMPLIFY |
 | Migrations, backup/restore, rollback, health | ok | KEEP |
 | Update Manager | assinatura/CI/registry BLOCKED_EXTERNAL | DEFER; `deploy.sh` + backup verificado é o caminho oficial |
@@ -37,5 +37,5 @@ Somente leitura em `b6d73f50`. Testes Postgres citados existem; não foram rodad
 2. Placeholder na conversa para conteúdo não suportado; alerta para `@lid` não resolvido.
 3. Esconder IXC até estar ligado.
 4. Validar todos os contratos; corrigir `group-ai-v1.yaml`.
-5. Respostas rápidas.
+5. ~~Respostas rápidas.~~ Feito na branch `simp/quick-replies` (não implantado).
 6. Um caminho de deploy sem armadilhas; tirar binários e arquivos espúrios do git.
