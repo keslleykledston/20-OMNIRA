@@ -1,6 +1,6 @@
 # Handoff — simplificação e recuperação do produto
 
-Atualizado 2026-12-07 (Claude Code assumiu do Codex). Decisões, domínio, matriz e plano: [product/PRODUCT-RECOVERY.md](product/PRODUCT-RECOVERY.md). Benchmark: [product/MARKET-BENCHMARK.md](product/MARKET-BENCHMARK.md). Handoffs anteriores no histórico Git.
+Atualizado 2026-12-08 (Claude Code assumiu do Codex em 2026-12-07). Decisões, domínio, matriz e plano: [product/PRODUCT-RECOVERY.md](product/PRODUCT-RECOVERY.md). Benchmark: [product/MARKET-BENCHMARK.md](product/MARKET-BENCHMARK.md). Handoffs anteriores no histórico Git.
 
 ## Onde está
 
@@ -31,6 +31,10 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 - G2b (merge `simp/group-send`, migration 000212): responder ao grupo pelo composer pelo pipeline do 1:1 (WAHA `@g.us`, `reply_to`, anexos), eco do WAHA sem duplicar, mensagem do celular como "device", Cloud API `422 group_send_unsupported`. Postgres real + WAHA falso (httptest); sem WAHA real. Ver ADR-0061 "G2b".
 - Agentes atendem grupos (merge `simp/agent-groups`, migration 000211, ADR-0061 "Agentes"): `tenant_agent` com `group.read`, mesmo escopo de fila/setor da conversa privada; arquivo da aba Grupos sem `group.manage` limitado pelo mesmo escopo; mídia do arquivo exige o grupo da URL e esconde pendente; Hub ainda fechado (G4).
 - Mock Playwright: 50/50 (merge `simp/e2e-mock`): 3 mocks fora do contrato, 5 specs desatualizados por mudança intencional de UI (commits citados nos specs). Bug achado: Conversas entra em laço de requisições quando `GET /tenants` falha.
+- Revisão Codex de 000211/000212 (3ª rodada): zero CRITICAL/HIGH; 2 MEDIUM tratados em `06b4b719` (eco de arquivo durante a resposta do envio duplicava → trava por conversa nos dois lados, teste falha sem ela; ordem da reversão da 000212 documentada).
+- Laço de requisições em Conversas quando `GET /tenants`/`/me/hubs` falha: corrigido em `1f7f22dd` (`retryOnMount: false`; teste falha sem a correção). Vitest 1366/1366.
+- Demandas no grupo (merge `simp/group-demands`, item 9, sem migration): pessoa abre protocolo numa conversa de grupo e registra/acompanha/conclui várias tarefas e casos; empresa da sessão vem do vínculo do grupo (servidor); nenhum aviso ao grupo; Hub/fluxo/sistema recusados. Postgres real (`TestAnAgentTracksSeveralDemandsInAGroupConversation` e outros). UI: seção "Grupo" e "Demandas do grupo".
+- Benchmark RLS (`d8e15a43`, `OMNIRA_RLS_BENCH=1`): 2 tenants × 20 mil conversas, 290 mil mensagens. Achados: lista do inbox p50 ≈ 5–6 s (lê todas as abertas antes de ordenar; desenho anterior à branch, a confirmar contra `origin/main`); contagem de sessões de serviço 2,9 s sob RLS contra 1 ms sem (guarda da 000209 avalia permissão antes do teste barato). Correção e baseline em andamento (`simp/rls-perf`).
 
 ## Pendências e riscos conhecidos
 
@@ -40,8 +44,7 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 
 ## Próximo passo executável
 
-1. Gate de integração completo na árvore final (com 000211 e 000212).
-2. Revisão Codex de 000211/000212, envio ao grupo e escopo do arquivo.
+1. Integrar `simp/rls-perf` (baseline `origin/main` × branch, migration 000213 das guardas, proposta para a lista do inbox).
+2. Gate de integração completo na árvore final (000208–000213) e `scripts/test-migration-sequence.sh`.
 3. Validar com WAHA real num grupo de homologação (id do eco, `reply_to` em mídia, acks) — exige o dono.
-4. Laço de requisições em Conversas quando `GET /tenants` falha.
-5. G3 (consolidar leitores em `messages`), G4 (grupo delegável ao Hub), W3/W4 (Workspace agregado).
+4. G3 (consolidar leitores em `messages`), G4 (grupo delegável ao Hub), W3/W4 (Workspace agregado).
