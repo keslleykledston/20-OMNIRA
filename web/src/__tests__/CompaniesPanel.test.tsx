@@ -180,12 +180,12 @@ describe('CompaniesPanel', () => {
     await screen.findByRole('region', { name: 'Instância Instância A' });
     await userEvent.click(screen.getByRole('button', { name: 'Nova instância' }));
     const dialog = await screen.findByRole('dialog', { name: 'Nova instância' });
-    expect(within(dialog).getByText(/Quem ainda não tem conta recebe um convite por e-mail/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/A pessoa recebe um convite por e-mail e vira administradora ao aceitar/)).toBeInTheDocument();
     await userEvent.type(within(dialog).getByLabelText(/Razão social/), 'Com Admin');
     await userEvent.type(within(dialog).getByLabelText(/primeiro administrador/), 'ninguem@example.test');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Criar instância' }));
     const notice = await screen.findByText(/Convite de administrador enviado para ninguem@example.test/);
-    expect(notice).toHaveTextContent('se a pessoa já tem conta, já administra a instância')
+    expect(notice).toHaveTextContent('passa a administrar a instância ao aceitar')
   });
 
   it('a refused administrator e-mail shows the server message', async () => {

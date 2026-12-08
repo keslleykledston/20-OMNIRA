@@ -836,21 +836,24 @@ func (h *InvitationsHandler) AcceptInvitation(w http.ResponseWriter, r *http.Req
 	hash := hex.EncodeToString(sum[:])
 
 	var tenantID, invitationID uuid.UUID
+	var firstAdminTaken bool
+	var refusedEmail, refusedRole string
 	err = platformdb.WithTenantSession(r.Context(), h.pool, principal.UserID, true, func(ctx context.Context) error {
 		q := platformdb.QuerierFromContext(ctx, h.pool)
 
 		var email, status, roleKey, tempPasswordHash string
 		var roleID uuid.UUID
 		var invitedBy *uuid.UUID
+		var firstAdmin bool
 		var expiresAt time.Time
 		var plan Invitation
 		err := q.QueryRow(ctx, `
 			SELECT i.id, i.tenant_id, i.email, i.status, i.expires_at, i.role_id, i.temporary_password_hash, r.key,
-			       i.attends, i.queue_ids, i.queue_capacity, i.created_by
+			       i.attends, i.queue_ids, i.queue_capacity, i.created_by, i.first_admin
 			FROM membership_invitations i JOIN roles r ON r.id = i.role_id
 			WHERE i.token_hash = $1 FOR UPDATE OF i`, hash,
 		).Scan(&invitationID, &tenantID, &email, &status, &expiresAt, &roleID, &tempPasswordHash, &roleKey,
-			&plan.Attends, &plan.QueueIDs, &plan.QueueCapacity, &invitedBy)
+			&plan.Attends, &plan.QueueIDs, &plan.QueueCapacity, &invitedBy, &firstAdmin)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errInvitationNotFound
 		}
@@ -873,6 +876,24 @@ func (h *InvitationsHandler) AcceptInvitation(w http.ResponseWriter, r *http.Req
 			return errInvitationRevoked
 		case "expired":
 			return errInvitationExpired
+		}
+
+		// A company's first administrator is one person (hub/companies, Codex HIGH): under the same lock PATCH /team and the control plane
+		// take for "the admins of this tenant", a first-administrator invitation is refused, and closed, once the company has an administrator.
+		if firstAdmin {
+			if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('omnira.tenant-admins:' || $1::text, 0))`, tenantID); err != nil {
+				return err
+			}
+			if err := q.QueryRow(ctx, `SELECT first_admin_invitation_taken($1)`, invitationID).Scan(&firstAdminTaken); err != nil {
+				return err
+			}
+			if firstAdminTaken {
+				if _, err := q.Exec(ctx, `UPDATE membership_invitations SET status='revoked', revoked_at=now(), updated_at=now() WHERE id=$1`, invitationID); err != nil {
+					return err
+				}
+				refusedEmail, refusedRole = email, roleKey
+				return nil
+			}
 		}
 
 		// Senha enviada: precisa bater com a temporária do convite.
@@ -948,7 +969,18 @@ func (h *InvitationsHandler) AcceptInvitation(w http.ResponseWriter, r *http.Req
 		return nil
 	})
 
+	if err == nil && firstAdminTaken {
+		// audited in a system session: the invitee's own session has no membership in the company, so its audit insert would fail (and,
+		// inside that transaction, abort it)
+		_ = platformdb.WithTenantSession(r.Context(), h.pool, uuid.Nil, true, func(ctx context.Context) error {
+			h.recordInvitation(ctx, &domain.TenantContext{TenantID: tenantID, ActorID: principal.UserID}, auditdomain.ActionInvitationRevoked,
+				invitationID, refusedEmail, refusedRole, map[string]interface{}{"reason": "company_already_has_an_administrator", "via": "first-admin"})
+			return nil
+		})
+	}
 	switch {
+	case err == nil && firstAdminTaken:
+		http.Error(w, "invitation was revoked: the company already has an administrator", http.StatusConflict)
 	case errors.Is(err, errInvitationNotFound):
 		http.Error(w, "invitation not found", http.StatusNotFound)
 	case errors.Is(err, errInvitationAlreadyUsed):

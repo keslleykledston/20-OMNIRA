@@ -210,12 +210,16 @@ Pergunta do ADR §5: os handlers de canal/integração dependem só do `TenantCo
 
 ## Adendo 2026-12-08 — primeiro administrador e desligar pessoa (auditoria AUTH-ONBOARDING)
 
-- **Primeiro administrador sem conta:** `POST /hubs/{hub}/companies` com `initial_admin_email` que não tem conta ativa única cria um
-  convite `tenant_admin` pelo mesmo fluxo da Equipe (token, 72 h, senha temporária, conta preparada no Keycloak — ADR-0046 —, e-mail,
-  auditoria) em nome do operador. Conta existente continua virando `tenant_admin` na hora. A resposta é a mesma nos dois casos
-  (`"initial_admin": "requested"`): o console não revela se o e-mail tem conta. `POST /hubs/{hub}/companies/{tenant}/initial-admin`
-  `{"email"}` reenvia (substitui o convite pendente) enquanto a empresa não tem administrador. Migration 000222: só a sessão de sistema
-  ganha INSERT em `membership_invitations`; a política de 000135 não muda. Falha do Keycloak/SMTP não desfaz a empresa (auditado em
+- **Primeiro administrador sempre por convite:** `POST /hubs/{hub}/companies` com `initial_admin_email` cria um convite `tenant_admin`
+  marcado `first_admin` pelo mesmo fluxo da Equipe (token, 72 h, senha temporária, conta preparada no Keycloak — ADR-0046 —, e-mail,
+  auditoria) em nome do operador, **tenha o e-mail conta ou não** (revisão Codex: a promoção direta de conta existente não exigia e-mail
+  verificado e criava oráculo por tempo; o aceite exige `email_verified` do IdP e o trabalho é o mesmo nos dois casos). Resposta única
+  (`"initial_admin": "requested"`). `POST /hubs/{hub}/companies/{tenant}/initial-admin` `{"email"}` pede de novo enquanto a empresa não
+  tem administrador. **Um primeiro administrador por empresa:** novo pedido revoga qualquer convite `first_admin` pendente (qualquer
+  e-mail); índice único parcial garante no máximo um pendente; o aceite toma o lock `omnira.tenant-admins:<tenant>` e recusa (409) e
+  revoga o convite se a empresa já tem `tenant_admin` ativo (`first_admin_invitation_taken`, SECURITY DEFINER, só responde a quem lê o
+  convite). Migration 000222: a sessão de sistema só insere convite `first_admin`, papel `tenant_admin`, criado por operador de
+  plataforma ativo; a política de 000135 não muda. Falha do Keycloak/SMTP não desfaz a empresa (auditado em
   `platform.company.created.metadata.initial_admin_delivery`).
 - **Desligar pessoa da plataforma:** `POST /api/v1/platform/people/{deactivate,reactivate}` `{"email"}` (só operador de plataforma; 404
   uniforme para os outros, inclusive `tenant_admin`) e `omnira-hubctl person deactivate|reactivate`. Desligar = `users.status=inactive`

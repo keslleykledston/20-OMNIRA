@@ -64,7 +64,7 @@ export default function CompaniesPanel({ hubId, extra }: { hubId: string; extra?
           setCreating(false);
           // the server answers the same whether the e-mail had an account or not (no probe for which e-mails exist): so does the notice
           const admin = c.initial_admin === 'requested' && adminEmail
-            ? ` Convite de administrador enviado para ${adminEmail}: se a pessoa já tem conta, já administra a instância; se não, recebe um e-mail para criar a senha (vale 72 h).`
+            ? ` Convite de administrador enviado para ${adminEmail}: a pessoa recebe um e-mail e passa a administrar a instância ao aceitar (vale 72 h).`
             : ' Ninguém tem acesso a ela ainda: conceda o acesso aos atendentes.';
           setNotice({ tone: 'ok', text: `Instância “${c.display_name}” criada.${admin}` });
           void refresh();
@@ -207,7 +207,7 @@ function NewCompanyModal({ open, hubId, onClose, onCreated }: { open: boolean; h
         <Input label="Nome fantasia (opcional)" value={trade} onChange={(e) => setTrade(e.target.value)} maxLength={200} />
         <Input label="CNPJ (opcional)" value={taxId} onChange={(e) => setTaxId(e.target.value)} maxLength={32} />
         <Input label="E-mail do primeiro administrador (opcional)" type="email" value={admin} onChange={(e) => setAdmin(e.target.value)} maxLength={254}
-          helperText="Quem já tem conta no OMNIRA vira administrador na hora. Quem ainda não tem conta recebe um convite por e-mail para criar a senha." />
+          helperText="A pessoa recebe um convite por e-mail e vira administradora ao aceitar. Um novo convite substitui o anterior." />
         {error && <p role="alert" className="text-sm text-status-danger">{error}</p>}
       </form>
     </Modal>

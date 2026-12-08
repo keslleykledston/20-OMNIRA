@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
+	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
 )
 
 func (a *adminAPI) createCompany(t *testing.T, op uuid.UUID, name, email, key string) (int, map[string]any) {
@@ -43,6 +44,16 @@ func (w *world) verifiedPerson(name, email string) uuid.UUID {
 	w.exec(`UPDATE users SET email = $2 WHERE id = $1`, u, email)
 	w.exec(`INSERT INTO user_identities (user_id, issuer, subject, email, email_verified) VALUES ($1, 'https://idp.test/realm', $2, $3, true)`, u, "sub-"+u.String(), email)
 	return u
+}
+
+func sentTo(api *adminAPI, email string) string {
+	url := ""
+	for _, m := range api.sender.all() {
+		if strings.EqualFold(m.To, email) {
+			url = m.AcceptURL
+		}
+	}
+	return url
 }
 
 func acceptToken(acceptURL string) string {
@@ -78,11 +89,16 @@ func TestHubAdmin_FirstAdministratorOfANewCompany(t *testing.T) {
 		if w.count(`SELECT count(*) FROM memberships WHERE tenant_id = $1`, newCo) != 0 {
 			t.Error("nobody is a member before accepting")
 		}
-		sent := api.sender.all()
+		var sent []tenancyadapters.InvitationMessage
+		for _, m := range api.sender.all() {
+			if m.To == newEmail {
+				sent = append(sent, m)
+			}
+		}
 		if len(sent) != 1 || sent[0].To != newEmail || sent[0].TemporaryPassword == "" || !strings.HasPrefix(sent[0].AcceptURL, "https://app.test/invite/") {
 			t.Fatalf("exactly one e-mail with the link and the temporary password: %+v", sent)
 		}
-		if len(api.logins.prepared) != 1 || api.logins.prepared[0].Email != newEmail || api.logins.prepared[0].Password != sent[0].TemporaryPassword {
+		if len(api.logins.prepared) != 2 || api.logins.prepared[0].Email != newEmail || api.logins.prepared[0].Password != sent[0].TemporaryPassword {
 			t.Errorf("the sign-in account is prepared with the e-mailed password: %+v", api.logins.prepared)
 		}
 		if w.count(`SELECT count(*) FROM audit_events WHERE tenant_id = $1 AND actor_id = $2 AND action = 'membership.invitation.created'`, newCo, op) != 1 ||
@@ -90,15 +106,38 @@ func TestHubAdmin_FirstAdministratorOfANewCompany(t *testing.T) {
 			t.Error("the invitation is audited under the operator")
 		}
 	})
-	t.Run("an account: made administrator at once, no invitation, no e-mail", func(t *testing.T) {
-		if w.count(`SELECT count(*) FROM memberships m JOIN roles r ON r.id = m.role_id WHERE m.tenant_id = $1 AND m.user_id = $2 AND r.key = 'tenant_admin' AND m.status = 'active'`, oldCo, existing) != 1 ||
-			w.count(`SELECT count(*) FROM membership_invitations WHERE tenant_id = $1`, oldCo) != 0 {
-			t.Error("an existing account is made tenant_admin directly")
+	t.Run("an account: invited exactly like an unknown e-mail (no direct promotion, so no unverified e-mail is trusted and no timing oracle)", func(t *testing.T) {
+		if w.count(`SELECT count(*) FROM memberships WHERE tenant_id = $1`, oldCo) != 0 {
+			t.Error("an existing account is not made administrator before accepting an invitation")
+		}
+		if w.count(`SELECT count(*) FROM membership_invitations i JOIN roles r ON r.id = i.role_id
+		            WHERE i.tenant_id = $1 AND lower(i.email) = lower($2) AND r.key = 'tenant_admin' AND i.status = 'pending' AND i.first_admin`, oldCo, existingEmail) != 1 {
+			t.Error("an existing account gets the same first-administrator invitation")
+		}
+		if len(api.sender.all()) != 2 {
+			t.Errorf("both e-mails are invited the same way: %d e-mails", len(api.sender.all()))
+		}
+		if w.count(`SELECT count(*) FROM audit_events WHERE tenant_id = $1 AND action = 'platform.company.created' AND metadata->>'initial_admin' = 'invited'`, oldCo) != 1 {
+			t.Error("audited as invited")
+		}
+	})
+	t.Run("an existing account whose e-mail the identity provider never verified cannot take the company", func(t *testing.T) {
+		var tok string
+		for _, m := range api.sender.all() {
+			if strings.EqualFold(m.To, existingEmail) {
+				tok = acceptToken(m.AcceptURL)
+			}
+		}
+		if code, _, _ := api.call("POST", "/api/v1/invitations/"+tok+"/accept", existing, nil, nil); code != 403 {
+			t.Errorf("accepting with an unverified e-mail: %d", code)
+		}
+		if w.count(`SELECT count(*) FROM memberships WHERE tenant_id = $1`, oldCo) != 0 {
+			t.Error("an unverified e-mail became administrator")
 		}
 	})
 	t.Run("the invitee accepts and administers that company, and only that one", func(t *testing.T) {
 		invitee := w.verifiedPerson("invitee", newEmail)
-		if code, body, _ := api.call("POST", "/api/v1/invitations/"+acceptToken(api.sender.all()[0].AcceptURL)+"/accept", invitee, nil, nil); code != 200 {
+		if code, body, _ := api.call("POST", "/api/v1/invitations/"+acceptToken(sentTo(api, newEmail))+"/accept", invitee, nil, nil); code != 200 {
 			t.Fatalf("accept: %d %s", code, body)
 		}
 		if w.count(`SELECT count(*) FROM memberships m JOIN roles r ON r.id = m.role_id WHERE m.tenant_id = $1 AND m.user_id = $2 AND r.key = 'tenant_admin' AND m.status = 'active'`, newCo, invitee) != 1 {
@@ -160,7 +199,7 @@ func TestHubAdmin_FirstAdministratorOfANewCompany(t *testing.T) {
 		}
 		// migration 000222 opens the INSERT to the system session only: on their own session neither the operator nor the company's new
 		// administrator can write an invitation into a company where they hold no membership.manage
-		for name, u := range map[string]uuid.UUID{"operator": op, "admin of another company": existing} {
+		for name, u := range map[string]uuid.UUID{"operator": op, "an account with no membership.manage there": existing} {
 			err := platformdb.WithTenantSession(w.ctx, w.app, u, false, func(c context.Context) error {
 				_, err := platformdb.QuerierFromContext(c, w.app).Exec(c, `INSERT INTO membership_invitations (tenant_id, email, role_id, token_hash, created_by, expires_at)
 					SELECT $1, 'forged@example.test', id, md5(random()::text), $2, now() + interval '1 day' FROM roles WHERE key = 'tenant_admin' AND tenant_id IS NULL`, otherTenant, u)
@@ -169,6 +208,97 @@ func TestHubAdmin_FirstAdministratorOfANewCompany(t *testing.T) {
 			if err == nil {
 				t.Errorf("%s inserted an invitation into a company they do not administer", name)
 			}
+		}
+	})
+}
+
+// Codex HIGH: a company has ONE first-administrator invitation. Asking again for another e-mail revokes the pending one (whatever e-mail), and
+// accepting re-checks, under the tenant-admins lock, that the company still has no administrator: Alice and Bob never both become tenant_admin.
+func TestHubAdmin_FirstAdministratorIsOnePersonEvenWithTwoEmails(t *testing.T) {
+	w := newWorld(t)
+	api := newAdminAPI(t, w)
+	op := w.operator("op", true, true)
+	aliceEmail := "alice-" + uuid.NewString()[:8] + "@example.test"
+	bobEmail := "bob-" + uuid.NewString()[:8] + "@example.test"
+	code, body := api.createCompany(t, op, "Duas Pessoas Ltda", aliceEmail, "two-emails-0001")
+	if code != 201 {
+		t.Fatal(code)
+	}
+	co := body["id"].(string)
+	aliceTok := acceptToken(api.sender.all()[len(api.sender.all())-1].AcceptURL)
+	if code, b, _ := api.call("POST", "/api/v1/hubs/"+w.hub.String()+"/companies/"+co+"/initial-admin", op, map[string]any{"email": bobEmail}, nil); code != 200 {
+		t.Fatalf("ask for Bob: %d %s", code, b)
+	}
+	bobTok := acceptToken(api.sender.all()[len(api.sender.all())-1].AcceptURL)
+	if w.count(`SELECT count(*) FROM membership_invitations WHERE tenant_id = $1 AND status = 'pending'`, co) != 1 ||
+		w.count(`SELECT count(*) FROM membership_invitations WHERE tenant_id = $1 AND status = 'pending' AND lower(email) = lower($2)`, co, bobEmail) != 1 {
+		t.Fatal("asking for Bob must revoke Alice's pending first-administrator invitation")
+	}
+	alice := w.verifiedPerson("alice", aliceEmail)
+	bob := w.verifiedPerson("bob", bobEmail)
+	if code, _, _ := api.call("POST", "/api/v1/invitations/"+aliceTok+"/accept", alice, nil, nil); code != 409 {
+		t.Errorf("Alice's replaced link: %d", code)
+	}
+	if code, b, _ := api.call("POST", "/api/v1/invitations/"+bobTok+"/accept", bob, nil, nil); code != 200 {
+		t.Fatalf("Bob accepts: %d %s", code, b)
+	}
+	admins := `SELECT count(*) FROM memberships m JOIN roles r ON r.id = m.role_id WHERE m.tenant_id = $1 AND m.status = 'active' AND r.key = 'tenant_admin'`
+	if w.count(admins, co) != 1 {
+		t.Fatalf("exactly one administrator: %d", w.count(admins, co))
+	}
+
+	t.Run("a first-administrator invitation still pending when the company already has an administrator is refused and closed", func(t *testing.T) {
+		// the pending-row race the lock closes: an old first-administrator invitation that survived (written here as the owner, as if
+		// it had been issued before Bob's acceptance committed) must not make a second administrator
+		carolEmail := "carol-" + uuid.NewString()[:8] + "@example.test"
+		raw := "stale-" + uuid.NewString()
+		w.exec(`UPDATE membership_invitations SET status = 'revoked', revoked_at = now() WHERE tenant_id = $1 AND status = 'pending'`, co)
+		w.exec(`INSERT INTO membership_invitations (tenant_id, email, role_id, token_hash, temporary_password_hash, created_by, expires_at, first_admin)
+		        SELECT $1, $2, id, encode(sha256($3::bytea), 'hex'), '', $4, now() + interval '1 day', true FROM roles WHERE key = 'tenant_admin' AND tenant_id IS NULL`,
+			co, carolEmail, raw, op)
+		carol := w.verifiedPerson("carol", carolEmail)
+		if code, b, _ := api.call("POST", "/api/v1/invitations/"+raw+"/accept", carol, nil, nil); code != 409 {
+			t.Errorf("a second first administrator: %d %s", code, b)
+		}
+		if w.count(admins, co) != 1 || w.count(`SELECT count(*) FROM memberships WHERE tenant_id = $1 AND user_id = $2`, co, carol) != 0 {
+			t.Error("the stale invitation made another administrator")
+		}
+		if w.count(`SELECT count(*) FROM membership_invitations WHERE tenant_id = $1 AND lower(email) = lower($2) AND status = 'revoked'`, co, carolEmail) != 1 {
+			t.Error("the refused invitation is closed")
+		}
+	})
+	t.Run("the database keeps one pending first-administrator invitation per company", func(t *testing.T) {
+		w.exec(`INSERT INTO membership_invitations (tenant_id, email, role_id, token_hash, created_by, expires_at, first_admin)
+		        SELECT $1, 'd1@example.test', id, md5(random()::text), $2, now() + interval '1 day', true FROM roles WHERE key = 'tenant_admin' AND tenant_id IS NULL`, co, op)
+		_, err := w.owner.Exec(w.ctx, `INSERT INTO membership_invitations (tenant_id, email, role_id, token_hash, created_by, expires_at, first_admin)
+		        SELECT $1, 'd2@example.test', id, md5(random()::text), $2, now() + interval '1 day', true FROM roles WHERE key = 'tenant_admin' AND tenant_id IS NULL`, co, op)
+		if err == nil {
+			t.Error("two pending first-administrator invitations for one company")
+		}
+	})
+	t.Run("the system session inserts only a first-administrator tenant_admin invitation made by a platform operator", func(t *testing.T) {
+		other := w.tenant["B"]
+		for name, sql := range map[string]string{
+			"not first_admin": `INSERT INTO membership_invitations (tenant_id, email, role_id, token_hash, created_by, expires_at)
+				SELECT $1, 'x1@example.test', id, md5(random()::text), $2, now() + interval '1 day' FROM roles WHERE key = 'tenant_admin' AND tenant_id IS NULL`,
+			"another role": `INSERT INTO membership_invitations (tenant_id, email, role_id, token_hash, created_by, expires_at, first_admin)
+				SELECT $1, 'x2@example.test', id, md5(random()::text), $2, now() + interval '1 day', true FROM roles WHERE key <> 'tenant_admin' AND tenant_id IS NULL LIMIT 1`,
+		} {
+			err := platformdb.WithTenantSession(w.ctx, w.app, uuid.Nil, true, func(c context.Context) error {
+				_, err := platformdb.QuerierFromContext(c, w.app).Exec(c, sql, other, op)
+				return err
+			})
+			if err == nil {
+				t.Errorf("%s: the system session inserted it", name)
+			}
+		}
+		err := platformdb.WithTenantSession(w.ctx, w.app, uuid.Nil, true, func(c context.Context) error {
+			_, err := platformdb.QuerierFromContext(c, w.app).Exec(c, `INSERT INTO membership_invitations (tenant_id, email, role_id, token_hash, created_by, expires_at, first_admin)
+				SELECT $1, 'x3@example.test', id, md5(random()::text), $2, now() + interval '1 day', true FROM roles WHERE key = 'tenant_admin' AND tenant_id IS NULL`, other, alice)
+			return err
+		})
+		if err == nil {
+			t.Error("created_by that is no platform operator: the system session inserted it")
 		}
 	})
 }

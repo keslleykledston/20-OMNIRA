@@ -326,15 +326,16 @@ func TestHubAdmin_CreateCompany(t *testing.T) {
 			t.Error("a refused creation left a tenant or a queue behind")
 		}
 	})
-	t.Run("an existing user can be made the first administrator", func(t *testing.T) {
+	t.Run("an existing user is invited to be the first administrator (never promoted before accepting)", func(t *testing.T) {
 		code, body, _ := api.call("POST", path, op, map[string]any{"legal_name": "Com Admin Ltda", "initial_admin_email": strings.ToUpper(existingEmail)}, map[string]string{"Idempotency-Key": "admin-key-0001"})
 		if code != 201 {
 			t.Fatalf("%d %s", code, body)
 		}
 		var co companyJSON
 		w.must(json.Unmarshal([]byte(body), &co))
-		if w.count(`SELECT count(*) FROM memberships m JOIN roles r ON r.id = m.role_id WHERE m.tenant_id = $1 AND m.user_id = $2 AND r.key = 'tenant_admin' AND m.status = 'active'`, co.ID, existing) != 1 {
-			t.Error("the first administrator was not made tenant_admin")
+		if w.count(`SELECT count(*) FROM memberships WHERE tenant_id = $1`, co.ID) != 0 ||
+			w.count(`SELECT count(*) FROM membership_invitations WHERE tenant_id = $1 AND lower(email) = lower($2) AND first_admin AND status = 'pending'`, co.ID, existingEmail) != 1 {
+			t.Error("the first administrator gets a pending first-administrator invitation, and no membership yet")
 		}
 	})
 	t.Run("the hub list tells the screen who may manage companies", func(t *testing.T) {

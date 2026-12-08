@@ -598,9 +598,10 @@ paths:
       tags:
         - Hub control plane
       description: |
-        Platform operator who administers the hub only (uniform 404 otherwise). An e-mail with one active account becomes
-        tenant_admin at once; otherwise it gets a tenant_admin invitation (replacing a pending one). The answer is the same either
-        way. 422 when the company already has an administrator. POST /api/v1/hubs/{hub_id}/companies accepts `initial_admin_email`
+        Platform operator who administers the hub only (uniform 404 otherwise). Every e-mail, with or without an account, gets the
+        company's one first-administrator tenant_admin invitation (replacing any pending one, whatever its e-mail); accepting needs an
+        e-mail verified by the identity provider and is refused (409) once the company has an administrator. The answer is the same
+        either way. 422 when the company already has an administrator. POST /api/v1/hubs/{hub_id}/companies accepts `initial_admin_email`
         with the same rule and answers `initial_admin: requested`.
       parameters:
         - {name: hub_id, in: path, required: true, schema: {type: string, format: uuid}}

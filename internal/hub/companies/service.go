@@ -366,35 +366,12 @@ func (s *Service) Create(ctx context.Context, operator, hub uuid.UUID, in Create
 	return co, replayed, nil
 }
 
-// firstAdmin gives the company its first administrator: the one active account with this exact e-mail becomes tenant_admin at once;
-// otherwise (no account, several, or an inactive one) the e-mail gets a tenant_admin invitation. The caller answers the same either way;
-// what happened goes to the audit trail (meta).
+// firstAdmin gives the company its first administrator by invitation, whether or not the e-mail already has an account (Codex review of
+// the first version, which promoted an existing account at once): the answer, the work done and its timing are the same either way, so they
+// tell nothing about the e-mail; and only a person whose e-mail the identity provider verified can accept, which the direct promotion did
+// not check. The invitation is the company's one first-administrator invitation: it replaces any pending one, whatever its e-mail, and
+// accepting it re-checks that the company still has no administrator. What happened goes to the audit trail (meta).
 func (s *Service) firstAdmin(c context.Context, q platformdb.Querier, tenant, operator uuid.UUID, email string) (map[string]any, error) {
-	rows, err := q.Query(c, `SELECT id FROM users WHERE lower(email) = lower($1) AND status = 'active' LIMIT 2`, email)
-	if err != nil {
-		return nil, err
-	}
-	var ids []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(ids) == 1 {
-		if _, err := q.Exec(c, `INSERT INTO memberships (tenant_id, user_id, role_id, status)
-		                        SELECT $1, $2, id, 'active' FROM roles WHERE key = 'tenant_admin' AND tenant_id IS NULL
-		                        ON CONFLICT (tenant_id, user_id) DO UPDATE SET role_id = EXCLUDED.role_id, status = 'active', updated_at = now()`, tenant, ids[0]); err != nil {
-			return nil, err
-		}
-		return map[string]any{"initial_admin": "member", "initial_admin_user_id": ids[0]}, nil
-	}
 	if s.inviter == nil {
 		log.Printf("companies: first administrator of %s not invited: invitations are not configured", tenant)
 		return map[string]any{"initial_admin": "not_invited"}, nil
