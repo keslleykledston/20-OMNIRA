@@ -25,6 +25,11 @@ func TestClientCreateSessionWithWebhookConfiguresOnlyAllowedEvents(t *testing.T)
 					HMAC   struct {
 						Key string `json:"key"`
 					} `json:"hmac"`
+					Retries struct {
+						Policy       string `json:"policy"`
+						DelaySeconds int    `json:"delaySeconds"`
+						Attempts     int    `json:"attempts"`
+					} `json:"retries"`
 				} `json:"webhooks"`
 			} `json:"config"`
 		}
@@ -36,6 +41,9 @@ func TestClientCreateSessionWithWebhookConfiguresOnlyAllowedEvents(t *testing.T)
 		}
 		if got := body.Config.Webhooks[0].Events; len(got) != 3 || got[0] != "message.any" || got[1] != "message.ack" || got[2] != "session.status" {
 			t.Fatalf("unexpected webhook events: %#v", got)
+		}
+		if got := body.Config.Webhooks[0].Retries; got.Policy != "linear" || got.DelaySeconds != 2 || got.Attempts != 15 {
+			t.Fatalf("unexpected webhook retry configuration: %+v", got)
 		}
 		_, _ = w.Write([]byte(`{"name":"session","status":"STOPPED"}`))
 	}))

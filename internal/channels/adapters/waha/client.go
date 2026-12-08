@@ -88,6 +88,11 @@ type WebhookConfig struct {
 	HMAC   struct {
 		Key string `json:"key"`
 	} `json:"hmac"`
+	Retries struct {
+		Policy       string `json:"policy"`
+		DelaySeconds int    `json:"delaySeconds"`
+		Attempts     int    `json:"attempts"`
+	} `json:"retries"`
 }
 
 type sessionCreateRequest struct {
@@ -130,6 +135,9 @@ func (c *Client) CreateSessionWithWebhook(ctx context.Context, name, webhookURL,
 	request := sessionCreateRequest{Name: name, Start: false}
 	webhook := WebhookConfig{URL: webhookURL, Events: []string{"message.any", "message.ack", "session.status"}}
 	webhook.HMAC.Key = hmacKey
+	webhook.Retries.Policy = "linear"
+	webhook.Retries.DelaySeconds = 2
+	webhook.Retries.Attempts = 15
 	request.Config.Webhooks = []WebhookConfig{webhook}
 	return c.createSession(ctx, request)
 }
