@@ -207,9 +207,20 @@ func TestAPersonAnswersAGroupFromTheComposerThroughTheOrdinaryPipeline(t *testin
 
 func TestOnlyWhoMayOperateTheGroupConversationSendsToIt(t *testing.T) {
 	f := newGroupFixture(t)
-	// tenant_agent has no group.read: RLS hides the conversation even when (forced here) it is assigned to them
+	// a custom role without group.read (tenant_agent holds it since 000211): RLS hides the conversation even when (forced here) it is
+	// assigned to them
+	noGroupsRole, noGroups := uuid.New(), uuid.New()
+	f.exec(`INSERT INTO roles (id, tenant_id, key, name) VALUES ($1,$2,$3,'Agente sem grupos')`, noGroupsRole, f.tenantA, "agent-no-groups-"+noGroupsRole.String())
+	f.exec(`INSERT INTO role_permissions (role_id, permission_key) SELECT $1, rp.permission_key FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
+		WHERE r.tenant_id IS NULL AND r.key = 'tenant_agent' AND rp.permission_key NOT LIKE 'group.%'`, noGroupsRole)
+	f.exec(`INSERT INTO users (id, external_subject, email, status) VALUES ($1,$2,$3,'active')`, noGroups, noGroups.String(), noGroups.String()+"@invalid")
+	f.exec(`INSERT INTO memberships (tenant_id, user_id, role_id, status) VALUES ($1,$2,$3,'active')`, f.tenantA, noGroups, noGroupsRole)
+	t.Cleanup(func() { f.exec(`DELETE FROM memberships WHERE user_id=$1`, noGroups); f.exec(`DELETE FROM users WHERE id=$1`, noGroups) })
+	f.exec(`UPDATE conversations SET assigned_to_user_id=$2 WHERE id=$1`, f.conv, noGroups)
+	code(t, f.sendReq(noGroups, f.tenantA, f.conv, "g2b-deny-0001", `{"text":"oi"}`), 404, "a member without group.read")
+	// the assignee tenant_agent answers the group like a private conversation (owner decision 2026-12-08)
 	f.exec(`UPDATE conversations SET assigned_to_user_id=$2 WHERE id=$1`, f.conv, f.agent1)
-	code(t, f.sendReq(f.agent1, f.tenantA, f.conv, "g2b-deny-0001", `{"text":"oi"}`), 404, "an agent without group.read")
+	code(t, f.sendReq(f.agent1, f.tenantA, f.conv, "g2b-agent-0001", `{"text":"oi"}`), 202, "the assigned tenant_agent")
 	// a supervisor who is not the assignee manages (conversation.manage), the same rule as 1:1; unassigned is refused
 	code(t, f.sendReq(f.supervisor, f.tenantA, f.conv, "g2b-mgr-00001", `{"text":"oi"}`), 202, "a manager answers a colleague's group")
 	f.exec(`UPDATE conversations SET assigned_to_user_id=NULL WHERE id=$1`, f.conv)
@@ -222,8 +233,8 @@ func TestOnlyWhoMayOperateTheGroupConversationSendsToIt(t *testing.T) {
 	if r.code != 422 || !strings.HasPrefix(r.body, "group_send_unsupported") {
 		t.Fatalf("Cloud API group: %d %q", r.code, r.body)
 	}
-	if n := f.count(`SELECT count(*) FROM messages WHERE conversation_id IN ($1,$2,$3) AND direction='outbound'`, f.conv, f.metaConv, f.convB); n != 1 {
-		t.Fatalf("outbound rows: %d, want only the manager's", n)
+	if n := f.count(`SELECT count(*) FROM messages WHERE conversation_id IN ($1,$2,$3) AND direction='outbound'`, f.conv, f.metaConv, f.convB); n != 2 {
+		t.Fatalf("outbound rows: %d, want the agent's and the manager's", n)
 	}
 }
 
