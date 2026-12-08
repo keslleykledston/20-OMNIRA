@@ -84,7 +84,9 @@ type Server struct {
 	authenticator authn.Authenticator
 	// contactClassification is wired to the company directory by main once the ticketing runtime exists.
 	contactClassification *contactsadapters.ClassificationHandler
-	sessionStore          authn.SessionStore
+	// tickets is wired to the ERP runtime by main (the reconciliation action names the provider and may verify with one read).
+	tickets      *ticketsadapters.Handler
+	sessionStore authn.SessionStore
 	// sessionChecker lets long-lived streams (SSE) re-validate the credential they were opened with (R-3). Optional.
 	sessionChecker authn.SessionChecker
 	natsConn       *nats.Conn
@@ -152,6 +154,11 @@ func (s *Server) SetupHealth(dbPool *pgxpool.Pool, natsConn *nats.Conn) {
 // give it the tenant-scoped company directory.
 func (s *Server) ContactClassification() *contactsadapters.ClassificationHandler {
 	return s.contactClassification
+}
+
+// Tickets returns the tickets handler (nil until RegisterInboxHandlers ran) so main can enable the reconciliation action.
+func (s *Server) Tickets() *ticketsadapters.Handler {
+	return s.tickets
 }
 
 func (s *Server) RegisterHealthHandlers() {
@@ -892,12 +899,15 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/contacts/{contact_id}/tickets", authnMiddleware(tenantSession(http.HandlerFunc(contactsHandler.ListContactTickets))))
 
 	ticketsHandler := ticketsadapters.NewHandler(dbPool)
+	s.tickets = ticketsHandler
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/tickets", authnMiddleware(tenantSession(http.HandlerFunc(ticketsHandler.List))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/tickets/export.csv", authnMiddleware(tenantSession(http.HandlerFunc(ticketsHandler.ExportCSV))))
-	// PRODUCT.7A1: read-only ticket reconciliation/audit surface, gated on
-	// ticket.reconcile — GET only, no mutation route exists for this path.
+	// PRODUCT.7A1: ticket reconciliation/audit surface, gated on ticket.reconcile.
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/ticket-reconciliation/create", authnMiddleware(tenantSession(http.HandlerFunc(ticketsHandler.ListCreateAttempts))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/ticket-reconciliation/status", authnMiddleware(tenantSession(http.HandlerFunc(ticketsHandler.ListStatusAttempts))))
+	// The one reconciliation ACTION (ADR-0013 addendum): record what a stuck create attempt really became. Same ticket.reconcile, members
+	// only (not Delegable), never a provider write.
+	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/ticket-reconciliation/create/{attempt_id}/resolve", authnMiddleware(tenantSession(http.HandlerFunc(ticketsHandler.ResolveCreateAttempt))))
 
 	dashboardHandler := dashboardadapters.NewHandler(dbPool)
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/dashboard/snapshot", authnMiddleware(tenantSession(http.HandlerFunc(dashboardHandler.GetSnapshot))))

@@ -12,11 +12,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	auditports "github.com/omnira/omnira/internal/audit/ports"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 	"github.com/omnira/omnira/internal/platform/pagination"
 	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 	ticketdomain "github.com/omnira/omnira/internal/tickets/domain"
+	"github.com/omnira/omnira/internal/tickets/ports"
 )
 
 // TicketItem is the read model served to the browser: only fields already
@@ -48,6 +50,9 @@ type TicketItem struct {
 
 type Handler struct {
 	pool *pgxpool.Pool
+	// runtime and audit serve only the reconciliation action (reconciliation_resolve.go); the read routes never touch them.
+	runtime ports.TicketingRuntimeResolver
+	audit   auditports.AuditEventRepository
 }
 
 func NewHandler(pool *pgxpool.Pool) *Handler {

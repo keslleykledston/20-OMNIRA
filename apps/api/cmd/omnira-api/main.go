@@ -573,6 +573,11 @@ func main() {
 			externalTicketService = externalTicketService.WithAccounts(accountsadapters.NewTicketAccountResolver(dbPool))
 		}
 		crmHandler.SetExternalTicketService(externalTicketService)
+		// ADR-0013 addendum: the reconciliation action of a stuck create attempt names the provider from the SAME tenant-scoped
+		// resolver (and may verify with one GetTicket read). Never CreateTicket.
+		if th := srv.Tickets(); th != nil {
+			th.WithReconciliation(ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials), auditadapters.NewPostgresAuditEventRepository(dbPool))
+		}
 
 		// PRODUCT.6-O1: ativa o caminho real de leitura de ticket
 		// escopado por conversa — LOCAL apenas, nunca chama o provider
