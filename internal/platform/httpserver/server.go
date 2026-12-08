@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rsa"
 	"encoding/json"
+	"github.com/omnira/omnira/internal/aiusage/platformai"
 	"log"
 	"net"
 	"net/http"
@@ -1040,7 +1041,7 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	// else this function registers.
 	var aiGenerator aiports.TextGenerator
 	if cfg.AIReady() {
-		if gen, err := aiusageadapters.PlatformGenerator(s.aiGuard, cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second); err == nil {
+		if gen, err := platformai.PlatformGenerator(s.aiGuard, cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second); err == nil {
 			aiGenerator = gen
 		}
 	}
@@ -1168,6 +1169,26 @@ func (s *Server) RegisterAIIntegrationHandlers(dbPool *pgxpool.Pool, h *tenancya
 	s.mux.Handle("DELETE "+base+"/key", wrap(h.DeleteKey))
 	s.mux.Handle("POST "+base+"/test", wrap(h.Test))
 	s.mux.Handle("GET "+base+"/usage", wrap(h.Usage))
+	s.mux.Handle("GET "+base+"/budget", wrap(h.Budget))                // platform AI budget of this organization (simp/ai-cost)
+	s.mux.Handle("PUT "+base+"/budget/limits", wrap(h.PutBudgetLimit)) // the organization's own limit, under the operator's ceiling
+}
+
+// RegisterAIBudgetOperatorHandlers mounts the admin console's platform AI budget page (simp/ai-cost): platform-wide, never
+// tenant-scoped (same shape as RegisterContextIntelligenceV2FeatureFlagHandlers); authority is IsPlatformOperator, checked in
+// the handler and again by the store.
+func (s *Server) RegisterAIBudgetOperatorHandlers(dbPool *pgxpool.Pool, h *aiusageadapters.OperatorHandler) {
+	if s.authenticator == nil {
+		return
+	}
+	authnMiddleware := authn.WebMiddleware(s.authenticator, s.sessionStore)
+	userSession := tenancyadapters.UserSessionMiddleware(dbPool)
+	wrap := func(fn http.HandlerFunc) http.Handler { return authnMiddleware(userSession(fn)) }
+	const base = "/api/v1/platform/ai-budget"
+	s.mux.Handle("GET "+base, wrap(h.Get))
+	s.mux.Handle("PUT "+base+"/limits", wrap(h.PutLimit))
+	s.mux.Handle("PUT "+base+"/prices", wrap(h.PutPrice))
+	s.mux.Handle("DELETE "+base+"/prices", wrap(h.DeletePrice))
+	s.mux.Handle("PUT "+base+"/billed", wrap(h.PutBilled))
 }
 
 // RegisterGroupHandlers exposes the read-only WhatsApp group APIs (ADR-0015) behind authn + tenant

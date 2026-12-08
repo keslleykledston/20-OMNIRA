@@ -12,7 +12,7 @@ import (
 )
 
 // Guard is the ONE budget check of the platform's AI key. Every platform TextGenerator is wrapped by it (the only constructor is
-// internal/aiusage/adapters.PlatformGenerator; an architecture test forbids any other). Per call:
+// internal/aiusage/platformai.PlatformGenerator; an architecture test forbids any other). Per call:
 //  1. refuse without tenant/feature (ErrUnattributed);
 //  2. reserve an estimate atomically (BudgetStore.Reserve) — a limit refuses with a *BudgetError (errors.Is ErrBudgetExceeded),
 //     and the provider is never called;

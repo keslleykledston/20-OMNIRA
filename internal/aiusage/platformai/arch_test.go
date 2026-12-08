@@ -1,4 +1,4 @@
-package adapters
+package platformai
 
 import (
 	"os"
@@ -21,13 +21,13 @@ func TestOnlyPlatformGeneratorBuildsPlatformAI(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if strings.Contains(string(b), ".NewTextGenerator(") && !strings.HasSuffix(filepath.ToSlash(path), "internal/aiusage/adapters/platform.go") {
+			if strings.Contains(string(b), ".NewTextGenerator(") && !strings.HasSuffix(filepath.ToSlash(path), "internal/aiusage/platformai/platformai.go") {
 				offenders = append(offenders, path)
 			}
 			return nil
 		})
 	}
 	if len(offenders) > 0 {
-		t.Fatalf("platform AI built without the budget guard (use aiusage/adapters.PlatformGenerator): %v", offenders)
+		t.Fatalf("platform AI built without the budget guard (use aiusage/platformai.PlatformGenerator): %v", offenders)
 	}
 }

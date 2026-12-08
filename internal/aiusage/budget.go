@@ -51,6 +51,15 @@ var ErrBudgetExceeded = errors.New("aiusage: AI budget limit reached")
 // ErrUnattributed: a call without tenant or feature. The guard refuses it: every platform AI call must be attributable.
 var ErrUnattributed = errors.New("aiusage: AI call without tenant or feature")
 
+var (
+	// ErrNotOperator: the actor may not change this (not an active platform operator / organization administrator).
+	ErrNotOperator = errors.New("aiusage: not allowed to change the AI budget")
+	// ErrAboveCeiling: an organization's own limit above the ceiling the operator gave it.
+	ErrAboveCeiling = errors.New("aiusage: the limit is above the ceiling set by the platform operator")
+	// ErrInvalidLimit: negative values, an unknown period or a malformed price.
+	ErrInvalidLimit = errors.New("aiusage: invalid limit")
+)
+
 // BudgetError carries which limit refused the call. errors.Is(err, ErrBudgetExceeded) is true.
 type BudgetError struct {
 	Platform bool // the platform-wide limit (otherwise the organization's)

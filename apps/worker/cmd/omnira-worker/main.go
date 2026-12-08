@@ -6,6 +6,7 @@ import (
 	"flag"
 	"github.com/omnira/omnira/internal/aiusage"
 	aiusageadapters "github.com/omnira/omnira/internal/aiusage/adapters"
+	"github.com/omnira/omnira/internal/aiusage/platformai"
 	attendanceadapters "github.com/omnira/omnira/internal/attendance/adapters"
 	attendanceapplication "github.com/omnira/omnira/internal/attendance/application"
 	auditadapters "github.com/omnira/omnira/internal/audit/adapters"
@@ -626,7 +627,7 @@ func main() {
 	if os.Getenv("OMNIRA_GROUP_AI_OBSERVER_ENABLED") == "true" {
 		if !cfg.AIReady() {
 			log.Printf("Group AI observer disabled: OMNIRA_AI_* is not configured\n")
-		} else if gen, gerr := aiusageadapters.PlatformGenerator(aiGuard, cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second); gerr != nil {
+		} else if gen, gerr := platformai.PlatformGenerator(aiGuard, cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second); gerr != nil {
 			log.Printf("Group AI observer disabled: %v\n", gerr)
 		} else {
 			observerCfg := groupsapp.Config{Provider: cfg.AIProvider, Model: cfg.AIModel, MaxOutputTokens: 200, Timeout: time.Duration(cfg.AITimeoutSeconds) * time.Second}
@@ -761,7 +762,7 @@ func main() {
 		// AI nodes (ADR-0019): only with OMNIRA_FLOWS_AI_ENABLED=true AND a ready platform model; otherwise they take their error port.
 		var flowAI flowsports.AIGateway
 		if cfg.FlowsAIEnabled && cfg.AIReady() {
-			gen, gerr := aiusageadapters.PlatformGenerator(aiGuard, cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second)
+			gen, gerr := platformai.PlatformGenerator(aiGuard, cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second)
 			if gerr != nil {
 				log.Printf("Flow AI nodes disabled: %v\n", gerr)
 			} else {

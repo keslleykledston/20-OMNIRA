@@ -417,7 +417,8 @@ func main() {
 		srv.RegisterIntelligenceHandlers(dbPool, topicHandler)
 	}
 	if erpCipherErr == nil && erpCipher != nil {
-		srv.RegisterAIIntegrationHandlers(dbPool, tenancyadapters.NewAIIntegrationHandler(dbPool, auditadapters.NewPostgresAuditEventRepository(dbPool), erpCipher).WithUsage(aiusageadapters.NewPostgresLedger(dbPool)))
+		srv.RegisterAIIntegrationHandlers(dbPool, tenancyadapters.NewAIIntegrationHandler(dbPool, auditadapters.NewPostgresAuditEventRepository(dbPool), erpCipher).WithUsage(aiusageadapters.NewPostgresLedger(dbPool)).
+			WithPlatformBudget(aiusageadapters.NewPostgresBudget(dbPool)))
 	} else {
 		log.Printf("AI integration settings disabled: credential cipher unavailable")
 	}
@@ -462,6 +463,8 @@ func main() {
 	}
 	srv.RegisterSLAAlertFeatureFlagHandlers(dbPool, groupsadapters.NewSLAAlertFeatureFlagHandler(dbPool))
 	srv.RegisterContextIntelligenceV2FeatureFlagHandlers(dbPool, intelligenceadapters.NewContextIntelligenceV2FeatureFlagHandler(dbPool))
+	// simp/ai-cost: the operator's platform AI budget page (limits, prices, billed amounts) in the admin console
+	srv.RegisterAIBudgetOperatorHandlers(dbPool, aiusageadapters.NewOperatorHandler(dbPool, aiusageadapters.NewPostgresBudget(dbPool)))
 	// Platform operator authority (ADR-0038) does not depend on Hub, Update Manager, or any other
 	// feature's own flag — registered unconditionally so the admin console's nav guard never goes
 	// dark just because an unrelated platform feature happens to be disabled on this host.

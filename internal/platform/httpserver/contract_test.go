@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	aiusageadapters "github.com/omnira/omnira/internal/aiusage/adapters"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -98,6 +99,7 @@ func newRoutedServer(t *testing.T) *Server {
 	s.RegisterSLAAlertFeatureFlagHandlers(nil, groupsadapters.NewSLAAlertFeatureFlagHandler(nil))
 	s.RegisterContextIntelligenceV2FeatureFlagHandlers(nil, intelligenceadapters.NewContextIntelligenceV2FeatureFlagHandler(nil))
 	s.RegisterOperatorStatusHandlers(nil, hubadapters.NewOperatorStatusHandler(nil))
+	s.RegisterAIBudgetOperatorHandlers(nil, aiusageadapters.NewOperatorHandler(nil, nil))
 	s.RegisterIntelligenceHandlers(nil, intelligenceadapters.NewTopicHandler(nil, nil, nil))
 	s.RegisterAIIntegrationHandlers(nil, tenancyadapters.NewAIIntegrationHandler(nil, nil, nil))
 	s.RegisterHubHandlers(nil, true, true, true)

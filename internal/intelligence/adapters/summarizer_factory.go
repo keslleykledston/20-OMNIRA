@@ -1,12 +1,12 @@
 package adapters
 
 import (
+	"github.com/omnira/omnira/internal/aiusage/platformai"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/omnira/omnira/internal/aiusage"
-	aiusageadapters "github.com/omnira/omnira/internal/aiusage/adapters"
 	"github.com/omnira/omnira/internal/intelligence/application"
 	"github.com/omnira/omnira/internal/intelligence/ports"
 	"github.com/omnira/omnira/internal/platform/config"
@@ -17,7 +17,7 @@ import (
 // override OMNIRA_AI_MODEL (a small model to classify, a better one to summarize). When AI is not ready the router is
 // empty: every task is simply unavailable, never a half-configured attempt that fails at request time.
 //
-// Every route is built by aiusageadapters.PlatformGenerator, i.e. behind the platform AI budget guard; without a guard the router
+// Every route is built by platformai.PlatformGenerator, i.e. behind the platform AI budget guard; without a guard the router
 // is empty (no unguarded platform AI).
 func NewModelRouterFromConfig(cfg *config.Config, guard *aiusage.Guard) *application.ModelRouter {
 	router := application.NewModelRouter()
@@ -30,7 +30,7 @@ func NewModelRouterFromConfig(cfg *config.Config, guard *aiusage.Guard) *applica
 		if model == "" {
 			model = cfg.AIModel
 		}
-		gen, err := aiusageadapters.PlatformGenerator(guard, cfg.AIProvider, cfg.AIAPIKey, model, timeout)
+		gen, err := platformai.PlatformGenerator(guard, cfg.AIProvider, cfg.AIAPIKey, model, timeout)
 		if err != nil {
 			return
 		}

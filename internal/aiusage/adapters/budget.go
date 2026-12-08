@@ -16,13 +16,11 @@ import (
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 )
 
+// Errors of the administration calls live in the domain package (aiusage) so handlers of other modules can test them.
 var (
-	// ErrNotOperator: the actor is not an active platform operator (the handler answers the uniform 404).
-	ErrNotOperator = errors.New("aiusage: not a platform operator")
-	// ErrAboveCeiling: an organization's own limit above the ceiling the operator gave it.
-	ErrAboveCeiling = errors.New("aiusage: the limit is above the ceiling set by the platform operator")
-	// ErrInvalidLimit: negative values or an unknown period.
-	ErrInvalidLimit = errors.New("aiusage: invalid limit")
+	ErrNotOperator  = aiusage.ErrNotOperator
+	ErrAboveCeiling = aiusage.ErrAboveCeiling
+	ErrInvalidLimit = aiusage.ErrInvalidLimit
 )
 
 // PostgresBudget is the atomic accounting behind aiusage.Guard (migration 000228). Reserve/Settle run in a system session (the
@@ -561,7 +559,6 @@ func (s *PostgresBudget) PlatformOverview(ctx context.Context, actor uuid.UUID, 
 		month := aiusage.PeriodMonth.Start(now)
 		rows, err = q.Query(ctx, `SELECT t.id, t.legal_name, COALESCE(c.calls,0), COALESCE(c.denied,0), COALESCE(c.used_tokens,0), COALESCE(c.used_cost_usd,0)::float8, COALESCE(c.unpriced_calls,0)
 			FROM tenants t LEFT JOIN ai_budget_counters c ON c.tenant_id=t.id AND c.period='month' AND c.period_start=$1
-			WHERE c.tenant_id IS NOT NULL OR EXISTS (SELECT 1 FROM ai_budget_limits l WHERE l.tenant_id=t.id)
 			ORDER BY COALESCE(c.used_tokens,0) DESC, t.legal_name LIMIT 500`, month)
 		if err != nil {
 			return err
