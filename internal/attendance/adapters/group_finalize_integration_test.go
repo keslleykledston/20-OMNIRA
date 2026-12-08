@@ -42,6 +42,23 @@ func (s *stack) supervisor(tenant uuid.UUID) uuid.UUID {
 	return u
 }
 
+// memberWithoutGroups (ADR-0061 "Agentes"): the system tenant_agent holds group.read since migration 000211, so "who may not read groups" is a
+// tenant custom role with the plain agent's keys minus every group.* key.
+func (s *stack) memberWithoutGroups(tenant uuid.UUID) uuid.UUID {
+	s.t.Helper()
+	role, u := uuid.New(), uuid.New()
+	s.exec(`INSERT INTO roles(id,tenant_id,key,name) VALUES($1,$2,$3,'Agente sem grupos')`, role, tenant, "agent-no-groups-"+role.String())
+	s.exec(`INSERT INTO role_permissions(role_id,permission_key) SELECT $1, rp.permission_key FROM role_permissions rp JOIN roles r ON r.id=rp.role_id
+	        WHERE r.tenant_id IS NULL AND r.key='tenant_agent' AND rp.permission_key NOT LIKE 'group.%'`, role)
+	s.exec(`INSERT INTO users(id, external_subject, email, status) VALUES($1,$2,$3,'active')`, u, u, u.String()+"@invalid")
+	s.exec(`INSERT INTO memberships(tenant_id,user_id,role_id,status) VALUES($1,$2,$3,'active')`, tenant, u, role)
+	s.t.Cleanup(func() {
+		_, _ = s.env.Seed.Exec(context.Background(), `DELETE FROM users WHERE id=$1`, u)
+		_, _ = s.env.Seed.Exec(context.Background(), `DELETE FROM roles WHERE id=$1`, role)
+	})
+	return u
+}
+
 func TestFinalizeAGroupConversation(t *testing.T) {
 	s := newStack(t)
 	s.withNotice() // the production notice wiring is installed: it must still send nothing to a group
@@ -54,8 +71,13 @@ func TestFinalizeAGroupConversation(t *testing.T) {
 	}
 
 	// who may not read groups: the same answer as an unknown conversation, and nothing changes
-	if _, err := finalize(s.agent, s.env.TenantA, finalizeInput(conv)); !errors.Is(err, domain.ErrNotFound) {
-		t.Fatalf("agent without group.read: want ErrNotFound, got %v", err)
+	noGroups := s.memberWithoutGroups(s.env.TenantA)
+	if _, err := finalize(noGroups, s.env.TenantA, finalizeInput(conv)); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("member without group.read: want ErrNotFound, got %v", err)
+	}
+	// the plain agent (group.read since 000211) sees it, but it is held by someone else: the same refusal as a private conversation
+	if _, err := finalize(s.agent, s.env.TenantA, finalizeInput(conv)); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("agent, conversation held by another: want ErrForbidden, got %v", err)
 	}
 	if _, err := finalize(s.env.UserB, s.env.TenantB, finalizeInput(conv)); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("tenant B: want ErrNotFound, got %v", err)
@@ -100,15 +122,24 @@ func TestFinalizeAGroupConversation(t *testing.T) {
 	}
 
 	// the contact-less closure carries the group's summary: guarded like the group conversation
-	agentSees, supervisorSees := -1, -1
+	noGroupsSees, agentSees, supervisorSees := -1, -1, -1
+	s.env.AsUser(t, s.env.TenantA, noGroups, func(ctx context.Context) {
+		noGroupsSees = s.countIn(ctx, `SELECT count(*) FROM conversation_closures WHERE conversation_id=$1`, conv)
+	})
 	s.env.AsUser(t, s.env.TenantA, s.agent, func(ctx context.Context) {
 		agentSees = s.countIn(ctx, `SELECT count(*) FROM conversation_closures WHERE conversation_id=$1`, conv)
 	})
 	s.env.AsUser(t, s.env.TenantA, supervisor, func(ctx context.Context) {
 		supervisorSees = s.countIn(ctx, `SELECT count(*) FROM conversation_closures WHERE conversation_id=$1`, conv)
 	})
-	if agentSees != 0 || supervisorSees != 1 {
-		t.Fatalf("group closure visible to agent=%d supervisor=%d", agentSees, supervisorSees)
+	if noGroupsSees != 0 || agentSees != 1 || supervisorSees != 1 {
+		t.Fatalf("group closure visible to no-groups=%d agent=%d supervisor=%d", noGroupsSees, agentSees, supervisorSees)
+	}
+
+	// the plain agent finalizes a group conversation they hold, like a private one
+	held, _ := s.groupConversation(&s.agent)
+	if res, err := finalize(s.agent, s.env.TenantA, finalizeInput(held)); err != nil || !res.Changed || res.Closure == nil {
+		t.Fatalf("agent finalizing their group conversation: %+v err=%v", res, err)
 	}
 
 	// a contact-less closure for a NON-group conversation is refused by the database

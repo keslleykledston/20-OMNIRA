@@ -71,12 +71,46 @@ func (e *gcEnv) count(sql string, args ...any) int {
 
 // person makes an active member with the role, an active agent profile and an available seat in the env's queue.
 func (e *gcEnv) person(role string) uuid.UUID {
+	var roleID uuid.UUID
+	if err := e.owner.QueryRow(e.ctx, `SELECT id FROM roles WHERE key=$1 AND tenant_id IS NULL`, role).Scan(&roleID); err != nil {
+		e.t.Fatal(err)
+	}
+	return e.personWithRole(roleID, "active", e.queue)
+}
+
+// personWithRole: like person, with any role id (a tenant custom role too), membership status and queue (uuid.Nil = no queue seat).
+func (e *gcEnv) personWithRole(roleID uuid.UUID, status string, queue uuid.UUID) uuid.UUID {
 	u, m := uuid.New(), uuid.New()
 	e.sys(`INSERT INTO users (id, external_subject, email, display_name, status) VALUES ($1,$2,$3,'p','active')`, u, u.String(), u.String()+"@example.com")
-	e.sys(`INSERT INTO memberships (id, tenant_id, user_id, role_id, status) SELECT $1,$2,$3,id,'active' FROM roles WHERE key=$4 AND tenant_id IS NULL`, m, e.tenant, u, role)
+	e.sys(`INSERT INTO memberships (id, tenant_id, user_id, role_id, status) VALUES ($1,$2,$3,$4,$5)`, m, e.tenant, u, roleID, status)
 	e.sys(`INSERT INTO agent_profiles (tenant_id, membership_id, status) VALUES ($1,$2,'active')`, e.tenant, m)
-	e.sys(`INSERT INTO queue_members (tenant_id, queue_id, user_id, active, available, capacity) VALUES ($1,$2,$3,true,true,0)`, e.tenant, e.queue, u)
+	if queue != uuid.Nil {
+		e.sys(`INSERT INTO queue_members (tenant_id, queue_id, user_id, active, available, capacity) VALUES ($1,$2,$3,true,true,0)`, e.tenant, queue, u)
+	}
 	return u
+}
+
+// customRole makes a tenant custom role holding exactly keys.
+func (e *gcEnv) customRole(keys ...string) uuid.UUID {
+	role := uuid.New()
+	e.sys(`INSERT INTO roles (id, tenant_id, key, name) VALUES ($1,$2,$3,'Custom')`, role, e.tenant, "custom-"+role.String())
+	e.sys(`INSERT INTO role_permissions (role_id, permission_key) SELECT $1, unnest($2::text[])`, role, keys)
+	return role
+}
+
+// agentKeys: the keys of the system tenant_agent, optionally without the group.* ones (a "member who may not read groups" since 000211).
+func (e *gcEnv) agentKeys(withGroups bool) []string {
+	var keys []string
+	if err := e.owner.QueryRow(e.ctx, `SELECT coalesce(array_agg(rp.permission_key ORDER BY rp.permission_key), '{}') FROM role_permissions rp JOIN roles r ON r.id=rp.role_id
+		WHERE r.tenant_id IS NULL AND r.key='tenant_agent' AND ($1 OR rp.permission_key NOT LIKE 'group.%')`, withGroups).Scan(&keys); err != nil {
+		e.t.Fatal(err)
+	}
+	return keys
+}
+
+// personWithoutGroups: an agent of the env's queue whose (custom) role has the plain agent's keys minus every group.* key.
+func (e *gcEnv) personWithoutGroups() uuid.UUID {
+	return e.personWithRole(e.customRole(e.agentKeys(false)...), "active", e.queue)
 }
 
 func newGCEnv(t *testing.T) *gcEnv {
@@ -214,7 +248,8 @@ func TestPeopleAssignAGroupConversationOnlyToWhoMayReadGroups(t *testing.T) {
 	e := newGCEnv(t)
 	supervisor := e.person("tenant_supervisor")
 	colleague := e.person("tenant_supervisor")
-	agent := e.person("tenant_agent")
+	agent := e.personWithoutGroups()
+	plainAgent := e.person("tenant_agent") // group.read since 000211 (ADR-0061 "Agentes")
 	assigner := routingapplication.NewAssigner(routingadapters.NewPostgresConversationAssigner(e.app),
 		routingadapters.NewAuditRecorder(auditadapters.NewPostgresAuditEventRepository(e.app)))
 	assign := func(actor, target uuid.UUID) error {
@@ -228,6 +263,13 @@ func TestPeopleAssignAGroupConversationOnlyToWhoMayReadGroups(t *testing.T) {
 	}
 	if err := assign(agent, uuid.Nil); !errors.Is(err, routingapplication.ErrNotFound) {
 		t.Fatalf("an agent without group.read claiming it: want ErrNotFound (RLS hides it), got %v", err)
+	}
+	// the plain agent may be given the group conversation and claim it, like a private one of their queue
+	if err := assign(supervisor, plainAgent); err != nil {
+		t.Fatalf("to the plain agent (group.read): %v", err)
+	}
+	if n := e.count(`SELECT count(*) FROM conversations WHERE id=$1 AND assigned_to_user_id=$2`, e.conv, plainAgent); n != 1 {
+		t.Fatal("not assigned to the plain agent")
 	}
 	if err := assign(supervisor, colleague); err != nil {
 		t.Fatalf("to a colleague who may read groups: %v", err)
@@ -255,7 +297,8 @@ func TestPeopleAssignAGroupConversationOnlyToWhoMayReadGroups(t *testing.T) {
 func TestInboxShowsGroupConversationsOnlyWithTheFlag(t *testing.T) {
 	e := newGCEnv(t)
 	supervisor := e.person("tenant_supervisor")
-	agent := e.person("tenant_agent")
+	agent := e.personWithoutGroups()
+	plainAgent := e.person("tenant_agent") // group.read since 000211
 	list := func(user uuid.UUID, flag bool, query string) (int, map[string]bool, map[string]any) {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -316,5 +359,11 @@ func TestInboxShowsGroupConversationsOnlyWithTheFlag(t *testing.T) {
 	}
 	if code := get(agent, true); code != http.StatusNotFound {
 		t.Fatalf("an agent without group.read reads it: %d", code)
+	}
+	if _, ids, _ := list(plainAgent, true, ""); !ids[e.conv.String()] || !ids[e.plain.String()] {
+		t.Fatalf("the plain agent (group.read) lists it like a private one: %v", ids)
+	}
+	if code := get(plainAgent, true); code != http.StatusOK {
+		t.Fatalf("the plain agent reads it: %d", code)
 	}
 }

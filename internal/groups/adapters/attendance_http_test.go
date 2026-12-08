@@ -56,7 +56,7 @@ func TestOpenGroupAttendanceIsIdempotentPermissionedAndTenantScoped(t *testing.T
 	queueA, queueB := uuid.New(), uuid.New()
 	e.exec(`INSERT INTO queues (id, tenant_id, name) VALUES ($1,$2,'Suporte'), ($3,$4,'Do B')`, queueA, tenantA, queueB, tenantB)
 	supervisor := e.member(tenantA, "tenant_supervisor", "active") // group.read + group.manage
-	agent := e.member(tenantA, "tenant_agent", "active")           // neither
+	agent := e.member(tenantA, "tenant_agent", "active")           // group.read only (000211): opening an attendance needs group.manage
 	revoked := e.member(tenantA, "tenant_supervisor", "revoked")
 
 	on := NewHandler(e.app, auditadapters.NewPostgresAuditEventRepository(e.app), &fakeDir{}).WithConversations(true)
@@ -74,7 +74,7 @@ func TestOpenGroupAttendanceIsIdempotentPermissionedAndTenantScoped(t *testing.T
 	if n := e.count(`SELECT count(*) FROM conversations WHERE tenant_id=$1`, tenantA); n != 0 {
 		t.Fatalf("flag off created %d conversations", n)
 	}
-	for name, u := range map[string]uuid.UUID{"agent without group.read/manage": agent, "revoked supervisor": revoked} {
+	for name, u := range map[string]uuid.UUID{"agent without group.manage": agent, "revoked supervisor": revoked} {
 		if code, _ := open(on, u, g, `{}`); code != http.StatusForbidden {
 			t.Errorf("%s: %d, want 403", name, code)
 		}

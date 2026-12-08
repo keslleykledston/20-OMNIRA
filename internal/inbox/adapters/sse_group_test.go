@@ -131,3 +131,36 @@ func TestSSEGroupEventsReachOnlyWhoMayReadGroups(t *testing.T) {
 		}
 	})
 }
+
+// ADR-0061 "Agentes": group.read is not a pass to every group. An agent who may read groups and whom the sector scope restricts hears of a group
+// conversation only when it is in their reach, exactly like a private one: the group check and the sector filter both apply, through the same
+// ConversationVisible decision.
+type groupSectorAuth struct {
+	*fakeAuth
+}
+
+func (groupSectorAuth) GroupsReadable(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return true, nil
+}
+func (groupSectorAuth) SectorRestricted(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return true, nil
+}
+
+func TestSSEGroupEventsFollowTheSectorScopeLikePrivateOnes(t *testing.T) {
+	inReach, outOfReach, privateOut := uuid.New(), uuid.New(), uuid.New()
+	f := newSSEAuthWith(t, inboxadapters.RealtimeOptions{Recheck: 100 * time.Millisecond, Keepalive: 80 * time.Millisecond, VisibilityTTL: time.Millisecond},
+		func(base *fakeAuth) inboxadapters.StreamAuthorizer {
+			base.hidden[outOfReach] = true // a group conversation of a queue the agent is not in
+			base.hidden[privateOut] = true // a private conversation of that same queue
+			return groupSectorAuth{fakeAuth: base}
+		})
+	_, r, _ := f.open(t, "/t/"+f.tenant.String()+"/events")
+	time.Sleep(150 * time.Millisecond)
+	publishKind(t, f.nc, f.tenant, outOfReach, true)
+	publishKind(t, f.nc, f.tenant, privateOut, false)
+	publishKind(t, f.nc, f.tenant, inReach, true)
+	data, err := nextData(r)
+	if err != nil || strings.Contains(data, outOfReach.String()) || strings.Contains(data, privateOut.String()) || !strings.Contains(data, inReach.String()) {
+		t.Fatalf("a restricted agent with group.read: want only the group conversation in reach, got %q %v", data, err)
+	}
+}

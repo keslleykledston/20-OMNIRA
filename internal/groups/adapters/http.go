@@ -27,6 +27,7 @@ import (
 	mediaports "github.com/omnira/omnira/internal/media/ports"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 	"github.com/omnira/omnira/internal/platform/pagination"
+	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 	ticketsports "github.com/omnira/omnira/internal/tickets/ports"
 )
@@ -290,6 +291,45 @@ func (h *Handler) pendingHidden(ctx context.Context, tc *tenancydomain.TenantCon
 	return !canManage, err
 }
 
+// groupInScopeSQL (ADR-0061 "Agentes"): is the group g inside the caller's conversation scope? The group is judged by its attendance
+// conversation (the open one, else the most recent), with the SAME function that scopes private conversations on routes, lists and streams
+// (conversation_in_sector_scope, ADR-0043 S3: the person's active queues, what is assigned to them, unqueued, co-attendance). A group that
+// never had a conversation has nothing to judge it by and is out of scope (fail closed). %s is the placeholder of the actor id.
+const groupInScopeSQL = `conversation_in_sector_scope(g.tenant_id, %s, (SELECT c.id FROM conversations c WHERE c.tenant_id = g.tenant_id AND c.wa_group_id = g.id
+	ORDER BY (c.status = 'open') DESC, c.created_at DESC, c.id DESC LIMIT 1))`
+
+// archiveNarrowed (ADR-0061 "Agentes"): does the raw group archive (list, accounts summary, messages, participants, media) have to be
+// narrowed for this caller? Never for who manages groups (group.manage: they classify every group, so they see the whole archive). For
+// anyone else - the plain agent holds group.read since migration 000211 - exactly when the company's sector scope narrows their
+// conversations (tenancyadapters.SectorScopeRestricts, the same decision as the Inbox). Without the sector scope an agent sees every
+// conversation of the company, so every enabled group too: the archive never shows more than the Inbox would.
+func (h *Handler) archiveNarrowed(ctx context.Context, tc *tenancydomain.TenantContext) (bool, error) {
+	canManage, err := h.hasPermission(ctx, tc, permManage)
+	if err != nil || canManage {
+		return false, err
+	}
+	return tenancyadapters.SectorScopeRestricts(ctx, platformdb.QuerierFromContext(ctx, h.pool), tc)
+}
+
+// archiveHidden: must this group's stored history be hidden from the caller? A pending group without group.manage (pendingHidden), or a
+// group outside the caller's conversation scope (archiveNarrowed + groupInScopeSQL). Callers answer 404, same as a missing group.
+func (h *Handler) archiveHidden(ctx context.Context, tc *tenancydomain.TenantContext, groupID uuid.UUID, state string) (bool, error) {
+	if hidden, err := h.pendingHidden(ctx, tc, state); err != nil || hidden {
+		return hidden, err
+	}
+	narrowed, err := h.archiveNarrowed(ctx, tc)
+	if err != nil || !narrowed {
+		return false, err
+	}
+	var inScope bool
+	err = platformdb.QuerierFromContext(ctx, h.pool).QueryRow(ctx,
+		`SELECT `+fmt.Sprintf(groupInScopeSQL, "$2")+` FROM wa_groups g WHERE g.tenant_id = $1 AND g.id = $3`, tc.TenantID, tc.ActorID, groupID).Scan(&inScope)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, nil
+	}
+	return !inScope, err
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -503,6 +543,14 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		args = append(args, id)
 		where += fmt.Sprintf(" AND g.channel_connection_id = $%d", len(args))
 	}
+	// ADR-0061 "Agentes": without group.manage, under the company's sector scope, only the groups whose conversation the person can see
+	if narrowed, err := h.archiveNarrowed(r.Context(), tc); err != nil {
+		http.Error(w, "failed to list groups", http.StatusInternalServerError)
+		return
+	} else if narrowed {
+		args = append(args, tc.ActorID)
+		where += " AND " + fmt.Sprintf(groupInScopeSQL, fmt.Sprintf("$%d", len(args)))
+	}
 	q := platformdb.QuerierFromContext(r.Context(), h.pool)
 	rows, err := q.Query(r.Context(),
 		groupSelect+` WHERE `+where+`
@@ -561,20 +609,32 @@ func (h *Handler) AccountsSummary(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// ADR-0061 "Agentes": the counts follow the same narrowing as List (only the groups the person may see in the archive)
+	narrowed, err := h.archiveNarrowed(r.Context(), tc)
+	if err != nil {
+		http.Error(w, "failed to list accounts", http.StatusInternalServerError)
+		return
+	}
+	visible := "true"
+	args := []any{tc.TenantID}
+	if narrowed {
+		args = append(args, tc.ActorID)
+		visible = fmt.Sprintf(groupInScopeSQL, "$2")
+	}
 	q := platformdb.QuerierFromContext(r.Context(), h.pool)
 	rows, err := q.Query(r.Context(), `
 		SELECT ca.id, ca.name, COUNT(DISTINCT grp.group_id)
 		FROM customer_accounts ca
 		LEFT JOIN (
-			SELECT account_id, id AS group_id FROM wa_groups WHERE tenant_id = $1 AND enabled AND account_id IS NOT NULL
+			SELECT g.account_id, g.id AS group_id FROM wa_groups g WHERE g.tenant_id = $1 AND g.enabled AND g.account_id IS NOT NULL AND `+visible+`
 			UNION
 			SELECT ea.account_id, ea.group_id FROM wa_group_additional_accounts ea
 			JOIN wa_groups g ON g.tenant_id = ea.tenant_id AND g.id = ea.group_id AND g.enabled
-			WHERE ea.tenant_id = $1
+			WHERE ea.tenant_id = $1 AND `+visible+`
 		) grp ON grp.account_id = ca.id
 		WHERE ca.tenant_id = $1 AND ca.status = 'active'
 		GROUP BY ca.id, ca.name
-		ORDER BY ca.name`, tc.TenantID)
+		ORDER BY ca.name`, args...)
 	if err != nil {
 		http.Error(w, "failed to list accounts", http.StatusInternalServerError)
 		return
@@ -991,7 +1051,7 @@ func (h *Handler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read group", http.StatusInternalServerError)
 		return
 	}
-	if hidden, err := h.pendingHidden(r.Context(), tc, state); err != nil {
+	if hidden, err := h.archiveHidden(r.Context(), tc, id, state); err != nil {
 		http.Error(w, "failed to read group", http.StatusInternalServerError)
 		return
 	} else if hidden {
@@ -1560,7 +1620,7 @@ func (h *Handler) Participants(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read group", http.StatusInternalServerError)
 		return
 	}
-	if hidden, err := h.pendingHidden(r.Context(), tc, state); err != nil {
+	if hidden, err := h.archiveHidden(r.Context(), tc, id, state); err != nil {
 		http.Error(w, "failed to read group", http.StatusInternalServerError)
 		return
 	} else if hidden {
@@ -1801,12 +1861,33 @@ func (h *Handler) Media(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, ok := groupID(w, r); !ok {
+	gid, ok := groupID(w, r)
+	if !ok {
 		return
 	}
 	messageID, err := uuid.Parse(r.PathValue("message_id"))
 	if err != nil {
 		http.Error(w, "invalid message_id", http.StatusBadRequest)
+		return
+	}
+	// ADR-0061 "Agentes": the message must belong to the group of the path, and the group's archive must be visible to the caller
+	// (pending without group.manage, or outside the person's conversation scope: 404, same as missing media).
+	var state string
+	if err := platformdb.QuerierFromContext(r.Context(), h.pool).QueryRow(r.Context(), `
+		SELECT g.reading_state FROM wa_group_messages m JOIN wa_groups g ON g.tenant_id = m.tenant_id AND g.id = m.group_id
+		WHERE m.tenant_id = $1 AND m.id = $2 AND m.group_id = $3`, tc.TenantID, messageID, gid).Scan(&state); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			http.Error(w, "media not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "failed to retrieve media", http.StatusInternalServerError)
+		return
+	}
+	if hidden, err := h.archiveHidden(r.Context(), tc, gid, state); err != nil {
+		http.Error(w, "failed to retrieve media", http.StatusInternalServerError)
+		return
+	} else if hidden {
+		http.Error(w, "media not found", http.StatusNotFound)
 		return
 	}
 	if h.mediaReader == nil {

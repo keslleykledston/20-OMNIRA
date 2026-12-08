@@ -41,5 +41,5 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 1. Revisão Codex focada no que ela não cobriu: SSE/bridge de grupo, finalize sem contato, `/me/operations`, 000208 e downs.
 2. G2b: tela da conversa de grupo na inbox (autor por mensagem, composer bloqueado até o envio) e envio ao grupo.
 3. Gate de integração completo na árvore final (não rodar enquanto a árvore muda: o banco-modelo é migrado no início).
-4. Decisão do dono: `tenant_agent` recebe `group.read`? (hoje só supervisor/admin atendem grupos).
+4. ~~Decisão do dono: `tenant_agent` recebe `group.read`?~~ Decidido (2026-12-08) e feito na branch `simp/agent-groups` (migration 000211, ADR-0061 "Agentes"): mesmo escopo de fila/setor da conversa privada, arquivo da aba Grupos restrito pelo mesmo escopo sem `group.manage`, mídia do arquivo exige grupo da URL, Hub ainda fechado (G4). Integrar após revisão.
 5. Benchmark de custo das políticas RLS de grupo nas tabelas `service_*` antes de produção.

@@ -43,6 +43,18 @@ func (w *world) tenantMember(tenantKey, role, status string) uuid.UUID {
 	return u
 }
 
+// memberWithoutGroups (ADR-0061 "Agentes"): the system tenant_agent holds group.read since migration 000211, so "a member who may not read
+// groups" is a tenant custom role with the plain agent's keys minus every group.* key.
+func (w *world) memberWithoutGroups(tenantKey string) uuid.UUID {
+	role := uuid.New()
+	w.exec(`INSERT INTO roles (id, tenant_id, key, name) VALUES ($1, $2, $3, 'Agente sem grupos')`, role, w.tenant[tenantKey], "agent-no-groups-"+role.String())
+	w.exec(`INSERT INTO role_permissions (role_id, permission_key) SELECT $1, rp.permission_key FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
+		WHERE r.tenant_id IS NULL AND r.key = 'tenant_agent' AND rp.permission_key NOT LIKE 'group.%'`, role)
+	u := w.user("member-no-groups")
+	w.exec(`INSERT INTO memberships (tenant_id, user_id, role_id, status) VALUES ($1, $2, $3, 'active')`, w.tenant[tenantKey], u, role)
+	return u
+}
+
 func newGroupConvWorld(t *testing.T) *groupConvWorld {
 	w := newWorld(t)
 	g := &groupConvWorld{world: w}
@@ -115,7 +127,8 @@ func pgErrCode(err error) string {
 func TestGroupConversationIsOnlyForWhoMayReadGroups(t *testing.T) {
 	g := newGroupConvWorld(t)
 	supervisor := g.tenantMember("A", "tenant_supervisor", "active") // holds group.read
-	agent := g.tenantMember("A", "tenant_agent", "active")           // service.read, no group.read
+	agent := g.memberWithoutGroups("A")                              // service.read, no group.read (custom role)
+	plainAgent := g.tenantMember("A", "tenant_agent", "active")      // group.read since 000211 (ADR-0061 "Agentes")
 	revoked := g.tenantMember("A", "tenant_supervisor", "revoked")
 	outsider := g.tenantMember("B", "tenant_admin", "active") // group.read, but in tenant B
 
@@ -124,6 +137,9 @@ func TestGroupConversationIsOnlyForWhoMayReadGroups(t *testing.T) {
 	}
 	if s := g.seen(agent, false); s != (groupSeen{plainConv: 1, plainSessions: 1}) {
 		t.Fatalf("an agent of A without group.read sees only the ordinary conversation and session: %+v", s)
+	}
+	if s := g.seen(plainAgent, false); s != (groupSeen{1, 1, 1, 1, 1, 1, 1, 1}) {
+		t.Fatalf("the plain agent of A (group.read) sees the group world (occurrences included) like the ordinary one: %+v", s)
 	}
 	if s := g.seen(revoked, false); s != (groupSeen{}) {
 		t.Fatalf("a revoked member sees nothing: %+v", s)
@@ -208,6 +224,40 @@ func TestHubDelegateNeverReachesAGroupConversation(t *testing.T) {
 	if pgErrCode(err) != "42501" {
 		t.Fatalf("hub_inbox_items refuses a group conversation: %v", err)
 	}
+}
+
+// ADR-0061 "Agentes" / G4: since 000211 the plain agent's OWN membership holds group.read. A person who is both a tenant_agent of A and a Hub
+// agent with a live grant on A (keys including group.read) sees the group world as a member, and NOTHING of it while acting for the Hub:
+// group_conversation_readable refuses any acting context, whatever the grant or the membership carries. Opening groups to the Hub is G4.
+func TestHubDelegateWhoIsAlsoATenantAgentGetsNoGroupWhileActing(t *testing.T) {
+	g := newGroupConvWorld(t)
+	g.queueScope("A", g.queue1["A"])
+	keys := []string{"conversation.read", "service.read", "group.read"}
+	g.ceiling("A", keys...)
+	person := g.hubAgent("agent-and-delegate")
+	g.grantKeys(g.grant(person, "A"), keys...)
+	g.directMember(person, "A") // tenant_agent of A: group.read on the membership itself
+
+	if s := g.seen(person, false); s != (groupSeen{1, 1, 1, 1, 1, 1, 1, 1}) {
+		t.Fatalf("as a member of A (tenant_agent, group.read): the group world: %+v", s)
+	}
+	if s := g.seen(person, true); s.conv != 0 || s.sessions != 0 || s.cases != 0 || s.caseLinks != 0 || s.tasks != 0 || s.events != 0 || s.plainConv != 1 {
+		t.Fatalf("acting for the hub with a live grant: nothing of the group, the ordinary conversation still: %+v", s)
+	}
+	g.inSession(person, func(ctx context.Context, q platformdb.Querier) {
+		if !g.enter(ctx, q, person, "A") {
+			t.Fatal("could not enter the delegated context")
+		}
+		var readable bool
+		g.must(q.QueryRow(ctx, `SELECT group_conversation_readable($1)`, g.tenant["A"]).Scan(&readable))
+		if readable {
+			t.Fatal("group_conversation_readable is true in a delegated context")
+		}
+		tag, err := q.Exec(ctx, `UPDATE conversations SET title = 'x' WHERE id = $1`, g.conv)
+		if err == nil && tag.RowsAffected() != 0 {
+			t.Fatal("a delegate changed a group conversation")
+		}
+	})
 }
 
 func TestACaseNeverBridgesAGroupSessionAndAnOrdinaryOne(t *testing.T) {
