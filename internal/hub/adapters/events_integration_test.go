@@ -289,3 +289,22 @@ func TestHubEvents_AnEventOfACompanyThatLeftIsDroppedAfterTheNextRecheck(t *test
 		t.Fatalf("a company that left was signalled: %q", got)
 	}
 }
+
+// GROUPCONV.2 (ADR-0061): an event the bridge marked as a WhatsApp group conversation's is never signalled to a Hub, even under an unrestricted contract.
+func TestHubEvents_NeverSignalAGroupConversation(t *testing.T) {
+	w := newWorld(t)
+	api := w.eventsAPI(t, fastEvents)
+	agent := w.hubAgent("agent")
+	w.grant(agent, "A")
+	s := api.open(t, agent, "")
+	group, _ := json.Marshal(map[string]any{"type": "message_received", "id": w.conv["A"].String(), "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "data": map[string]any{}, "group": true})
+	w.must(api.nc.Publish("inbox.events."+w.tenant["A"].String()+"."+w.conv["A"].String(), group))
+	_ = api.nc.Flush()
+	if got := s.next(600 * time.Millisecond); got != "" {
+		t.Fatalf("a group conversation's event was signalled to a Hub: %q", got)
+	}
+	api.publish(w.tenant["A"], w.conv["A"])
+	if got := s.next(2 * time.Second); got != "event: changed|data: {}" {
+		t.Fatalf("an ordinary event after it: %q", got)
+	}
+}

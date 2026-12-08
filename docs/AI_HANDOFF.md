@@ -5,7 +5,7 @@ Atualizado 2026-12-07 (Claude Code assumiu do Codex). Decisões, domínio, matri
 ## Onde está
 
 - Branch integradora `refactor/omnira-product-simplification`, worktree `/tmp/omnira-product-simplification` (não move entre discos; commits estão no `.git` principal). `origin/main` (`a6782bf3`) mesclado em `3c49dd8d`.
-- Sub-branches de fatias (worktrees em `/data/cafegpt/tmp/`): `simp/ingest` e `simp/groupconv` já integradas; `simp/group-messages` (`wt-simp-gmsg`, G2) em execução. Integrar só após revisão e testes em Postgres real.
+- Sub-branches de fatias (worktrees em `/data/cafegpt/tmp/`): `simp/ingest`, `simp/groupconv` e `simp/group-messages` (G2, migration 000210) integradas. Integrar só após revisão e testes em Postgres real.
 - Patch da tentativa revertida de grupo×ocorrência: `/data/cafegpt/tmp/omnira-208-pg.patch` (não reaplicar: vazava por RLS de INSERT e sessão delegada).
 - Nada foi implantado, enviado (push), etiquetado ou executado em produção.
 
@@ -22,6 +22,7 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 - Meta: mensagem de grupo (`messages[].group_id`, Groups API) agora é reconhecida e descartada com métrica `omnira_meta_group_messages_skipped_total`, em vez de virar conversa 1:1 com o participante.
 - Outbox em quarentena: métrica `omnira_outbox_quarantined_total`, log com id/motivo e alerta `OutboxQuarantined` (docs/ops/HUB-ALERTS.md).
 - Integração em Postgres real na árvore `5a8f93d0` (antes da G2): groups, intelligence, inbox, waha, routing/engine, worker/delivery, servicectx, flows, external, outbox, platform/httpserver ok; hub/adapters ok isolado (256 s, carga ~15; estoura o timeout de 10 min no conjunto sob carga ~40 — `TIMEOUT=40m scripts/test-integration-one.sh`).
+- G2 (merge, migration 000210): mensagens de grupos `enabled` copiadas para `messages` com autor (flag de grupo), backfill de 200, finalizar grupo sem contato, RLS em `messages`/`message_media*`/`conversation_closures`, SSE e sinal do Hub sem eventos de grupo para quem não tem `group.read`. Com a flag ligada, a aba Grupos e a visão de IA de grupo perdem a mídia das mensagens copiadas até G3.
 - Mock Playwright: 10 specs falham iguais antes e depois desta branch (pré-existente, não investigado).
 
 ## Pendências e riscos conhecidos
@@ -33,7 +34,7 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 
 ## Próximo passo executável
 
-1. Revisar e integrar `simp/group-messages` (G2) — worktree `/data/cafegpt/tmp/wt-simp-gmsg`.
+1. Revisão Codex da G2 e retroativa (W2, G0, G1, Meta, outbox).
 2. G2b: tela da conversa de grupo na inbox (autor por mensagem, composer bloqueado até o envio) e envio ao grupo.
 3. Gate de integração completo na árvore final (não rodar enquanto a árvore muda: o banco-modelo é migrado no início).
 4. Decisão do dono: `tenant_agent` recebe `group.read`? (hoje só supervisor/admin atendem grupos).

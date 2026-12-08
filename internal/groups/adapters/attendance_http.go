@@ -15,8 +15,8 @@ import (
 )
 
 // GROUPCONV.1: a WhatsApp group becomes a conversation (conversation_kind 'group', wa_group_id -> wa_groups, migration 000209) so it can be
-// queued, assigned and attended with the same machinery as a 1:1 conversation. This slice only OPENS it: no message is written (wa_group_messages
-// stays the store), nothing is sent, and automation_mode stays 'none' (a CHECK keeps it so), so no flow, menu, open notice or farewell ever runs
+// queued, assigned and attended with the same machinery as a 1:1 conversation. It OPENS it and (GROUPCONV.2) copies the group's recent history into it;
+// new messages arrive through the intake (groupconv_messages.go). Nothing is sent, and automation_mode stays 'none' (a CHECK keeps it so), so no flow, menu, open notice or farewell ever runs
 // on it. Assignment and transfer go through the existing routing endpoints.
 
 // WithConversations turns the group attendance endpoint on (OMNIRA_GROUP_CONVERSATIONS_ENABLED). Off: it answers 404, as if it did not exist.
@@ -112,6 +112,11 @@ func (h *Handler) OpenAttendance(w http.ResponseWriter, r *http.Request) {
 		return
 	default:
 		out.Created = true
+		// GROUPCONV.2: the new conversation starts with the group's recent history (idempotent, see BackfillGroupConversation)
+		if _, err := BackfillGroupConversation(ctx, q, tc.TenantID, id, conversationID); err != nil {
+			http.Error(w, "failed to open the attendance", http.StatusInternalServerError)
+			return
+		}
 	}
 	err = q.QueryRow(ctx, `
 		SELECT id, wa_group_id, status, title, queue_id, assigned_to_user_id, created_at

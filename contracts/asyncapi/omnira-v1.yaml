@@ -101,3 +101,4 @@ components:
           id: { type: string, format: uuid, description: conversation id }
           timestamp: { type: string, format: date-time }
           data: { type: object, description: 'References only: message_id, direction, status, reason, assigned_to_user_id' }
+          group: { type: boolean, description: 'ADR-0061 G2: true on an event of a WhatsApp group''s conversation, set by the realtime bridge from the database (never by a producer). The SSE endpoint forwards it only to a person whose role holds group.read; never to a Hub agent.' }

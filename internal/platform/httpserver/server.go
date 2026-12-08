@@ -1473,6 +1473,15 @@ func (a sessionStreamAuthorizer) ConversationVisible(ctx context.Context, userID
 	return visible, err
 }
 
+// GroupsReadable: may this person read WhatsApp group conversations in the tenant (ADR-0061)? The same database rule as the RLS guard on group conversations.
+func (a sessionStreamAuthorizer) GroupsReadable(ctx context.Context, userID, tenantID uuid.UUID) (bool, error) {
+	var readable bool
+	err := platformdb.WithTenantSession(ctx, a.pool, userID, false, func(scoped context.Context) error {
+		return platformdb.QuerierFromContext(scoped, a.pool).QueryRow(scoped, `SELECT group_conversation_readable($1)`, tenantID).Scan(&readable)
+	})
+	return readable, err
+}
+
 // SectorRestricted: does the company's sector scope narrow what this person may be told about (ADR-0043 S3)? Same SQL decision as the routes and the lists.
 func (a sessionStreamAuthorizer) SectorRestricted(ctx context.Context, userID, tenantID uuid.UUID) (bool, error) {
 	var restricted bool
