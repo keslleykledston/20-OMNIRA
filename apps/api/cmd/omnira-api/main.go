@@ -395,7 +395,7 @@ func main() {
 			toolExecutors[name] = run
 		}
 		if cfg.ServiceContextEnabled { // ADR-0049: the AI reads the service session and only PROPOSES a task / a classification (a person approves it)
-			bridgeSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{ExternalOrders: false})
+			bridgeSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{})
 			for name, run := range intelligenceapp.NewServiceExecutors(topicRepo, servicectxadapters.NewAIBridge(bridgeSvc)) {
 				toolExecutors[name] = run
 			}
@@ -449,7 +449,7 @@ func main() {
 			}
 		}
 		if groupAIFlags.ProposalsEnabled && cfg.ServiceContextEnabled {
-			proposalSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{ExternalOrders: false})
+			proposalSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{})
 			groupAIService.WithBridge(groupaiadapters.NewServiceBridge(proposalSvc))
 		}
 		srv.RegisterGroupAIHandlers(dbPool, groupaiadapters.NewHandler(dbPool, groupAIService, auditadapters.NewPostgresAuditEventRepository(dbPool)))
@@ -461,7 +461,7 @@ func main() {
 	// dark just because an unrelated platform feature happens to be disabled on this host.
 	srv.RegisterOperatorStatusHandlers(dbPool, hubadapters.NewOperatorStatusHandler(dbPool))
 	if cfg.ServiceContextEnabled {
-		serviceSvc, _, serviceHandler := servicectxadapters.Build(dbPool, servicectxadapters.Options{ExternalOrders: false})
+		serviceSvc, _, serviceHandler := servicectxadapters.Build(dbPool, servicectxadapters.Options{})
 		if cfg.ServiceFinalizeHookEnabled {
 			attendanceService.WithSessionCloser(servicectxadapters.FinalizeHook(dbPool, serviceSvc)) // ADR-0049: finalizing also closes the service session
 		}

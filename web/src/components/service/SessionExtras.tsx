@@ -5,7 +5,6 @@ import {
   ACTOR_LABEL,
   CASE_STATUS_LABEL,
   EVENT_LABEL,
-  REQUEST_STATE_LABEL,
   newKey,
   serviceAPI,
   serviceErrorMessage,
@@ -49,12 +48,9 @@ export default function SessionExtras({ session, can, hub, scope }: Props) {
     onError: (e) => setError(serviceErrorMessage(e)),
   })
 
-  // the requests to the ERP are never delegable: only a member's screen asks, and an empty or refused answer simply shows nothing
-  const requests = useQuery({ queryKey: ['service-requests', scope, session.id], queryFn: () => serviceAPI.externalRequestsOfSession(session.id), enabled: !hub, retry: false })
   const history = useQuery({ queryKey: ['service-timeline', scope, session.id], queryFn: () => serviceAPI.timeline(session.id, hub), enabled: historyOpen, retry: false })
 
   const caseItems = cases.data ?? []
-  const requestItems = requests.data ?? []
 
   return (
     <>
@@ -82,20 +78,6 @@ export default function SessionExtras({ session, can, hub, scope }: Props) {
               Adicionar ocorrência
             </Button>
           ))}
-        </div>
-      )}
-
-      {requestItems.length > 0 && (
-        <div aria-label="Ordens de serviço no ERP">
-          <h4 className={TITLE}>Ordens de serviço no ERP</h4>
-          <ul className="m-0 list-none space-y-1 p-0">
-            {requestItems.map((r) => (
-              <li key={r.id} className="flex items-center justify-between gap-2 rounded-control border border-border-subtle bg-surface px-2 py-1 text-xs">
-                <span className="min-w-0 truncate text-text-primary">{r.title}</span>
-                <span className={`flex-shrink-0 ${r.state === 'outcome_unknown' ? 'text-status-warning' : 'text-text-tertiary'}`}>{REQUEST_STATE_LABEL[r.state] ?? r.state}</span>
-              </li>
-            ))}
-          </ul>
         </div>
       )}
 

@@ -78,19 +78,11 @@ describe('Atendimento com protocolo — ocorrências, ordens de serviço e hist�
     expect(screen.queryByLabelText('Nova ocorrência')).not.toBeInTheDocument()
   })
 
-  it('shows the service orders asked of the ERP, and warns when the ERP never answered', async () => {
-    serve({ requests: [{ id: 'r-1', title: 'Instalar ONU', state: 'confirmed_success', operation: 'create_service_order', created_at: '2026-10-15T12:20:00Z' }, { id: 'r-2', title: 'Trocar fonte', state: 'outcome_unknown', operation: 'create_service_order', created_at: '2026-10-15T12:30:00Z' }] })
+  it('never asks the ERP for service orders: a demand\'s CRM ticket goes through the ticket flow (K3G-CRM-INTEGRATION.md)', async () => {
+    serve({ cases: [kase()] })
     renderAt(<ServiceSessionPanel conversationId={CONV} can={ALL} />)
-    const box = await screen.findByLabelText('Ordens de serviço no ERP')
-    expect(within(box).getByText('Criada no ERP')).toBeInTheDocument()
-    expect(within(box).getByText(/Sem resposta do ERP/)).toBeInTheDocument()
-  })
-
-  it('shows no service-order block when there is none or the module is off (the common case)', async () => {
-    serve({ requests: 'absent' })
-    renderAt(<ServiceSessionPanel conversationId={CONV} can={ALL} />)
-    await screen.findByTestId('service-protocol')
-    await waitFor(() => expect(vi.mocked(axios.get).mock.calls.some(([u]) => String(u).endsWith('/external-requests'))).toBe(true))
+    await screen.findByText(/Cabo rompido na rua/)
+    expect(vi.mocked(axios.get).mock.calls.some(([u]) => String(u).endsWith('/external-requests'))).toBe(false)
     expect(screen.queryByLabelText('Ordens de serviço no ERP')).not.toBeInTheDocument()
   })
 

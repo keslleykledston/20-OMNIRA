@@ -35,12 +35,6 @@ type Registrar interface {
 	Handle(pattern string, handler http.Handler)
 }
 
-// WithExternalOrders turns on the routes that ask the ERP to do something (service orders, reconciliation). Off, they do not exist (404).
-func (h *Handler) WithExternalOrders(on bool) *Handler {
-	h.ext.orders = on
-	return h
-}
-
 // Routes mounts the API. wrap adds authn and the tenant session (see httpserver.RegisterServiceContextHandlers); delegable, when set, wraps a route for a Hub
 // agent acting for the instance with the permission key that opens it (ADR-0040). A nil delegable keeps every route members-only.
 func (h *Handler) Routes(mux Registrar, wrap func(http.HandlerFunc) http.Handler, delegable func(key string, next http.Handler) http.Handler) {

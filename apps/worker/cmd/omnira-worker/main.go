@@ -752,7 +752,7 @@ func main() {
 			attendanceadapters.NewAuditor(auditadapters.NewPostgresAuditEventRepository(dbPool)))
 		var serviceFlow *servicectxadapters.FlowEffects
 		if cfg.ServiceContextEnabled {
-			serviceSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{ExternalOrders: false})
+			serviceSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{})
 			// ADR-0049 phase 6: the service-session nodes of the Flow Builder (without the module they take their error port)
 			serviceFlow = servicectxadapters.NewFlowEffects(dbPool, serviceSvc)
 			if cfg.ServiceFinalizeHookEnabled {

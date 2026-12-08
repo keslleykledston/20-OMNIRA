@@ -613,6 +613,74 @@ paths:
         '400': { $ref: '#/components/responses/Text400' }
         '401': { $ref: '#/components/responses/Text401' }
         '404': { $ref: '#/components/responses/Text404' }
+  /tenants/{tenant_id}/conversations/{conversation_id}/ticket:
+    post:
+      operationId: createExternalTicket
+      tags: [Tickets]
+      summary: Open the CRM/ERP ticket of the conversation, or of one of its demands (ADR-0013; K3G-CRM-INTEGRATION.md)
+      description: |
+        The ONE implementation of "register in the ERP/CRM". Exactly one provider call per Idempotency-Key; a timeout or 5xx is
+        `TICKET_RECONCILIATION_REQUIRED` (outcome unknown, never retried). With `service_case_id` the ticket belongs to that demand of the
+        conversation (its own local ticket, one per demand); a group conversation tied to a company only accepts that company. Hub delegates
+        need `ticket.create`.
+      parameters:
+        - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: conversation_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, pattern: '^[A-Za-z0-9._:-]{8,128}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [selected_customer_external_id, subject]
+              properties:
+                selected_customer_external_id: { type: string, description: The provider's company id; validated server-side against the CRM directory }
+                subject: { type: string }
+                description: { type: string }
+                service_case_id: { type: string, format: uuid, description: Optional; the demand this ticket is for }
+      responses:
+        '201': { description: Created in the CRM, content: { application/json: { schema: { type: object } } } }
+        '200': { description: Replay of the same intent (Idempotent-Replayed true), content: { application/json: { schema: { type: object } } } }
+        '400': { description: Invalid command, key or company, content: { text/plain: { schema: { type: string } } } }
+        '403': { description: No ticket.create, or the conversation is another agent's, content: { text/plain: { schema: { type: string } } } }
+        '404': { description: 'Conversation/local ticket not found, or CASE_NOT_IN_CONVERSATION', content: { application/json: { schema: { type: object } } } }
+        '409': { description: 'TICKET_RECONCILIATION_REQUIRED or TICKET_ALREADY_LINKED; or the conversation is unassigned', content: { application/json: { schema: { type: object } } } }
+        '422': { description: 'TICKET_DEFINITIVE_FAILURE, COMPANY_NOT_LINKED_TO_GROUP, or the key was used with another body', content: { application/json: { schema: { type: object } } } }
+        '503': { description: No CRM/ERP configured for the tenant, content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/conversations/{conversation_id}/crm/context:
+    get:
+      operationId: getConversationCRMContext
+      tags: [Tickets]
+      summary: The customer of the conversation, its open CRM tickets and the conversation's own tickets (K3G-CRM-INTEGRATION.md)
+      description: |
+        Identification comes from OMNIRA's own links (a group's company and additional companies; a contact's active company links), never from
+        a phone number: `identified`, `ambiguous` (several, none primary) or `not_linked`. `crm_available=false` means the CRM did not answer;
+        the OMNIRA part (`local_tickets`) is still returned. `ticket.read` or `ticket.create`; Hub delegates too.
+      parameters:
+        - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: conversation_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: The context
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  crm_configured: { type: boolean }
+                  crm_available: { type: boolean }
+                  crm_error_code: { type: string }
+                  identification: { type: string, enum: [identified, ambiguous, not_linked] }
+                  company: { type: object }
+                  candidates: { type: array, items: { type: object } }
+                  list_supported: { type: boolean }
+                  open_tickets: { type: array, items: { type: object, properties: { external_ticket_id: { type: string }, status: { type: string }, status_label: { type: string }, title: { type: string } } } }
+                  open_total: { type: integer }
+                  open_truncated: { type: boolean }
+                  local_tickets: { type: array, items: { type: object } }
+        '403': { description: Missing key, content: { text/plain: { schema: { type: string } } } }
+        '404': { description: Conversation not found or not visible, content: { text/plain: { schema: { type: string } } } }
   /tenants/{tenant_id}/ticket-reconciliation/create/{attempt_id}/resolve:
     post:
       operationId: resolveTicketCreateAttempt

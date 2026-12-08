@@ -50,7 +50,6 @@ type Service struct {
 	ext          ports.ExternalRepository
 	gateways     ports.GatewayResolver
 	gatewayTO    time.Duration
-	reconcileAge time.Duration
 	reopenWindow time.Duration
 	metrics      Metrics
 	announcer    ports.Announcer // optional: tells the customer the protocol opened / ended
@@ -116,7 +115,7 @@ func (s *Service) announce(ctx context.Context, c caller, sess *domain.Session, 
 }
 
 func NewService(repo ports.Repository, authz ports.Authorizer, audit ports.Auditor) *Service {
-	return &Service{repo: repo, authz: authz, audit: audit, events: ports.NopEvents{}, reopenWindow: domain.DefaultReopenWindow, metrics: noMetrics{}, gateways: ports.NotConfigured{}, gatewayTO: 15 * time.Second, reconcileAge: 10 * time.Minute}
+	return &Service{repo: repo, authz: authz, audit: audit, events: ports.NopEvents{}, reopenWindow: domain.DefaultReopenWindow, metrics: noMetrics{}, gateways: ports.NotConfigured{}, gatewayTO: 15 * time.Second}
 }
 
 func (s *Service) WithEvents(e ports.Events) *Service {

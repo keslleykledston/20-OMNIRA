@@ -42,7 +42,7 @@ func newSvcWorld(t *testing.T) *svcWorld {
 	tenancyadapters.EnableDelegatedServing(true)
 	t.Cleanup(func() { tenancyadapters.EnableDelegatedServing(false) })
 	gw := gatewaytest.New()
-	svc, _, h := servicectxadapters.Build(w.app, servicectxadapters.Options{ExternalOrders: true, Gateways: gatewaytest.Resolver{F: gw}})
+	svc, _, h := servicectxadapters.Build(w.app, servicectxadapters.Options{Gateways: gatewaytest.Resolver{F: gw}})
 	authz := tenancyapplication.NewAuthorizationService(tenancyadapters.NewPostgresMembershipRepository(w.app), tenancyadapters.NewPostgresTenantRepository(w.app))
 	mw := tenancyadapters.AuthorizationMiddleware(w.app, authz)
 	inner := http.NewServeMux()
