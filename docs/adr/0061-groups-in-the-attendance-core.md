@@ -293,3 +293,40 @@ Zero CRITICAL/HIGH. Tratados: (LOW) o sinal do SSE do Hub não exclui mais membr
 - **LOW, `wa_groups_read_delegated`:** a linha inteira (inclui configuração da IA observadora e vínculo) fica legível ao delegado para grupo visível; restringir colunas por view se o dono quiser.
 - **Teste faltando:** pessoa com `group.read` pelo hub Y (fila Q1) e acesso privado pelo hub X (fila Q2) vendo grupo em Q2 pela aba do Hub (a leitura do código diz fechado; o mundo de teste tem um só hub).
 - **Benchmark RLS** (`TestRLSCostOnRepresentativeVolumes`, antes → depois): HTTP inalterado (lista agente p50 1914 → 1955 ms; supervisor 1970 → 1959; sem group.read 795 → 803; mensagens de grupo 6,2 → 5,6 ms); `group_conversation_readable` por chamada: supervisor 19,9 → 21,5 µs, sem `group.read` 23,6 → 42,8 µs (consulta de concessão do caminho do Hub); contagem de sessões abertas 53,1 → 56,9 ms.
+
+## Tarefas e autor da mensagem pelo Hub (decisão do dono, 2026-12-08)
+
+**Concluir tarefa (000217).** O agente do Hub (contexto delegado: `acting_hub()`, concessão e contrato vivos) conclui tarefas internas
+(`service_tasks`) em conversa privada e em grupo. Antes, a guarda de linha da 000152 só aceitava conclusão por membro ativo, então mesmo com
+`service.close` no teto e na concessão o delegado recebia 23514. Mudou só esse teste: no contexto delegado, para a empresa do contexto, quem
+conclui é a própria pessoa do contexto (`current_user_id()`). O resto já existia e não foi redefinido:
+- chave `service.close` pela `actor_has_permission` (concessão ∩ teto; nenhuma chave nova);
+- quais tarefas: `service_tasks_acting_scope` (000154: pendurada em sessão ou caso visível, ou seja, nas filas do contrato) e a guarda de grupo
+  (000209/000214: `group.read` delegado);
+- responsável pela tarefa (`assigned_user_id`) continua exigindo membro ativo: o delegado não vira membro nem responsável. Atribuir tarefa a si
+  mesmo pelo Hub segue fora (limite conhecido). Nenhuma regra de "responsável" é exigida para concluir, nem para membro.
+- Tarefa interna não é OS externa: `ActTask` só toca a tarefa; não há gatilho nem consumidor que feche OS no ERP. Teste: OS vinculada à tarefa
+  fica igual, nenhuma chamada ao ERP, nenhuma `external_record_requests`.
+- Auditoria: `audit_events.tenant_id` = empresa titular, `actor_id` = agente, `metadata` com `via=hub`, `hub_id`, `contract_id`, `grant_id`;
+  `context_events` assinados pelo agente; `completed_by_user_id` = agente.
+
+**Autor da mensagem de grupo (000218).** O delegado via a mensagem sem nome: `channel_participants` só tinha política de membro. Nova política de
+leitura: um participante é legível por quem lê, pelas próprias regras de RLS, uma mensagem de conversa de grupo escrita por ele. Não cria contato,
+não abre `contacts` (o nome vem do participante; o contato vinculado só aparece para quem já pode lê-lo) e não alarga nada além das mensagens já
+visíveis (fila do contrato, `group.read`, uma empresa por vez; revogação some com mensagens e autores). Índice parcial
+`messages_group_sender_idx` para a consulta. A mesma expressão SQL (`channeladapters.GroupAuthorColumns`) serve a lista do inbox (membro e delegado)
+e a aba do Hub (`in_group` + autor). Para o delegado o número sai mascarado (`+55 ••••• 4321`); o membro vê o número. Web: o rótulo de mensagem de
+grupo é nome → número → "Participante", nunca o contato da conversa, o grupo, a empresa ou o agente. SSE só avisa (sem conteúdo): a tela relê a lista
+com o mesmo escopo. API externa: conversas de grupo continuam fora (`visibility.go`: `wa_group_id IS NULL`); as rotas `/external/groups` (ADR-0051,
+aplicação instalada, não delegado) não mudaram.
+
+**Ciclo do delegado (com teste em PG real):** receber e ler (G4 `TestG4GroupScopeInTheDatabase`), assumir e responder (`TestG4DelegateClaimsAnswersAndFinalizesAGroup`,
+`TestDelegatedClaimAndReplyThroughTheInstanceRoutes`), registrar demanda/sessão e ocorrência (`TestAHubAgentWorksASessionInsideItsScopeAndNowhereElse`),
+criar/atualizar/iniciar/concluir/reabrir tarefa (`TestHubDelegateConcludesTheTasksOfItsScopeAndNothingElse`, `TestG4DemandsOfAGroupThroughTheServiceModule`),
+consultar CRM/ERP e abrir chamado em conversa privada (`TestDelegatedERPDirectoryUsesTheInstancesOwnCredentialAndNeverShowsIt`,
+`TestDelegatedTicketCreationThroughTheRealHandlers`; chamado de grupo não se aplica: grupo não tem contato), encerrar (`TestDelegatedFinalizeThroughTheRealAttendanceRoutes`
+e o finalize da G4), autor da mensagem (`TestGroupMessageAuthorForTheHubAgentAndTheMember`).
+
+Limites: a linha inteira do participante fica legível ao delegado (apelido, vínculo de empresa, `contact_id` como id), não só nome e número; restringir
+por view se o dono quiser. Interno/externo do autor não é exposto na lista de mensagens (nem para membro). Reversão: os downs restauram 000152 e
+removem a política e o índice; tarefas já concluídas por delegado continuam concluídas.
