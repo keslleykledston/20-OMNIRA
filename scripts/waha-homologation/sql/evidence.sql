@@ -20,7 +20,7 @@ rows AS (
   UNION ALL SELECT 30, 'messages.' || direction || '.' || status, count(*)::text FROM m GROUP BY direction, status
   UNION ALL SELECT 31, 'messages.outbound.by_person', count(*)::text FROM m WHERE direction = 'outbound' AND sent_by_user_id IS NOT NULL
   UNION ALL SELECT 32, 'messages.outbound.device_echo_or_system', count(*)::text FROM m WHERE direction = 'outbound' AND sent_by_user_id IS NULL
-  UNION ALL SELECT 33, 'messages.failure_reason.' || failure_reason, count(*)::text FROM m WHERE failure_reason IS NOT NULL GROUP BY failure_reason
+  UNION ALL SELECT 33, 'messages.failure_reason.' || failure_reason, count(*)::text FROM m WHERE coalesce(failure_reason, '') <> '' GROUP BY failure_reason
   UNION ALL SELECT 34, 'messages.type.' || message_type, count(*)::text FROM m GROUP BY message_type
   UNION ALL SELECT 35, 'messages.with_quote', count(*)::text FROM m WHERE reply_to_message_id IS NOT NULL
   -- the same provider message id stored more than once anywhere in the tenant since T0: must be 0

@@ -92,28 +92,43 @@ simulado; SIM_PARTIAL = só parte do passo é simulável; nada disso substitui a
 
 | # | Passo | Esperado | Evidência | Simulado local | Homologação real |
 |---|---|---|---|---|---|
-| PF | `preflight.sh` | PASS; com allowlist suja ou arquivo 644, aborta | saída do preflight | SIM_RESULT_PF | não executado |
-| 1 | Participante A manda texto no grupo | Conversa do grupo aparece no Workspace do `tenant_agent`; autor = nome de A (ou fallback), sem contato criado | print + `contacts.total` antes/depois | SIM_RESULT_1 | não executado |
-| 2 | Agente assume e responde texto | Mensagem chega no grupo uma única vez; aparece com o nome do agente; estado vai a enviado → entregue (se o WAHA mandar ack de grupo) | print do celular + `messages.outbound.*` | SIM_RESULT_2 | não executado |
-| 3 | Eco do passo 2 | Nenhuma linha duplicada em `messages` (eco descartado como nosso) | `duplicates.provider_message_id` = 0 | SIM_RESULT_3 | não executado |
-| 4 | Agente responde **citando** a mensagem de A | Citação aparece no WhatsApp | print | SIM_RESULT_4 | não executado |
-| 5 | Agente envia imagem, documento (PDF) e áudio | Chegam uma vez cada; citação em mídia: registrar se o WAHA respeitou `reply_to` (hoje não confirmado) | prints + `messages.type.*` | SIM_RESULT_5 | não executado |
-| 6 | Participante B manda imagem, áudio e documento | Mídia baixada e visível no Workspace; remetente B | print | SIM_RESULT_6 | não executado |
-| 7 | Participante digita do **celular do número de teste** | Entra como saída "device" na conversa aberta; nunca abre atendimento | `messages.outbound.device_echo_or_system` | SIM_RESULT_7 | não executado |
-| 8 | Reenvio/duplicata: mesmo webhook entregue 2× (repetir pelo painel do WAHA, se houver) | Uma linha só | `duplicates.provider_message_id` = 0 | SIM_RESULT_8 | não executado |
-| 9 | Derrubar e religar a sessão WAHA | Mensagens do período chegam ou ficam explicitamente pendentes; nada duplicado | `reconnect-check.sh` | SIM_RESULT_9 | não executado |
-| 10 | Envio com falha (desligar a sessão e enviar) | Mensagem fica `failed`/`uncertain` visível ao agente; nada reenviado sozinho em duplicata | print + `messages.failure_reason.*` | SIM_RESULT_10 | não executado |
-| G | Guarda: resposta a um contato fora da allowlist | `failed` / `recipient_not_allowlisted`, nenhuma chamada ao WAHA | `messages.failure_reason.recipient_not_allowlisted` + log | SIM_RESULT_G | não executado (só provocar com um 3º número da K3G, nunca cliente) |
-| 11 | Agente do Hub (operação do cliente) vê o grupo, lê histórico, responde e cria/conclui tarefa | Funciona dentro do escopo; identidade real do agente na auditoria | `audit.hub_agent.*`, `tasks.*` | SIM_RESULT_11 | não executado |
-| 12 | Encerrar atendimento; A manda nova mensagem | Novo atendimento abre; histórico anterior preservado | print + `group.conversations.*` | SIM_RESULT_12 | não executado |
-| 13 | Revogar o grant do agente do Hub com o Workspace aberto | Grupo some sem reload (SSE) e API passa a negar | print + resposta 403/404 | SIM_RESULT_13 | não executado |
+| PF | `preflight.sh` | PASS; com allowlist suja ou arquivo 644, aborta | saída do preflight | SIM_PASS (PASS; allowlist com número extra → exit 1; arquivo 644 → exit 2; árvore com alteração não commitada → FAIL) | não executado |
+| 1 | Participante A manda texto no grupo | Conversa do grupo aparece no Workspace do `tenant_agent`; autor = nome de A (ou fallback), sem contato criado | print + `contacts.total` antes/depois | SIM_PASS (conversa aberta; autor "Participante A"; contatos 0→0) | não executado |
+| 2 | Agente assume e responde texto | Mensagem chega no grupo uma única vez; aparece com o nome do agente; estado vai a enviado → entregue (se o WAHA mandar ack de grupo) | print do celular + `messages.outbound.*` | SIM_PASS (1 chamada sendText ao grupo; `delivered` com ack DEVICE simulado) | não executado |
+| 3 | Eco do passo 2 | Nenhuma linha duplicada em `messages` (eco descartado como nosso) | `duplicates.provider_message_id` = 0 | SIM_PASS (eco fromMe com o mesmo id: 1 linha) | não executado |
+| 4 | Agente responde **citando** a mensagem de A | Citação aparece no WhatsApp | print | SIM_PASS (`reply_to` enviado ao WAHA; aparência no WhatsApp não simulável) | não executado |
+| 5 | Agente envia imagem, documento (PDF) e áudio | Chegam uma vez cada; citação em mídia: registrar se o WAHA respeitou `reply_to` (hoje não confirmado) | prints + `messages.type.*` | SIM_PASS (PNG, PDF, OGG: 1 chamada cada, `reply_to` nas 3; se o WAHA real respeita `reply_to` em mídia continua não confirmado) | não executado |
+| 6 | Participante B manda imagem, áudio e documento | Mídia baixada e visível no Workspace; remetente B | print | SIM_PASS (3 mídias baixadas do WAHA simulado → `clean` com antivírus SIMULADO; remetente B) | não executado |
+| 7 | Participante digita do **celular do número de teste** | Entra como saída "device" na conversa aberta; nunca abre atendimento | `messages.outbound.device_echo_or_system` | SIM_PASS (saída device sem `sent_by_user_id`; nenhuma conversa nova) | não executado |
+| 8 | Reenvio/duplicata: mesmo webhook entregue 2× (repetir pelo painel do WAHA, se houver) | Uma linha só | `duplicates.provider_message_id` = 0 | SIM_PASS (webhook reentregue + mesmo id em outro evento: 1 linha) | não executado |
+| 9 | Derrubar e religar a sessão WAHA | Mensagens do período chegam ou ficam explicitamente pendentes; nada duplicado | `reconnect-check.sh` | SIM_PARTIAL (STOPPED→WORKING, mensagem pós-religar 1×, `reconnect-check` PASS; a fila do celular durante a queda não é simulável) | não executado |
+| 10 | Envio com falha (desligar a sessão e enviar) | Mensagem fica `failed`/`uncertain` visível ao agente; nada reenviado sozinho em duplicata | print + `messages.failure_reason.*` | SIM_PASS (WAHA simulado responde 422 → `failed`/`rejected`; 1 tentativa, sem reenvio). O código real do WAHA com sessão caída fica para confirmar | não executado |
+| G | Guarda: resposta a um contato fora da allowlist | `failed` / `recipient_not_allowlisted`, nenhuma chamada ao WAHA | `messages.failure_reason.recipient_not_allowlisted` + log | SIM_PASS (`failed`/`recipient_not_allowlisted`, 0 chamadas ao WAHA; log só `recipient_hint=…0000`) | não executado (só provocar com um 3º número da K3G, nunca cliente) |
+| 11 | Agente do Hub (operação do cliente) vê o grupo, lê histórico, responde e cria/conclui tarefa | Funciona dentro do escopo; identidade real do agente na auditoria | `audit.hub_agent.*`, `tasks.*` | SIM_PASS (projeção no Hub; ler 200, assumir 200, responder 202→`sent` com autor = agente do Hub; sessão de serviço, tarefa criada e concluída; 5 `audit_events` com o id do agente) | não executado |
+| 12 | Encerrar atendimento; A manda nova mensagem | Novo atendimento abre; histórico anterior preservado | print + `group.conversations.*` | SIM_PASS (finalizar pelo agente do Hub 200; nova mensagem abriu conversa nova; 14 mensagens preservadas na anterior) | não executado |
+| 13 | Revogar o grant do agente do Hub com o Workspace aberto | Grupo some sem reload (SSE) e API passa a negar | print + resposta 403/404 | SIM_PARTIAL (grant revogado → API 404; sumiço sem reload via SSE só no navegador) | não executado |
 
 **Abortar** e reportar se: mensagem chegar duplicada no grupo, mensagem for para outro grupo/contato, o agente do Hub ver grupo fora da
 fila, algo for enviado sem ação de pessoa, `preflight.sh` ou `reconnect-check.sh` falhar.
 
 ## Execução simulada (local, 2026-12-08)
 
-SIM_RUN_DETAILS
+Comando: `SIM_DIR=<dir fora do repo> scripts/waha-homologation/sim/stack.sh up && SIM_DIR=... python3 scripts/waha-homologation/sim/run-roteiro.py`
+(depois `stack.sh down`, que remove containers e volumes). Componentes: **WAHA SIMULADO** (`sim/fake-waha.py`: endpoints de sessão, `new-message-id`,
+`sendText/Image/File/Voice/Video`, `groups`, `files`, webhooks `message.any`/`message.ack`/`session.status` assinados HMAC-SHA512, eco fromMe e acks
+SERVER/DEVICE; responde 422 a envio com sessão parada), **clamd SIMULADO** (`sim/fake-clamd.py`, sempre `stream: OK`), Postgres 16 e NATS
+descartáveis (containers rotulados `com.omnira.integration-test`, portas só em 127.0.0.1), migrations 000001→000225 em modo de contexto de
+sessão `measure` (o sim cria fixtures como owner), seed de desenvolvimento, **api e worker reais** compilados desta branch, login de
+desenvolvimento, worker com `OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST=<grupo>,<A>,<B>`. Agente do Hub semeado como o `hubctl` faz (contrato
+`listed` na fila padrão, teto e grant com `group.read`).
+
+Resultado da execução final (run4, 2026-12-08): 20 verificações, **0 SIM_FAIL**, 2 SIM_PARTIAL (9 e 13). Fim: `duplicates.provider_message_id=0`,
+`stuck.queued_over_2min=0`. As execuções anteriores acharam e corrigiram defeitos **do próprio harness/scripts** (cabeçalho do psql lido como
+valor; coluna de autor; o agente elegível para atribuir é o `tenant_agent`, não o admin; o agente do tenant precisa liberar a conversa antes do
+agente do Hub assumir) — nenhum defeito do OMNIRA apareceu.
+
+O que a simulação **não** prova: comportamento real do WhatsApp/WAHA (entrega, ack de grupo, citação visível, `reply_to` em mídia, código de
+erro com sessão caída, reconexão com fila do celular, `@lid` dos participantes), antivírus real, SSE no navegador, Keycloak/OIDC.
 
 ## Resultado (homologação real)
 
