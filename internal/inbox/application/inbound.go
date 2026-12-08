@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
@@ -14,6 +15,7 @@ import (
 	contactdomain "github.com/omnira/omnira/internal/contacts/domain"
 	conversationdomain "github.com/omnira/omnira/internal/conversations/domain"
 	messagedomain "github.com/omnira/omnira/internal/messages/domain"
+	"github.com/omnira/omnira/internal/platform/opsmetrics"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 	ticketdomain "github.com/omnira/omnira/internal/tickets/domain"
 )
@@ -170,6 +172,29 @@ func isAmbiguous(err error) bool {
 	return errors.As(err, &a) && a.Ambiguous()
 }
 
+// crmCreateOutcome counts what happened to an automatic CRM contact creation (closed set, no ids).
+var crmCreateOutcome = opsmetrics.NewCounter("omnira_crm_contact_create_total", "Automatic CRM contact creations on a first message", "outcome",
+	"created", "found_after_error", "unbound_after_error")
+
+// createCRMContact creates the CRM contact once and never retries the creation blindly. A failed call may still have
+// created it (a timeout after the CRM wrote it), so the only follow-up is one lookup by phone; if that finds nothing the
+// conversation goes on without a CRM link (the next conversation looks it up again) and the message is never failed —
+// failing it would make the provider redeliver and the creation run again.
+func (s *InboundService) createCRMContact(ctx context.Context, name, phone string) string {
+	id, err := s.crm.CreateContact(ctx, name, phone, s.crmCompanyID)
+	if err == nil && id != "" {
+		crmCreateOutcome.Inc("created")
+		return id
+	}
+	if found, ferr := s.crm.FindCustomerByPhone(ctx, phone, s.crmCompanyID); ferr == nil && found != "" {
+		crmCreateOutcome.Inc("found_after_error")
+		return found
+	}
+	crmCreateOutcome.Inc("unbound_after_error")
+	slog.Warn("crm contact creation failed; conversation left without a CRM link", "error", err)
+	return ""
+}
+
 // Ingest persists an inbound canonical message. Callers must execute this in
 // one tenant session/transaction. Connection ownership is checked against the
 // TenantContext before any write, so a provider payload cannot switch tenant.
@@ -233,10 +258,8 @@ func (s *InboundService) Ingest(ctx context.Context, connection channeldomain.Ch
 			} else if err != nil {
 				return nil, fmt.Errorf("inbox: find customer in crm: %w", err)
 			} else if crmContactID == "" && s.crmAutoCreate {
-				crmContactID, err = s.crm.CreateContact(ctx, contact.DisplayName, inbound.FromE164, s.crmCompanyID)
-				if err != nil {
-					return nil, fmt.Errorf("inbox: create contact in crm: %w", err)
-				}
+				crmContactID = s.createCRMContact(ctx, contact.DisplayName, inbound.FromE164)
+				err = nil
 			}
 			if crmContactID != "" {
 				id, parseErr := uuid.Parse(crmContactID)

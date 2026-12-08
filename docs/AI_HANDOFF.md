@@ -24,13 +24,13 @@ B: refatoração incremental. Grupo vira conversa `kind='group'` (não pilha par
 - Gate de integração completo (Postgres real) na árvore `55f0d350` (após G2): 46/47 pacotes ok; a única falha, `platformrelease/agent` TestReconcile_HeartbeatKeepsLockAliveDuringLongObservation (tempo, pacote não tocado), passa 3/3 isolada. `hub/adapters` estoura 10 min só sob carga ~40 (`TIMEOUT=40m scripts/test-integration-one.sh`).
 - Revisão Codex (2026-12-08, `3c49dd8d..55f0d350`): zero CRITICAL/HIGH; 1 MEDIUM (corrida exclusão × ingestão de grupo) e 3 LOW corrigidos em `05c6eb8c`. Codex não deu resultado por item para SSE, finalize de grupo, `/me/operations`, Meta e outbox.
 - G2 (merge, migration 000210): mensagens de grupos `enabled` copiadas para `messages` com autor (flag de grupo), backfill de 200, finalizar grupo sem contato, RLS em `messages`/`message_media*`/`conversation_closures`, SSE e sinal do Hub sem eventos de grupo para quem não tem `group.read`. Com a flag ligada, a aba Grupos e a visão de IA de grupo perdem a mídia das mensagens copiadas até G3.
+- CRM criação automática de contato (opt-in, ADR-0018): concorrência já serializada pelo upsert do contato (provado em `TestSimultaneousFirstMessagesCreateOneCRMContact`, Postgres real); falha/timeout na criação nunca repete a criação: uma busca por telefone reconcilia, senão segue sem vínculo (métrica `omnira_crm_contact_create_total{outcome}`), sem falhar a mensagem. O CRM não expõe chave de idempotência conhecida (código-fonte do CRM indisponível aqui).
 - Mock Playwright: 10 specs falham iguais antes e depois desta branch (pré-existente, não investigado).
 
 ## Pendências e riscos conhecidos
 
 - Chave de criptografia do Compose lab exposta no histórico: rotação exige plano de recriptografia; não rotacionar produção sem ordem.
 - Perdas silenciosas restantes: Meta ignora location/contacts/reactions com 200; lote Meta com vários números atribuído ao primeiro.
-- CRM `CreateContact` (internal/inbox/application/inbound.go ~236) roda dentro da transação de ingestão. Reentrega simples não duplica (busca por telefone antes de criar). Duplica só em: duas mensagens simultâneas do mesmo contato novo, ou timeout depois de o CRM criar. Também segura a transação durante HTTP. Correção: sincronizar fora da transação (job via outbox, com chave de idempotência se o CRM aceitar). Não feito: muda contrato com sistema externo.
 - Jornadas E2E reais (telefone, WAHA, ERP) não executadas; IXC sem validação real.
 
 ## Próximo passo executável
