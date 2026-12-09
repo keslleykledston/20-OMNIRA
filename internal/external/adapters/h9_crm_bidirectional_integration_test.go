@@ -114,7 +114,11 @@ func TestCRMBidirGroupConversationIsInvisibleAndUnwritableToAnApplication(t *tes
 	if pcode != http.StatusOK || !strings.Contains(string(praw), "Alice") {
 		t.Fatalf("participants = %d %s", pcode, praw)
 	}
-	for _, body := range []string{string(raw), string(praw)} {
+	gcode, graw, _ := e.callExt(http.MethodGet, "/api/v1/external/groups", tok, nil)
+	if gcode != http.StatusOK || !strings.Contains(string(graw), "Equipe NOC") {
+		t.Fatalf("groups = %d %s", gcode, graw)
+	}
+	for _, body := range []string{string(raw), string(praw), string(graw)} {
 		if strings.Contains(body, extID) || strings.Contains(body, "@lid") || strings.Contains(body, "@s.whatsapp.net") || strings.Contains(body, "@g.us") {
 			t.Errorf("a provider id leaked through the group read surface: %s", body)
 		}
