@@ -1043,8 +1043,9 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	// K3G-CRM-INTEGRATION.md: the customer of the conversation, the company's open CRM tickets and the conversation's own tickets. Read-only; a
 	// Hub agent too, with the same keys that read/open the ticket.
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/context", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.GetCRMContext))), "ticket.read", "ticket.create"))
-	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/tickets", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.ListCRMTickets))), "ticket.read", "ticket.create"))
-	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/tickets/{external_id}", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.GetCRMTicket))), "ticket.read", "ticket.create"))
+	// The company ticket browser of the Copilot panel is NOT delegable (a Hub agent keeps the delegated context pane): direct members only, ticket.read checked by the service.
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/tickets", authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.ListCRMTickets))))
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/tickets/{external_id}", authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.GetCRMTicket))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/crm/companies", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.ListCompanies))), "ticket.create", "contact.classify", "group.manage"))
 
 	// PRODUCT.7C1: AI conversation summary. generator is nil whenever AI is
