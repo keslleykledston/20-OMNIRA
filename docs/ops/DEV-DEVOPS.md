@@ -23,10 +23,10 @@ Volumes do dev anterior (`20-omnira_postgres_data`, `_keycloak_postgres_data`, `
 
 ## O que fica DESLIGADO
 
-- **WhatsApp oficial (Meta)**: `OMNIRA_META_ENABLED=false` (em `dev-overrides.env`).
-- **WAHA**: perfil `whatsapp-unofficial` não ativado e `OMNIRA_WAHA_ENABLED=false`. O volume `20-omnira_waha_sessions` (2,7 GB) tem sessões reais do WhatsApp; subi-lo pode derrubar a sessão da produção. Ligue só com decisão explícita.
+- **WhatsApp oficial (Meta)**: `OMNIRA_META_ENABLED=false` (a conexão meta_cloud do banco fica inerte).
+- **WAHA**: LIGADO em 2026-12-09 para o número de teste do dono (+55 11 91701-8736), com volumes NOVOS (`waha_dev_sessions`, `waha_dev_media`); a sessão entra por QR code no OMNIRA dev (Canais > Adicionar canal > WhatsApp não oficial). O volume `20-omnira_waha_sessions` (2,7 GB, sessões reais antigas) NÃO é carregado: subi-lo pode derrubar a sessão da produção.
 - Poller de status de chamados (`OMNIRA_TICKET_STATUS_POLL_ENABLED=false`, padrão).
-- Sem allowlist de destinatários definida: como não há canal de WhatsApp ativo, nada é enviado; defina `OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST` antes de ligar qualquer canal.
+- Allowlist de destinatários FECHADA (`OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST=+99999999999`): o OMNIRA dev recebe, mas não envia a ninguém, porque o banco do dev tem contatos reais. Liste os números de teste em `dev-overrides.env` e rode `scripts/dev-devops.sh up`.
 
 ## nginx do host
 
