@@ -7,14 +7,65 @@
   Passo 3 parcial: aba "Todas" e caixa agregada retiradas (`ConversationsEntry`, `HubInboxPage` só visão de uma instância, `CompanyFilter`
   removido); painel de operações recolhível (lembrado por aba do navegador, `sessionStorage`) e mostra a operação limitada (sem lista nem
   stream; abre a visão de texto).
-- **Mantido (ambiguidade de negócio, passo 2).** Instância alcançada pelo Hub sem `full_context` só tem a visão de texto do Hub. Isso não é
-  só legado: o painel de Acessos (`access.Service.SetAccess`, modos ler/responder) grava `can_reply` e **nunca** chaves de atendimento
-  (`permissions`); só o `omnira-hubctl` grava presets (todos com `conversation.read`). Retirar a visão de texto deixaria sem atendimento
-  quem foi liberado pelo painel. Ficam: `HubInboxPage` (uma instância), `HubInboxList/HubItemView/HubInboxToolbar/HubContextPane/
-  HubOpenTabs/TransferDialog`, `useHubEvents`, `lib/hubTabs.ts`, `hubWriteAPI` e no Go `GET /hubs/{h}/inbox` (`ListInbox`,
-  `companiesOf`), as rotas de item, `media_http` (anexos/canal) e `events.go`. Caminho para fechar (decisão do dono): o painel passa a
-  gravar presets (ler → `leitura`, responder → `atendimento`, dentro do teto do contrato) + backfill dos grants vivos sem chaves;
-  depois disso os passos 3–5 abaixo removem o resto.
+- **Passo 2 (branch `simp/access-perms`, migration 000226, decisão do dono 2026-12-08).** O painel de Acessos grava chaves: "Só leitura" →
+  preset `leitura`, "Ler e responder" → `atendimento` + `conversation.transfer` (semântica do legado; preset do hubctl inalterado), sempre ∩ teto do contrato (`provisioning.PanelModePresets`, `GrantSpec.ServingMode`;
+  convite aplicado no 1º acesso idem). A 000226 dá às concessões vivas SEM chave exatamente o que o inbox legado já dava (tabela abaixo),
+  dentro do teto, e as marca para revisão (`serving_review_pending` + `serving_review_withheld`, visíveis na matriz; "Manter como está" auditado ou
+  "Liberar o modo completo"). Equivalência provada em Postgres real (seção "Passo 2: equivalência"). O inbox legado **continua** (outra fatia
+  mexe no `ConversationsEntry`); ver "O que falta para remover o legado".
+
+## Passo 2: o que o inbox legado realmente dava (concessão sem chaves)
+Legado = `GET /hubs/{h}/inbox*`: lista `hub_inbox_items` (RLS `hub_reach`: concessão viva + contrato vivo + filas do contrato), abre e escreve
+por `ResolveHubAccess`/`replying` (concessão + contrato + `queueAllowed` + `can_reply`). Nenhuma chave é olhada, exceto `group.read` e
+`conversation.finalize` (via `delegated_permissions` = concessão ∩ teto).
+
+| Capacidade | ler (`can_reply=false`) | responder (`can_reply=true`) | Workspace exige |
+|---|---|---|---|
+| Lista e abrir (privadas, filas do contrato) | sim | sim | `conversation.read` |
+| Texto das mensagens (sem nota privada) | sim | sim | `conversation.read` |
+| Nome do cliente | nome projetado (`customer_name`) | idem | `contact.read` (nome, telefone, ficha); sem ela o nome vem vazio |
+| Anexos recebidos | não ("não exibido no Hub") | não | `media.read` |
+| Ficha do contato / CRM / notas | não | não | `contact.read` / `account.read` / `contact.note` |
+| Grupos de WhatsApp | só com `group.read` (concessão ∩ teto) | idem | `conversation.read` + `group.read` |
+| Assumir, responder texto, enviar anexo | não | sim | `conversation.claim`, `conversation.reply` (+ `can_reply`) |
+| Transferir a colega / devolver à fila | não | sim (quem detém) | `conversation.transfer` / `conversation.claim` (+ `can_reply`) |
+| Finalizar | só com `conversation.finalize` | idem | `conversation.finalize` (+ `can_reply`) |
+| Contato declarado interno | nunca (o projetor não projeta) | nunca | nunca (ver correção abaixo) |
+| Filas | `all`/`legacy_all` = todas e sem fila; `listed` = só elas; `none` = nada | idem | idem (mesmas funções SQL) |
+
+- Combinações: contrato inativo/vencido, concessão revogada/vencida, empresa ou hub suspensos = nada nos dois caminhos. O teto do contrato não
+  limitava o legado (só `group.read`/`finalize`); no Workspace limita tudo (concessão ∩ teto).
+- Concessões personalizadas (hubctl `serving grant --preset/--keys`): a 000226 não muda as chaves; se faltar `conversation.read`, só marca.
+- **Backfill (equivalente provado):** ler → `{conversation.read}`; responder → `{conversation.read, conversation.claim, conversation.reply,
+  conversation.transfer}`; ∩ teto; invariantes do `SetServing` (sem leitura → nada; sem assumir → sem responder/transferir). Retido e marcado:
+  `media.read`, `contact.read` (recursos novos) e o que o teto não tem. Nada de membership, chave administrativa ou `legacy_all` novo.
+- **Correção junto (000226):** o Workspace escondia conversas de contato interno lendo `contacts.kind` sob a RLS de quem pede; delegado sem chave
+  de contato (exatamente o "ler" do backfill) não lê contatos e via essas conversas (lista, abrir, mensagens, stream). Agora os ids vêm de
+  `tenant_internal_contact_ids(tenant)` (SECURITY DEFINER; só responde a quem age na empresa, é membro dela ou sistema).
+
+## Passo 2: equivalência (Postgres real)
+`internal/hub/adapters/legacy_transition_integration_test.go` (Workspace real, handlers reais, RLS, papel `omnira_app`):
+- **Atende o que o legado atendia:** concessão "ler" migrada → operação aparece em `/me/operations`, lista, abre, mensagens; assumir, responder,
+  anexo e ficha = 403. "responder" migrada → assume (200), responde (202), lista colegas e transfere (200); anexo recebido, ficha e finalizar = 403
+  (o legado também não dava). Reexecutar o backfill = 0/0 (idempotente).
+- **Não vê o que não deve:** empresa B (outro tenant, teto vazio) = nada e 404; fila fora do contrato `listed` = fora da lista; contrato `none` =
+  nada; concessão revogada = 404; concessão vencida/revogada não é tocada pelo backfill; contato interno = fora da lista/abrir/mensagens para o
+  delegado sem chave de contato (vermelho antes da correção: 4 asserções).
+- `access_modes_integration_test.go`: modos gravam `leitura`/`atendimento`+transfer ∩ teto; escolha explícita igual às chaves do backfill sobrevive ao down (painel e "Manter"), concessão intocada volta a `{}`; arquivo e mensagens de contato interno = 404 mesmo com `media.read`; responder preserva chaves do hubctl, ler corta para leitura;
+  renovar após revogar começa do preset; teto de B só com `conversation.read` → só essa chave e `ceiling_missing` no overview; "Manter" auditado,
+  agente comum = 404; escolher modo responde à revisão.
+- `scripts/test-migration-sequence.sh`: 000226 sobre dados (responder com teto amplo → 4 chaves legadas; ler com teto vazio → nada; ambos marcados);
+  down devolve `'{}'`.
+- Limite: provado em Postgres + HTTP de handler; nenhum E2E de navegador nem dado de produção (rodar a contagem antes).
+
+## O que falta para remover o legado
+1. Rodar `docs/ops/HUB-GRANTS-PROD-COUNT.sql` em produção (só leitura) e decidir os contratos cujo teto não tem `conversation.read`: para eles o
+   backfill não dá nada e só o legado atende (subir o teto é `hubctl serving ceiling`, decisão de plataforma). Pendência do dono.
+2. Aplicar a 000226; administradores respondem às revisões (ou não: o acesso mínimo já funciona no Workspace).
+3. `hubctl grant add` ainda cria concessão sem chave (completar com `serving grant --preset`); remover o legado sem isso deixa quem foi
+   liberado só pelo hubctl sem atendimento.
+4. Grant só com `conversation.read` vê a lista com nome vazio (o legado mostrava o nome projetado): aceitar, ou o admin libera `contact.read`.
+5. Passos 3–5 abaixo (front, Go, contador).
 
 ## Todas as operações (branch `simp/aggregate`, 2026-12-08)
 - **Pedido do dono:** um agente que atende várias operações (ex.: dez provedores) vê numa lista só o que aguarda em todas, com rótulo da operação.
@@ -75,8 +126,8 @@ espera, por operação; a lista agregada voltou sem o Hub, ver "Todas as operaç
 
 ## Plano (passos pequenos, reversíveis pelo Git)
 1. Contador por operação servido por `/me/operations` (aditivo, teste A/B em Postgres real); `useHubWaiting` e as abas leem dali.
-2. Instâncias sem `full_context`: contar grants ativos sem `conversation.read` em produção exige acesso de leitura à produção (pedir ao
-   dono). Na branch: o Workspace passa a tratar essa instância como operação com acesso limitado, ou o preset é migrado.
+2. Instâncias sem `full_context`: FEITO na branch (`simp/access-perms`, 000226; ver "Passo 2"). Falta a contagem em produção
+   (`docs/ops/HUB-GRANTS-PROD-COUNT.sql`) e as decisões de teto.
 3. Front: `ConversationsEntry` deixa de renderizar `HubInboxPage`; remove `HubInboxPage`, `components/hub/{HubInboxList,HubItemView,
    HubInboxToolbar,HubContextPane,HubOpenTabs,CompanyFilter,TransferDialog}`, `useHubEvents`, `lib/hubTabs.ts`, `hubWriteAPI`; limpa
    `sessionStorage omnira.hub.tabs.*` e o cache `['hub-inbox', …]`; testes: saem `HubInboxPage`, `HubLayoutContract`, `HubContextPane`,

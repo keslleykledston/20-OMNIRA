@@ -287,6 +287,8 @@ export interface HubCompany {
   management_scopes?: ManagementScope[]
   /** Which queues of the instance the Hub serves (migration 000216). Absent from older servers. */
   queue_scope?: HubQueueScope
+  /** Every queue of the instance (to choose specific queues). Absent from older servers. */
+  queues?: HubQueueRef[]
   created_at: string
   /** Only in the answer of a creation that named a first administrator: always 'requested', whether the e-mail had an account or not. */
   initial_admin?: 'requested'
@@ -360,6 +362,17 @@ export interface AccessInstance {
   direct_agents: number
   hub_agents: number
   management_scopes?: ManagementScope[]
+  /** Which queues the contract lets the Hub serve here (what "ler"/"responder" reach). Absent from older servers. */
+  queue_scope?: HubQueueScope
+  /** Names of the queues a listed scope names. */
+  queues?: HubQueueRef[]
+  /** Keys of the two modes the contract's ceiling does not delegate (a mode is written only inside it). */
+  ceiling_missing?: string[]
+}
+
+export interface HubQueueRef {
+  id: string
+  name: string
 }
 
 export interface AccessGrant {
@@ -367,6 +380,28 @@ export interface AccessGrant {
   mode: 'read' | 'reply'
   can_manage?: boolean
   valid_until?: string
+  /** The grant's permission keys (cut again by the contract's ceiling). */
+  keys?: string[]
+  /** Migration 000226 gave this old grant only what the Hub inbox already let it do; an administrator decides. */
+  review_pending?: boolean
+  /** Keys of the mode NOT given (new resources such as files and the contact card, or outside the ceiling). */
+  review_withheld?: string[]
+}
+
+/** Plain words for the keys the Access panel talks about. */
+export const SERVING_KEY_LABEL: Record<string, string> = {
+  'conversation.read': 'ver as conversas',
+  'conversation.claim': 'assumir conversas',
+  'conversation.reply': 'responder',
+  'conversation.transfer': 'transferir para colega',
+  'conversation.finalize': 'finalizar atendimento',
+  'media.read': 'abrir anexos recebidos',
+  'contact.read': 'ver a ficha do contato',
+  'group.read': 'grupos de WhatsApp',
+}
+
+export function servingKeyLabels(keys: string[] | undefined): string {
+  return (keys ?? []).map((k) => SERVING_KEY_LABEL[k] ?? k).join(', ')
 }
 
 export interface AccessAgent extends AccessPerson {
@@ -411,6 +446,8 @@ export const hubAccessAPI = {
     axios.delete(`${API_BASE}/hubs/${enc(hubId)}/access/invitations/${enc(id)}`, { headers: authHeaders() }).then(() => undefined),
   removeAgent: (hubId: string, userId: string): Promise<void> =>
     axios.delete(`${API_BASE}/hubs/${enc(hubId)}/access/agents/${enc(userId)}`, { headers: authHeaders() }).then(() => undefined),
+  keepReviewed: (hubId: string, userId: string, tenantId: string): Promise<void> =>
+    axios.post(`${API_BASE}/hubs/${enc(hubId)}/access/agents/${enc(userId)}/instances/${enc(tenantId)}/review/keep`, {}, { headers: authHeaders() }).then(() => undefined),
   setAccess: (hubId: string, userId: string, tenantId: string, mode: AccessMode, validUntil?: string | null): Promise<void> =>
     axios
       .put(`${API_BASE}/hubs/${enc(hubId)}/access/agents/${enc(userId)}/instances/${enc(tenantId)}`, { mode, valid_until: validUntil ?? null }, { headers: authHeaders() })

@@ -256,7 +256,8 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	} else if !canInternal {
-		where += " AND (co.kind IS NULL OR co.kind <> 'internal')"
+		// tenant_internal_contact_ids (000226) answers even when the caller cannot read contacts (a Hub delegate without contact keys sees no co row)
+		where += " AND (co.kind IS NULL OR co.kind <> 'internal') AND NOT EXISTS (SELECT 1 FROM unnest(tenant_internal_contact_ids($1::uuid)) ic WHERE ic = c.contact_id)"
 	}
 	// ADR-0043 S3: with the company's sector scope on, an agent's list holds only their queues, their own conversations and the unqueued ones (same SQL decision as the routes).
 	if restricted, perr := tenancyadapters.SectorScopeRestricts(r.Context(), platformdb.QuerierFromContext(r.Context(), h.pool), tc); perr != nil {

@@ -466,6 +466,86 @@ type GrantSpec struct {
 	// only keep or narrow access: a revoked grant is not silently revived, a validity is not silently lifted or extended,
 	// and read-only is not silently upgraded to reply. (Codex review: re-running `grant add` must not widen access.)
 	Renew bool
+	// ServingMode is the Access panel's mode ("read" | "reply"): besides can_reply, the grant's KEYS are written from the panel's preset (PanelModeKeys),
+	// inside the contract's ceiling, so the person can work in the Workspace (W5/W6 passo 2). "" keeps the keys untouched (hubctl `grant add`; keys
+	// are hubctl `serving grant`). See servingKeysForMode for how keys chosen before are kept or narrowed.
+	ServingMode string
+}
+
+// PanelModePresets: what the Access panel's two modes mean as keys (existing presets, decisão do dono 2026-12-08). "read" = see the conversations,
+// their files and the contact card (leitura); "reply" = that plus taking a conversation and answering it (atendimento).
+var PanelModePresets = map[string]string{"read": "leitura", "reply": "atendimento"}
+
+// PanelModeKeys is what a panel mode writes before the ceiling cut: its preset, and for "reply" also conversation.transfer (the legacy Hub inbox
+// let whoever could reply hand a conversation to a colleague; decisão do orquestrador 2026-12-08). The hubctl preset atendimento is unchanged.
+func PanelModeKeys(mode string) []string {
+	keys := append([]string{}, ServingPresets[PanelModePresets[mode]]...)
+	if mode == "reply" {
+		keys = append(keys, "conversation.transfer")
+	}
+	return keys
+}
+
+// LegacyServingKeys is what the Hub's text inbox let a grant WITHOUT keys do, as keys (mirror of hub_legacy_serving_keys, migration 000226):
+// read = list, open and read the text; reply = also take it, answer it (text and outbound files) and hand it over to a hub colleague or release it.
+func LegacyServingKeys(canReply bool) []string {
+	if canReply {
+		return []string{"conversation.claim", "conversation.read", "conversation.reply", "conversation.transfer"}
+	}
+	return []string{"conversation.read"}
+}
+
+// readOnlyKeys are the keys a grant set to "read" keeps from keys it had before (chosen by hubctl): reading only, nothing that writes or takes.
+var readOnlyKeys = map[string]bool{"conversation.read": true, "media.read": true, "contact.read": true, "account.read": true, "ticket.read": true,
+	"topic.read": true, "attendance.history": true, "service.read": true, "group.read": true}
+
+// servingKeysForMode computes the keys of a grant set from the panel. A new grant, a grant without keys or one coming back from revocation gets the
+// mode's preset; a live grant whose keys were chosen before (hubctl presets such as completo_fin) is never narrowed by "reply" (preset added) and,
+// for "read", keeps only its reading keys plus the preset. Everything is cut to the contract's ceiling; withheld = the preset's keys the ceiling lacks.
+// The SetServing invariants hold on the result: claim needs read, reply needs claim, group.read needs read.
+func servingKeysForMode(mode string, prior []string, priorLive bool, ceiling []string) (keys, withheld []string) {
+	preset := PanelModeKeys(mode)
+	set := map[string]bool{}
+	if priorLive {
+		for _, k := range prior {
+			if mode == "reply" || readOnlyKeys[k] {
+				set[k] = true
+			}
+		}
+	}
+	for _, k := range preset {
+		set[k] = true
+	}
+	inCeiling := map[string]bool{}
+	for _, k := range ceiling {
+		inCeiling[k] = true
+	}
+	for k := range set {
+		if !inCeiling[k] {
+			delete(set, k)
+		}
+	}
+	if !set["conversation.read"] {
+		delete(set, "conversation.claim")
+		delete(set, "group.read")
+	}
+	if !set["conversation.claim"] {
+		delete(set, "conversation.reply")
+		delete(set, "conversation.transfer")
+	}
+	keys = []string{}
+	for k := range set {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	withheld = []string{}
+	for _, k := range preset {
+		if !set[k] {
+			withheld = append(withheld, k)
+		}
+	}
+	sort.Strings(withheld)
+	return keys, withheld
 }
 
 // Grant lets a hub member act on a tenant. The contract is derived from (hub, tenant), never supplied.
@@ -476,6 +556,12 @@ func (s *Service) Grant(ctx context.Context, spec GrantSpec) (uuid.UUID, error) 
 	}
 	if spec.ValidUntil != nil && !spec.ValidUntil.After(s.now()) {
 		return uuid.Nil, invalid("valid_until must be in the future")
+	}
+	if spec.ServingMode != "" && PanelModePresets[spec.ServingMode] == "" {
+		return uuid.Nil, invalid("serving mode must be read or reply")
+	}
+	if spec.ServingMode != "" && spec.CanReply != (spec.ServingMode == "reply") {
+		return uuid.Nil, invalid("serving mode %q disagrees with can_reply", spec.ServingMode)
 	}
 	var id uuid.UUID
 	err := s.tx(ctx, func(c context.Context, q platformdb.Querier) error {
@@ -498,9 +584,10 @@ func (s *Service) Grant(ctx context.Context, spec GrantSpec) (uuid.UUID, error) 
 		var contract uuid.UUID
 		var status string
 		var until *time.Time
+		var ceiling []string
 		// FOR SHARE conflicts with SetContractStatus's FOR UPDATE: a contract revoked concurrently cannot be granted
-		// against after the check (the check and the write see the same contract state).
-		if err := q.QueryRow(c, `SELECT id, status, valid_until FROM hub_tenant_service_contracts WHERE hub_id = $1 AND tenant_id = $2 FOR SHARE`, spec.Hub, spec.Tenant).Scan(&contract, &status, &until); err != nil {
+		// against after the check (the check and the write see the same contract state). It also holds the ceiling (SetCeiling waits).
+		if err := q.QueryRow(c, `SELECT id, status, valid_until, delegable_permissions FROM hub_tenant_service_contracts WHERE hub_id = $1 AND tenant_id = $2 FOR SHARE`, spec.Hub, spec.Tenant).Scan(&contract, &status, &until, &ceiling); err != nil {
 			return mapNoRows(err, "no contract between hub %s and tenant %s", spec.Hub, spec.Tenant)
 		}
 		if status != "active" || (until != nil && !until.After(s.now())) {
@@ -524,6 +611,18 @@ func (s *Service) Grant(ctx context.Context, spec GrantSpec) (uuid.UUID, error) 
 				return err
 			}
 		}
+		// the keys before this call (the panel's mode keeps or narrows what hubctl chose; see servingKeysForMode)
+		var priorKeys []string
+		priorLive := false
+		if spec.ServingMode != "" {
+			var st string
+			err := q.QueryRow(c, `SELECT status, permissions FROM effective_access_grants WHERE hub_id = $1 AND user_id = $2 AND tenant_id = $3 AND service_contract_id = $4 FOR UPDATE`,
+				spec.Hub, spec.User, spec.Tenant, contract).Scan(&st, &priorKeys)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			priorLive = err == nil && st == "active"
+		}
 		if err := q.QueryRow(c, `INSERT INTO effective_access_grants (hub_id, user_id, tenant_id, service_contract_id, valid_until, can_reply)
 		                         VALUES ($1, $2, $3, $4, $5, $6)
 		                         ON CONFLICT (hub_id, user_id, tenant_id, service_contract_id) DO UPDATE SET
@@ -538,6 +637,15 @@ func (s *Service) Grant(ctx context.Context, spec GrantSpec) (uuid.UUID, error) 
 		meta := map[string]any{"hub_id": spec.Hub, "user_id": spec.User, "contract_id": contract, "can_reply": spec.CanReply}
 		if spec.ValidUntil != nil {
 			meta["valid_until"] = spec.ValidUntil.UTC().Format(time.RFC3339)
+		}
+		if spec.ServingMode != "" {
+			keys, withheld := servingKeysForMode(spec.ServingMode, priorKeys, priorLive, ceiling)
+			// an explicit choice of the mode is also the administrator's review of a grant marked by migration 000226
+			if _, err := q.Exec(c, `UPDATE effective_access_grants SET permissions = $2, serving_review_pending = false, serving_review_withheld = '{}', serving_backfilled_keys = NULL,
+			                        grant_version = grant_version + 1, updated_at = now() WHERE id = $1`, id, keys); err != nil {
+				return err
+			}
+			meta["mode"], meta["permissions"], meta["withheld_by_ceiling"] = spec.ServingMode, keys, withheld
 		}
 		return s.audit(c, q, &spec.Tenant, "hub.grant.granted", "hub_grant", id, meta)
 	})
@@ -728,11 +836,40 @@ func (s *Service) SetServing(ctx context.Context, hub, tenant, user uuid.UUID, k
 				return invalid("%q is above the contract's ceiling for this company: the platform must delegate it first", k)
 			}
 		}
-		if _, err := q.Exec(c, `UPDATE effective_access_grants SET permissions = $2, can_reply = $3, grant_version = grant_version + 1, updated_at = now() WHERE id = $1`,
+		if _, err := q.Exec(c, `UPDATE effective_access_grants SET permissions = $2, can_reply = $3, serving_review_pending = false, serving_review_withheld = '{}', serving_backfilled_keys = NULL,
+		                        grant_version = grant_version + 1, updated_at = now() WHERE id = $1`,
 			grant, clean, has("conversation.reply")); err != nil {
 			return err
 		}
 		return s.audit(c, q, &tenant, "hub.grant.serving_changed", "hub_grant", grant, map[string]any{"hub_id": hub, "user_id": user, "permissions": clean})
+	})
+}
+
+// KeepServingReview answers the review of a grant marked by migration 000226 by keeping it exactly as it is: the keys stay (only what the Hub inbox
+// already gave), the mark goes. Needs a live grant that is marked; audited with what was kept and what stays withheld.
+func (s *Service) KeepServingReview(ctx context.Context, hub, tenant, user uuid.UUID) error {
+	return s.tx(ctx, func(c context.Context, q platformdb.Querier) error {
+		if err := s.guard(c, q, hub); err != nil {
+			return err
+		}
+		var id uuid.UUID
+		var status string
+		var pending bool
+		var keys, withheld []string
+		if err := q.QueryRow(c, `SELECT id, status, serving_review_pending, permissions, serving_review_withheld FROM effective_access_grants
+		                         WHERE hub_id = $1 AND tenant_id = $2 AND user_id = $3 FOR UPDATE`, hub, tenant, user).Scan(&id, &status, &pending, &keys, &withheld); err != nil {
+			return mapNoRows(err, "user %s has no grant on tenant %s in hub %s", user, tenant, hub)
+		}
+		if status != "active" {
+			return invalid("the grant is %s", status)
+		}
+		if !pending {
+			return nil // idempotent
+		}
+		if _, err := q.Exec(c, `UPDATE effective_access_grants SET serving_review_pending = false, serving_review_withheld = '{}', serving_backfilled_keys = NULL, updated_at = now() WHERE id = $1`, id); err != nil {
+			return err
+		}
+		return s.audit(c, q, &tenant, "hub.grant.review_kept", "hub_grant", id, map[string]any{"hub_id": hub, "user_id": user, "permissions": keys, "not_granted": withheld})
 	})
 }
 

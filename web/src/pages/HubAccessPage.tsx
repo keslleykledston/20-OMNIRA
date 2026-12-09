@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  describeHubAccessError, hubAccessAPI,
-  type AccessAgent, type AccessInstance, type AccessInvitation, type AccessMode, type AccessOverview, type AccessPerson,
+  describeHubAccessError, hubAccessAPI, servingKeyLabels,
+  type AccessAgent, type AccessGrant, type AccessInstance, type AccessInvitation, type AccessMode, type AccessOverview, type AccessPerson,
 } from '../lib/hub';
 import { handleUnauthorized, isUnauthorized } from '../lib/session';
 import { useMyHubs } from '../hooks/useMyHubs';
@@ -61,6 +61,11 @@ export default function HubAccessPage() {
   const setAccess = useMutation({
     mutationFn: (v: { user: string; tenant: string; mode: AccessMode }) => hubAccessAPI.setAccess(hubId, v.user, v.tenant, v.mode),
     onSuccess: () => { setNotice(null); void refresh(); },
+    onError: fail,
+  });
+  const keepReviewed = useMutation({
+    mutationFn: (v: { user: string; tenant: string }) => hubAccessAPI.keepReviewed(hubId, v.user, v.tenant),
+    onSuccess: () => ok('Acesso mantido como estava. Para liberar anexos e a ficha do contato, escolha o modo de novo.'),
     onError: fail,
   });
   const invite = useMutation({
@@ -133,8 +138,9 @@ export default function HubAccessPage() {
         {overview.isLoading && <LoadingState message="Carregando acessos…" />}
         {overview.isError && !isUnauthorized(overview.error) && <ErrorState message={describeHubAccessError(overview.error)} action={{ label: 'Tentar novamente', onClick: () => void overview.refetch() }} />}
         {data && tab === 'agents' && (
-          <AgentsTab data={data} busy={setAccess.isPending || setManage.isPending} adding={invite.isPending}
+          <AgentsTab data={data} busy={setAccess.isPending || setManage.isPending || keepReviewed.isPending} adding={invite.isPending}
             onSet={(user, tenant, mode) => setAccess.mutate({ user, tenant, mode })}
+            onKeep={(user, tenant) => keepReviewed.mutate({ user, tenant })}
             onManage={(user, tenant, can) => setManage.mutate({ user, tenant, can })}
             onInvite={(email, access) => invite.mutate({ email, access })}
             onCancelInvite={(id) => revokeInvite.mutate(id)}
@@ -154,7 +160,7 @@ export default function HubAccessPage() {
         {data && tab === 'audit' && <AuditPanel hubId={hubId} instances={data.instances} />}
         {data && tab === 'pools' && <PoolsPanel hubId={hubId} agents={data.agents} instances={data.instances} />}
         {tab === 'companies' && hub.can_manage_companies && (
-          <CompaniesPanel hubId={hubId} extra={(tenantId) => {
+          <CompaniesPanel hubId={hubId} hubName={hub.name} extra={(tenantId) => {
             const inst = data?.instances.find((i) => i.tenant_id === tenantId);
             return inst ? <AdminsSection instance={inst} adding={addAdmin.isPending} onAdd={(tenant, email) => addAdmin.mutate({ tenant, email })} onRemove={(i, p) => setRemoveAdmin({ instance: i, person: p })} /> : null;
           }} />
@@ -252,9 +258,49 @@ function PendingInvitations({ items, nameOf, onCancel }: { items: AccessInvitati
   );
 }
 
-function AgentsTab({ data, busy, adding, onSet, onManage, onInvite, onCancelInvite, onRemove, onOpen }: {
+// What a mode means, in the words the panel uses (provisioning.PanelModePresets: leitura / atendimento), always inside the instance's queues.
+export function ModeLegend() {
+  return (
+    <div className="rounded-control border border-border-subtle bg-surface-muted px-3 py-2 text-xs text-text-secondary" aria-label="O que cada acesso permite">
+      <p><span className="font-medium text-text-primary">Só leitura:</span> vê as conversas das filas que o contrato da instância cobre, abre os anexos recebidos e a ficha do contato. Não assume nem responde.</p>
+      <p className="mt-1"><span className="font-medium text-text-primary">Ler e responder:</span> o mesmo, e também assume, responde e transfere para um colega do hub as conversas dessas filas.</p>
+      <p className="mt-1">Nenhum modo libera grupos de WhatsApp, finalizar atendimento, chamados ou outras filas: isso é combinado no contrato e definido pela plataforma.</p>
+    </div>
+  );
+}
+
+// The queues the contract covers, in one line (what the modes reach).
+export function queueScopeText(i: AccessInstance): string {
+  const qs = i.queue_scope;
+  if (!qs) return '';
+  switch (qs.mode) {
+    case 'all': return 'Todas as filas';
+    case 'legacy_all': return 'Todas as filas (contrato antigo: revisar)';
+    case 'none': return 'Nenhuma fila';
+    default: {
+      const names = (i.queues ?? []).map((q) => q.name);
+      return names.length ? `Filas: ${names.join(', ')}` : `${qs.queue_ids.length} filas específicas`;
+    }
+  }
+}
+
+// A grant marked by migration 000226: what it can do now, what it did not get, and the two answers.
+function ReviewNote({ grant, name, busy, onKeep, onApply }: { grant: AccessGrant; name: string; busy: boolean; onKeep: () => void; onApply: () => void }) {
+  return (
+    <div role="status" className="mt-1 rounded-control border border-status-warning-border bg-status-warning-soft px-2 py-1 text-xs text-status-warning" aria-label={`Revisão pendente — ${name}`}>
+      <p>Revisar: acesso antigo, mantido só com o que já fazia ({servingKeyLabels(grant.keys) || 'nada no Workspace'}). Não liberado: {servingKeyLabels(grant.review_withheld)}.</p>
+      <div className="mt-1 flex flex-wrap gap-2">
+        <button type="button" disabled={busy} onClick={onKeep} className="font-medium underline-offset-2 hover:underline">Manter como está</button>
+        <button type="button" disabled={busy} onClick={onApply} className="font-medium underline-offset-2 hover:underline">Liberar o modo completo</button>
+      </div>
+    </div>
+  );
+}
+
+function AgentsTab({ data, busy, adding, onSet, onKeep, onManage, onInvite, onCancelInvite, onRemove, onOpen }: {
   data: AccessOverview; busy: boolean; adding: boolean;
   onSet: (user: string, tenant: string, mode: AccessMode) => void;
+  onKeep: (user: string, tenant: string) => void;
   onManage: (user: string, tenant: string, can: boolean) => void;
   onInvite: (email: string, access: { tenant_id: string; mode: 'read' | 'reply' }[]) => void;
   onCancelInvite: (id: string) => void;
@@ -267,6 +313,7 @@ function AgentsTab({ data, busy, adding, onSet, onManage, onInvite, onCancelInvi
     <section className="space-y-4" aria-label="Agentes e permissões">
       <InvitePanel instances={instances} busy={adding} onInvite={onInvite} />
       <PendingInvitations items={data.invitations ?? []} nameOf={nameOf} onCancel={onCancelInvite} />
+      <ModeLegend />
       {data.agents.length === 0 && <EmptyState title="Nenhum agente neste Hub" description="Adicione um agente e depois defina em quais instâncias ele atua." />}
       {data.agents.length > 0 && instances.length === 0 && <EmptyState title="Nenhuma instância" description="Crie uma instância na aba Instâncias para poder liberar agentes." />}
       {data.agents.length > 0 && instances.length > 0 && (
@@ -280,6 +327,10 @@ function AgentsTab({ data, busy, adding, onSet, onManage, onInvite, onCancelInvi
                   <th key={i.tenant_id} scope="col" className="px-3 py-2 font-medium">
                     {i.name}
                     {i.tenant_status !== 'active' || i.contract_status !== 'active' ? <span className="block text-xs font-normal text-status-danger">Suspensa</span> : null}
+                    {i.queue_scope && <span className="block text-xs font-normal text-text-tertiary">{queueScopeText(i)}</span>}
+                    {(i.ceiling_missing ?? []).includes('conversation.read') && (
+                      <span className="block text-xs font-normal text-status-warning">O contrato não libera o atendimento no Workspace (só a visão do Hub)</span>
+                    )}
                   </th>
                 ))}
               </tr>
@@ -287,6 +338,7 @@ function AgentsTab({ data, busy, adding, onSet, onManage, onInvite, onCancelInvi
             <tbody>
               {data.agents.map((a) => {
                 const cell = new Map(a.grants.map((g) => [g.tenant_id, g.mode]));
+                const grantOf = new Map(a.grants.map((g) => [g.tenant_id, g]));
                 const manages = new Map(a.grants.map((g) => [g.tenant_id, !!g.can_manage]));
                 const direct = a.direct_instances.map((t) => nameOf.get(t) ?? 'outra instância');
                 return (
@@ -316,6 +368,13 @@ function AgentsTab({ data, busy, adding, onSet, onManage, onInvite, onCancelInvi
                             className="h-9 w-full rounded-control border border-border-light bg-surface px-2 text-sm text-text-primary focus-visible:ring-2 focus-visible:ring-accent-primary">
                             {(Object.keys(MODE_LABEL) as AccessMode[]).map((m) => <option key={m} value={m}>{MODE_LABEL[m]}</option>)}
                           </select>
+                          {(() => {
+                            const g = grantOf.get(i.tenant_id);
+                            return g?.review_pending && !locked ? (
+                              <ReviewNote grant={g} name={`${a.email || a.name} em ${i.name}`} busy={busy}
+                                onKeep={() => onKeep(a.user_id, i.tenant_id)} onApply={() => onSet(a.user_id, i.tenant_id, g.mode)} />
+                            ) : null;
+                          })()}
                           {value !== 'none' && (i.management_scopes ?? []).length > 0 && !locked && (
                             <label className="mt-1 flex items-center gap-1.5 text-xs text-text-secondary">
                               <input type="checkbox" checked={manages.get(i.tenant_id) ?? false} disabled={busy}

@@ -209,6 +209,37 @@ describe('HubAccessPage', () => {
     await waitFor(() => expect(vi.mocked(axios.get).mock.calls.some((c) => String(c[0]).endsWith('/hubs/hub-2/access'))).toBe(true));
   });
 
+  it('says what each mode means, which queues each instance covers, and when the contract does not open the Workspace', async () => {
+    ov.instances[0] = { ...ov.instances[0], queue_scope: { mode: 'listed', queue_ids: ['q1'], needs_review: false }, queues: [{ id: 'q1', name: 'Suporte' }], ceiling_missing: [] };
+    ov.instances[2] = { ...ov.instances[2], queue_scope: { mode: 'legacy_all', queue_ids: [], needs_review: true }, ceiling_missing: ['conversation.read', 'media.read'] };
+    renderAt(<HubAccessPage />);
+    const legend = await screen.findByLabelText('O que cada acesso permite');
+    expect(legend).toHaveTextContent(/Só leitura:.*anexos.*ficha do contato.*Não assume nem responde/);
+    expect(legend).toHaveTextContent(/Ler e responder:.*assume, responde e transfere para um colega/);
+    const table = await screen.findByRole('table');
+    expect(within(table).getByText('Filas: Suporte')).toBeInTheDocument();
+    expect(within(table).getByText(/contrato antigo: revisar/)).toBeInTheDocument();
+    expect(within(table).getByText(/não libera o atendimento no Workspace/)).toBeInTheDocument();
+  });
+
+  it('a grant marked by migration 000226 says what it kept and what it did not get; keep or apply the mode', async () => {
+    ov.agents[1] = { ...ov.agents[1], grants: [{ tenant_id: 'A', mode: 'reply', keys: ['conversation.read', 'conversation.claim', 'conversation.reply', 'conversation.transfer'], review_pending: true, review_withheld: ['contact.read', 'media.read'] }, { tenant_id: 'C', mode: 'read' }] };
+    vi.mocked(axios.post).mockResolvedValue({ data: {} });
+    vi.mocked(axios.put).mockResolvedValue({ data: {} });
+    renderAt(<HubAccessPage />);
+    const note = await screen.findByLabelText('Revisão pendente — x@k3g.com em Alfa');
+    expect(note).toHaveTextContent(/ver as conversas, assumir conversas, responder, transferir para colega/);
+    expect(note).toHaveTextContent(/Não liberado: ver a ficha do contato, abrir anexos recebidos/);
+    expect(screen.queryByLabelText('Revisão pendente — x@k3g.com em Gama')).toBeNull();
+    await userEvent.click(within(note).getByRole('button', { name: 'Manter como está' }));
+    await waitFor(() => expect(axios.post).toHaveBeenCalled());
+    expect(String(vi.mocked(axios.post).mock.calls[0][0])).toMatch(/\/hubs\/hub-1\/access\/agents\/u-x\/instances\/A\/review\/keep$/);
+    await userEvent.click(within(note).getByRole('button', { name: 'Liberar o modo completo' }));
+    await waitFor(() => expect(axios.put).toHaveBeenCalled());
+    expect(String(vi.mocked(axios.put).mock.calls[0][0])).toMatch(/\/access\/agents\/u-x\/instances\/A$/);
+    expect(vi.mocked(axios.put).mock.calls[0][1]).toMatchObject({ mode: 'reply' });
+  });
+
   it('labels', () => {
     expect(instanceLabel(0)).toBe('Nenhuma instância');
     expect(instanceLabel(1)).toBe('Uma instância');

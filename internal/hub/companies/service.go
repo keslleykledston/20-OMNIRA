@@ -65,7 +65,9 @@ type Company struct {
 	// QueueScope — which of the company's queues the Hub serves (migration 000216): all | listed | none, or legacy_all (needs_review) for a
 	// contract that predates the explicit choice. A new company starts with none.
 	QueueScope hubdomain.QueueScope `json:"queue_scope"`
-	CreatedAt  time.Time            `json:"created_at"`
+	// Queues: every queue of the company (id, name), so the operator can choose specific queues and read what a listed scope names.
+	Queues    []QueueRef `json:"queues"`
+	CreatedAt time.Time  `json:"created_at"`
 	// InitialAdmin is set only in the answer of a creation that named a first administrator: always InitialAdminRequested.
 	InitialAdmin string `json:"initial_admin,omitempty"`
 }
@@ -181,6 +183,39 @@ func scanCompany(row pgx.Row) (Company, error) {
 	return co, err
 }
 
+type QueueRef struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+// withQueues fills each company's queues (the operator's session is a system session: only these companies, the hub's own contracts).
+func withQueues(ctx context.Context, q platformdb.Querier, cos []Company) error {
+	if len(cos) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, len(cos))
+	idx := map[uuid.UUID]int{}
+	for i := range cos {
+		ids[i] = cos[i].ID
+		idx[cos[i].ID] = i
+		cos[i].Queues = []QueueRef{}
+	}
+	rows, err := q.Query(ctx, `SELECT tenant_id, id, name FROM queues WHERE tenant_id = ANY($1::uuid[]) ORDER BY lower(name), id`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t uuid.UUID
+		var ref QueueRef
+		if err := rows.Scan(&t, &ref.ID, &ref.Name); err != nil {
+			return err
+		}
+		cos[idx[t]].Queues = append(cos[idx[t]].Queues, ref)
+	}
+	return rows.Err()
+}
+
 // withCapabilities fills the EFFECTIVE value of every known switch (default on, except the ones that start off).
 func withCapabilities(ctx context.Context, q platformdb.Querier, cos []Company) error {
 	if len(cos) == 0 {
@@ -240,6 +275,9 @@ func (s *Service) List(ctx context.Context, operator, hub uuid.UUID) ([]Company,
 			return err
 		}
 		rows.Close()
+		if err := withQueues(c, q, out); err != nil {
+			return err
+		}
 		return withCapabilities(c, q, out)
 	})
 	if out == nil {
@@ -258,6 +296,9 @@ func (s *Service) get(ctx context.Context, q platformdb.Querier, hub, tenant uui
 		return Company{}, err
 	}
 	list := []Company{co}
+	if err := withQueues(ctx, q, list); err != nil {
+		return Company{}, err
+	}
 	if err := withCapabilities(ctx, q, list); err != nil {
 		return Company{}, err
 	}
