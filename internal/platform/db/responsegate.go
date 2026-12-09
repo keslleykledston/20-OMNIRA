@@ -81,6 +81,9 @@ func (g *ResponseGate) Flush() {
 // Unwrap lets http.ResponseController reach the real writer (deadlines).
 func (g *ResponseGate) Unwrap() http.ResponseWriter { return g.w }
 
+// Passthrough stops holding the response: the transaction it was waiting for has been committed (ReleaseSession), there is nothing left to confirm.
+func (g *ResponseGate) Passthrough() { g.startStreaming() }
+
 func (g *ResponseGate) startStreaming() {
 	if g.streaming {
 		return

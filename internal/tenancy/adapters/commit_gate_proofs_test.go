@@ -414,4 +414,78 @@ func TestCommitGateProofs(t *testing.T) {
 			t.Fatalf("the transaction stayed open %v with a stalled client", took)
 		}
 	})
+	t.Run("a handler that releases the session before streaming does not hold a connection while a slow client reads", func(t *testing.T) {
+		// Inbox media is authorized and opened inside the request transaction and then streamed; for a file over the gate limit that kept the connection
+		// idle in transaction until the client finished or WriteTimeout cut it (LAB: 15.0 s per stalled client). The handler is done with the database once
+		// the file is open: ReleaseSession commits and returns the connection, and the gate stops holding (nothing left to confirm).
+		e := newGateEnv(t, 2)
+		srv := httptest.NewUnstartedServer(e.handler(func(w http.ResponseWriter, r *http.Request) {
+			if err := e.insert(r.Context(), 31); err != nil {
+				http.Error(w, "db", http.StatusInternalServerError)
+				return
+			}
+			if err := platformdb.ReleaseSession(r.Context(), w); err != nil {
+				http.Error(w, "release", http.StatusInternalServerError)
+				return
+			}
+			chunk := bytes.Repeat([]byte("z"), 1<<20)
+			for i := 0; i < 256; i++ { // far more than the socket buffers can take: the client never reads
+				if _, err := w.Write(chunk); err != nil {
+					return
+				}
+			}
+		}))
+		srv.Config.WriteTimeout = 8 * time.Second
+		srv.Start()
+		defer srv.Close()
+		conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_, _ = conn.Write([]byte("GET /big HTTP/1.1\r\nHost: x\r\n\r\n"))
+		deadline := time.Now().Add(3 * time.Second)
+		for e.count(t, 31) == 0 && time.Now().Before(deadline) { // committed by the release, while the handler is still writing
+			time.Sleep(10 * time.Millisecond)
+		}
+		if e.count(t, 31) != 1 {
+			t.Fatal("the write was not committed by the release")
+		}
+		time.Sleep(500 * time.Millisecond) // the handler is now blocked writing to a client that does not read, well before WriteTimeout (8 s)
+		if n := e.app.Stat().AcquiredConns(); n != 0 {
+			t.Fatalf("%d connections checked out while the response streams to a stalled client", n)
+		}
+		var idleTx int
+		if err := e.owner.QueryRow(context.Background(), `SELECT count(*) FROM pg_stat_activity WHERE state LIKE 'idle in transaction%' AND datname = current_database()`).Scan(&idleTx); err != nil || idleTx != 0 {
+			t.Fatalf("sessions idle in transaction: %d (%v)", idleTx, err)
+		}
+	})
+
+	t.Run("ReleaseSession reports a commit the database refuses, and the client is told so", func(t *testing.T) {
+		e := newGateEnv(t, 2)
+		if _, err := e.owner.Exec(context.Background(), `INSERT INTO `+e.table+`(id) VALUES (41)`); err != nil {
+			t.Fatal(err)
+		}
+		rec := e.serve(context.Background(), func(w http.ResponseWriter, r *http.Request) {
+			if err := e.insert(r.Context(), 41); err != nil { // the unique key is checked at COMMIT
+				http.Error(w, "db", http.StatusInternalServerError)
+				return
+			}
+			if err := platformdb.ReleaseSession(r.Context(), w); err != nil {
+				http.Error(w, "release failed", http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte("streamed"))
+		})
+		if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "streamed") {
+			t.Fatalf("the client was told %d %q about a commit the database refused", rec.Code, rec.Body.String())
+		}
+		e.noLeak(t)
+	})
+
+	t.Run("ReleaseSession outside a request session does nothing", func(t *testing.T) {
+		if err := platformdb.ReleaseSession(context.Background(), httptest.NewRecorder()); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
