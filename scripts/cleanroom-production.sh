@@ -118,13 +118,15 @@ chmod 600 "$WORK/prod.env"
 SECRETS_RE="$CLIENT_SECRET|$(grep -E '^(POSTGRES_PASSWORD|OMNIRA_APP_DB_PASSWORD|OMNIRA_SESSION_CTX_KEY)=' "$WORK/prod.env" | cut -d= -f2 | paste -sd'|')"
 
 cat >"$WORK/edge.conf" <<'EOF'
-# Stand-in for the external NPM: TLS termination in front of Keycloak and of the web container.
+# Stand-in for the external NPM: TLS termination in front of Keycloak and of the web container. Upstreams resolve per request (Docker DNS),
+# so the proxy starts before web exists - like the real NPM, which never waits for the stack.
+resolver 127.0.0.11 valid=5s ipv6=off;
 server { listen 443 ssl; server_name auth.pv.test; ssl_certificate /tls/server.pem; ssl_certificate_key /tls/server.key;
   proxy_buffer_size 128k; proxy_buffers 4 256k; proxy_busy_buffers_size 256k;
-  location / { proxy_pass http://keycloak:8888; proxy_set_header Host $host; proxy_set_header X-Forwarded-Proto https; proxy_set_header X-Forwarded-For $remote_addr; } }
+  location / { set $kc http://keycloak:8888; proxy_pass $kc; proxy_set_header Host $host; proxy_set_header X-Forwarded-Proto https; proxy_set_header X-Forwarded-For $remote_addr; } }
 server { listen 443 ssl; server_name app.pv.test; ssl_certificate /tls/server.pem; ssl_certificate_key /tls/server.key;
   proxy_buffer_size 128k; proxy_buffers 4 256k; proxy_busy_buffers_size 256k;
-  location / { proxy_pass http://web:80; proxy_set_header Host $host; proxy_set_header X-Forwarded-Proto https; proxy_set_header X-Forwarded-For $remote_addr; } }
+  location / { set $web http://web:80; proxy_pass $web; proxy_set_header Host $host; proxy_set_header X-Forwarded-Proto https; proxy_set_header X-Forwarded-For $remote_addr; } }
 EOF
 write_override() {   # $1 = image tag of api/worker
   cat >"$WORK/pv.yml" <<YML
@@ -158,7 +160,6 @@ services:
     ports: ["127.0.0.1:$EDGE:443"]
     volumes: ["$WORK/edge.conf:/etc/nginx/conf.d/default.conf:ro", "$WORK/tls:/tls:ro"]
     networks: { omnira-network: { aliases: [auth.pv.test, app.pv.test] } }
-    depends_on: [keycloak, web]
 YML
 }
 
@@ -206,7 +207,9 @@ PG_CONTAINER=$(docker inspect -f '{{.Name}}' "$PGC" | tr -d /) DB_NAME=omnira_pv
 ok "session context: $(q 'select public.ctx_mode_public()') (key installed by migrate from OMNIRA_SESSION_CTX_KEY)"
 # $FROM_REF images predate outbound/ in the image: the worker must create the nested mountpoint before the api mounts the volume read-only
 dc up -d --no-build worker >>"$LOG" 2>&1 || die "worker v1"
-dc up -d --no-build --wait --wait-timeout 600 keycloak api worker web edge >>"$LOG" 2>&1 || die "v1 stack did not become healthy"
+# like production: the identity provider and its TLS edge are up before the api (it reads the OIDC discovery at boot)
+dc up -d --no-build --wait --wait-timeout 600 keycloak edge >>"$LOG" 2>&1 || die "keycloak/edge not up"
+dc up -d --no-build --wait --wait-timeout 600 api worker web >>"$LOG" 2>&1 || die "v1 stack did not become healthy"
 ok "v1 healthy: $(dc ps --format '{{.Service}}={{.Health}}' api worker web keycloak | paste -sd' ')"
 CURL=(curl -sS --max-time 20 --cacert "$WORK/tls/ca.pem" --connect-to auth.pv.test:443:127.0.0.1:"$EDGE" --connect-to app.pv.test:443:127.0.0.1:"$EDGE")
 api_healthz() { dc exec -T api wget -qO- http://localhost:8080/healthz; }
