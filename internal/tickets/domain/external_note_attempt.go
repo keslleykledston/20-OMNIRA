@@ -9,8 +9,9 @@ import (
 // ExternalNoteAttempt is the durable record of ONE attempt to add a note to an external (CRM) ticket. It reuses AttemptState. The note's text is never kept
 // here: RequestHash fingerprints it (with the ticket and the visibility) and ContentChars is its size.
 //
-// Unlike a status change, a note has no read-back the application could use to settle an uncertain result (the CRM's ticket read does not carry the timeline),
-// so AttemptOutcomeUnknown is final for the application: a person checks the ticket in the CRM, and sending again is an explicit new attempt (new key).
+// Unlike a status change, a note has no read-back by id that settles an uncertain result (the CRM's ticket read does not carry the timeline). The timeline
+// itself can be READ (ReconcileFollowupByRead adopts the id of a follow-up found exactly once), but nothing is ever sent again by the application: what the read
+// cannot prove is for a person to check in the CRM, and sending again is an explicit new attempt (new key).
 type ExternalNoteAttempt struct {
 	ID               uuid.UUID
 	TenantID         uuid.UUID
@@ -30,7 +31,7 @@ type ExternalNoteAttempt struct {
 	// Sizes only, never content. Both 0 for a plain note.
 	MessageCount    int
 	AttachmentCount int
-	// ManualResolution: the person's decision after checking the CRM (the CRM has no documented read-back). A record, never a send.
+	// ManualResolution: the person's decision after checking the CRM (after the automatic read of the timeline could not settle it). A record, never a send.
 	ManualResolution *ManualResolution
 	ResolvedByUserID *uuid.UUID
 	ResolvedAt       *time.Time

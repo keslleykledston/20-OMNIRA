@@ -145,8 +145,10 @@ Regras (cada uma tem teste):
 
 **Pendências conhecidas (dependem do CRM de homologação ou de decisão):**
 
-1. **Não existe leitura da timeline do CRM no contrato** (nenhum `GET .../timeline`). Por isso "Conferir no CRM" é uma decisão **manual e auditada**, não uma
-   conferência automática. Se a equipe do CRM expuser essa leitura, ela pode alimentar a mesma tela sem mudar o modelo.
+1. **A leitura da timeline existe no contrato** (`GET /api/support/tickets/{id}/timeline`, no OpenAPI 1.61.1; `docs/architecture/K3G-CRM-INTEGRATION.md` §1.1
+   registra uma leitura ao vivo, chamado 28180, com `id`, `eventId`, `author`, `date`, `type`, `content`, `isPrivate`, `attachments`). O que **não** está
+   confirmado é o **envelope da lista** (o OpenAPI diz só `JsonValue`) e as chaves dos itens de `attachments`. "Conferir no CRM" lê essa timeline
+   primeiro (§6.1) e só cai para a decisão manual e auditada quando a leitura falha, o formato é desconhecido ou o resultado é ambíguo.
 2. O formato exato de `failures[]` e de `attachments[]` na resposta do upload é inferido do contrato (a casagem é por **nome do arquivo**; nomes gerados e
    únicos por pedido). Confirmar no `api-homol`, inclusive o que acontece com o mesmo nome em dois pedidos.
 3. Tempo-limite do upload: 3 minutos por pedido (`uploadTimeout`). Confirmar se o CRM aguenta 25 MiB nesse prazo.
@@ -168,6 +170,48 @@ Regras (cada uma tem teste):
 | A10 | Revogação | revogar a concessão e tentar enviar/reenviar | `403`/`404`; nada chega ao CRM |
 | A11 | CRM indisponível | CRM fora do ar ao confirmar | "Resultado incerto" (nada confirmado), os arquivos não vão; sem repetição automática |
 | A12 | Arquivo bloqueado | arquivo em quarentena ou infectado | a caixa de seleção vem desabilitada; se forçado, `422 ATTACHMENT_REFUSED` e nada gravado |
+
+### 6.1 "Conferir no CRM": leitura automática da timeline (FIXTURE até executar contra o CRM de homologação)
+
+Estado: **FIXTURE**. Conector (`k3g_ticketing_timeline_test.go`), caso de uso (`reconcile_followup_by_read_test.go`, cenários C e D) e rota com Postgres real
+(`serving_erp_followup_read_integration_test.go`, `scripts/test-integration-one.sh ./internal/hub/adapters 'TestFollowup|TestNoteOnTheCRM'`) foram provados só contra
+um servidor HTTP **falso**. A rota é a mesma de antes: `POST .../reconcile` com `{"decision":"auto"}` (`exists`/`missing` continuam sendo a decisão da pessoa).
+
+Regras (cada uma tem teste):
+
+- **Só leitura.** Um `GET`, uma tentativa, mesma política de rede do conector. Nunca envia nada, nunca reenvia; mesma permissão e mesma porta das rotas do
+  follow-up (`ticket.update` + dono da conversa ou `conversation.manage`); o chamado é sempre o da conversa; auditoria `ticket.followup_read_checked` só com
+  ids, contagens e o veredito (nunca texto, nome de arquivo ou resposta do CRM).
+- **Leitura estrita, falha fechada.** Aceita um array na raiz ou um objeto com **um** de `items` / `timeline`; qualquer outra coisa, JSON inválido, item que não
+  é objeto, lista não vazia sem nenhum `id`/`eventId`, resposta acima de 4 MiB ou de 2000 itens é `UNEXPECTED_FORMAT` (nunca "lista vazia"). Só lê as chaves
+  `id`, `eventId`, `content`, `isPrivate`, `attachments` (+ `date` se RFC 3339). Não há paginação no OpenAPI: lê só a primeira página e marca **cortada** se a
+  resposta disser que há mais (`nextCursor`, `hasMore` ou `total` maior que a lista). Em lista cortada, "ausente" não prova nada.
+- **Follow-up com id e arquivos incertos:** acha o item cujo `id` ou `eventId` é o id guardado. Arquivo listado ali **com id próprio do CRM** → confirmado
+  (`match: name`, "provável": a casagem é pelo **nome gerado**, uma inferência, e o id do anexo no CRM é guardado). Arquivo ausente de um item que **lista** seus
+  anexos, em lista não cortada → "não encontrado": vira `rejeitado` (`NOT_FOUND_IN_CRM`) e **só** sai por "Tentar de novo estes arquivos" (ação explícita, só
+  esse arquivo, mesmo `followupId`). Item sem a chave `attachments`, item ausente, dois itens com o id, arquivo sem id próprio ou nome repetido: nada é decidido.
+- **Follow-up sem id (a resposta se perdeu):** o OMNIRA não guarda o texto, só a impressão digital (tenant, chamado, visibilidade, texto, arquivos). Cada item
+  vira candidato **só** se a mesma impressão, recalculada com o `content` e o `isPrivate` do item, for igual à da tentativa (aparam-se espaços das pontas e
+  normalizam-se quebras de linha; mais nada). **Exatamente um** candidato (e lista não cortada, e nenhum item que não pôde ser comparado) → adota o id do
+  CRM, a tentativa vira confirmada e os arquivos (que nunca foram enviados) podem ser enviados por pedido explícito. **Zero** → "não encontrado", **só uma
+  dica**: se o CRM reescrever o texto (HTML, espaços) nenhum item casa nunca, então nada é gravado e a pessoa ainda confirma ("não está no CRM") antes de uma chave
+  nova. **Dois ou mais** → ambíguo. Item mais velho que a tentativa (data RFC 3339, com 5 min de folga) ou com id que já é de outra tentativa do mesmo chamado
+  nunca é candidato.
+- **Falha** (5xx, timeout, credencial, formato) → "não foi possível ler": nada muda e a decisão manual continua aberta.
+
+Homologação (passos **H0–H6**, todos pendentes; marcar o que o `api-homol` devolveu):
+
+| # | Passo | Esperado / a registrar |
+|---|---|---|
+| H0 | `GET /api/support/tickets/{id}/timeline` no chamado de teste (token de leitura, `curl`, **sem corpo**): **registrar o corpo real, apagando nomes e telefones** | **confirma o formato**: envelope da lista (array na raiz, `items`, `timeline` ou outro), chaves de cada item, se `isPrivate` e `content` vêm sempre, formato de `date`, forma dos itens de `attachments` (`id`, `name`; tem `size`/`mime`/`eventId`?), se há paginação (`nextCursor`/`page`) e o limite. Se o envelope for outro, o conector falha fechado ("não foi possível ler") até ser ajustado: **não** adaptar o conector sem registrar aqui |
+| H1 | Criar o follow-up (A1) e ler de novo | o item novo aparece **uma vez**; `content` igual ao enviado (ou como o CRM o reescreve: HTML? espaços? quebras de linha?); `isPrivate` correto |
+| H2 | Cenário C: pedido `POST …/timeline` que o CRM grava e cuja resposta se perde (cortar a rede depois do envio) → "Conferir no CRM" | acha 1 item, adota o id, vira "Enviado"; **nenhum** `POST` novo; se o `content` vier reescrito, vira "não encontrado": registrar e **não** liberar a leitura automática de follow-up sem id |
+| H3 | Cenário D: upload gravado e resposta perdida → "Conferir no CRM" | arquivos listados no item viram "Enviado" com o id do anexo; **nenhum** upload novo; registrar o nome que o CRM mostra (igual ao gerado?) |
+| H4 | Arquivo que o CRM nunca recebeu → "Conferir no CRM" | "não encontrado"; "Tentar de novo estes arquivos" envia só esse, ao mesmo registro |
+| H5 | Mesmo texto enviado duas vezes → "Conferir no CRM" no que se perdeu | ambíguo (2 candidatos): nada adotado |
+| H6 | Token sem permissão de leitura da timeline | "não foi possível ler"; registrar o código HTTP (401 ou 403) |
+
+Até H0–H6 serem executadas o estado é **FIXTURE**: a leitura automática está provada só contra o servidor falso e **não** está homologada.
 
 A confirmar no CRM de homologação (hoje suposições do FIXTURE): se `eventId` volta sempre preenchido para arquivos associados; o código HTTP para
 `followupId` inexistente (assumido 400/404); o limite real de tamanho e de quantidade por pedido; se um mesmo arquivo enviado duas vezes cria dois anexos

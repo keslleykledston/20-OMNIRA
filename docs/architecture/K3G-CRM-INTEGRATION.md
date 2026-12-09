@@ -32,7 +32,7 @@ VERIFIED LIVE (já observado contra o CRM real, em rodada anterior documentada) 
 | ler chamado | `GET /api/support/tickets/{id}` | sim (GET, DELETE) | `{ticket:{...}}` | VERIFIED LIVE |
 | mudar status | `PUT /api/support/tickets/{id}/status` `{status:int}` | sim | — | VERIFIED LIVE (6-H1) |
 | **listar chamados da empresa** (novo) | `GET /api/support/tickets?companyId=&status=&page=&pageSize=` | caminho sim, query **não declarada** | paginação `page/pageSize/total/totalPages` VERIFIED LIVE; **chave do array `tickets` e campo `name` NOT VERIFIED** | FIXTURE |
-| (não usado) | `GET /api/support/tickets/{id}/timeline` | sim | itens `id,eventId,author,date,type,content,isPrivate,attachments` | VERIFIED LIVE (2 entradas no 28180), não consumido |
+| leitura da timeline (conferir follow-up incerto) | `GET /api/support/tickets/{id}/timeline` | sim | itens `id,eventId,author,date,type,content,isPrivate,attachments`; **envelope da lista e chaves de `attachments[]` NOT VERIFIED** | itens VERIFIED LIVE (2 entradas no 28180); consumido por `GetTicketTimeline` (FIXTURE; falha fechada em formato desconhecido; roteiro H0–H6 em `docs/ops/K3G-CRM-HOMOLOGATION.md` §6.1) |
 
 **Divergências registradas:** nenhum caminho usado falta no spec. Divergência de **formato**: o spec não descreve os corpos nem a query. Filtros
 `statusId`, `updatedAfter`, `updated_after` são aceitos sem erro mas **não filtram** (ADR-0013), e por isso não são usados. `/api/companies` e

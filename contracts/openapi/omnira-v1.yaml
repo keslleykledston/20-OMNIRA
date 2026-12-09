@@ -790,13 +790,26 @@ paths:
     post:
       operationId: reconcileExternalTicketFollowup
       tags: [Tickets]
-      summary: Record what a person found in the CRM for an uncertain follow-up or uncertain files ("Conferir no CRM")
+      summary: '"Conferir no CRM": read the CRM timeline to settle an uncertain follow-up or files (decision auto), or record what a person found (exists / missing)'
       description: |
-        Nothing is sent to the CRM: the decision is recorded and audited (who, when, what; never the content). `scope: followup` resolves a follow-up in
-        `outcome_unknown` (`exists`: it is in the CRM, but OMNIRA has no id to attach files to, so files are attached by hand in the CRM; `missing`:
-        a new attempt with a new Idempotency-Key is allowed). `scope: files` resolves the `uncertain` files given (or all of them when `file_ids` is
-        omitted): `exists` marks them confirmed by a person; `missing` marks them rejected (`MANUAL_NOT_FOUND`) so they may be retried. The CRM contract
-        has no read of the timeline, so OMNIRA cannot check by itself.
+        NOTHING is sent to the CRM in any mode; the decision or the reading is audited (ids, counts and the verdict; never the content).
+
+        `decision: auto` READS the CRM ticket's timeline (`GET /api/support/tickets/{id}/timeline`, one attempt) and settles only what it can prove; `scope`
+        and `file_ids` are ignored (the attempt says what is uncertain). The answer's `read` says what happened:
+        * follow-up without an id (`outcome_unknown`): the attempt's fingerprint is recomputed from each entry's `content` and `isPrivate`; EXACTLY one fit
+          (and a list that is not cut) adopts its id and the follow-up becomes `sent`; none is `not_found` (only a hint: if the CRM rewrites the text no
+          entry ever fits, so the person still confirms with `missing` before a new key sends again); two or more is `ambiguous`;
+        * follow-up with an id and `uncertain` files: the entry with that id is read; a file listed there with the CRM's own attachment id is `confirmed`
+          (`match: name` = found by the generated file name, an inference); a file absent from an entry that lists its attachments, in a list that is not cut,
+          is `not_found` and becomes `rejected` (`NOT_FOUND_IN_CRM`), to be sent again ONLY by `retry-files`;
+        * a failed read, an answer in an unknown shape, a cut list or a file without an id of its own settles nothing (`unreadable` / `ambiguous`): the
+          manual decision below is the way out.
+        The shape of the real GET answer is NOT VERIFIED (FIXTURE).
+
+        `decision: exists | missing` records what a person found. `scope: followup` resolves a follow-up in `outcome_unknown` (`exists`: it is in the CRM,
+        but OMNIRA has no id to attach files to, so files are attached by hand in the CRM; `missing`: a new attempt with a new Idempotency-Key is allowed).
+        `scope: files` resolves the `uncertain` files given (or all of them when `file_ids` is omitted): `exists` marks them confirmed by a person;
+        `missing` marks them rejected (`MANUAL_NOT_FOUND`) so they may be retried.
       parameters:
         - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: conversation_id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -808,13 +821,14 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [scope, decision]
+              required: [decision]
+              description: '`scope` is required for `exists` / `missing`; for `auto` it is ignored'
               properties:
                 scope: { type: string, enum: [followup, files] }
-                decision: { type: string, enum: [exists, missing] }
+                decision: { type: string, enum: [auto, exists, missing] }
                 file_ids: { type: array, maxItems: 10, items: { type: string, format: uuid } }
       responses:
-        '200': { description: The state after the decision, content: { application/json: { schema: { $ref: '#/components/schemas/FollowupState' } } } }
+        '200': { description: 'The state after the decision or the reading (with `read` for auto)', content: { application/json: { schema: { $ref: '#/components/schemas/FollowupState' } } } }
         '403': { description: Missing key or not the assignee, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '404': { description: ATTEMPT_NOT_FOUND, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '409': { description: NOTHING_TO_RESOLVE (nothing is waiting for a decision, or it was already decided), content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
@@ -7070,6 +7084,23 @@ components:
         failure_code: { type: string }
         replayed: { type: boolean }
         files: { type: array, items: { $ref: '#/components/schemas/FollowupFile' } }
+        read:
+          type: object
+          description: Only on the answer of `reconcile` with `decision: auto`. Ids, classes and counts; never the text or what the CRM answered.
+          properties:
+            scope: { type: string, enum: [followup, files] }
+            result: { type: string, enum: [confirmed, not_found, partial, ambiguous, unreadable] }
+            reason: { type: string, description: 'A stable code: NOT_SUPPORTED, PROVIDER_UNAVAILABLE, UNAUTHORIZED, NOT_FOUND, UNEXPECTED_FORMAT, TRUNCATED, INCONCLUSIVE, FOLLOWUP_NOT_IN_TIMELINE, ATTACHMENTS_NOT_LISTED, SEVERAL_CANDIDATES, ID_HELD_BY_ANOTHER_ATTEMPT, CONTENT_NOT_VERIFIED_VERBATIM' }
+            truncated: { type: boolean, description: The CRM said there is more than what was read }
+            candidates: { type: integer }
+            files:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { type: string, format: uuid }
+                  result: { type: string, enum: [confirmed, probable, not_found, ambiguous, unknown] }
+                  match: { type: string, enum: [name], description: The only evidence was the generated file name (an inference) }
     QuickReply:
       type: object
       required: [id, shortcut, title, body, queue_id, active, updated_at]
