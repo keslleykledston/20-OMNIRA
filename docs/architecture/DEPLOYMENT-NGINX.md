@@ -211,4 +211,11 @@ Etapas: recusas (imagem real, `-check-config`), instalação limpa de `main` em 
 real (formulário do Keycloak, código + PKCE, cookie `Secure`/`HttpOnly`), atualização para `HEAD` com as migrations novas,
 backup → perda simulada → restauração → login de novo.
 
-Resultado da execução de 2026-12-08: ver a entrega da branch `simp/compose-prod` (comandos e saídas reais registrados lá).
+Execução de 2026-12-09 (HEAD `f890c820`, imagens v2 de `5c4213b0`): `PV_KEEP_IMAGES=1 scripts/cleanroom-production.sh` → **PASS**
+(E2E VERIFIED no ambiente isolado; nada em produção). Recusas OK (mock, `.env.example`, chaves/switches inseguros, mock implícito,
+senha padrão do admin do Keycloak, compose sem modo; nenhuma mensagem com segredo); api sobe primeiro em volume de mídia novo (a
+imagem de `main` falha com `read-only file system`); instalação limpa de `main` (migrations até 000207, enforce, tudo `healthy`);
+login real pelo formulário do Keycloak com cookie `Secure`+`HttpOnly`, 403 antes da empresa e 200 depois; `/api/v1/auth/dev/login`
+404; `/internal` respondido pelo nginx do web (404); atualização com preflight (`--static`, `-check-config`, `--db`; URL do dono
+recusada) e 17 migrations novas (000207 → 000225), login de novo; backup → perda simulada → restauração em 94 s, dados de volta,
+login de novo; `down -v`: 0 containers e 0 volumes restantes. Não provado aqui: DNS/TLS reais, NPM, Keycloak e `.env` de produção.
