@@ -1081,3 +1081,39 @@ func TestCreateExternalTicketProjectionFailureKeepsConfirmedSuccessNoSecondPOST(
 		t.Fatalf("EnrichExternalProjection called %d times, want 2 (initial failure + recovery retry)", h.localTickets.enrichCalls)
 	}
 }
+
+func (f *fakeAttempts) FindByKey(ctx context.Context, idempotencyKey string) (*ticketsdomain.ExternalCreateAttempt, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if a, ok := f.byKey[idempotencyKey]; ok {
+		cp := *a
+		return &cp, nil
+	}
+	return nil, nil
+}
+
+// Codex review MEDIUM: the same Idempotency-Key with ANOTHER payload is an idempotency mismatch even when the ticket is already linked; the
+// already-linked short cut must not hide it (it used to answer 409 already_linked before looking at the key).
+func TestCreateExternalTicketSameKeyOtherPayloadIsAMismatchEvenWhenLinked(t *testing.T) {
+	h := newHarness(false, uuid.Nil)
+	cmd := testCommand(nil)
+	h.conversation.assignedTo = &cmd.ActorUserID
+	if _, err := h.svc.CreateExternalTicket(withTenantContext(cmd.TenantID, cmd.ActorUserID), cmd); err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	provider, externalID := "k3g", "28182"
+	h.localTickets.candidate.Provider, h.localTickets.candidate.ExternalTicketID = &provider, &externalID
+	other := cmd
+	other.Subject = cmd.Subject + " (outro)"
+	_, err := h.svc.CreateExternalTicket(withTenantContext(cmd.TenantID, cmd.ActorUserID), other)
+	if !errors.Is(err, ErrIdempotencyMismatch) {
+		t.Fatalf("same key, another payload, ticket linked: err = %v, want ErrIdempotencyMismatch", err)
+	}
+	// the same key with the SAME payload keeps answering already linked; a new key too (PRODUCT.6-M5)
+	if res, err := h.svc.CreateExternalTicket(withTenantContext(cmd.TenantID, cmd.ActorUserID), cmd); err != nil || res.Outcome != OutcomeAlreadyLinked {
+		t.Fatalf("same key, same payload: %+v %v", res, err)
+	}
+	if h.ticketing.calls != 1 {
+		t.Fatalf("CreateTicket calls = %d, want 1", h.ticketing.calls)
+	}
+}

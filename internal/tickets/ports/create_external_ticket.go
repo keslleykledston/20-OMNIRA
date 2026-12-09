@@ -137,6 +137,12 @@ var ErrCaseNotInConversation = errors.New("tickets: the demand does not belong t
 // CaseTicketStore (optional, K3G-CRM-INTEGRATION.md) gives ONE demand of a conversation its own local ticket, so a group with several demands can
 // carry one external ticket per demand. The ticket is a topic-scoped row of the same `tickets` table (one per case, unique in the database), and it
 // goes through exactly the same create attempt, outcome_unknown and reconciliation as the conversation ticket: there is no second mechanism.
+// AttemptKeyLookup (optional on an AttemptStore): the attempt this tenant already recorded under an Idempotency-Key, or nil. The create flow asks it
+// BEFORE the "already linked" short cut, so the same key with another payload is always a mismatch (Codex review MEDIUM).
+type AttemptKeyLookup interface {
+	FindByKey(ctx context.Context, idempotencyKey string) (*ticketsdomain.ExternalCreateAttempt, error)
+}
+
 type CaseTicketStore interface {
 	// EnsureCaseTicket returns the case's local ticket, creating it (open, topic-scoped) when it does not exist yet. ErrCaseNotInConversation when
 	// the case is not linked to a session of the conversation.

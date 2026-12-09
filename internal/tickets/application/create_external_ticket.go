@@ -304,6 +304,18 @@ func (s *Service) CreateExternalTicket(ctx context.Context, cmd CreateExternalTi
 		return nil, ErrNoLocalTicketToEnrich
 	}
 
+	// The key decides first (Codex review MEDIUM): the same Idempotency-Key with another payload is a mismatch, whatever the ticket's state.
+	hash := requestHash(cmd.TenantID, cmd.ConversationID, validatedCustomerExternalID, cmd.Subject, cmd.Description, cmd.ServiceCaseID)
+	if lookup, ok := s.attempts.(ports.AttemptKeyLookup); ok {
+		prior, err := lookup.FindByKey(ctx, cmd.IdempotencyKey)
+		if err != nil {
+			return nil, err
+		}
+		if prior != nil && prior.RequestHash != hash {
+			return nil, ErrIdempotencyMismatch
+		}
+	}
+
 	// PRODUCT.6-M5 Problem A: an already-linked local ticket must never
 	// reach AttemptStore/the provider merely because this call uses a
 	// different Idempotency-Key than whatever created the existing link.
@@ -331,7 +343,6 @@ func (s *Service) CreateExternalTicket(ctx context.Context, cmd CreateExternalTi
 		}
 	}
 
-	hash := requestHash(cmd.TenantID, cmd.ConversationID, validatedCustomerExternalID, cmd.Subject, cmd.Description, cmd.ServiceCaseID)
 	attempt, acquired, err := s.attempts.Acquire(ctx, cmd.ConversationID, localTicket.ID, cmd.ActorUserID, cmd.IdempotencyKey, hash)
 	if err != nil {
 		if errors.Is(err, ports.ErrIdempotencyMismatch) {
