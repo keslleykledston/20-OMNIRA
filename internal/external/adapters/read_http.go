@@ -153,7 +153,7 @@ func attachLastMessagePreviews(ctx context.Context, db platformdb.Querier, tenan
 		ids[i] = it.ID
 	}
 	rows, err := db.Query(ctx, `
-		SELECT DISTINCT ON (m.conversation_id) m.conversation_id, m.id, m.direction, `+externalMessageType+`, m.body, m.created_at
+		SELECT DISTINCT ON (m.conversation_id) m.conversation_id, m.id, m.direction, `+externalMessageType+`, m.body, m.private, m.created_at
 		  FROM messages m
 		 WHERE m.tenant_id = $1 AND m.conversation_id = ANY($2::uuid[])
 		 ORDER BY m.conversation_id, m.created_at DESC, m.id DESC`, tenantID, ids)
@@ -165,7 +165,7 @@ func attachLastMessagePreviews(ctx context.Context, db platformdb.Querier, tenan
 	for rows.Next() {
 		var convID uuid.UUID
 		var lm LastMessagePreviewDTO
-		if err := rows.Scan(&convID, &lm.ID, &lm.Direction, &lm.Type, &lm.Body, &lm.CreatedAt); err != nil {
+		if err := rows.Scan(&convID, &lm.ID, &lm.Direction, &lm.Type, &lm.Body, &lm.Private, &lm.CreatedAt); err != nil {
 			return err
 		}
 		byConv[convID] = lm

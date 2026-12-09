@@ -44,6 +44,7 @@ type LastMessagePreviewDTO struct {
 	Direction string    `json:"direction"` // inbound | outbound
 	Type      string    `json:"type"`
 	Body      string    `json:"body,omitempty"`
+	Private   bool      `json:"private,omitempty"` // ADR-0053: the last thing in the feed is an internal note, never sent to the contact
 	CreatedAt time.Time `json:"created_at"`
 }
 
