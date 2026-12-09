@@ -148,3 +148,16 @@ func TestParseCRMPrivateAllow(t *testing.T) {
 		t.Errorf("empty: %v %v", got, err)
 	}
 }
+
+// Codex review round 2 (HIGH): the policy knows the environment; plain http is refused in staging/production even if asked for.
+func TestCRMNetRefusesPlainHTTPInProduction(t *testing.T) {
+	t.Setenv("OMNIRA_CRM_ALLOW_HTTP", "true")
+	for _, env := range []string{"production", "staging"} {
+		if n, err := NewCRMNet(env, true, ""); err == nil && n.AllowHTTP {
+			t.Errorf("%s: plain http allowed", env)
+		}
+	}
+	if n, err := NewCRMNet("development", true, ""); err != nil || !n.AllowHTTP {
+		t.Errorf("development: %+v %v", n, err)
+	}
+}

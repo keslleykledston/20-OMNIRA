@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -50,13 +49,17 @@ func ParseCRMPrivateAllow(s string) (map[string][]string, error) {
 	return out, nil
 }
 
-// CRMNetFromEnv is the production policy: OMNIRA_CRM_PRIVATE_ALLOW (operator releases) and OMNIRA_CRM_ALLOW_HTTP (dev only).
-func CRMNetFromEnv() (CRMNet, error) {
-	private, err := ParseCRMPrivateAllow(os.Getenv("OMNIRA_CRM_PRIVATE_ALLOW"))
+// NewCRMNet builds the policy from the process configuration (config.Config: Env, CRMAllowHTTP, CRMPrivateAllow). Plain http is refused outright in
+// staging/production (config.Validate refuses to start with it too; this is the second barrier).
+func NewCRMNet(env string, allowHTTP bool, privateAllow string) (CRMNet, error) {
+	if allowHTTP && (env == "staging" || env == "production") {
+		return CRMNet{}, fmt.Errorf("OMNIRA_CRM_ALLOW_HTTP=true is forbidden in %s", env)
+	}
+	private, err := ParseCRMPrivateAllow(privateAllow)
 	if err != nil {
 		return CRMNet{}, err
 	}
-	return CRMNet{Private: private, AllowHTTP: strings.EqualFold(strings.TrimSpace(os.Getenv("OMNIRA_CRM_ALLOW_HTTP")), "true")}, nil
+	return CRMNet{Private: private, AllowHTTP: allowHTTP}, nil
 }
 
 func (n CRMNet) released(tenant string, ip net.IP) bool {

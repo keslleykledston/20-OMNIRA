@@ -118,6 +118,10 @@ type Config struct {
 	// TicketStatusPollEnabled (worker) reads, every few minutes, the CRM status of linked tickets that are still open, with each tenant's own
 	// credential, and records the changes the agent sees in the conversation timeline (K3G-CRM-INTEGRATION.md; the K3G CRM has no webhook). Off by default.
 	TicketStatusPollEnabled bool
+	// CRMAllowHTTP (OMNIRA_CRM_ALLOW_HTTP): plain http to a tenant's CRM. Development only: Validate refuses it in staging/production.
+	CRMAllowHTTP bool
+	// CRMPrivateAllow (OMNIRA_CRM_PRIVATE_ALLOW): "<tenant>=<cidr>,..." private CRM destinations the operator released per tenant.
+	CRMPrivateAllow string
 	// GroupConversationsEnabled (GROUPCONV.1) lets a person with group.read AND group.manage open an attendance for a WhatsApp group: the group gets a
 	// conversation (conversation_kind 'group') that the Inbox lists and the routing endpoints assign/transfer. Off by default: the endpoint answers 404 and
 	// the Inbox never lists a group conversation, exactly as before. Never sends anything to the group.
@@ -277,6 +281,8 @@ func Load() *Config {
 		ServiceAutoOpenOnClaimEnabled:        getEnv("OMNIRA_SERVICE_AUTO_OPEN_ON_CLAIM_ENABLED", "false") == "true",
 		ServiceProtocolNoticeEnabled:         getEnv("OMNIRA_SERVICE_PROTOCOL_NOTICE_ENABLED", "false") == "true",
 		TicketStatusPollEnabled:              getEnv("OMNIRA_TICKET_STATUS_POLL_ENABLED", "false") == "true",
+		CRMAllowHTTP:                         getEnv("OMNIRA_CRM_ALLOW_HTTP", "false") == "true",
+		CRMPrivateAllow:                      getEnv("OMNIRA_CRM_PRIVATE_ALLOW", ""),
 		GroupConversationsEnabled:            getEnv("OMNIRA_GROUP_CONVERSATIONS_ENABLED", "false") == "true",
 		FlowsEnabled:                         getEnv("OMNIRA_FLOWS_ENABLED", "false") == "true",
 		FlowsAIEnabled:                       getEnv("OMNIRA_FLOWS_AI_ENABLED", "false") == "true",
@@ -375,6 +381,10 @@ func (c *Config) Validate() error {
 	if c.Env == "staging" || c.Env == "production" {
 		if authMode == "mock" {
 			return fmt.Errorf("OMNIRA_AUTH_MODE=mock é proibido em staging/production; exigido: oidc")
+		}
+		// o token do CRM de um tenant nunca trafega em http puro fora de desenvolvimento (K3G-CRM-INTEGRATION.md §4.5)
+		if c.CRMAllowHTTP {
+			return fmt.Errorf("OMNIRA_CRM_ALLOW_HTTP=true é proibido em staging/production; o CRM só é chamado por https")
 		}
 	}
 	// Fail-closed: a flag ligada fora de um ambiente de desenvolvimento é um
