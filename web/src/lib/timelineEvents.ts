@@ -36,6 +36,7 @@ export interface TimelineEvent {
   detail?: string
   system?: boolean
   ticket?: string
+  files?: number // confirmed files on a follow-up of the CRM ticket (never a name)
 }
 
 const FINALIZE_REASON: Record<string, string> = {
@@ -88,7 +89,7 @@ export function timelineText(ev: TimelineEvent, selfId: string | null): string {
       return `Chamado ${ev.ticket ?? ''} mudou para ${ev.detail || 'outro estado'} no CRM`.replace('  ', ' ')
     case 'ticket_note_added':
       // never the text of the note: who, which ticket, internal or public
-      return `${actor || 'Um atendente'} adicionou uma nota ${ev.detail === 'private' ? 'interna' : 'pública'} ao chamado ${ev.ticket ?? ''} no CRM`.replace('  ', ' ')
+      return `${actor || 'Um atendente'} adicionou uma nota ${ev.detail === 'private' ? 'interna' : 'pública'}${ev.files ? ` com ${ev.files} anexo${ev.files === 1 ? '' : 's'}` : ''} ao chamado ${ev.ticket ?? ''} no CRM`.replace('  ', ' ')
     default:
       return ''
   }
