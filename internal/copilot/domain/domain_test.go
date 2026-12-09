@@ -56,3 +56,14 @@ func TestValidatePayloadIsStrict(t *testing.T) {
 		t.Error("unknown kind accepted")
 	}
 }
+
+func TestResolveCitationsLeavesNoOrphanPunctuation(t *testing.T) {
+	consulted := map[string]Source{"ticket:1": {Kind: "ticket", Ref: "1"}}
+	got, cited, _ := ResolveCitations("verificar o chamado [[ref:ticket:1]] , [[ref:ticket:9]] . O ativo é ([[ref:ticket:1]]) ok [[ref:ticket:1]] .", consulted)
+	if strings.Contains(got, " ,") || strings.Contains(got, " .") || strings.Contains(got, "()") || strings.Contains(got, ", .") || strings.Contains(got, "  ") {
+		t.Fatalf("orphan punctuation left: %q", got)
+	}
+	if len(cited) != 1 {
+		t.Fatalf("cited %v", cited)
+	}
+}

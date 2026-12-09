@@ -105,8 +105,29 @@ func ResolveCitations(text string, consulted map[string]Source) (clean string, c
 		}
 		return ""
 	})
-	clean = strings.TrimSpace(regexp.MustCompile(`[ \t]{2,}`).ReplaceAllString(clean, " "))
+	clean = tidyAfterCitations(clean)
 	return clean, cited, invalid
+}
+
+var (
+	multiSpace      = regexp.MustCompile(`[ \t]{2,}`)
+	spaceBeforePunc = regexp.MustCompile(`[ \t]+([,.;:!?])`)
+	danglingPunc    = regexp.MustCompile(`([,;:])(\s*[,;:.])+`)
+	emptyParens     = regexp.MustCompile(`\(\s*\)`)
+)
+
+// tidyAfterCitations repairs what removing a marker leaves behind: double spaces, a space before punctuation, empty parentheses and ", ." runs.
+func tidyAfterCitations(s string) string {
+	s = emptyParens.ReplaceAllString(s, "")
+	s = multiSpace.ReplaceAllString(s, " ")
+	s = spaceBeforePunc.ReplaceAllString(s, "$1")
+	s = danglingPunc.ReplaceAllStringFunc(s, func(m string) string {
+		if strings.HasSuffix(m, ".") {
+			return "."
+		}
+		return m[:1]
+	})
+	return strings.TrimSpace(s)
 }
 
 // ---- proposals ----
