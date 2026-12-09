@@ -16,11 +16,12 @@ export type TimelineEventKind =
   | 'protocol_closed'
   | 'finalized'
   | 'ticket_status_changed'
+  | 'ticket_note_added'
 
 const KNOWN_KINDS: ReadonlySet<string> = new Set<TimelineEventKind>([
   'claimed', 'assigned', 'released', 'transferred', 'sent_to_queue', 'taken_over', 'auto_assigned',
   'external_claimed', 'external_released', 'protocol_opened', 'protocol_closed', 'finalized',
-  'ticket_status_changed',
+  'ticket_status_changed', 'ticket_note_added',
 ])
 
 export interface TimelineEvent {
@@ -85,6 +86,9 @@ export function timelineText(ev: TimelineEvent, selfId: string | null): string {
     }
     case 'ticket_status_changed':
       return `Chamado ${ev.ticket ?? ''} mudou para ${ev.detail || 'outro estado'} no CRM`.replace('  ', ' ')
+    case 'ticket_note_added':
+      // never the text of the note: who, which ticket, internal or public
+      return `${actor || 'Um atendente'} adicionou uma nota ${ev.detail === 'private' ? 'interna' : 'pública'} ao chamado ${ev.ticket ?? ''} no CRM`.replace('  ', ' ')
     default:
       return ''
   }
