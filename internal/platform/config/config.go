@@ -192,6 +192,13 @@ type Config struct {
 	// degrade as if AI were off) while the platform has no limit configured or the model has no price. Only the literal "false"
 	// turns it off (laboratory); any other value, including a typo, keeps it on.
 	AIRequireBudget bool
+	// CopilotWorkspaceEnabled (OMNIRA_COPILOT_WORKSPACE_ENABLED, default false): the agent's private assistant in the Workspace side panel
+	// (docs/product/COPILOT-WORKSPACE-API-CONTRACT.md). Needs the platform AI (AIReady) with a provider that supports tool calling (Gemini); without it
+	// the panel says so and the rest of the panel keeps working. CopilotModel (OMNIRA_AI_MODEL_COPILOT_CHAT) overrides AIModel for it and
+	// CopilotTimeoutSeconds (OMNIRA_COPILOT_TIMEOUT_SECONDS, default 45) bounds ONE model call of the tool loop.
+	CopilotWorkspaceEnabled bool
+	CopilotModel            string
+	CopilotTimeoutSeconds   int
 
 	// PlatformReleaseAPIEnabled mounts the Update Manager API (/api/v1/platform/..., ADR-0054 §2.1,
 	// F6). Off by default; needs migration 173 and a platform operator (ADR-0038, platform_operators).
@@ -355,12 +362,15 @@ func Load() *Config {
 		SessionIdleTimeout:                   getEnvInt("OMNIRA_SESSION_IDLE_TIMEOUT", 7200),  // padrão: 2h
 		SessionMaxLifetime:                   getEnvInt("OMNIRA_SESSION_MAX_LIFETIME", 36000), // padrão: 10h
 
-		AIEnabled:        getEnv("OMNIRA_AI_ENABLED", "false") == "true",
-		AIProvider:       strings.ToLower(strings.TrimSpace(getEnv("OMNIRA_AI_PROVIDER", "openai"))),
-		AIModel:          os.Getenv("OMNIRA_AI_MODEL"),
-		AIAPIKey:         aiAPIKeyFromEnv(),
-		AITimeoutSeconds: getEnvInt("OMNIRA_AI_TIMEOUT_SECONDS", 15),
-		AIRequireBudget:  strings.ToLower(strings.TrimSpace(os.Getenv("OMNIRA_AI_REQUIRE_BUDGET"))) != "false",
+		AIEnabled:               getEnv("OMNIRA_AI_ENABLED", "false") == "true",
+		AIProvider:              strings.ToLower(strings.TrimSpace(getEnv("OMNIRA_AI_PROVIDER", "openai"))),
+		AIModel:                 os.Getenv("OMNIRA_AI_MODEL"),
+		AIAPIKey:                aiAPIKeyFromEnv(),
+		AITimeoutSeconds:        getEnvInt("OMNIRA_AI_TIMEOUT_SECONDS", 15),
+		AIRequireBudget:         strings.ToLower(strings.TrimSpace(os.Getenv("OMNIRA_AI_REQUIRE_BUDGET"))) != "false",
+		CopilotWorkspaceEnabled: getEnv("OMNIRA_COPILOT_WORKSPACE_ENABLED", "false") == "true",
+		CopilotModel:            strings.TrimSpace(os.Getenv("OMNIRA_AI_MODEL_COPILOT_CHAT")),
+		CopilotTimeoutSeconds:   getEnvInt("OMNIRA_COPILOT_TIMEOUT_SECONDS", 45),
 	}
 }
 

@@ -1,0 +1,173 @@
+package adapters
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/omnira/omnira/internal/copilot/application"
+	platformdb "github.com/omnira/omnira/internal/platform/db"
+	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
+)
+
+// Backend implements application.Backend: what the assistant may read, ALWAYS inside a short database session as the agent (RLS applies: a revoked
+// membership or a conversation outside the agent's scope reads nothing) and always filtered by the tenant and conversation the SERVER fixed in Env.
+type Backend struct {
+	pool   *pgxpool.Pool
+	browse *ticketsapplication.CRMBrowseService
+}
+
+func NewBackend(pool *pgxpool.Pool, browse *ticketsapplication.CRMBrowseService) *Backend {
+	return &Backend{pool: pool, browse: browse}
+}
+
+var _ application.Backend = (*Backend)(nil)
+
+func (b *Backend) as(ctx context.Context, env application.Env, fn func(ctx context.Context, q platformdb.Querier) error) error {
+	return platformdb.WithTenantSession(ctx, b.pool, env.UserID, false, func(ctx context.Context) error {
+		return fn(ctx, platformdb.QuerierFromContext(ctx, b.pool))
+	})
+}
+
+func (b *Backend) ConversationInfo(ctx context.Context, env application.Env) (application.ConversationInfo, error) {
+	var out application.ConversationInfo
+	err := b.as(ctx, env, func(ctx context.Context, q platformdb.Querier) error {
+		var kind, title *string
+		var status string
+		if err := q.QueryRow(ctx, `SELECT conversation_kind, title, status FROM conversations WHERE tenant_id=$1 AND id=$2`, env.TenantID, env.ConversationID).Scan(&kind, &title, &status); err != nil {
+			return err
+		}
+		out.Kind, out.Status, out.Open = "private", status, status == "open"
+		if kind != nil && *kind == "group" {
+			out.Kind = "group"
+		}
+		if title != nil {
+			out.Title = *title
+		}
+		return nil
+	})
+	return out, err
+}
+
+func (b *Backend) messages(ctx context.Context, env application.Env, where string, args ...any) ([]application.MessageView, error) {
+	var out []application.MessageView
+	err := b.as(ctx, env, func(ctx context.Context, q platformdb.Querier) error {
+		all := append([]any{env.TenantID, env.ConversationID}, args...)
+		rows, err := q.Query(ctx, `SELECT id, direction, created_at, COALESCE(body,''), COALESCE(private,false), message_type FROM messages
+			WHERE tenant_id=$1 AND conversation_id=$2 `+where, all...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var m application.MessageView
+			var typ string
+			if err := rows.Scan(&m.ID, &m.Direction, &m.At, &m.Text, &m.Private, &typ); err != nil {
+				return err
+			}
+			if typ != "text" {
+				m.Media = typ
+			}
+			out = append(out, m)
+		}
+		return rows.Err()
+	})
+	// oldest first for reading
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, err
+}
+
+func (b *Backend) RecentMessages(ctx context.Context, env application.Env, limit int) ([]application.MessageView, error) {
+	return b.messages(ctx, env, `ORDER BY created_at DESC, id DESC LIMIT $3`, limit)
+}
+
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func (b *Backend) SearchMessages(ctx context.Context, env application.Env, query string, limit int) ([]application.MessageView, error) {
+	return b.messages(ctx, env, `AND body ILIKE $3 ESCAPE '\' ORDER BY created_at DESC, id DESC LIMIT $4`, "%"+likeEscaper.Replace(query)+"%", limit)
+}
+
+func (b *Backend) MediaAnalysis(ctx context.Context, env application.Env, messageID uuid.UUID) (*application.MediaView, error) {
+	var out *application.MediaView
+	err := b.as(ctx, env, func(ctx context.Context, q platformdb.Querier) error {
+		var v application.MediaView
+		var engine *string
+		err := q.QueryRow(ctx, `SELECT a.kind, a.status, a.engine, COALESCE(a.body,''), COALESCE(a.suspicious,false)
+			FROM message_media_analysis a JOIN messages m ON m.tenant_id=a.tenant_id AND m.id=a.message_id
+			WHERE a.tenant_id=$1 AND m.conversation_id=$2 AND a.message_id=$3 ORDER BY a.created_at DESC LIMIT 1`, env.TenantID, env.ConversationID, messageID).
+			Scan(&v.Kind, &v.Status, &engine, &v.Text, &v.Suspect)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		v.MessageID = messageID
+		if engine != nil {
+			v.Engine = *engine
+		}
+		out = &v
+		return nil
+	})
+	return out, err
+}
+
+func (b *Backend) ListTickets(ctx context.Context, env application.Env, scope string, page int) (*application.TicketList, error) {
+	var res *ticketsapplication.BrowseResult
+	err := b.as(ctx, env, func(ctx context.Context, _ platformdb.Querier) error {
+		var err error
+		res, err = b.browse.List(ctx, env.TenantID, env.ConversationID, ticketsapplication.BrowseQuery{CompanyID: env.CompanyID, Scope: scope, Page: page, PageSize: 10})
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := &application.TicketList{State: res.State, HasMore: res.HasMore, Total: res.Total}
+	for _, t := range res.Items {
+		out.Items = append(out.Items, application.TicketRow{ID: t.ExternalID, Title: t.Title, StatusCode: t.StatusCode, StatusLabel: t.StatusLabel, Assignee: t.Assignee, UpdatedAt: t.UpdatedAt, Linked: t.Linked, Active: t.Active})
+	}
+	return out, nil
+}
+
+func (b *Backend) GetTicket(ctx context.Context, env application.Env, externalID string) (*application.TicketDetailView, error) {
+	var res *ticketsapplication.DetailResult
+	err := b.as(ctx, env, func(ctx context.Context, _ platformdb.Querier) error {
+		var err error
+		res, err = b.browse.Detail(ctx, env.TenantID, env.ConversationID, env.CompanyID, externalID)
+		return err
+	})
+	if errors.Is(err, ticketsapplication.ErrTicketNotInCompany) {
+		return nil, nil // another company's ticket is indistinguishable from an unknown one
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := &application.TicketDetailView{State: res.State}
+	d := res.Detail
+	if d == nil {
+		return out, nil
+	}
+	out.ID, out.Title, out.StatusCode, out.StatusLabel, out.Assignee, out.Company, out.Description = d.ExternalID, d.Title, d.StatusCode, d.StatusLabel, d.Assignee, d.CompanyName, d.Description
+	if d.Timeline != nil {
+		items := d.Timeline.Items
+		if len(items) > 15 {
+			items = items[len(items)-15:]
+		}
+		for _, it := range items {
+			row := application.TimelineRow{Author: it.Author, Type: it.Type, Text: it.Content, At: it.Date, Private: it.Private}
+			for _, a := range it.Attachments {
+				row.Attachments = append(row.Attachments, a.Name)
+			}
+			out.Timeline = append(out.Timeline, row)
+		}
+	}
+	_ = time.Now
+	return out, nil
+}

@@ -26,6 +26,7 @@ import (
 	channeladapters "github.com/omnira/omnira/internal/channels/adapters"
 	contactsadapters "github.com/omnira/omnira/internal/contacts/adapters"
 	"github.com/omnira/omnira/internal/conversationcontrol"
+	copilotadapters "github.com/omnira/omnira/internal/copilot/adapters"
 	dashboardadapters "github.com/omnira/omnira/internal/dashboard/adapters"
 	"github.com/omnira/omnira/internal/entitlements"
 	externaladapters "github.com/omnira/omnira/internal/external/adapters"
@@ -1326,6 +1327,21 @@ func (s *Server) RegisterGroupAIHandlers(dbPool *pgxpool.Pool, h *groupaiadapter
 	tenantSession := tenancyadapters.AuthorizationMiddleware(dbPool, authzSvc)
 	wrap := func(fn http.HandlerFunc) http.Handler { return authnMiddleware(tenantSession(fn)) }
 	h.Routes(s.mux, wrap)
+}
+
+// RegisterCopilotHandlers exposes the agent's private assistant (OMNIRA Copilot). Authorization is ai.assist plus a conversation the person can see,
+// checked by the handler on top of the tenant session and RLS; the routes are deliberately NOT delegable.
+func (s *Server) RegisterCopilotHandlers(dbPool *pgxpool.Pool, h *copilotadapters.Handler) {
+	if s.authenticator == nil {
+		return
+	}
+	authnMiddleware := authn.WebMiddleware(s.authenticator, s.sessionStore)
+	authzSvc := tenancyapplication.NewAuthorizationService(
+		tenancyadapters.NewPostgresMembershipRepository(dbPool),
+		tenancyadapters.NewPostgresTenantRepository(dbPool),
+	)
+	tenantSession := tenancyadapters.AuthorizationMiddleware(dbPool, authzSvc)
+	h.Routes(s.mux, func(fn http.HandlerFunc) http.Handler { return authnMiddleware(tenantSession(fn)) })
 }
 
 // RegisterAttendanceHandlers exposes finalizing an attendance and the contact's attendance history (ADR-0020) behind authn +

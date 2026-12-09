@@ -248,6 +248,12 @@ func (s *Service) Session(ctx context.Context, tenantID, userID, conversationID 
 	return sess, msgs, props, err
 }
 
+// SessionID returns (creating when needed) the id of this agent's session for the conversation, so a caller can refuse a stale client before paying for an answer.
+func (s *Service) SessionID(ctx context.Context, tenantID, userID, conversationID uuid.UUID) (uuid.UUID, error) {
+	sess, err := s.store.EnsureSession(ctx, tenantID, userID, conversationID)
+	return sess.ID, err
+}
+
 func (s *Service) Clear(ctx context.Context, tenantID, userID, conversationID uuid.UUID) error {
 	sess, err := s.store.EnsureSession(ctx, tenantID, userID, conversationID)
 	if err != nil {

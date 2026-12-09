@@ -23,6 +23,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	accountsadapters "github.com/omnira/omnira/internal/accounts/adapters"
+	aiports "github.com/omnira/omnira/internal/ai/ports"
+	"github.com/omnira/omnira/internal/aiusage/platformai"
 	attendanceadapters "github.com/omnira/omnira/internal/attendance/adapters"
 	attendanceapplication "github.com/omnira/omnira/internal/attendance/application"
 	attendancedomain "github.com/omnira/omnira/internal/attendance/domain"
@@ -31,6 +33,8 @@ import (
 	channelcrypto "github.com/omnira/omnira/internal/channels/adapters/crypto"
 	"github.com/omnira/omnira/internal/channels/adapters/waha"
 	channelapplication "github.com/omnira/omnira/internal/channels/application"
+	copilotadapters "github.com/omnira/omnira/internal/copilot/adapters"
+	copilotapp "github.com/omnira/omnira/internal/copilot/application"
 	crmevidenceadapters "github.com/omnira/omnira/internal/crmevidence/adapters"
 	"github.com/omnira/omnira/internal/entitlements"
 	flowsadapters "github.com/omnira/omnira/internal/flows/adapters"
@@ -660,6 +664,30 @@ func main() {
 			ticketsadapters.NewLocalTicketStore(dbPool),
 			ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet),
 		))
+		// OMNIRA Copilot: the agent's private assistant. Routes always exist (the panel asks for the status); without the flag, the platform AI or a provider
+		// with tool calling, the status says disabled/unavailable and nothing is ever sent to a model.
+		{
+			var chat aiports.ChatGenerator
+			if cfg.CopilotWorkspaceEnabled && cfg.AIReady() && aiGuard != nil {
+				model := cfg.CopilotModel
+				if model == "" {
+					model = cfg.AIModel
+				}
+				if g, err := platformai.PlatformChat(aiGuard, cfg.AIProvider, cfg.AIAPIKey, model, time.Duration(cfg.CopilotTimeoutSeconds)*time.Second); err != nil {
+					log.Printf("copilot: assistant unavailable: %v", err)
+				} else {
+					chat = g
+				}
+			}
+			browse := ticketsapplication.NewCRMBrowseService(
+				channeladapters.NewPostgresPermissionChecker(dbPool),
+				ticketsadapters.NewConversationAuthorizer(dbPool),
+				ticketsadapters.NewLocalTicketStore(dbPool),
+				ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet),
+			)
+			copilotSvc := copilotapp.NewService(copilotadapters.NewStore(dbPool), copilotadapters.NewBackend(dbPool, browse), chat, cfg.CopilotWorkspaceEnabled, 900)
+			srv.RegisterCopilotHandlers(dbPool, copilotadapters.NewHandler(dbPool, copilotSvc, auditadapters.NewPostgresAuditEventRepository(dbPool)))
+		}
 		// ADR-0013 addendum: the reconciliation action of a stuck create attempt names the provider from the SAME tenant-scoped
 		// resolver (and may verify with one GetTicket read). Never CreateTicket.
 		if th := srv.Tickets(); th != nil {

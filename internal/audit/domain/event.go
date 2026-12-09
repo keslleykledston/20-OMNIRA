@@ -134,6 +134,11 @@ const (
 	// never contains message content, the generated summary, or any PII —
 	// see internal/ai/adapters/http.go's audit helpers.
 	ActionAIConversationSummarize AuditAction = "ai.conversation.summarize"
+	// OMNIRA Copilot (docs/product/COPILOT-WORKSPACE-API-CONTRACT.md): a question to the private assistant (counts and tool names only, never the text or
+	// the answer) and the decisions on its proposals (the proposal id and kind, never the content).
+	ActionCopilotAsk             AuditAction = "copilot.ask"
+	ActionCopilotProposalConfirm AuditAction = "copilot.proposal_confirm"
+	ActionCopilotProposalCancel  AuditAction = "copilot.proposal_cancel"
 
 	// ADR-0048 (Headless): administration of external applications. Never carries a secret or a token.
 	ActionExternalAppCreated           AuditAction = "external_app.created"
