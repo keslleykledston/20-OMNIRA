@@ -544,7 +544,7 @@ test('J23 empresa do atendimento: escolher a empresa na tela (1, 2, nenhuma vín
   let groupId = '';
   await test.step('E: grupo com empresa: seletor da sessão somente leitura; a demanda aceita outra empresa e nem a sessão nem o grupo mudam', async () => {
     await ctl('/waha/groups', { session: s.session, groups: [{ id: GROUP, subject: 'Condomínio Sol - Suporte' }, { id: GROUP2, subject: 'Loja Centro - TI' }, { id: GROUP3, subject: `Grupo J23 ${run}` }] });
-    const en = await admin.api.post(`${A}/groups`, { provider_group_id: GROUP3 });
+    const en = await admin.api.post(`${A}/groups`, { provider_group_id: GROUP3, connection_id: s.conn });
     expect([200, 201], JSON.stringify(en.body)).toContain(en.status);
     groupId = en.body.id;
     const ln = await admin.api.put(`${A}/groups/${groupId}/account`, { account_id: alfa.id });
