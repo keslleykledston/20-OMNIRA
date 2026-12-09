@@ -55,11 +55,17 @@ guard, não há rota de IA. Por chamada: (1) sem tenant/feature → recusa; (2) 
 plataforma-dia, plataforma-mês, tenant-dia, tenant-mês sempre nessa ordem; soma as reservas vivas; confere todos os limites); (3) chama;
 (4) **acerta** com os tokens que o provedor reportou — também em erro/timeout/cancelamento (a reserva é liberada). Reserva de processo que
 caiu ou cujo acerto falhou (o guard tenta o acerto 3 vezes) expira em 2× timeout + 1 min (mínimo 5 min) e então é **cobrada pelo valor
-reservado** (status `expired`), nunca descartada. Falha do banco na reserva = **não chama** (fail-closed).
+reservado** (status `expired`), nunca descartada; os alertas de 80%/100% que essa cobrança causar disparam na mesma transação.
+Reserva, acerto e cobrança das expiradas pegam primeiro um único `pg_advisory_xact_lock` (ordem única de locks, sem deadlock). Falha do banco na reserva = **não chama** (fail-closed).
 
 **Limites** (`ai_budget_limits`): por período **dia** ou **mês** (calendário UTC), em tokens e/ou US$ estimados. Global (só operador),
 teto por organização (operador) e limite próprio da organização (admin do tenant, nunca acima do teto; vale o menor). Sem nenhuma linha
 = sem limite — o console avisa "Nenhum limite global configurado".
+
+**O limite é de ADMISSÃO, por estimativa.** Cada chamada é admitida se *consumo acertado + reservas vivas + estimativa dela*
+(entrada estimada + saída máxima) cabe no limite. A estimativa de entrada é conservadora, mas não é garantia: chamadas admitidas
+juntas podem, somadas, passar um pouco do limite no consumo efetivo (o provedor pode contar mais tokens que o estimado). Quando isso
+acontece, a **próxima** chamada é bloqueada até o período virar. Não há corte no meio de uma chamada já admitida.
 
 **Custo = estimativa interna**, só com preço cadastrado pelo operador (`ai_model_prices`, US$ por milhão de tokens de entrada/saída).
 A OMNIRA não traz preço nenhum. O preço é congelado na reserva (mudar/apagar durante a chamada não altera o acerto); o custo tem 12 casas e é arredondado **para cima** (chamada com preço e tokens nunca custa zero). Sem preço: custo "desconhecido" (NULL), limite em tokens funciona; se houver limite em US$ no escopo, o

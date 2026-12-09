@@ -58,6 +58,7 @@ describe('PlatformAIBudgetPage (operator console)', () => {
     vi.mocked(axios.put).mockResolvedValue({ data: { overview, notice: NOTICE } })
     renderAt(<PlatformAIBudgetPage />)
     expect(await screen.findByRole('alert')).toHaveTextContent(/Nenhum limite global/)
+    expect(screen.getByTestId('ai-budget-admission')).toHaveTextContent(/admissão por estimativa/)
     await userEvent.type(screen.getByLabelText('Modelo'), 'gemini-x')
     await userEvent.type(screen.getByLabelText('Entrada (US$/M)'), '0,5')
     await userEvent.type(screen.getByLabelText('Saída (US$/M)'), '2')

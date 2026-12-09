@@ -1,4 +1,7 @@
--- Volta ao schema anterior. Só apaga configuração e contadores de orçamento de IA (nenhum dado de cliente/conversa).
+-- Volta ao schema anterior (000225). ATENÇÃO: apaga, sem volta, o ledger do guard (ai_budget_calls), os contadores, os limites
+-- configurados, os preços cadastrados e os valores faturados registrados. Nenhum dado de cliente/conversa é tocado.
+-- Antes de rodar com dados reais: exporte as cinco tabelas (ex.: \copy ... TO csv). Com dados reais em produção o caminho
+-- normal é forward-fix (nova migration corrigindo), não este down.
 SET LOCAL lock_timeout = '5s';
 DROP TABLE ai_budget_calls;
 DROP TABLE ai_budget_counters;

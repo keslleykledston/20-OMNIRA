@@ -39,6 +39,17 @@ func NewPostgresBudget(pool *pgxpool.Pool) *PostgresBudget {
 	return &PostgresBudget{pool: pool, now: time.Now}
 }
 
+// budgetLockKey is the transaction-scoped advisory lock every accounting write (Reserve, Settle and the charge of expired
+// reservations inside Reserve) takes FIRST, before touching any counter or call row: one lock order for all of them, so they can
+// never deadlock (Codex round 2: a settle and a sweep across a period boundary did). Reservations already serialized on the
+// platform counters, so this costs no concurrency.
+const budgetLockKey int64 = 7_202_280_001
+
+func coordinate(ctx context.Context, q platformdb.Querier) error {
+	_, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, budgetLockKey)
+	return err
+}
+
 func (s *PostgresBudget) system(ctx context.Context, fn func(ctx context.Context, q platformdb.Querier) error) error {
 	return platformdb.WithTenantSession(ctx, s.pool, uuid.Nil, true, func(sctx context.Context) error {
 		return fn(sctx, platformdb.QuerierFromContext(sctx, s.pool))
@@ -137,33 +148,43 @@ func chargeCall(ctx context.Context, q platformdb.Querier, id uuid.UUID) (uuid.U
 // chargeExpired turns every reservation past its expiry (never settled: the settle failed or the process died) into consumption
 // at its reserved value. Never dropped: an accounting write that failed must not reopen the budget. Runs under the platform
 // counter locks taken by Reserve (every writer takes those first), so touching another tenant's counters cannot deadlock.
-func chargeExpired(ctx context.Context, q platformdb.Querier) error {
+func chargeExpired(ctx context.Context, q platformdb.Querier) ([]aiusage.Crossing, error) {
 	rows, err := q.Query(ctx, `UPDATE ai_budget_calls SET status='expired', cost_usd=reserved_cost_usd, settled_at=now(),
 		reason='not settled before expiry: charged at the reserved value'
 		WHERE status='reserved' AND expires_at <= now() RETURNING id`)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var ids []uuid.UUID
 	for rows.Next() {
 		var id uuid.UUID
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
 		ids = append(ids, id)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
+	var crossings []aiusage.Crossing
 	for _, id := range ids {
-		if _, _, _, err := chargeCall(ctx, q, id); err != nil {
-			return err
+		tenantID, created, counters, err := chargeCall(ctx, q, id)
+		if err != nil {
+			return nil, err
 		}
 		log.Printf("aiusage: reservation %s expired without settle; charged at the reserved value", id)
+		crossed, err := crossThresholds(ctx, q, tenantID, created, counters) // the alerts it causes, same transaction
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range crossed {
+			log.Printf("aiusage: ALERT AI budget %s reached %d%% (ratio %.3f, tenant=%s) charging an expired reservation", c.Period, c.Level, c.Ratio, c.TenantID)
+		}
+		crossings = append(crossings, crossed...)
 	}
-	return nil
+	return crossings, nil
 }
 
 // Reserve: lock the four counters (platform day/month, tenant day/month — always in that order, so concurrent calls never
@@ -183,6 +204,9 @@ func (s *PostgresBudget) Reserve(ctx context.Context, r aiusage.ReserveRequest) 
 	var res aiusage.Reservation
 	var denial *aiusage.BudgetError
 	err := s.system(ctx, func(ctx context.Context, q platformdb.Querier) error {
+		if err := coordinate(ctx, q); err != nil {
+			return err
+		}
 		if _, err := q.Exec(ctx, `INSERT INTO ai_budget_counters (tenant_id, period, period_start)
 			VALUES (NULL,'day',$2),(NULL,'month',$3),($1,'day',$2),($1,'month',$3) ON CONFLICT DO NOTHING`, r.TenantID, day, month); err != nil {
 			return err
@@ -211,9 +235,11 @@ func (s *PostgresBudget) Reserve(ctx context.Context, r aiusage.ReserveRequest) 
 		if _, err := lockCounters(); err != nil {
 			return err
 		}
-		if err := chargeExpired(ctx, q); err != nil {
+		crossed, err := chargeExpired(ctx, q)
+		if err != nil {
 			return err
 		}
+		res.Crossings = crossed
 		counters, err := lockCounters() // re-read: charging expired reservations may have raised them
 		if err != nil {
 			return err
@@ -288,7 +314,7 @@ func (s *PostgresBudget) Reserve(ctx context.Context, r aiusage.ReserveRequest) 
 		return aiusage.Reservation{}, err
 	}
 	if denial != nil {
-		return aiusage.Reservation{}, denial
+		return aiusage.Reservation{}, denial // crossings of the sweep are already audited and logged
 	}
 	return res, nil
 }
@@ -307,7 +333,9 @@ func (s *PostgresBudget) Settle(ctx context.Context, id uuid.UUID, inputTokens, 
 	in, out := int64(max(inputTokens, 0)), int64(max(outputTokens, 0))
 	var crossings []aiusage.Crossing
 	err := s.system(ctx, func(ctx context.Context, q platformdb.Querier) error {
-		// platform counter locks first, like every writer (see chargeExpired)
+		if err := coordinate(ctx, q); err != nil {
+			return err
+		}
 		var tenantID uuid.UUID
 		var created time.Time
 		err := q.QueryRow(ctx, `SELECT tenant_id, created_at FROM ai_budget_calls WHERE id=$1 AND status='reserved'`, id).Scan(&tenantID, &created)

@@ -97,7 +97,11 @@ type ReserveRequest struct {
 }
 
 // Reservation is the handle returned by Reserve.
-type Reservation struct{ ID uuid.UUID }
+type Reservation struct {
+	ID uuid.UUID
+	// Crossings are thresholds crossed while Reserve charged expired reservations (already audited by the store).
+	Crossings []Crossing
+}
 
 // Crossing is a threshold crossed for the first time in a period (once per scope, period and level).
 type Crossing struct {

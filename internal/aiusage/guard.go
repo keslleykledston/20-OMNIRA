@@ -90,6 +90,7 @@ func (w *guarded) Generate(ctx context.Context, req aiports.GenerateRequest) (ai
 		w.g.metrics.Call("store_error")
 		return aiports.GenerateResponse{}, fmt.Errorf("aiusage: budget check failed, call not made: %w", err)
 	}
+	w.g.reportCrossings(res.Crossings)
 	resp, callErr := w.gen.Generate(ctx, req)
 	if callErr != nil {
 		w.g.metrics.Call("error")
@@ -116,13 +117,17 @@ func (w *guarded) Generate(ctx context.Context, req aiports.GenerateRequest) (ai
 		// the reservation keeps counting and, once expired, is charged at its RESERVED value (never dropped)
 		log.Printf("aiusage: cannot settle reservation %s (tenant=%s feature=%s in=%d out=%d): %v", res.ID, req.TenantID, req.Feature, resp.InputTokens, resp.OutputTokens, serr)
 	}
+	w.g.reportCrossings(crossings)
+	return resp, callErr
+}
+
+func (g *Guard) reportCrossings(crossings []Crossing) {
 	for _, c := range crossings {
 		scope := "tenant"
 		if c.TenantID == [16]byte{} {
 			scope = "platform"
 		}
-		w.g.metrics.Crossed(scope, c.Level)
+		g.metrics.Crossed(scope, c.Level)
 		log.Printf("aiusage: ALERT AI budget %s %s reached %d%% (ratio %.3f, tenant=%s)", scope, c.Period, c.Level, c.Ratio, c.TenantID)
 	}
-	return resp, callErr
 }

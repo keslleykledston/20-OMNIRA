@@ -182,6 +182,10 @@ export default function PlatformAIBudgetPage() {
       <Card>
         <CardHeader>
           <h2 className="text-lg font-semibold text-text-primary">Definir limite</h2>
+          <p className="text-sm text-text-secondary" data-testid="ai-budget-admission">
+            O limite é de admissão por estimativa: cada chamada só começa se o consumo + reservas + a estimativa dela (entrada estimada + saída máxima) couber. Chamadas
+            admitidas juntas podem passar um pouco do limite no consumo real; nesse caso a próxima chamada é bloqueada até o período virar.
+          </p>
           <p className="text-sm text-text-secondary">Sem organização = limite global. Com organização = teto dela (a organização só pode definir valores menores). Campos vazios + Remover apagam o limite.</p>
         </CardHeader>
         <CardBody>

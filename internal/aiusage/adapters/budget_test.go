@@ -516,3 +516,98 @@ func TestBudgetSettleUsesThePriceSnapshotOfTheReservation(t *testing.T) {
 		}
 	}
 }
+
+// Codex round 2 HIGH: Reserve (charging expired reservations) and Settle must take their locks in one order. Reservations made in
+// the previous month (so Settle and the sweep touch the old period's counters while Reserve holds the current one), expired and
+// settled concurrently with new reservations that sweep them: never a deadlock (40P01) nor any other error.
+func TestBudgetSweepAndSettleAcrossAPeriodBoundaryNeverDeadlock(t *testing.T) {
+	e := newLEnv(t)
+	e.resetPlatform()
+	a, b := e.tenant(), e.tenant()
+	st := NewPostgresBudget(e.app)
+	for iter := 0; iter < 15; iter++ {
+		var ids []uuid.UUID
+		for i := 0; i < 6; i++ {
+			tenant := a
+			if i%2 == 1 {
+				tenant = b
+			}
+			res, err := st.Reserve(e.ctx, rr(tenant, 10, 10))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, res.ID)
+		}
+		if _, err := e.seed.Exec(e.ctx, `UPDATE ai_budget_calls SET created_at = now() - interval '40 days', expires_at = now() - interval '1 second' WHERE id = ANY($1)`, ids); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Now().UTC().AddDate(0, 0, -40)
+		if _, err := e.seed.Exec(e.ctx, `INSERT INTO ai_budget_counters (tenant_id, period, period_start) VALUES
+			(NULL,'day',$1),(NULL,'month',$2),($3,'day',$1),($3,'month',$2),($4,'day',$1),($4,'month',$2) ON CONFLICT DO NOTHING`,
+			aiusage.PeriodDay.Start(old), aiusage.PeriodMonth.Start(old), a, b); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		errs := make(chan error, 64)
+		for i, id := range ids {
+			wg.Add(2)
+			go func(id uuid.UUID) {
+				defer wg.Done()
+				if _, err := st.Settle(e.ctx, id, 5, 5, nil); err != nil {
+					errs <- err
+				}
+			}(id)
+			go func(i int) {
+				defer wg.Done()
+				tenant := a
+				if i%2 == 1 {
+					tenant = b
+				}
+				res, err := st.Reserve(e.ctx, rr(tenant, 1, 1))
+				if err != nil {
+					errs <- err
+					return
+				}
+				if _, err := st.Settle(e.ctx, res.ID, 1, 1, nil); err != nil {
+					errs <- err
+				}
+			}(i)
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("iteration %d: %v", iter, err)
+		}
+	}
+}
+
+// Codex round 2 MEDIUM: charging an expired reservation also fires the 80%/100% alerts it causes.
+func TestBudgetExpiredReservationChargeFiresThresholdAlerts(t *testing.T) {
+	e := newLEnv(t)
+	e.resetPlatform()
+	op := e.operator()
+	a := e.tenant()
+	st := NewPostgresBudget(e.app)
+	if err := st.SetOperatorLimit(e.ctx, op, &a, aiusage.PeriodMonth, ptrI(1000), nil); err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.Reserve(e.ctx, rr(a, 800, 50)) // 850 reserved, never settled
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.seed.Exec(e.ctx, `UPDATE ai_budget_calls SET expires_at = now() - interval '1 second' WHERE id=$1`, res.ID); err != nil {
+		t.Fatal(err)
+	}
+	next, err := st.Reserve(e.ctx, rr(a, 10, 10)) // sweeps: 850 / 1000 = 85%
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	_ = e.seed.QueryRow(e.ctx, `SELECT count(*) FROM audit_events WHERE tenant_id=$1 AND action='ai_budget.threshold_80'`, a).Scan(&n)
+	if n != 1 {
+		t.Fatalf("80%% audit events = %d, want 1", n)
+	}
+	if len(next.Crossings) != 1 || next.Crossings[0].Level != 80 || next.Crossings[0].TenantID != a {
+		t.Fatalf("crossings reported by the reserve = %+v", next.Crossings)
+	}
+}

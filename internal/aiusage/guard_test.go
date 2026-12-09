@@ -168,3 +168,20 @@ func TestGuardRetriesAFailedSettle(t *testing.T) {
 		t.Fatalf("settle attempts = %d, want 3", len(st.settled))
 	}
 }
+
+type crossingOnReserve struct{ fakeStore }
+
+func (s *crossingOnReserve) Reserve(context.Context, ReserveRequest) (Reservation, error) {
+	return Reservation{ID: uuid.New(), Crossings: []Crossing{{Period: PeriodMonth, Level: 100, Ratio: 1}}}, nil
+}
+
+// Crossings found while charging expired reservations (reported by Reserve) reach the metrics too.
+func TestGuardReportsCrossingsFoundAtReservation(t *testing.T) {
+	m := NewCounters()
+	if _, err := NewGuard(&crossingOnReserve{}, m).Wrap(&fakeGen{}, "gemini", "m", time.Second).Generate(context.Background(), req()); err != nil {
+		t.Fatal(err)
+	}
+	if out := m.Render(); !strings.Contains(out, `omnira_ai_budget_threshold_crossed_total{scope="platform",level="100"} 1`) {
+		t.Fatalf("metric missing:\n%s", out)
+	}
+}
