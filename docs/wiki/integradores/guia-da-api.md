@@ -148,18 +148,20 @@ Receber: a mensagem do cliente traz `media {id, kind, mime, size_bytes, status}`
 - Para reconhecer o eco da própria mensagem, use `sender.kind=crm_application` + `mine=true` (ou `origin.mine` no fato), sem prefixo no texto.
 - Não existe `message_type` 0/1/2 do Chatwoot: "atividade" aparece como **fato** (`control_changed`, `closed`).
 
-## 10. O que o OMNIRA ainda NÃO faz (planejado para o CRM)
+## 10. O que o OMNIRA faz e o que ainda NÃO faz para o CRM (verificado na branch de simplificação, 2026-12-09)
+
+O corpo exato de cada chamada está em `contracts/openapi/omnira-external-v1.yaml` (cópia em `docs/ops/crm-handoff/`). Não use os formatos de um relatório antigo: **a nota interna é `POST /external/conversations/{id}/notes {text}`** e **o template é `{id, params}`** (catálogo em `GET /external/templates`).
 
 | Necessidade | Situação |
 |---|---|
-| Abrir conversa nova por telefone (alertas do Gateway) | **não existe**; continua no Chatwoot até haver ADR e template aprovado |
-| Buscar contato por nome/telefone, criar contato | não existe (o `contact_id` vem na conversa) |
-| Nota interna (`private`) | fica no CRM |
-| Lido/não lido, "digitando" | o CRM calcula pelo diário (inbound depois da última leitura dele) |
-| Grupos de WhatsApp | a API **nunca devolve grupo**; só contatos |
-| Listar templates aprovados | não há rota; peça os `template.id` ao administrador do OMNIRA |
-| Etiquetas livres | não; setor = fila |
-| Identidade verificada do atendente do CRM | não; só rótulo (`external_agent_id`) |
+| Abrir/reusar conversa por telefone (alertas do Gateway) | **existe**: `POST /external/conversations` (escopos `contact.write` + `conversation.open`, `Idempotency-Key` obrigatório, template fora da janela de 24 h) — ADR-0050 |
+| Listar templates aprovados | **existe**: `GET /external/templates` (`template.read`) — ADR-0052 |
+| Nota interna (nunca entregue ao cliente) | **existe**: `POST /external/conversations/{id}/notes` (`message.note`) — ADR-0053 |
+| Grupos de WhatsApp (leitura) | **existe**: `GET /external/groups`, `/groups/{id}/messages`, `/groups/{id}/participants` (`group.read.external`; só nomes, nunca telefone ou JID) — ADR-0051 |
+| Grupos de WhatsApp (escrita: enviar, assumir, finalizar) | **não existe** pela API externa; paridade bidirecional de grupos não está provada |
+| Buscar contato por nome ou por telefone, criar contato avulso | não existe (o contato é resolvido na abertura da conversa por telefone) |
+| Lido/não lido, "digitando", `/agents`, identidade verificada do agente | não existe; o CRM calcula pelo diário e usa `external_agent_id` (rótulo) |
+| Etiquetas livres | não: setor = fila |
 
 ## 11. Como testar (sem esperar o adaptador pronto)
 
