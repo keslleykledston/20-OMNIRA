@@ -20,6 +20,7 @@ import SettingsPage from './pages/SettingsPage'
 import QuickRepliesPage from './pages/QuickRepliesPage'
 import AuditLogPage from './pages/AuditLogPage'
 import ExternalAppsPage from './pages/ExternalAppsPage'
+import HttpDestinationsPage from './pages/HttpDestinationsPage'
 import GroupsPage from './pages/GroupsPage'
 import AttendanceSectorsPage from './pages/AttendanceSectorsPage'
 import AttendanceCalendarsPage from './pages/AttendanceCalendarsPage'
@@ -81,6 +82,7 @@ function AppRoutes() {
         <Route path="/settings/roles" element={<RolesPermissionsPage />} />
         <Route path="/settings/integrations" element={<Navigate to="/settings/integrations/apps" replace />} />
         <Route path="/settings/integrations/apps" element={<ExternalAppsPage />} />
+        <Route path="/settings/integrations/http-destinations" element={<HttpDestinationsPage />} />
         <Route path="/settings/general" element={<SettingsPage />} />
         <Route path="/settings/quick-replies" element={<QuickRepliesPage />} />
         <Route path="/settings/audit" element={<AuditLogPage />} />

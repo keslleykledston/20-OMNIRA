@@ -130,6 +130,36 @@ func (g *HTTPGateway) CallHTTP(ctx context.Context, c ports.HTTPCall) (ports.HTT
 	q := platformdb.QuerierFromContext(ctx, g.pool)
 	started := g.now()
 	res := ports.HTTPResult{}
+	// Reserve the slot BEFORE anything leaves: a short transaction of its own, serialized per company by an advisory lock, counts the
+	// calls of the last minute and inserts this one as 'pending'. Strict under concurrency, and the record outlives the step's transaction.
+	var callID uuid.UUID
+	limited := false
+	var run *uuid.UUID
+	if c.RunID != uuid.Nil {
+		run = &c.RunID
+	}
+	if err := platformdb.WithSystemTenantSession(ctx, g.pool, tc.TenantID, func(sc context.Context) error {
+		rq := platformdb.QuerierFromContext(sc, g.pool)
+		if _, err := rq.Exec(sc, `SELECT pg_advisory_xact_lock(hashtextextended('omnira.flow_http_calls:' || $1::text, 0))`, tc.TenantID); err != nil {
+			return err
+		}
+		var used int
+		if err := rq.QueryRow(sc, `SELECT count(*) FROM flow_http_calls WHERE tenant_id = $1 AND outcome <> 'rate_limited' AND created_at > clock_timestamp() - interval '1 minute'`, tc.TenantID).Scan(&used); err != nil {
+			return err
+		}
+		outcome := "pending"
+		if used >= g.opt.PerMinute {
+			outcome, limited = ports.HTTPRateLimited, true
+		}
+		return rq.QueryRow(sc, `INSERT INTO flow_http_calls (tenant_id, destination_id, flow_run_id, node_id, method, outcome, created_at)
+			VALUES ($1,$2,$3,$4,$5,$6, clock_timestamp()) RETURNING id`, tc.TenantID, c.DestinationID, run, truncate(c.NodeID, 64), c.Method, outcome).Scan(&callID)
+	}); err != nil {
+		return ports.HTTPResult{}, fmt.Errorf("flows http: reserve the call: %w", err)
+	}
+	if limited {
+		res.Outcome = ports.HTTPRateLimited
+		return res, nil
+	}
 	record := func() (ports.HTTPResult, error) {
 		res.DurationMs = int(g.now().Sub(started).Milliseconds())
 		var status *int
@@ -140,26 +170,17 @@ func (g *HTTPGateway) CallHTTP(ctx context.Context, c ports.HTTPCall) (ports.HTT
 		if res.Host != "" {
 			host = &res.Host
 		}
-		var run *uuid.UUID
-		if c.RunID != uuid.Nil {
-			run = &c.RunID
-		}
-		_, err := q.Exec(ctx, `INSERT INTO flow_http_calls (tenant_id, destination_id, flow_run_id, node_id, method, host, status_code, outcome, duration_ms, created_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, clock_timestamp())`,
-			tc.TenantID, c.DestinationID, run, truncate(c.NodeID, 64), c.Method, host, status, res.Outcome, res.DurationMs)
-		if err != nil {
+		// finished in its own transaction too (a context of its own: the call's deadline may already be gone)
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := platformdb.WithSystemTenantSession(fctx, g.pool, tc.TenantID, func(sc context.Context) error {
+			_, err := platformdb.QuerierFromContext(sc, g.pool).Exec(sc, `UPDATE flow_http_calls SET host=$3, status_code=$4, outcome=$5, duration_ms=$6
+				WHERE tenant_id=$1 AND id=$2 AND outcome='pending'`, tc.TenantID, callID, host, status, res.Outcome, res.DurationMs)
+			return err
+		}); err != nil {
 			return ports.HTTPResult{}, fmt.Errorf("flows http: record the call: %w", err)
 		}
 		return res, nil
-	}
-
-	var used int
-	if err := q.QueryRow(ctx, `SELECT count(*) FROM flow_http_calls WHERE tenant_id = $1 AND created_at > clock_timestamp() - interval '1 minute'`, tc.TenantID).Scan(&used); err != nil {
-		return ports.HTTPResult{}, fmt.Errorf("flows http: count calls: %w", err)
-	}
-	if used >= g.opt.PerMinute {
-		res.Outcome = ports.HTTPRateLimited
-		return record()
 	}
 
 	var d destinationRow

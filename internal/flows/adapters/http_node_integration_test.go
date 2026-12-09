@@ -421,3 +421,54 @@ func TestHTTPGatewayPerCompanyPerMinuteLimit(t *testing.T) {
 		t.Fatalf("server hits: %d", srv.hits.Load())
 	}
 }
+
+// The per-minute limit is strict: N concurrent steps of one company never send more than the ceiling (the slot is reserved atomically
+// before the request leaves), whatever the interleaving.
+func TestHTTPGatewayPerMinuteLimitHoldsUnderConcurrency(t *testing.T) {
+	env := flowstest.New(t)
+	ctx := context.Background()
+	srv := newFake(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		_, _ = w.Write([]byte(`{}`))
+	})
+	u, _ := url.Parse(srv.srv.URL)
+	var dest uuid.UUID
+	if err := env.Seed.QueryRow(ctx, `INSERT INTO flow_http_destinations (tenant_id,name,base_url) VALUES ($1,'a',$2) RETURNING id`, env.TenantA, "http://limit.test:"+u.Port()).Scan(&dest); err != nil {
+		t.Fatal(err)
+	}
+	loop := func(context.Context, string) ([]net.IP, error) { return []net.IP{net.ParseIP("127.0.0.1")}, nil }
+	const ceiling, n = 4, 12
+	g := NewHTTPGateway(env.App, nil, HTTPGatewayOptions{PerMinute: ceiling, Resolve: loop, Ports: map[string]bool{u.Port(): true}, ExtraAllowed: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}})
+	start := make(chan struct{})
+	outcomes := make(chan string, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			<-start
+			cctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			err := platformdb.WithSystemTenantSession(cctx, env.App, env.TenantA, func(sc context.Context) error {
+				res, err := g.CallHTTP(sc, ports.HTTPCall{DestinationID: dest, Method: "GET", Timeout: 10 * time.Second})
+				if err == nil {
+					outcomes <- res.Outcome
+				}
+				return err
+			})
+			if err != nil {
+				outcomes <- "err:" + err.Error()
+			}
+		}()
+	}
+	close(start)
+	count := map[string]int{}
+	for i := 0; i < n; i++ {
+		count[<-outcomes]++
+	}
+	if srv.hits.Load() > ceiling || count[ports.HTTPSuccess] != ceiling || count[ports.HTTPRateLimited] != n-ceiling {
+		t.Fatalf("ceiling %d: server hits %d, outcomes %v", ceiling, srv.hits.Load(), count)
+	}
+	var pending int
+	_ = env.Seed.QueryRow(ctx, `SELECT count(*) FROM flow_http_calls WHERE tenant_id=$1 AND outcome='pending'`, env.TenantA).Scan(&pending)
+	if pending != 0 {
+		t.Fatalf("%d reservations were never finished", pending)
+	}
+}

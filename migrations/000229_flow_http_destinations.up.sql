@@ -9,7 +9,9 @@
 --     answers only to a system session.
 --   * private addresses: saving a private literal is allowed, calling it is not, unless the PLATFORM OPERATOR opened that range for that
 --     company (worker env OMNIRA_FLOWS_HTTP_PRIVATE_ALLOW). Never a tenant user.
--- flow_http_calls: one row per call (host, method, status, outcome, duration). No body, no header, no secret. Also the per-minute counter.
+-- flow_http_calls: one row per call (host, method, status, outcome, duration). No body, no header, no secret. Also the per-minute counter:
+--   the worker RESERVES a row ('pending') in its own short transaction under a per-company advisory lock before the request leaves, and
+--   finishes it after; so concurrent steps never exceed the ceiling, and the record survives a rollback of the step.
 SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE flow_http_destinations (
@@ -83,7 +85,7 @@ CREATE TABLE flow_http_calls (
   method         TEXT NOT NULL CHECK (method IN ('GET', 'POST', 'PUT', 'PATCH', 'DELETE')),
   host           TEXT CHECK (host IS NULL OR char_length(host) <= 255),
   status_code    INTEGER CHECK (status_code IS NULL OR status_code BETWEEN 100 AND 599),
-  outcome        TEXT NOT NULL CHECK (outcome IN ('success', 'http_error', 'timeout', 'blocked', 'rate_limited', 'too_large', 'unavailable', 'error')),
+  outcome        TEXT NOT NULL CHECK (outcome IN ('pending', 'success', 'http_error', 'timeout', 'blocked', 'rate_limited', 'too_large', 'unavailable', 'error')),
   duration_ms    INTEGER NOT NULL DEFAULT 0 CHECK (duration_ms >= 0),
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -97,8 +99,11 @@ CREATE POLICY flow_http_calls_read ON flow_http_calls FOR SELECT
          OR actor_has_permission(tenant_id, current_user_id(), 'flow_run.view')
          OR actor_has_permission(tenant_id, current_user_id(), 'integration.read'));
 CREATE POLICY flow_http_calls_insert ON flow_http_calls FOR INSERT WITH CHECK (is_system_admin());
+-- only a reservation is finished, once; a finished record never changes
+CREATE POLICY flow_http_calls_finish ON flow_http_calls FOR UPDATE USING (is_system_admin() AND outcome = 'pending') WITH CHECK (is_system_admin());
 CREATE POLICY flow_http_calls_acting_pin ON flow_http_calls AS RESTRICTIVE
   USING (acting_hub() IS NULL OR tenant_id = acting_tenant());
--- an audit row is never changed nor removed by the application
+-- an audit row is never removed by the application; only the result columns of a reservation are written once
 REVOKE ALL ON flow_http_calls FROM PUBLIC, omnira_app;
 GRANT SELECT, INSERT ON flow_http_calls TO omnira_app;
+GRANT UPDATE (host, status_code, outcome, duration_ms) ON flow_http_calls TO omnira_app;

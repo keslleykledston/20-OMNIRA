@@ -44,6 +44,16 @@ export interface HTTPDestination {
   active: boolean
 }
 
+/** What the administrator sends. `secret` is write-only: on update, absent keeps the stored one (same kind and host). */
+export interface HTTPDestinationInput {
+  name?: string
+  base_url?: string
+  auth_kind?: HTTPDestination['auth_kind']
+  auth_header?: string | null
+  secret?: string
+  active?: boolean
+}
+
 export interface FlowNode {
   id: string
   type: string
@@ -279,6 +289,8 @@ export const flowsAPI = {
   activate: (id: string, version: number) => call<Flow>(() => axios.post(`${base()}/flows/${id}/versions/${version}/activate`, {}, h())),
   archive: (id: string) => call<void>(() => axios.post(`${base()}/flows/${id}/archive`, {}, h())),
   httpDestinations: () => call<{ items: HTTPDestination[] }>(() => axios.get(`${base()}/flow-http-destinations`, h())).then((r) => r.items),
+  createHTTPDestination: (body: HTTPDestinationInput) => call<HTTPDestination>(() => axios.post(`${base()}/flow-http-destinations`, body, h())),
+  updateHTTPDestination: (id: string, body: HTTPDestinationInput) => call<HTTPDestination>(() => axios.patch(`${base()}/flow-http-destinations/${id}`, body, h())),
   nodeTypes: () => call<{ items: NodeTypeInfo[] }>(() => axios.get(`${base()}/flow-node-types`, h())).then((r) => r.items),
   analytics: (id: string, days = 7) => call<FlowAnalytics>(() => axios.get(`${base()}/flows/${id}/analytics`, { ...h(), params: { days } })),
 
