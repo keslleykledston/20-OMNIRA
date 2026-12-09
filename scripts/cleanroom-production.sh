@@ -12,7 +12,7 @@
 #
 #   scripts/cleanroom-production.sh [--keep]        FROM_REF=<git ref> (default main)
 #   PV_KEEP_IMAGES=1   keep the omnira-pv-* images at the end; a later run reuses the v1 (FROM_REF) images instead of rebuilding them
-#                      (v2 is always rebuilt from HEAD). Builds take long on a loaded host.
+#                      and the v2 images when nothing outside scripts/ and docs/ changed. Builds take long on a loaded host.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO=$PWD
@@ -27,6 +27,8 @@ die()  { echo "   FAIL $*" >&2; dc logs --tail 30 api worker migrate keycloak ed
 
 [ -z "$(git status --porcelain)" ] || { echo "commit first: the upgrade target is git archive HEAD" >&2; exit 2; }
 TO_SHA=$(git rev-parse --short HEAD); FROM_SHA=$(git rev-parse --short "$FROM_REF")
+# last commit that changed what the v2 images run (scripts/ and docs/ are copied into the build context but never executed by them)
+TO_IMG=$(git log -1 --format=%h HEAD -- . ':!scripts' ':!docs')
 
 rnd() { head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "$1"; }
 free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
@@ -57,8 +59,9 @@ echo "   migrations: v1 up to $(ls "$WORK/v1/migrations" | grep -o '^[0-9]*' | s
 step "build images (api/worker for both versions, web once)"
 for v in v1 v2; do
   sha=$([ $v = v1 ] && echo "$FROM_SHA" || echo "$TO_SHA")
-  if [ $v = v1 ] && [ "${PV_KEEP_IMAGES:-}" = 1 ] && [ "$(docker image inspect -f '{{index .Config.Labels "omnira.pv.commit"}}' omnira-pv-api:v1 omnira-pv-worker:v1 2>/dev/null | sort -u)" = "$FROM_SHA" ]; then
-    echo "   reusing omnira-pv-{api,worker}:v1 ($FROM_SHA)"; continue
+  [ $v = v2 ] && sha=$TO_IMG
+  if [ "${PV_KEEP_IMAGES:-}" = 1 ] && [ "$(docker image inspect -f '{{index .Config.Labels "omnira.pv.commit"}}' omnira-pv-api:$v omnira-pv-worker:$v 2>/dev/null | sort -u)" = "$sha" ]; then
+    echo "   reusing omnira-pv-{api,worker}:$v ($sha)"; continue
   fi
   docker build -q --label omnira.pv.commit="$sha" --build-arg COMMIT="$sha" -f "$WORK/$v/Dockerfile.api" -t omnira-pv-api:$v "$WORK/$v" >/dev/null
   docker build -q --label omnira.pv.commit="$sha" --build-arg COMMIT="$sha" -f "$WORK/$v/Dockerfile.worker" -t omnira-pv-worker:$v "$WORK/$v" >/dev/null
@@ -179,7 +182,7 @@ grep -v '^KEYCLOAK_ADMIN_PASSWORD=' "$WORK/prod.env" >"$WORK/noadmin.env"; chmod
 out=$(cd "$WORK/v2" && COMPOSE_PROJECT_NAME=$P COMPOSE_FILE="$WORK/v2/docker-compose.yml" scripts/production-preflight.sh --static --env-file "$WORK/noadmin.env" 2>&1) && die "default Keycloak admin password accepted" || true
 echo "$out" | grep -q KEYCLOAK_ADMIN_PASSWORD && ok "static preflight refuses the compose default Keycloak admin password" || die "static: $out"
 out=$(cd "$WORK/v2" && env -u OMNIRA_ENV -u OMNIRA_AUTH_MODE docker compose -f docker-compose.yml --env-file /dev/null config 2>&1) && die "compose ran without OMNIRA_ENV" || true
-echo "$out" | grep -q "OMNIRA_ENV" && ok "compose refuses to run without OMNIRA_ENV: $(echo "$out" | grep -o 'required variable OMNIRA_ENV.*' | cut -c1-70)" || die "compose: $out"
+echo "$out" | grep -Eq "required variable OMNIRA_(ENV|AUTH_MODE)" && ok "compose refuses to run without the mode: $(echo "$out" | grep -Eo 'required variable OMNIRA_[A-Z_]+ is missing a value')" || die "compose: $out"
 
 step "0b. api first on NEW media volumes (read-only media + nested outbound, as docker-compose.yml mounts them)"
 api_first() {   # $1 image; prints the mount result; 0 = the api container could start
