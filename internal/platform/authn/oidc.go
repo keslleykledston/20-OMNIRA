@@ -206,7 +206,8 @@ func (a *OIDCAuthenticator) Verify(ctx context.Context, tokenString string) (*Pr
 	if err != nil {
 		return nil, err
 	}
-	if !a.mfa.passes(ctx, principal.UserID, "", claims.usedSecondFactor()) {
+	principal.SecondFactor = claims.usedSecondFactor()
+	if !a.mfa.passes(ctx, principal.UserID, "", principal.SecondFactor) {
 		return nil, ErrAdminMFARequired
 	}
 	return principal, nil

@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/omnira/omnira/internal/platform/opsmetrics"
 )
 
 // Two-step verification for administrators (docs/ops/KEYCLOAK-2FA.md). Keycloak is the only place a second factor exists: the realm's
@@ -138,6 +140,28 @@ func (a *DeviceAuthenticator) WithAdminMFA(mode AdminMFAMode, policy AdminMFAPol
 func (h *MobileHandler) WithAdminMFA(mode AdminMFAMode, policy AdminMFAPolicy, enroller MFAEnroller) *MobileHandler {
 	h.mfa = adminMFAGate{mode: mode, policy: policy, enroller: enroller}
 	return h
+}
+
+// adminMFAEnforcedGauge: 1 when this api refuses administrators without a second factor (enforce), 0 otherwise.
+var adminMFAEnforcedGauge = opsmetrics.NewGauge("omnira_auth_admin_mfa_enforced",
+	"1 when two-step verification is enforced for administrators (OMNIRA_AUTH_ADMIN_MFA=enforce), 0 when it is not")
+
+// ReportAdminMFAMode publishes the mode on /metrics and returns the boot warning for production without enforce ("" otherwise).
+// Production may run without enforce (the owner turns it on), but never silently: "2FA active" is only true with enforce.
+func ReportAdminMFAMode(env string, mode AdminMFAMode) string {
+	if mode == AdminMFAEnforce {
+		adminMFAEnforcedGauge.Set(1)
+		return ""
+	}
+	adminMFAEnforcedGauge.Set(0)
+	if env != "production" {
+		return ""
+	}
+	if mode == "" {
+		mode = AdminMFAOff
+	}
+	return fmt.Sprintf("WARN: two-step verification for administrators is NOT enforced (OMNIRA_AUTH_ADMIN_MFA=%s); administrators can "+
+		"sign in without a code. See docs/ops/KEYCLOAK-2FA.md (only enforce counts as 2FA active)", mode)
 }
 
 // authFailure writes a boundary's refusal: 403 admin_mfa_required for the administrator rule, 401 otherwise.

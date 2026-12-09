@@ -60,7 +60,7 @@ segurança/biometria) não foi ligado nesta fatia: o fluxo aceita uma etapa com 
     contam como "sem segundo fator": administradores entram de novo no app uma vez.
 - **Lacuna conhecida (só navegador).** Quem vira administrador com uma sessão **do navegador** já aberta continua nela até ela acabar (no
   máximo `OMNIRA_SESSION_MAX_LIFETIME`, hoje 10 h) ou ser revogada; o código passa a ser pedido no login seguinte. Para cortar na hora:
-  revogar sessões (abaixo). Também um stream SSE já aberto do app só cai quando o access token (15 min) expira.
+  revogar sessões (abaixo). Streams SSE abertos com token Bearer ou do app caem no recheck seguinte à promoção.
 
 ## Peças versionadas
 
@@ -106,6 +106,15 @@ Variáveis do `configure-2fa.sh` no destino: `KEYCLOAK_CONTAINER=omnira-keycloak
 8. **Depois de todos os administradores ativos terem entrado ao menos uma vez:** `OMNIRA_AUTH_ADMIN_MFA=enforce` e recriar a api. Agora o
    OMNIRA também recusa sessão de administrador sem código (pega quem tinha sessão SSO antiga ou foi promovido sem estar no grupo).
 9. **nginx** (seção abaixo).
+
+**Gate: quando se pode dizer "2FA ativo".** Só com **`OMNIRA_AUTH_ADMIN_MFA=enforce`** na api **e** `configure-2fa.sh status` mostrando
+`browserFlow=omnira-browser-mfa flow=ok`. Com `off` ou `sync` o estado é "2FA preparado / em adoção", nunca "ativo": administradores
+ainda podem entrar sem código. Produção sem `enforce` é permitida (o dono decide quando ligar, e nada bloqueia quem ainda não cadastrou),
+mas nunca silenciosa:
+- no boot, em `OMNIRA_ENV=production`, a api loga `WARN: two-step verification for administrators is NOT enforced
+  (OMNIRA_AUTH_ADMIN_MFA=...)`;
+- `/metrics` expõe `omnira_auth_admin_mfa_enforced` (1 = enforce, 0 = não imposto). Conferir: `curl -s http://127.0.0.1:<porta>/metrics |
+  grep omnira_auth_admin_mfa_enforced`. Um relatório ou status que diga "2FA ativo" com esse valor em 0 está errado.
 
 **Rollback** (qualquer passo, em minutos, sem perder dados), nesta ordem: (1) `OMNIRA_AUTH_ADMIN_MFA=off` (ou `sync`) e recriar a api;
 (2) `configure-2fa.sh rollback` (volta o fluxo **gravado pelo `enforce`** em `omnira2faPreviousBrowserFlow`, não um nome fixo; quem
@@ -195,6 +204,10 @@ e cada passo fica nos eventos do Keycloak.
    `UPDATE user_entity SET enabled = true WHERE username = 'breakglass-<aaaamm>' AND realm_id = (SELECT id FROM realm WHERE name = 'master');`
    e `docker restart omnira-keycloak` (o cache de usuários do Keycloak não vê a mudança direta no banco). **Este caminho por SQL NÃO foi
    executado** no teste (o Keycloak descartável usa banco embutido); o caminho por kcadm foi.
+   **Atenção: o caminho por SQL não gera evento de admin no Keycloak** (a mudança não passa pela API). Por isso ele **exige um registro
+   externo antes de rodar**: chamado (ou ata) com data e hora de início e fim, operador que executou, quem autorizou, motivo e o comando
+   exato; o reinício do container fica no log do Docker e a sessão SSH no log do host, que vão anexados ao registro. Sem esse registro o
+   caminho por SQL não deve ser usado. Os `LOGIN` da conta depois disso aparecem normalmente nos eventos.
 3. Usar pelo túnel, só para o necessário.
 4. **Desligar e trocar** no mesmo atendimento: `kcadm.sh update users/<id> -r master -s enabled=false`;
    `kcadm.sh set-password -r master --username breakglass-<aaaamm>`; apagar a credencial `otp` (`kcadm.sh get users/<id>/credentials -r
@@ -213,7 +226,8 @@ e cada passo fica nos eventos do Keycloak.
   `KC_SPI_EVENTS_LISTENER_JBOSS_LOGGING_SUCCESS_LEVEL=info` (listener `jboss-logging`, já padrão do realm).
 - O que vigiar (consulta: `kcadm.sh get events -r master -q user=<id>`, `kcadm.sh get admin-events -r master`):
   - **qualquer** `LOGIN` ou `LOGIN_ERROR` da conta `breakglass-*` (fora de um chamado aberto = incidente);
-  - evento de admin `UPDATE users/<id do break-glass>` (alguém ligou a conta) e `ACTION .../reset-password`;
+  - evento de admin `UPDATE users/<id do break-glass>` (alguém ligou a conta) e `ACTION .../reset-password`; **um `LOGIN` da conta sem
+    `UPDATE` antes** significa que foi ligada por SQL: conferir o registro externo obrigatório (acima);
   - `LOGIN_ERROR` em rajada em qualquer conta do master (força bruta; `bruteForceProtected` bloqueia, o alerta avisa);
   - no realm `omnira`: `REMOVE_TOTP`, `DELETE users/<id>/credentials/*` (autenticador removido por admin), mudanças de
     `authentication/*` e de `browserFlow` (alguém desligando o 2FA).
@@ -238,7 +252,9 @@ e cada passo fica nos eventos do Keycloak.
   habilitar o break-glass por SQL; alerta ligado a monitor; Playwright (usado navegador HTTP próprio); nada em produção.
 
 ## Riscos e limites
-- Sessão **do navegador** aberta antes da promoção vale até expirar (lacuna acima); as do app são recusadas no uso seguinte.
+- Sessão **do navegador** aberta antes da promoção vale até expirar (lacuna acima); as do app e os tokens Bearer são recusados no uso
+  seguinte, e streams SSE abertos com eles caem no recheck seguinte.
+- Erro inesperado ao ler o dono de um refresh do app: 503 sem rotacionar (falha fechada); token inválido continua 401.
 - `enforce` recusa tokens Bearer de administradores sem `otp`: um script que usa *password grant* com conta administradora para de
   funcionar (uso esperado: contas de serviço não administradoras ou tokens com código).
 - A sincronização com o grupo depende do provisionador; em `sync`, uma falha só gera log e é refeita no próximo login.

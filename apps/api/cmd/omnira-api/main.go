@@ -183,6 +183,9 @@ func main() {
 		if mfaMode != authn.AdminMFAOff {
 			oidcAuth.WithAdminMFA(mfaMode, resolver)
 		}
+		if warn := authn.ReportAdminMFAMode(cfg.Env, mfaMode); warn != "" {
+			log.Print(warn)
+		}
 		var apiAuthenticator authn.Authenticator = oidcAuth
 		var mobile *authn.MobileHandler
 		var devices authn.DeviceStore
@@ -210,13 +213,16 @@ func main() {
 			log.Printf("admin two-step verification: %s (Keycloak group omnira-mfa-required)", mfaMode)
 		}
 		srv.RegisterOIDCAuthHandlers(apiAuthenticator, sessionStore, oidcHandler)
-		srv.SetSessionChecker(authn.NewSessionChecker(sessionStore, devices))
+		srv.SetSessionChecker(authn.NewSessionChecker(sessionStore, devices).WithAdminMFA(mfaMode, resolver))
 		if mobile != nil {
 			srv.RegisterMobileAuthHandlers(mobile)
 		}
 	} else {
 		srv.RegisterAuthHandlers(dbPool, cfg.DevAuthActive(), sessionStore, cfg.SessionIdleTimeout, cfg.AuthCookieSecure)
 		srv.SetSessionChecker(authn.NewSessionChecker(sessionStore, nil))
+		if warn := authn.ReportAdminMFAMode(cfg.Env, authn.AdminMFAOff); warn != "" {
+			log.Print(warn) // production always runs oidc (config.Validate); kept so the metric exists in every mode
+		}
 	}
 	// Convites por e-mail: com OMNIRA_SMTP_HOST há um sender SMTP real; sem ele a capability
 	// de entrega é só o dev auth (o admin copia o link). Ver InvitationsHandler.deliveryAvailable.

@@ -22,6 +22,9 @@ type Principal struct {
 	SessionKey  string
 	// DeviceID is set when the caller is a native app installation.
 	DeviceID uuid.UUID
+	// SecondFactor: the credential proves a second factor (amr of a Bearer token; the login of a device session). Streams recheck the
+	// administrator rule with it.
+	SecondFactor bool
 }
 
 const (
