@@ -39,17 +39,20 @@ Ocorrências **não explicadas** mantidas: 11 falhas intermediárias do Vitest (
 | 4 | Cópia representativa e protegida dos dados, com autorização escrita | ensaio 218/219 |
 | 5 | Resultado dos comandos de leitura da seção 4 | produção |
 
-## 4. Verificação em produção — SOMENTE LEITURA, executada pelo administrador (não executei nada em produção)
+## 4. Verificação em produção — o que o administrador pode rodar (nada foi executado por mim em produção)
 
-| # | Verificar | Como | Decide |
-|---|---|---|---|
-| 1 | Imagem WAHA instalada | `docker inspect <container-waha> --format '{{.Config.Image}} {{.Image}}'` | `gows-2026.8.2` é recusada pelo WhatsApp; trocar primeiro em homologação |
-| 2 | Concessões afetadas e contratos `legacy_all` | `docker exec -i <postgres> psql -U <u> -d <db> -X -v ON_ERROR_STOP=1 < docs/ops/HUB-GRANTS-PROD-COUNT.sql` | grants a confirmar um a um |
-| 3 | Tamanho de `messages` e tabelas travadas por 218/219 | `psql -X -f scripts/migration-lock-bench/prod-size-readonly.sql` | janela de manutenção (api e worker parados) |
-| 4 | Backup e recuperação | `scripts/backup-restore-check.sh` + data do último backup do banco e da mídia | pré-condição de migration |
-| 5 | `COMPOSE_FILE` e preflight | `scripts/production-preflight.sh` | pode subir ou não |
-| 6 | DNS, TLS, NPM, Keycloak | `dig +short <host>`; `curl -sSI https://<host>/internal/health/live` (não pode responder no domínio público); `.well-known/openid-configuration` do realm | `docs/architecture/DEPLOYMENT-NGINX.md` §5.1 |
-| 7 | Chave de criptografia publicada no histórico do Git | o preflight responde por SHA-256 | plano em `DEPLOYMENT-NGINX.md` §8; rotação só com ordem do dono |
+**Revisei o conteúdo dos scripts: o nome não garante somente leitura.**
+
+| Script | O que realmente faz | Uso em produção |
+|---|---|---|
+| `scripts/backup-restore-check.sh` | CRIA e APAGA os bancos `omnira_bkp_src`/`omnira_bkp_restored` no cluster de `PG_CONTAINER`, roda todas as migrations, grava fixtures e valida dados **sintéticos** (não os backups reais); cria contêiner `omnira-bkp-fresh` e arquivos em `/tmp` | **NÃO rodar contra o Postgres de produção.** Só contra um Postgres descartável. Para provar o backup real: `scripts/homologation/restore-rehearsal.sh <dump>` (restaura o dump REAL num Postgres isolado `omnira-hml-restore`) |
+| `scripts/backup-omnira-db.sh` | grava dump, **APAGA backups antigos pela retenção**, copia para disco externo e (opt-in) Google Drive via rclone | é rotina de backup, não verificação; não rodar "para conferir" |
+| `scripts/production-preflight.sh --static` | só lê a configuração efetiva do compose; não conecta; não imprime valores | seguro |
+| `scripts/production-preflight.sh` (padrão) e `--db` | `docker compose run --rm api/worker -check-config` e `api -check-db`: cria contêiner efêmero com o `.env` real; `--db` conecta ao banco com a credencial do app e recusa superusuário/BYPASSRLS | rodar só pelo administrador, quando o `.env` de produção puder ser usado; responde também se a chave publicada no Git está em uso |
+| `docs/ops/HUB-GRANTS-PROD-COUNT.sql` | transação `READ ONLY`, só agregados | seguro (consulta autorizada anteriormente) |
+| `scripts/migration-lock-bench/prod-size-readonly.sql` | `BEGIN READ ONLY`, estimativas do catálogo, `statement_timeout` local 15 s | seguro |
+
+Itens a verificar (leitura): (1) imagem WAHA instalada: `docker inspect <container-waha> --format '{{.Config.Image}} {{.Image}}'` (`gows-2026.8.2` é recusada pelo WhatsApp); (2) concessões afetadas e `legacy_all`: o SQL acima; (3) tamanho de `messages` e tabelas das migrations 218/219: o SQL acima; (4) data e tamanho do último backup (banco e mídia) e restauração REAL em destino isolado pelo `restore-rehearsal.sh`; (5) `COMPOSE_FILE`: `production-preflight.sh --static`; (6) DNS/TLS/NPM/Keycloak: `dig +short <host>`, `curl -sSI https://<host>/internal/health/live` (não pode responder no domínio público), `.well-known/openid-configuration`; (7) chave de criptografia publicada no histórico: resposta do preflight completo; rotação só com ordem do dono (`DEPLOYMENT-NGINX.md` §8).
 
 ## 5. Decisões administrativas pendentes (só as ainda não respondidas)
 
