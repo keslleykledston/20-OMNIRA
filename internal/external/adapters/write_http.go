@@ -780,6 +780,25 @@ func (h *WriteHandler) UploadAttachment(file UploadedFile) http.Handler {
 	})
 }
 
+// UploadRefusal is how the upload buffer (messages/adapters.UploadBufferRefusing) refuses a request on this API before the handler runs: the same problem
+// document as every other refusal, with the code and the Retry-After the buffer chose.
+func UploadRefusal(w http.ResponseWriter, r *http.Request, status int, code, detail string, retryAfter int) {
+	switch status {
+	case http.StatusTooManyRequests:
+		externalMetric.Inc("rate_limited")
+	case http.StatusServiceUnavailable:
+		externalMetric.Inc("unavailable")
+	case http.StatusUnauthorized:
+		externalMetric.Inc("unauthenticated")
+	default:
+		externalMetric.Inc("bad_request")
+	}
+	if retryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+	}
+	WriteProblem(w, r, status, code, http.StatusText(status), detail)
+}
+
 // ---- the engine ----
 
 func (h *WriteHandler) Claim() http.Handler     { return h.handle(h.claimSpec()) }

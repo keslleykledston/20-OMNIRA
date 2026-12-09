@@ -403,3 +403,37 @@ func (e *env) deadPool() *pgxpool.Pool {
 	p.Close()
 	return p
 }
+
+// What stops an upload BEFORE the handler (media off, rate, busy slots, a body that is not multipart, a file that is too big) is a problem document too,
+// not the plain text the Workspace's buffer writes; the status codes are the ones the buffer always used.
+func TestExtErrUploadRefusalsAreProblemDocuments(t *testing.T) {
+	e := newEnv(t)
+	_, _, app, conv, _ := e.writeEnv()
+	path := "/api/v1/external/conversations/" + conv.String() + "/attachments"
+	// the media pipeline is off in this environment: 501 (the route exists, the capability does not)
+	assertProblem(t, "upload with outbound media off", e.exchange(e.ext, "POST", path, app.Credential.Token, nil, nil), http.StatusNotImplemented, "media_not_enabled")
+
+	e2 := newEnv(t)
+	e2.writeAPI(func(d *adapters.WriteDeps) { d.Media = noMedia{} })
+	tn2 := e2.tenant()
+	admin2 := e2.member(tn2, "tenant_admin")
+	app2 := e2.install(admin2, tn2, "CRM", writeScopes...)
+	conn2 := e2.connection(tn2)
+	conv2, _ := e2.conv(tn2, convOpts{conn: &conn2})
+	path2 := "/api/v1/external/conversations/" + conv2.String() + "/attachments"
+	assertProblem(t, "upload that is not multipart", e2.exchange(e2.ext, "POST", path2, app2.Credential.Token, nil, []byte(`{"file":"x"}`)), http.StatusBadRequest, "invalid_request")
+	var mp bytes.Buffer
+	mp.WriteString("--b\r\nContent-Disposition: form-data; name=\"other\"\r\n\r\nx\r\n--b--\r\n")
+	assertProblem(t, "multipart without a file part", e2.exchange(e2.ext, "POST", path2, app2.Credential.Token, map[string]string{"Content-Type": "multipart/form-data; boundary=b"}, mp.Bytes()), http.StatusBadRequest, "invalid_request")
+	var last exchange
+	for i := 0; i < 25; i++ { // 20 uploads a minute per installation
+		last = e2.exchange(e2.ext, "POST", path2, app2.Credential.Token, map[string]string{"Content-Type": "multipart/form-data; boundary=b"}, mp.Bytes())
+		if last.Code == http.StatusTooManyRequests {
+			break
+		}
+	}
+	assertProblem(t, "upload past the per-installation rate", last, http.StatusTooManyRequests, "upload_rate")
+}
+
+// noMedia is a MediaSender that is never reached by these refusals (they all happen before the handler).
+type noMedia struct{ adapters.MediaSender }

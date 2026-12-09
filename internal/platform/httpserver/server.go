@@ -799,13 +799,13 @@ func (s *Server) RegisterExternalWriteHandlers(dbPool *pgxpool.Pool, enabled boo
 	post("heartbeat", externaldomain.ScopeConversationClaim, w.Heartbeat())
 	// the route always exists (the contract says so); without outbound media it answers 501 before reading the body. The multipart body is read BEFORE the database
 	// is touched (a slow client holds only an upload slot), counted per installation.
-	buffer := messagesadapters.UploadBuffer(func() bool { return deps.Media != nil }, func(r *http.Request) (uuid.UUID, bool) {
+	buffer := messagesadapters.UploadBufferRefusing(func() bool { return deps.Media != nil }, func(r *http.Request) (uuid.UUID, bool) {
 		p, ok := externaladapters.PrincipalFrom(r.Context())
 		if !ok || p == nil {
 			return uuid.Nil, false
 		}
 		return p.InstallationID, true
-	})
+	}, externaladapters.UploadRefusal)
 	post("attachments", externaldomain.ScopeMessageSend, buffer(w.UploadAttachment(func(ctx context.Context) (string, string, []byte, bool) {
 		return messagesadapters.UploadedFileFromContext(ctx)
 	})))
