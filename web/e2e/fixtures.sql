@@ -21,8 +21,11 @@ INSERT INTO queues(id,tenant_id,name,mode,is_default) VALUES ('dddddddd-dddd-ddd
 INSERT INTO agent_profiles(tenant_id,membership_id,status)
  SELECT m.tenant_id,m.id,'active' FROM memberships m WHERE m.tenant_id='11111111-1111-1111-1111-111111111111' AND m.user_id IN ('22222222-2222-2222-2222-222222222222','aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa','bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb')
  ON CONFLICT (tenant_id,membership_id) DO NOTHING;
+-- the tenant's default queue, whoever created it: tools/seed-dev.sql (compose seed service) creates one with its own id first,
+-- and then the queue above is skipped by the one-default-per-tenant index
 INSERT INTO queue_members(tenant_id,queue_id,user_id,available,capacity)
- VALUES ('11111111-1111-1111-1111-111111111111','dddddddd-dddd-dddd-dddd-dddddddddddd','22222222-2222-2222-2222-222222222222',true,1)
+ SELECT q.tenant_id,q.id,'22222222-2222-2222-2222-222222222222',true,1 FROM queues q
+ WHERE q.tenant_id='11111111-1111-1111-1111-111111111111' AND q.is_default
  ON CONFLICT (tenant_id,queue_id,user_id) DO NOTHING;
 INSERT INTO channel_connections(id,tenant_id,channel,provider,provider_kind,external_number_id,status,capabilities)
  VALUES ('c0000000-0000-0000-0000-00000000c001','11111111-1111-1111-1111-111111111111','whatsapp','waha','unofficial','e2e-number','active','["text"]')
