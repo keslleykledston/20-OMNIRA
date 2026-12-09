@@ -68,4 +68,14 @@ describe('PlatformAIBudgetPage (operator console)', () => {
     expect(String(url)).toMatch(/\/platform\/ai-budget\/prices$/)
     expect(body).toEqual({ provider: 'gemini', model: 'gemini-x', input_usd_per_million_tokens: 0.5, output_usd_per_million_tokens: 2 })
   })
+
+  it('explains why the paid AI is blocked (no global limit; a model without price) when OMNIRA_AI_REQUIRE_BUDGET is on', async () => {
+    const overview = { require_budget: true, blocked_reasons: ['budget_not_configured', 'price_missing'], unpriced_models: [{ provider: 'gemini', model: 'gemini-x' }],
+      limits: [], day: usage(), month: usage(), tenants: [], prices: [], billed: [] }
+    vi.mocked(axios.get).mockResolvedValue({ data: { overview, notice: NOTICE } })
+    renderAt(<PlatformAIBudgetPage />)
+    const alerts = await screen.findAllByRole('alert')
+    expect(alerts[0]).toHaveTextContent(/BLOQUEADA/)
+    expect(screen.getByTestId('ai-budget-price-blocked')).toHaveTextContent('gemini/gemini-x')
+  })
 })

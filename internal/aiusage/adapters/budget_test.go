@@ -59,7 +59,7 @@ func TestBudgetTokenLimitPerTenantReservesSettlesAndRefuses(t *testing.T) {
 	e.resetPlatform()
 	op := e.operator()
 	a, b := e.tenant(), e.tenant()
-	st := NewPostgresBudget(e.app)
+	st := NewPostgresBudget(e.app).WithRequireBudget(false)
 	if err := st.SetOperatorLimit(e.ctx, op, &a, aiusage.PeriodMonth, ptrI(1000), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestBudgetFailedCallFreesTheReservationAndExpiredOnesAreCharged(t *testing.
 	e.resetPlatform()
 	op := e.operator()
 	a := e.tenant()
-	st := NewPostgresBudget(e.app)
+	st := NewPostgresBudget(e.app).WithRequireBudget(false)
 	if err := st.SetOperatorLimit(e.ctx, op, &a, aiusage.PeriodDay, ptrI(1000), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestBudgetConcurrentReservationsNeverOvershootTheLimit(t *testing.T) {
 	e.resetPlatform()
 	op := e.operator()
 	a, b := e.tenant(), e.tenant()
-	st := NewPostgresBudget(e.app)
+	st := NewPostgresBudget(e.app).WithRequireBudget(false)
 	// platform month limit 10_000 tokens; each call reserves 1_000 -> at most 10 may pass, whatever the tenant
 	if err := st.SetOperatorLimit(e.ctx, op, nil, aiusage.PeriodMonth, ptrI(10_000), nil); err != nil {
 		t.Fatal(err)
@@ -189,7 +189,7 @@ func TestBudgetCostLimitUsesOnlyConfiguredPricesAndRefusesUnpricedModels(t *test
 	e.resetPlatform()
 	op := e.operator()
 	a, b := e.tenant(), e.tenant()
-	st := NewPostgresBudget(e.app)
+	st := NewPostgresBudget(e.app).WithRequireBudget(false)
 	// no price: tokens are recorded, cost is unknown (NULL), a token-only limit keeps working
 	res, err := st.Reserve(e.ctx, rr(a, 100, 100))
 	if err != nil {
@@ -242,7 +242,7 @@ func TestBudgetAlertsCrossEachThresholdOnce(t *testing.T) {
 	e.resetPlatform()
 	op := e.operator()
 	a := e.tenant()
-	st := NewPostgresBudget(e.app)
+	st := NewPostgresBudget(e.app).WithRequireBudget(false)
 	if err := st.SetOperatorLimit(e.ctx, op, &a, aiusage.PeriodMonth, ptrI(1000), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +282,7 @@ func TestBudgetTenantSelfLimitStaysUnderTheOperatorCeilingAndReadsAreIsolated(t 
 	op := e.operator()
 	a, b := e.tenant(), e.tenant()
 	adminA, adminB := e.admin(a), e.admin(b)
-	st := NewPostgresBudget(e.app)
+	st := NewPostgresBudget(e.app).WithRequireBudget(false)
 	if err := st.SetOperatorLimit(e.ctx, op, &a, aiusage.PeriodMonth, ptrI(1000), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +370,7 @@ func TestGuardWithPostgresStopsCallingTheProviderAtTheLimit(t *testing.T) {
 	e.resetPlatform()
 	op := e.operator()
 	a := e.tenant()
-	st := NewPostgresBudget(e.app)
+	st := NewPostgresBudget(e.app).WithRequireBudget(false)
 	if err := st.SetOperatorLimit(e.ctx, op, &a, aiusage.PeriodDay, ptrI(1000), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +405,7 @@ func TestBudgetTinyPricedCallsNeverCostZeroAndStillHitTheCostLimit(t *testing.T)
 	e.resetPlatform()
 	op := e.operator()
 	a := e.tenant()
-	st := NewPostgresBudget(e.app)
+	st := NewPostgresBudget(e.app).WithRequireBudget(false)
 	if err := st.SetPrice(e.ctx, op, "gemini", "gemini-test", 0.01, 0.01); err != nil { // 10 tokens = US$ 0.0000001
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestBudgetUnsettledReservationIsChargedAtTheReservedValueAfterExpiry(t *tes
 	e.resetPlatform()
 	op := e.operator()
 	a := e.tenant()
-	st := NewPostgresBudget(e.app)
+	st := NewPostgresBudget(e.app).WithRequireBudget(false)
 	if err := st.SetOperatorLimit(e.ctx, op, &a, aiusage.PeriodMonth, ptrI(1000), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +484,7 @@ func TestBudgetSettleUsesThePriceSnapshotOfTheReservation(t *testing.T) {
 	e.resetPlatform()
 	op := e.operator()
 	a := e.tenant()
-	st := NewPostgresBudget(e.app)
+	st := NewPostgresBudget(e.app).WithRequireBudget(false)
 	if err := st.SetPrice(e.ctx, op, "gemini", "gemini-test", 1, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -524,7 +524,7 @@ func TestBudgetSweepAndSettleAcrossAPeriodBoundaryNeverDeadlock(t *testing.T) {
 	e := newLEnv(t)
 	e.resetPlatform()
 	a, b := e.tenant(), e.tenant()
-	st := NewPostgresBudget(e.app)
+	st := NewPostgresBudget(e.app).WithRequireBudget(false)
 	for iter := 0; iter < 15; iter++ {
 		var ids []uuid.UUID
 		for i := 0; i < 6; i++ {
@@ -587,7 +587,7 @@ func TestBudgetExpiredReservationChargeFiresThresholdAlerts(t *testing.T) {
 	e.resetPlatform()
 	op := e.operator()
 	a := e.tenant()
-	st := NewPostgresBudget(e.app)
+	st := NewPostgresBudget(e.app).WithRequireBudget(false)
 	if err := st.SetOperatorLimit(e.ctx, op, &a, aiusage.PeriodMonth, ptrI(1000), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -609,5 +609,115 @@ func TestBudgetExpiredReservationChargeFiresThresholdAlerts(t *testing.T) {
 	}
 	if len(next.Crossings) != 1 || next.Crossings[0].Level != 80 || next.Crossings[0].TenantID != a {
 		t.Fatalf("crossings reported by the reserve = %+v", next.Crossings)
+	}
+}
+
+// OMNIRA_AI_REQUIRE_BUDGET (default on; the constructor default): the paid AI stays blocked until the platform has a limit AND the
+// model has a price. A tenant's own limit/ceiling does not count as the platform's.
+func TestRequireBudgetBlocksPaidAIUntilPlatformLimitAndPriceExist(t *testing.T) {
+	e := newLEnv(t)
+	e.resetPlatform()
+	op := e.operator()
+	a := e.tenant()
+	st := NewPostgresBudget(e.app) // default: require = true
+	gen := &countingGen{in: 100, out: 50}
+	g := aiusage.NewGuard(st, nil).Wrap(gen, "gemini", "gemini-test", 10*time.Second)
+	req := aiports.GenerateRequest{Instructions: "x", Input: "y", MaxOutputTokens: 100, TenantID: a, Feature: "copilot_reply"}
+	denied := func(want string) {
+		t.Helper()
+		_, err := g.Generate(e.ctx, req)
+		var be *aiusage.BudgetError
+		if !errors.Is(err, aiusage.ErrBudgetExceeded) || !errors.As(err, &be) || be.Reason != want || !be.Platform {
+			t.Fatalf("want %s, err = %v", want, err)
+		}
+		if gen.calls.Load() != 0 {
+			t.Fatalf("the provider was called (%d) while blocked by %s", gen.calls.Load(), want)
+		}
+	}
+	// 1. nothing configured
+	denied(aiusage.DenyNotConfigured)
+	// 2. a tenant ceiling is not a platform limit
+	if err := st.SetOperatorLimit(e.ctx, op, &a, aiusage.PeriodMonth, ptrI(1_000_000), nil); err != nil {
+		t.Fatal(err)
+	}
+	denied(aiusage.DenyNotConfigured)
+	// 3. platform limit but the model has no price
+	if err := st.SetOperatorLimit(e.ctx, op, nil, aiusage.PeriodMonth, ptrI(1_000_000), nil); err != nil {
+		t.Fatal(err)
+	}
+	denied(aiusage.DenyPriceMissing)
+	// every refusal is audited as a denied call and counted on the platform counter
+	var deniedRows int
+	_ = e.seed.QueryRow(e.ctx, `SELECT count(*) FROM ai_budget_calls WHERE tenant_id=$1 AND status='denied' AND reason LIKE 'platform month %'`, a).Scan(&deniedRows)
+	if deniedRows != 3 {
+		t.Fatalf("denied rows = %d, want 3", deniedRows)
+	}
+	// the operator console explains why (state already exposed by the overview)
+	ov, err := st.PlatformOverview(e.ctx, op, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ov.RequireBudget || len(ov.BlockedReasons) != 1 || ov.BlockedReasons[0] != aiusage.DenyPriceMissing ||
+		len(ov.UnpricedModels) != 1 || ov.UnpricedModels[0].Model != "gemini-test" {
+		t.Fatalf("overview = %+v", ov)
+	}
+	// 4. limit + price: it works, and a settled call is priced
+	if err := st.SetPrice(e.ctx, op, "gemini", "gemini-test", 1, 4); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Generate(e.ctx, req); err != nil {
+		t.Fatalf("configured budget and price must allow the call: %v", err)
+	}
+	if gen.calls.Load() != 1 {
+		t.Fatalf("provider calls = %d", gen.calls.Load())
+	}
+	var cost *float64
+	_ = e.seed.QueryRow(e.ctx, `SELECT cost_usd::float8 FROM ai_budget_calls WHERE tenant_id=$1 AND status='settled'`, a).Scan(&cost)
+	if cost == nil || *cost <= 0 {
+		t.Fatalf("the settled call must carry a cost, got %v", cost)
+	}
+	ov, err = st.PlatformOverview(e.ctx, op, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.BlockedReasons) != 0 || len(ov.UnpricedModels) != 0 {
+		t.Fatalf("nothing blocks any more: %+v", ov)
+	}
+}
+
+// A platform limit in US$ only (no token limit) also satisfies "configured".
+func TestRequireBudgetAcceptsACostOnlyPlatformLimit(t *testing.T) {
+	e := newLEnv(t)
+	e.resetPlatform()
+	op := e.operator()
+	a := e.tenant()
+	st := NewPostgresBudget(e.app)
+	if err := st.SetOperatorLimit(e.ctx, op, nil, aiusage.PeriodDay, nil, ptrF(5)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetPrice(e.ctx, op, "gemini", "gemini-test", 1, 4); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Reserve(e.ctx, rr(a, 100, 100)); err != nil {
+		t.Fatalf("cost-only platform limit + price: %v", err)
+	}
+}
+
+// OMNIRA_AI_REQUIRE_BUDGET=false is the laboratory switch: the previous behavior (no platform limit and no price still pass).
+func TestRequireBudgetFalseKeepsTheLaboratoryBehavior(t *testing.T) {
+	e := newLEnv(t)
+	e.resetPlatform()
+	op := e.operator()
+	a := e.tenant()
+	st := NewPostgresBudget(e.app).WithRequireBudget(false)
+	if _, err := st.Reserve(e.ctx, rr(a, 100, 100)); err != nil {
+		t.Fatalf("lab mode must not block: %v", err)
+	}
+	ov, err := st.PlatformOverview(e.ctx, op, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ov.RequireBudget || len(ov.BlockedReasons) != 0 {
+		t.Fatalf("overview in lab mode: %+v", ov)
 	}
 }

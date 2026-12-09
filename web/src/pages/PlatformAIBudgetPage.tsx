@@ -100,7 +100,20 @@ export default function PlatformAIBudgetPage() {
         </p>
         {ov.limits.length === 0 && (
           <p className="mt-2 text-sm text-status-danger" role="alert">
-            Nenhum limite global configurado: o consumo da plataforma não tem teto.
+            {ov.require_budget
+              ? 'Nenhum limite global configurado: a IA da plataforma está BLOQUEADA (OMNIRA_AI_REQUIRE_BUDGET). Defina um limite global em tokens ou US$ abaixo; o atendimento segue sem IA.'
+              : 'Nenhum limite global configurado: o consumo da plataforma não tem teto.'}
+          </p>
+        )}
+        {ov.require_budget && (ov.unpriced_models ?? []).length > 0 && (
+          <p className="mt-2 text-sm text-status-danger" role="alert" data-testid="ai-budget-price-blocked">
+            IA BLOQUEADA para o modelo sem preço cadastrado: {(ov.unpriced_models ?? []).map((m) => `${m.provider}/${m.model}`).join(', ')}.
+            Cadastre o preço (US$ por milhão de tokens) na seção de preços abaixo.
+          </p>
+        )}
+        {ov.require_budget && ov.limits.length > 0 && ov.prices.length === 0 && (ov.unpriced_models ?? []).length === 0 && (
+          <p className="mt-2 text-sm text-text-secondary" data-testid="ai-budget-price-needed">
+            Nenhum preço de modelo cadastrado: a IA só roda para modelos com preço cadastrado.
           </p>
         )}
       </div>

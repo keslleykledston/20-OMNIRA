@@ -47,6 +47,11 @@ export interface AIBilled {
 }
 
 export interface PlatformAIBudget {
+  // OMNIRA_AI_REQUIRE_BUDGET (default on): the paid AI is blocked while the platform has no limit or a called model has no price.
+  // blocked_reasons: 'budget_not_configured' | 'price_missing'; unpriced_models = models called in the last 30 days without a price.
+  require_budget?: boolean
+  blocked_reasons?: string[]
+  unpriced_models?: { provider: string; model: string }[]
   limits: AIBudgetLimit[]
   day: AIBudgetUsage
   month: AIBudgetUsage

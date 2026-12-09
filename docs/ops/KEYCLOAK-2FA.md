@@ -251,6 +251,28 @@ e cada passo fica nos eventos do Keycloak.
 - NÃO EXECUTADO: app nativo contra Keycloak real (o realm de teste não tem `omnira-mobile`; coberto com IdP falso + Postgres real);
   habilitar o break-glass por SQL; alerta ligado a monitor; Playwright (usado navegador HTTP próprio); nada em produção.
 
+## Execução em homologação isolada, 2026-12-09, iniciada sobre o commit abef37ae (código de autenticação idêntico ao HEAD; branch `simp/rc1-safe-defaults`)
+
+Máquina de desenvolvimento, Docker, tudo descartável (Keycloak 25.0 com `deploy/keycloak/omnira-realm.json`, Postgres e NATS próprios, api real compilada da
+árvore, limpos ao fim). Nenhum Keycloak real, produção, WhatsApp ou CRM foi tocado. Resultado real, sem retoque:
+- `scripts/test-keycloak-2fa.sh` (E2E=1, api em `OMNIRA_AUTH_ADMIN_MFA=enforce`): **49 PASS, 0 FAIL**. Cobre: administrador de empresa (conta com papel
+  `tenant_admin`, também convite pendente) entra no grupo, registra o autenticador e depois senha + código; código errado e senha errada recusados;
+  agente só com senha e fora do grupo; opt-in do agente (`action=totp`) passa a pedir código; login público intacto (agente 200, sem laço);
+  perda do autenticador (remoção pelo admin + logout das sessões + novo cadastro, sem bypass); troca de senha com código; Bearer de agente 200, o
+  mesmo token após promoção 403 `admin_mfa_required`, administrador com código 200; rollback para o fluxo anterior e recusas seguras do rollback;
+  break-glass criado desligado, ligado, desligado e trocado, com eventos de login e de admin gravados; revogação: o operador desliga a pessoa, a sessão
+  do OMNIRA cai na hora e o Keycloak recusa novo login. Lacuna conhecida reconfirmada (sessão de navegador aberta antes da promoção segue até expirar).
+- `scripts/test-keycloak-nginx.sh`: **29 PASS, 0 FAIL** (login público, `.well-known`, JWKS, token, conta, recuperação de senha e recursos 200/400 como
+  esperado; `/admin/`, API admin, realm `master`, registro de clientes, health e metrics 404; truques de `..`, `%2e`, `%2f`, `;` 404/400; console
+  só pela porta do túnel; agente e administrador (com cadastro do TOTP) entram **através** do nginx).
+- `scripts/test-keycloak-logins.sh` (convites/provisionador, não é 2FA): **não executado** nesta rodada.
+- **O operador da plataforma não foi logado como usuário distinto** nesses scripts: a regra "operador exige 2FA" está provada por
+  `TestPostgresRequiresAdminMFA` (operador, `tenant_admin`, `hub_admin`, convite, revogados) e pelos testes do `authn`, não por login real do operador.
+- **BLOQUEADO / não executado:** app nativo contra Keycloak real (sem cliente `omnira-mobile` no realm de teste), break-glass por SQL, alerta ligado a monitor,
+  Playwright (navegador HTTP próprio), qualquer passo em produção.
+- **`OMNIRA_AUTH_ADMIN_MFA=enforce` NÃO é padrão** e não foi ligado em nenhum arquivo de produção: depende de autorização do dono e dos passos 3 a 8 da
+  implantação acima (nesta ordem, com `configure-2fa.sh status` mostrando `browserFlow=omnira-browser-mfa flow=ok` antes do `enforce` da api).
+
 ## Riscos e limites
 - Sessão **do navegador** aberta antes da promoção vale até expirar (lacuna acima); as do app e os tokens Bearer são recusados no uso
   seguinte, e streams SSE abertos com eles caem no recheck seguinte.

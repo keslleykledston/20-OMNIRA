@@ -19,7 +19,7 @@ func TestPlatformAIBudgetEndpointsAreAdminOnlyTenantScopedAndUnderTheCeiling(t *
 	admin := seedTeamMember(t, seed, a.tenantID, "tenant_admin", "active")
 	agent := seedTeamMember(t, seed, a.tenantID, "tenant_agent", "active")
 	adminB := seedTeamMember(t, seed, b.tenantID, "tenant_admin", "active")
-	store := aiusageadapters.NewPostgresBudget(app)
+	store := aiusageadapters.NewPostgresBudget(app).WithRequireBudget(false)
 	h := aiHandler(t, app).WithPlatformBudget(store)
 	// the operator's ceiling for A (written directly: the operator path is covered in internal/aiusage/adapters)
 	if _, err := seed.Exec(t.Context(), `INSERT INTO ai_budget_limits(tenant_id,set_by,period,max_tokens) VALUES($1,'operator','month',1000)`, a.tenantID); err != nil {

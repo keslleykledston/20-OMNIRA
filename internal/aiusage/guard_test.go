@@ -185,3 +185,26 @@ func TestGuardReportsCrossingsFoundAtReservation(t *testing.T) {
 		t.Fatalf("metric missing:\n%s", out)
 	}
 }
+
+// OMNIRA_AI_REQUIRE_BUDGET: a refusal for missing configuration is an ErrBudgetExceeded like any other (consumers degrade as if
+// AI were off), the provider is never called, and the metric names the reason.
+func TestGuardNotConfiguredAndPriceMissingAreTypedAsBudgetExceededAndNeverReachTheProvider(t *testing.T) {
+	for _, reason := range []string{DenyNotConfigured, DenyPriceMissing} {
+		st, gen := &fakeStore{reserveErr: &BudgetError{Platform: true, Period: PeriodMonth, Reason: reason}}, &fakeGen{}
+		m := NewCounters()
+		_, err := NewGuard(st, m).Wrap(gen, "gemini", "m", time.Second).Generate(context.Background(), req())
+		var be *BudgetError
+		if !errors.Is(err, ErrBudgetExceeded) || !errors.As(err, &be) || be.Reason != reason || !be.Platform {
+			t.Fatalf("%s: err = %v", reason, err)
+		}
+		if gen.calls != 0 || len(st.settled) != 0 {
+			t.Fatalf("%s: the provider must not be called nor a settle written", reason)
+		}
+		if out := m.Render(); !strings.Contains(out, `omnira_ai_budget_denied_total{scope="platform",reason="`+reason+`"} 1`) {
+			t.Fatalf("%s: metric missing:\n%s", reason, out)
+		}
+	}
+	if DenyNotConfigured != "budget_not_configured" || DenyPriceMissing != "price_missing" {
+		t.Fatal("the reason codes are part of the admin contract")
+	}
+}

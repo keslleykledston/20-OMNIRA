@@ -188,6 +188,10 @@ type Config struct {
 	AIModel          string
 	AIAPIKey         string
 	AITimeoutSeconds int
+	// AIRequireBudget (OMNIRA_AI_REQUIRE_BUDGET, default true): the paid platform AI is refused (aiusage.ErrBudgetExceeded, callers
+	// degrade as if AI were off) while the platform has no limit configured or the model has no price. Only the literal "false"
+	// turns it off (laboratory); any other value, including a typo, keeps it on.
+	AIRequireBudget bool
 
 	// PlatformReleaseAPIEnabled mounts the Update Manager API (/api/v1/platform/..., ADR-0054 §2.1,
 	// F6). Off by default; needs migration 173 and a platform operator (ADR-0038, platform_operators).
@@ -356,6 +360,7 @@ func Load() *Config {
 		AIModel:          os.Getenv("OMNIRA_AI_MODEL"),
 		AIAPIKey:         aiAPIKeyFromEnv(),
 		AITimeoutSeconds: getEnvInt("OMNIRA_AI_TIMEOUT_SECONDS", 15),
+		AIRequireBudget:  strings.ToLower(strings.TrimSpace(os.Getenv("OMNIRA_AI_REQUIRE_BUDGET"))) != "false",
 	}
 }
 

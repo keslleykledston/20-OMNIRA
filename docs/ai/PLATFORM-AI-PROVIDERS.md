@@ -15,6 +15,7 @@ ADR-0016): essa continua separada, com consentimento e orçamento.
 | `OMNIRA_AI_API_KEY` | chave do provedor escolhido |
 | `OMNIRA_GEMINI_API_KEY` | só vale com `OMNIRA_AI_PROVIDER=gemini` e só se `OMNIRA_AI_API_KEY` estiver vazia; nunca é usada com OpenAI |
 | `OMNIRA_AI_TIMEOUT_SECONDS` | padrão 15 |
+| `OMNIRA_AI_REQUIRE_BUDGET` | **padrão `true`**: com a IA habilitada, toda chamada é recusada (`budget_not_configured` / `price_missing`, como `ErrBudgetExceeded`: a plataforma segue sem IA) enquanto não houver limite global da plataforma (tokens ou US$) **e** preço cadastrado do modelo. Só o literal `false` desliga (laboratório) |
 | `OMNIRA_AI_MODEL_TOPIC_CLASSIFY`, `_TOPIC_SUMMARY`, `_COPILOT`, `_CLOSING_SUGGEST` | modelo por tarefa (um menor para classificar, um melhor para resumir) |
 | `OMNIRA_COPILOT_ENABLED` | copiloto e "Sugerir com IA" |
 | `OMNIRA_AI_TOOL_GATEWAY_ENABLED` | ferramentas de leitura do copiloto |

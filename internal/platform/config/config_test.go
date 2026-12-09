@@ -173,3 +173,18 @@ func TestHubLegacyInboxDefaultsOnAndOnlyFalseTurnsItOff(t *testing.T) {
 		}
 	}
 }
+
+// Flow Builder HTTP node (ADR-0019 addendum): off by default; no private range opened; 60 calls per company per minute.
+func TestFlowsHTTPDefaultsAreClosed(t *testing.T) {
+	for _, k := range []string{"OMNIRA_FLOWS_HTTP_ENABLED", "OMNIRA_FLOWS_HTTP_PRIVATE_ALLOW", "OMNIRA_FLOWS_HTTP_PER_MINUTE"} {
+		t.Setenv(k, "")
+	}
+	c := Load()
+	if c.FlowsHTTPEnabled || c.FlowsHTTPPrivateAllow != "" || c.FlowsHTTPPerMinute != 60 {
+		t.Fatalf("defaults must be closed: enabled=%v private=%q per_minute=%d", c.FlowsHTTPEnabled, c.FlowsHTTPPrivateAllow, c.FlowsHTTPPerMinute)
+	}
+	t.Setenv("OMNIRA_FLOWS_HTTP_ENABLED", "yes")
+	if Load().FlowsHTTPEnabled {
+		t.Fatal("only the literal true enables the HTTP node")
+	}
+}

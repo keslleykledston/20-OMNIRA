@@ -49,3 +49,13 @@ func TestGeminiKeyFallbackOnlyForGeminiAndNeverOverridesTheExplicitKey(t *testin
 		t.Fatalf("default provider (openai) must not borrow the gemini key, got %q", got)
 	}
 }
+
+// OMNIRA_AI_REQUIRE_BUDGET is on unless it is literally "false": unset, empty and typos keep the paid AI blocked without budget/prices.
+func TestAIRequireBudgetDefaultsToTrueAndOnlyLiteralFalseTurnsItOff(t *testing.T) {
+	for val, want := range map[string]bool{"": true, "true": true, "TRUE": true, "1": true, "flase": true, "no": true, "false": false, " False ": false} {
+		t.Setenv("OMNIRA_AI_REQUIRE_BUDGET", val)
+		if got := Load().AIRequireBudget; got != want {
+			t.Fatalf("OMNIRA_AI_REQUIRE_BUDGET=%q -> %v, want %v", val, got, want)
+		}
+	}
+}
