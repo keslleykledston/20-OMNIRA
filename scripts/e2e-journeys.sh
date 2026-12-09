@@ -38,7 +38,9 @@ WORK=$(mktemp -d); chmod 700 "$WORK"
 OUT="${E2E_OUT:-$WORK/out}"; mkdir -p "$OUT"
 LBL=(--label com.omnira.integration-test=true --label "com.omnira.integration-test.run=$RUN")
 free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
-APIPORT=$(free_port); WEBPORT=$(free_port); KCPORT=$(free_port); WAHAPORT=$(free_port); CRMPORT=$(free_port); AVPORT=$(free_port); CTLPORT=$(free_port)
+# the CRM network policy only accepts ports 443/8443 (production policy, not relaxable), so the simulated CRM must own 127.0.0.1:8443
+if (exec 3<>/dev/tcp/127.0.0.1/8443) 2>/dev/null; then echo "127.0.0.1:8443 is in use: the simulated CRM needs it (CRM network policy: ports 443/8443 only)"; exit 1; fi
+APIPORT=$(free_port); WEBPORT=$(free_port); KCPORT=$(free_port); WAHAPORT=$(free_port); CRMPORT=8443; AVPORT=$(free_port); CTLPORT=$(free_port)
 PIDS=()
 cleanup() {
   local rc=$?
@@ -193,12 +195,16 @@ COMMON=(OMNIRA_DATABASE_URL="$APPDB" OMNIRA_ENV=test OMNIRA_NATS_URL="nats://127
   OMNIRA_MEDIA_DIR="$MEDIA" OMNIRA_CLAMAV_ADDR="127.0.0.1:$AVPORT"
   OMNIRA_GROUP_CONVERSATIONS_ENABLED=true OMNIRA_SERVICE_CONTEXT_ENABLED=true OMNIRA_WORKSPACE_OPS_ENABLED=true
   OMNIRA_HUB_API_ENABLED=true OMNIRA_HUB_ADMIN_API_ENABLED=true OMNIRA_HUB_ACCESS_API_ENABLED=true OMNIRA_HUB_SERVE_ENABLED=true
-  OMNIRA_AI_ENABLED=false)
+  OMNIRA_AI_ENABLED=false
+  # the simulated CRM listens on plain http at loopback: the CRM network policy refuses that unless released (test env only; production refuses OMNIRA_CRM_ALLOW_HTTP)
+  OMNIRA_CRM_ALLOW_HTTP=true OMNIRA_CRM_PRIVATE_ALLOW="$TA=127.0.0.0/8,$TB=127.0.0.0/8")
 env "${COMMON[@]}" OMNIRA_AUTH_MODE=oidc OMNIRA_AUTH_ISSUER="$ISSUER" OMNIRA_AUTH_CLIENT_ID=omnira-web OMNIRA_AUTH_AUDIENCE=omnira-web OMNIRA_AUTH_CLIENT_SECRET="$CLIENT_SECRET" \
   OMNIRA_AUTH_REDIRECT_URL="http://127.0.0.1:$WEBPORT/api/v1/auth/oidc/callback" OMNIRA_HTTP_ADDR="127.0.0.1:$APIPORT" \
   "$WORK/bin/api" >"$OUT/api.log" 2>&1 &
 PIDS+=($!)
-env "${COMMON[@]}" "$WORK/bin/worker" >"$OUT/worker.log" 2>&1 &
+# the worker validates the same config as the api (the mock login must be explicit, so the OIDC settings are passed to it too)
+env "${COMMON[@]}" OMNIRA_AUTH_MODE=oidc OMNIRA_AUTH_ISSUER="$ISSUER" OMNIRA_AUTH_CLIENT_ID=omnira-web OMNIRA_AUTH_AUDIENCE=omnira-web OMNIRA_AUTH_CLIENT_SECRET="$CLIENT_SECRET" \
+  OMNIRA_AUTH_REDIRECT_URL="http://127.0.0.1:$WEBPORT/api/v1/auth/oidc/callback" "$WORK/bin/worker" >"$OUT/worker.log" 2>&1 &
 PIDS+=($!)
 for i in $(seq 1 90); do curl -sf --max-time 2 "http://127.0.0.1:$APIPORT/internal/health/live" >/dev/null 2>&1 && break; sleep 0.5; done
 curl -sf --max-time 2 "http://127.0.0.1:$APIPORT/internal/health/live" >/dev/null || { echo "API did not start"; tail -30 "$OUT/api.log"; exit 1; }
