@@ -104,13 +104,24 @@ diretório). O telefone de participante nunca entra na decisão. Um delegado do 
 vinculados ainda abertos e não sincronizados há 5 min (lote 50); por tenant, em sessão de sistema **daquele** tenant, resolve **a credencial do
 próprio tenant** e faz só `GET /api/support/tickets/{id}`. Sem mudança: só `last_synced_at`. Com mudança: projeção atualizada + linha em
 `ticket_external_status_events` (`source='poll'`), que a timeline da conversa mostra como `ticket_status_changed` ("Chamado X mudou para Y no CRM").
-O refresh manual registra o mesmo evento com `source='refresh'`. Um tenant cujo CRM não responde é pulado; nada disso toca mensagens/atendimento.
+O refresh manual registra o mesmo evento com `source='refresh'`. Falha de leitura (CRM fora, 404, credencial inválida) **adia** o ticket
+(`tickets.external_poll_next_at`, 5 min × 2^falhas, teto 6 h; zerado na próxima leitura boa) e o lote é ordenado pela próxima tentativa: tickets que
+sempre falham não ocupam todos os lotes (revisão Codex MEDIUM). Logs levam só o código do erro, nunca o texto da resposta do CRM. Nada disso toca
+mensagens/atendimento.
 Custo: ~1 GET por ticket aberto a cada 5 min; com webhook (§7) o poll vira reconciliação de baixa frequência.
 
 ### 4.5 Configuração por organização
 Uma conexão `channel='erp'`, `provider='k3g_crm'` por tenant, credencial cifrada em `channel_credentials` (ADR-0009); duas conexões ou credencial
 ilegível = 503, nunca fallback. Nenhuma credencial é compartilhada entre organizações; o Hub usa a da instância atendida
 (`delegated_erp_connections`) sem que o agente a leia.
+
+**Para onde o token pode ir (revisão Codex HIGH).** Os conectores K3G (`k3gcrm.go`, `k3g_ticketing.go`) só falam com o CRM pelo cliente de
+`internal/external/netpolicy` (o mesmo dos webhooks, ADR-0048 H4): o host é resolvido e a conexão vai ao IP conferido (sem segunda resolução), sem
+redirect (um 3xx é erro, o token nunca segue), sem proxy, portas 443/8443. A política (`connectors.CRMNet`) é conferida **ao salvar** a credencial
+(`ERPConnectionService.WithBaseURLPolicy`, só para `k3g_crm`), **ao testar** (sonda), **a cada montagem do runtime** (resolvedor: base_url recusada =
+`503`, nenhum conector é criado) e **a cada conexão**. Só https; IP privado/loopback/link-local/metadados e nomes `localhost`/`.internal`/`.local`
+recusados. Exceção: o **operador** libera um CIDR privado para um tenant em `OMNIRA_CRM_PRIVATE_ALLOW="<tenant_id>=<cidr>,..."`.
+`OMNIRA_CRM_ALLOW_HTTP=true` é só para desenvolvimento. Um conector criado sem cliente explícito usa a política estrita de produção.
 
 ## 5. Lacunas reais
 
@@ -123,6 +134,9 @@ ilegível = 503, nunca fallback. Nenhuma credencial é compartilhada entre organ
 6. **Ordenação da lista não documentada**: por isso `open_truncated`.
 7. **Contratos/serviços e financeiro**: caminhos existem, sem tipo nem prova; fora do P0.
 8. **Ambiente de homologação e token de escopo mínimo**: inexistentes até aqui (BLOCKED_EXTERNAL, `docs/ops/K3G-CRM-HOMOLOGATION.md`).
+
+**Rollback da 000230:** com dados reais o caminho é **forward-fix**. O down recusa enquanto houver ticket com `service_case_id` ou evento de status
+gravado (provado em `scripts/test-migration-sequence.sh`).
 
 ## 6. Consolidação do "pedido de OS" do servicectx (item 7)
 

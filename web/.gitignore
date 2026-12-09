@@ -10,3 +10,5 @@ playwright-report/
 test-results/
 .e2e-local-dist
 .e2e-local-results
+# a node_modules symlink (worktrees) is a file, which "node_modules/" does not match
+node_modules

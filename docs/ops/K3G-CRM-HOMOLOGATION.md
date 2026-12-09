@@ -27,7 +27,8 @@ Arquitetura e lacunas: `docs/architecture/K3G-CRM-INTEGRATION.md`. Este roteiro 
 ## 2. Preparação (operador OMNIRA, ambiente LAB)
 
 - Tenant de teste no OMNIRA (nunca um tenant de cliente). Conexão ERP `k3g_crm` com a URL e o token de **homologação**, pela tela de integrações
-  (credencial cifrada; nunca em arquivo, fila ou log).
+  (credencial cifrada; nunca em arquivo, fila ou log). A URL tem de ser **https e pública**; se a homologação do CRM estiver em rede privada,
+  o operador libera só aquele tenant: `OMNIRA_CRM_PRIVATE_ALLOW=<tenant_id>=<cidr>` (api e worker). Nunca `OMNIRA_CRM_ALLOW_HTTP` fora do LAB local.
 - Grupo WhatsApp de teste ligado à empresa de teste (Grupos → empresa), número de teste já homologado
   (`docs/ops/GROUP-ATTENDANCE-WAHA-HOMOLOGATION.md`).
 - Worker com `OMNIRA_TICKET_STATUS_POLL_ENABLED=true` **só no LAB**.

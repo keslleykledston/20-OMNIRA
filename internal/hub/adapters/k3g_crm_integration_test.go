@@ -37,6 +37,7 @@ import (
 	tenancyapplication "github.com/omnira/omnira/internal/tenancy/application"
 	ticketsadapters "github.com/omnira/omnira/internal/tickets/adapters"
 	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
+	"github.com/omnira/omnira/internal/tool/connectors"
 )
 
 // fakeK3G is a FIXTURE of the K3G paths OMNIRA uses.
@@ -145,11 +146,26 @@ type crmAPI struct {
 // crmAPI wires the real handlers as apps/api does for the K3G P0 routes: create (with the group company scope), read, the CRM context.
 func (w *world) crmAPI(t *testing.T) (*crmAPI, *ticketsadapters.K3GTicketingRuntimeResolver) {
 	t.Helper()
+	return w.crmAPIWith(t, w.testCRMNet())
+}
+
+// testCRMNet is the network policy of these tests: the fake CRMs listen on plain http, loopback, an ephemeral port, so the operator release is
+// "127.0.0.1/32 for each tenant of this world". Production uses connectors.CRMNetFromEnv (https, public, 443/8443).
+func (w *world) testCRMNet() connectors.CRMNet {
+	private := map[string][]string{}
+	for _, id := range w.tenant {
+		private[id.String()] = []string{"127.0.0.1/32"}
+	}
+	return connectors.CRMNet{AllowHTTP: true, AnyPort: true, Private: private}
+}
+
+func (w *world) crmAPIWith(t *testing.T, net connectors.CRMNet) (*crmAPI, *ticketsadapters.K3GTicketingRuntimeResolver) {
+	t.Helper()
 	tenancyadapters.EnableDelegatedServing(true)
 	t.Cleanup(func() { tenancyadapters.EnableDelegatedServing(false) })
 	cipher, err := channelcrypto.NewAESGCM([]byte(erpCipherKey))
 	w.must(err)
-	resolver := ticketsadapters.NewK3GTicketingRuntimeResolver(w.app, channeladapters.NewPostgresChannelConnectionRepository(w.app), channeladapters.NewPostgresCredentialStore(w.app, cipher))
+	resolver := ticketsadapters.NewK3GTicketingRuntimeResolver(w.app, channeladapters.NewPostgresChannelConnectionRepository(w.app), channeladapters.NewPostgresCredentialStore(w.app, cipher)).WithNet(net)
 	perms := channeladapters.NewPostgresPermissionChecker(w.app)
 	authorizer := ticketsadapters.NewConversationAuthorizer(w.app)
 	local := ticketsadapters.NewLocalTicketStore(w.app)
@@ -265,6 +281,10 @@ func TestK3GDemandTicketsMemberTenantsAndDelegate(t *testing.T) {
 		}
 		if n := crm.createCount(); n != 1 {
 			t.Errorf("CRM POSTs: %d, want still 1", n)
+		}
+		// the same key with another payload is a mismatch even though the ticket is linked (Codex review MEDIUM)
+		if code, _, b := api.do("POST", urlA, caseBody("co-1", "Outro assunto", case1), member, "", "Idempotency-Key", "case-1-key-0001"); code != 422 {
+			t.Errorf("same key, other payload: %d %s, want 422", code, b)
 		}
 	})
 
@@ -505,4 +525,66 @@ func TestK3GGroupJourneyWithAFakeCRM(t *testing.T) {
 			t.Error("the CRM was called")
 		}
 	})
+}
+
+// Codex review HIGH on a real database: with the production policy (no release), a tenant whose stored base_url is a loopback http address gets no
+// runtime at all: the ticket and the context answer "not available", and the fake CRM never receives the token.
+func TestK3GStrictPolicyNeverSendsTheTokenToALoopbackCRM(t *testing.T) {
+	w := newWorld(t)
+	crm := newFakeK3G(t)
+	api, _ := w.crmAPIWith(t, connectors.CRMNet{})
+	w.k3gFor(t, "A", crm)
+	conv := w.conv["A"]
+	member := w.tenantMember("A", "tenant_agent", "active")
+	w.exec(`UPDATE conversations SET assigned_to_user_id = $2 WHERE id = $1`, conv, member)
+	base := "/api/v1/tenants/" + w.tenant["A"].String() + "/conversations/" + conv.String()
+	kase := w.demand("A", conv, "Sem sinal")
+	if code, _, b := api.do("POST", base+"/ticket", caseBody("co-1", "x", kase), member, "", "Idempotency-Key", "strict-key-00001"); code != 503 {
+		t.Errorf("create with an unsafe base_url: %d %s, want 503", code, b)
+	}
+	if code, m, b := api.do("GET", base+"/crm/context", "", member, ""); code != 200 || m["crm_available"] == true {
+		t.Errorf("context with an unsafe base_url: %d %s", code, b)
+	}
+	crm.mu.Lock()
+	defer crm.mu.Unlock()
+	if len(crm.auths) != 0 {
+		t.Fatalf("the fake CRM received %d requests carrying the token", len(crm.auths))
+	}
+}
+
+// Codex review MEDIUM: tickets that always fail (the CRM answers 404, or anything else) must not take every batch: each failure pushes that
+// ticket's next attempt back, so a good ticket behind 50 bad ones is still read within a few ticks.
+func TestK3GPollerFailuresBackOffAndDoNotStarveTheOthers(t *testing.T) {
+	w := newWorld(t)
+	crm := newFakeK3G(t)
+	_, resolver := w.crmAPI(t)
+	w.k3gFor(t, "A", crm)
+	conv := w.conv["A"]
+	for i := 0; i < 50; i++ { // never synced, so they come first; the CRM does not know them
+		w.exec(`INSERT INTO tickets (tenant_id, conversation_id, status, subject, topic_scoped, provider, external_ticket_id, external_status, sync_status)
+		        VALUES ($1,$2,'open','x',true,'k3g',$3,'1','synced')`, w.tenant["A"], conv, "gone-"+strconv.Itoa(i))
+	}
+	crm.set(func(f *fakeK3G) { f.status["40001"] = 5; f.company["40001"] = "co-1" })
+	good := uuid.New()
+	w.exec(`INSERT INTO tickets (id, tenant_id, conversation_id, status, subject, topic_scoped, provider, external_ticket_id, external_status, sync_status, last_synced_at)
+	        VALUES ($1,$2,$3,'open','bom',true,'k3g','40001','1','synced', now() - interval '1 hour')`, good, w.tenant["A"], conv)
+
+	poller := ticketsapplication.NewStatusPoller(ticketsadapters.NewLocalTicketStore(w.app), resolver,
+		func(ctx context.Context, fn func(context.Context) error) error {
+			return platformdb.WithTenantSession(ctx, w.app, uuid.Nil, true, fn)
+		},
+		func(ctx context.Context, tenant uuid.UUID, fn func(context.Context) error) error {
+			return platformdb.WithSystemTenantSession(ctx, w.app, tenant, fn)
+		})
+	poller.MinAge = 0
+	poller.Batch = 50
+	for i := 0; i < 4; i++ {
+		poller.Tick(context.Background())
+	}
+	if got := w.ownerOne(`SELECT external_status FROM tickets WHERE id = $1`, good); got != "5" {
+		t.Fatalf("the good ticket behind 50 failing ones was never read: external_status = %q", got)
+	}
+	if n := w.count(`SELECT count(*) FROM tickets WHERE tenant_id = $1 AND external_ticket_id LIKE 'gone-%' AND external_poll_next_at > now()`, w.tenant["A"]); n != 50 {
+		t.Errorf("failing tickets with a future next attempt: %d, want 50", n)
+	}
 }
