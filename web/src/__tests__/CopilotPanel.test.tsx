@@ -13,7 +13,7 @@ vi.mock('../components/service/ServiceSessionPanel', () => ({ default: () => <di
 const A = 'conversation-a'
 const B = 'conversation-b'
 const promptMessage = { id: 'answer-1', role: 'assistant', text: 'Resposta [SINTÉTICA]', created_at: '2026-01-01T00:00:00Z', sources: [{ kind: 'message', ref: 'm-1', label: 'Mensagem [SINTÉTICA]', consulted_at: '', trust: 'reported' }], uncertainty: 'none' }
-const proposal = { id: 'p-1', kind: 'new_ticket', state: 'proposed', company: { id: 'company-1', name: '[SINTÉTICO] Empresa A' }, summary: 'Abrir chamado [SINTÉTICO]', payload: { title: 'Falha [SINTÉTICA]' }, payload_hash: 'hash-1234567890', attachments: [], visibility: null, expires_at: '2026-01-01T01:00:00Z' }
+const proposal = { id: 'p-1', kind: 'new_ticket', state: 'proposed', company_id: 'company-1', summary: 'Abrir chamado [SINTÉTICO]', payload: { title: 'Falha [SINTÉTICA]' }, payload_hash: 'hash-1234567890', attachments: [], visibility: null, expires_at: '2026-01-01T01:00:00Z' }
 
 function mockBase() {
   vi.mocked(axios.get).mockImplementation(async (url: string) => {
@@ -28,7 +28,7 @@ function mockBase() {
   })
   vi.mocked(axios.post).mockImplementation(async (url: string) => {
     if (url.endsWith('/copilot/messages')) return { data: { message: promptMessage, proposals: [proposal], state: 'ok' } }
-    if (url.endsWith('/proposals/p-1/confirm')) return { data: { ...proposal, state: 'done' } }
+    if (url.endsWith('/proposals/p-1/confirm')) return { data: { proposal: { ...proposal, state: 'done' } } }
     return { data: {} }
   })
 }
@@ -57,7 +57,7 @@ describe('CopilotPanel', () => {
     expect(screen.getByRole('region', { name: 'Proposta de ação' })).toBeInTheDocument()
     vi.stubGlobal('confirm', vi.fn(() => true))
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar' }))
-    await waitFor(() => expect(axios.post).toHaveBeenCalledWith(expect.stringContaining('/proposals/p-1/confirm'), { payload_hash: 'hash-1234567890', client_request_id: expect.any(String) }, expect.anything()))
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith(expect.stringContaining('/proposals/p-1/confirm'), { payload_hash: 'hash-1234567890', client_request_id: expect.any(String), company_id: expect.any(String) }, expect.anything()))
   })
 
   it('discards a Copilot response that arrives after switching conversation', async () => {

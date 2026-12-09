@@ -24,6 +24,7 @@ type Size = 'collapsed' | 'normal' | 'expanded'
 const SIZE_KEY = 'omnira.copilot.size'
 const SIZE_WIDTH: Record<Exclude<Size, 'collapsed'>, string> = { normal: 'minmax(340px, 23vw)', expanded: 'minmax(460px, 30vw)' }
 const stateLabel: Record<string, string> = { crm_unavailable: 'CRM indisponível', credential_invalid: 'Credencial inválida', unauthorized: 'Sem autorização para consultar o CRM', not_configured: 'CRM não configurado' }
+const proposalStateLabel: Record<string, string> = { proposed: 'Proposta', confirmed: 'Confirmada', executing: 'Executando', done: 'Concluída', cancelled: 'Cancelada', expired: 'Expirada', uncertain: 'Resultado incerto — confira no CRM', failed: 'Falhou' }
 const proposalLabel: Record<string, string> = { reply_draft: 'Rascunho de resposta', internal_note: 'Nota interna', new_demand: 'Nova ocorrência', new_ticket: 'Novo chamado', ticket_followup: 'Informação no chamado', ticket_status: 'Alteração de status', link_ticket: 'Vínculo de chamado' }
 function truthLabel(level: string) {
   if (level === 'system_verified' || level === 'provider_verified' || level === 'human_confirmed') return 'Comprovado'
@@ -99,7 +100,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
         const status = await copilotAPI.status(conversationId)
         if (generation !== requestVersion.current || currentContext.current !== key) return
         if (status.state !== 'ok') { setCopilotState(status.state); return }
-        const data = await copilotAPI.session(conversationId)
+        const data = await copilotAPI.session(conversationId, companyId)
         if (generation !== requestVersion.current || currentContext.current !== key) return
         if ((data.company_id || '') !== (companyId || '')) { setCopilotState('unavailable'); return }
         setSession(data); setMessages(data.messages ?? []); setProposals(data.proposals ?? []); setCopilotState('ok')
@@ -194,14 +195,14 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
       if (action === 'edit') {
         const raw = window.prompt('Edite o payload JSON da proposta. A confirmação usará o hash recalculado.', JSON.stringify(proposal.payload, null, 2))
         if (raw === null) return
-        updated = await copilotAPI.edit(conversationId, proposal.id, JSON.parse(raw))
-      } else if (action === 'cancel') updated = await copilotAPI.cancel(conversationId, proposal.id)
+        updated = await copilotAPI.edit(conversationId, proposal.id, JSON.parse(raw), companyId)
+      } else if (action === 'cancel') { await copilotAPI.cancel(conversationId, proposal.id, companyId); updated = { ...proposal, state: 'cancelled' } }
       else {
-        if (!window.confirm(`Confirmar “${proposal.summary}” para ${proposal.company.name}?`)) return
-        updated = await copilotAPI.confirm(conversationId, proposal.id, proposal.payload_hash, crypto.randomUUID())
+        if (!window.confirm(`Confirmar “${proposal.summary}” para ${companyName}?`)) return
+        updated = await copilotAPI.confirm(conversationId, proposal.id, proposal.payload_hash, crypto.randomUUID(), companyId)
       }
       setProposals((list) => list.map((item) => item.id === updated.id ? updated : item))
-    } catch (err: any) { setTicketActionState(err?.status === 409 ? 'A proposta mudou ou expirou. Revise o conteúdo antes de confirmar.' : crmError(err)) }
+    } catch (err: any) { setTicketActionState(err?.code === 'not_enabled' ? 'A execução desta ação ainda não está habilitada. Nada foi enviado.' : err?.status === 409 ? 'A proposta mudou ou expirou. Revise o conteúdo antes de confirmar.' : err instanceof SyntaxError ? 'JSON inválido. Nada foi alterado.' : crmError(err)) }
     finally { setBusyProposal(null) }
   }
 
@@ -284,7 +285,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
           {messages.length === 0 && <div><p className="mb-2 text-xs text-text-secondary">Perguntas rápidas para este contexto</p><div className="flex flex-wrap gap-1.5">{['O que o cliente pede?', 'Quais pendências existem?', 'Há chamado aberto?', 'Sugira uma resposta'].map((suggestion) => <button key={suggestion} type="button" onClick={() => void sendQuestion(suggestion)} className="rounded-full border border-border-subtle px-2 py-1 text-[10px] text-text-secondary hover:bg-surface-hover">{suggestion}</button>)}</div></div>}
           {messages.map((message) => <article key={message.id} className={clsx('max-w-[95%] rounded-control px-2.5 py-2 text-xs leading-5', message.role === 'user' ? 'ml-auto bg-accent-primary text-white' : 'mr-auto border border-border-subtle bg-surface text-text-primary')}><p className="whitespace-pre-wrap">{message.text}</p>{message.sources?.length > 0 && <div className="mt-2 flex flex-wrap gap-1">{message.sources.map((source) => <button key={`${source.kind}:${source.ref}`} type="button" onClick={() => { if (source.kind === 'ticket') setTab('Chamados'); else if (source.kind === 'message') document.getElementById(`message-${source.ref}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }} className="rounded-full border border-border-subtle px-1.5 py-0.5 text-[9px] text-text-secondary">{source.label} · {source.trust === 'reported' ? 'Relatado' : source.trust === 'proven' ? 'Comprovado' : source.trust === 'inference' ? 'Inferência' : source.trust === 'suggestion' ? 'Sugestão' : 'Indisponível'}</button>)}</div>}</article>)}
           {sending && <p role="status" className="text-xs text-text-tertiary">Consultando fontes autorizadas…</p>}
-          {proposals.map((proposal) => <section key={proposal.id} className="rounded-control border border-border-subtle p-2.5" aria-label="Proposta de ação"><div className="text-[10px] font-semibold text-text-secondary">{proposalLabel[proposal.kind] || proposal.kind} · {proposal.company.name}</div><p className="mt-1 text-xs text-text-primary">{proposal.summary}</p>{proposal.attachments.length > 0 && <p className="mt-1 text-[10px] text-text-tertiary">Anexos: {proposal.attachments.map((a) => a.name).join(', ')}</p>}<div className="mt-2 flex flex-wrap gap-1">{proposal.kind === 'reply_draft' && <button type="button" onClick={() => useProposalDraft(proposal)} className="rounded-control border border-border-subtle px-2 py-1 text-[10px]">Usar como rascunho</button>}{proposal.state === 'proposed' && <><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'edit')} className="rounded-control border border-border-subtle px-2 py-1 text-[10px]">Editar</button><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'confirm')} className="rounded-control bg-accent-primary px-2 py-1 text-[10px] text-white">Confirmar</button><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'cancel')} className="rounded-control px-2 py-1 text-[10px] text-text-secondary">Cancelar</button></>}</div><p className="mt-1 text-[9px] text-text-tertiary">Hash de confirmação: {proposal.payload_hash.slice(0, 12)}… · {proposal.state}</p></section>)}
+          {proposals.map((proposal) => <section key={proposal.id} className="rounded-control border border-border-subtle p-2.5" aria-label="Proposta de ação"><div className="text-[10px] font-semibold text-text-secondary">{proposalLabel[proposal.kind] || proposal.kind} · {companyName}</div><p className="mt-1 text-xs text-text-primary">{proposal.summary}</p>{(proposal.attachments?.length ?? 0) > 0 && <p className="mt-1 text-[10px] text-text-tertiary">Anexos: {(proposal.attachments ?? []).map((a) => a.name).join(', ')}</p>}<div className="mt-2 flex flex-wrap gap-1">{proposal.kind === 'reply_draft' && <button type="button" onClick={() => useProposalDraft(proposal)} className="rounded-control border border-border-subtle px-2 py-1 text-[10px]">Usar como rascunho</button>}{proposal.state === 'proposed' && <><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'edit')} className="rounded-control border border-border-subtle px-2 py-1 text-[10px]">Editar</button><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'confirm')} className="rounded-control bg-accent-primary px-2 py-1 text-[10px] text-white">Confirmar</button><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'cancel')} className="rounded-control px-2 py-1 text-[10px] text-text-secondary">Cancelar</button></>}</div><p className="mt-1 text-[9px] text-text-tertiary">Hash de confirmação: {proposal.payload_hash.slice(0, 12)}… · {proposalStateLabel[proposal.state] || proposal.state}</p></section>)}
           {ticketActionState && <p role="status" className="text-[11px] text-text-secondary">{ticketActionState}</p>}
         </>}
       </div>}

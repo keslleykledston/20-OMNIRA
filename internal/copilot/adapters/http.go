@@ -153,13 +153,21 @@ func (h *Handler) GetSession(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
-	if msgs == nil {
-		msgs = []domain.Message{}
+	// the session is one per conversation but what was said belongs to the company it was said about: another company's history is never shown here
+	company := r.URL.Query().Get("company_id")
+	keptMsgs := make([]domain.Message, 0, len(msgs))
+	for _, m := range msgs {
+		if m.CompanyID == company {
+			keptMsgs = append(keptMsgs, m)
+		}
 	}
-	if props == nil {
-		props = []domain.Proposal{}
+	keptProps := make([]domain.Proposal, 0, len(props))
+	for _, p := range props {
+		if p.CompanyID == company {
+			keptProps = append(keptProps, p)
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"session_id": sess.ID, "conversation_id": rc.conv, "messages": msgs, "proposals": props})
+	writeJSON(w, http.StatusOK, map[string]any{"session_id": sess.ID, "conversation_id": rc.conv, "company_id": company, "messages": keptMsgs, "proposals": keptProps})
 }
 
 func (h *Handler) ClearSession(w http.ResponseWriter, r *http.Request) {
