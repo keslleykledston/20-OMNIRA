@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// Every platform AI call must pass the budget guard: the raw provider constructor may only be called by PlatformGenerator
+// Every platform AI call must pass the budget guard: the raw provider constructor may only be called by PlatformGenerator / PlatformChat
 // (and by tests). A new call site that builds its own generator would bypass every limit.
 func TestOnlyPlatformGeneratorBuildsPlatformAI(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
@@ -21,13 +21,14 @@ func TestOnlyPlatformGeneratorBuildsPlatformAI(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if strings.Contains(string(b), ".NewTextGenerator(") && !strings.HasSuffix(filepath.ToSlash(path), "internal/aiusage/platformai/platformai.go") {
+			src := string(b)
+			if (strings.Contains(src, ".NewTextGenerator(") || strings.Contains(src, ".NewChatGenerator(")) && !strings.HasSuffix(filepath.ToSlash(path), "internal/aiusage/platformai/platformai.go") {
 				offenders = append(offenders, path)
 			}
 			return nil
 		})
 	}
 	if len(offenders) > 0 {
-		t.Fatalf("platform AI built without the budget guard (use aiusage/platformai.PlatformGenerator): %v", offenders)
+		t.Fatalf("platform AI built without the budget guard (use aiusage/platformai.PlatformGenerator / PlatformChat): %v", offenders)
 	}
 }

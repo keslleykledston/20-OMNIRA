@@ -46,11 +46,7 @@ func (g *Guard) Wrap(gen aiports.TextGenerator, provider, model string, timeout 
 	if gen == nil {
 		return nil
 	}
-	ttl := 2*timeout + time.Minute
-	if ttl < 5*time.Minute {
-		ttl = 5 * time.Minute
-	}
-	return &guarded{g: g, gen: gen, provider: provider, model: model, ttl: ttl}
+	return &guarded{g: g, gen: gen, provider: provider, model: model, ttl: reservationTTL(timeout)}
 }
 
 type guarded struct {
@@ -72,30 +68,111 @@ func EstimateInputTokens(instructions, input string) int {
 }
 
 func (w *guarded) Generate(ctx context.Context, req aiports.GenerateRequest) (aiports.GenerateResponse, error) {
-	if req.TenantID == [16]byte{} || req.Feature == "" {
-		w.g.metrics.Call("unattributed")
-		log.Printf("aiusage: refused an AI call without tenant/feature (feature=%q)", req.Feature)
-		return aiports.GenerateResponse{}, ErrUnattributed
+	var resp aiports.GenerateResponse
+	err := w.g.run(ctx, route{w.provider, w.model, w.ttl}, req.TenantID, req.Feature,
+		EstimateInputTokens(req.Instructions, req.Input), req.MaxOutputTokens,
+		func() (int, int, error) {
+			var callErr error
+			resp, callErr = w.gen.Generate(ctx, req)
+			return resp.InputTokens, resp.OutputTokens, callErr
+		})
+	return resp, err
+}
+
+// WrapChat is Wrap for the chat port: same attribution, reservation, settle and fail-closed rules (they share Guard.run).
+func (g *Guard) WrapChat(gen aiports.ChatGenerator, provider, model string, timeout time.Duration) aiports.ChatGenerator {
+	if gen == nil {
+		return nil
 	}
-	res, err := w.g.store.Reserve(ctx, ReserveRequest{TenantID: req.TenantID, Feature: req.Feature, Provider: w.provider, Model: w.model,
-		EstInputTokens: EstimateInputTokens(req.Instructions, req.Input), MaxOutputTokens: req.MaxOutputTokens, TTL: w.ttl})
+	return &guardedChat{g: g, gen: gen, r: route{provider, model, reservationTTL(timeout)}}
+}
+
+type guardedChat struct {
+	g   *Guard
+	gen aiports.ChatGenerator
+	r   route
+}
+
+// mediaPartTokens is the generous per-attachment estimate (an image or a PDF page costs a few hundred tokens; PDFs can be several pages).
+const mediaPartTokens = 1500
+
+// EstimateChatInputTokens sizes the reservation of a chat call: system + tool declarations + every turn's text + the JSON of calls and
+// results (+ opaque signatures) at ~1 token per 3 bytes, plus mediaPartTokens per media part. The settled value is the provider's.
+func EstimateChatInputTokens(req aiports.ChatRequest) int {
+	n := len(req.System) + len(req.JSONSchema)
+	for _, td := range req.Tools {
+		n += len(td.Name) + len(td.Description) + len(td.Parameters)
+	}
+	media := 0
+	for _, t := range req.Turns {
+		n += len(t.Text)
+		if !utf8.ValidString(t.Text) {
+			n += len(t.Text)
+		}
+		media += len(t.Media)
+		for _, c := range t.Calls {
+			n += len(c.Name) + len(c.Args) + len(c.Signature)
+		}
+		for _, r := range t.Results {
+			n += len(r.Name) + len(r.Content)
+		}
+	}
+	return n/3 + 1 + media*mediaPartTokens
+}
+
+func (w *guardedChat) Chat(ctx context.Context, req aiports.ChatRequest) (aiports.ChatResponse, error) {
+	var resp aiports.ChatResponse
+	err := w.g.run(ctx, w.r, req.TenantID, req.Feature, EstimateChatInputTokens(req), req.MaxOutputTokens,
+		func() (int, int, error) {
+			var callErr error
+			resp, callErr = w.gen.Chat(ctx, req)
+			return resp.InputTokens, resp.OutputTokens, callErr
+		})
+	return resp, err
+}
+
+// route is what the price lookup and the reservation life depend on.
+type route struct {
+	provider string
+	model    string
+	ttl      time.Duration
+}
+
+func reservationTTL(timeout time.Duration) time.Duration {
+	ttl := 2*timeout + time.Minute
+	if ttl < 5*time.Minute {
+		ttl = 5 * time.Minute
+	}
+	return ttl
+}
+
+// run is the single guard flow shared by every port: attribute, reserve, call, settle (always), fail closed.
+// call performs the provider call and returns the provider's own token counts and error.
+func (g *Guard) run(ctx context.Context, r route, tenantID [16]byte, feature string, estIn, maxOut int, call func() (in, out int, err error)) error {
+	if tenantID == [16]byte{} || feature == "" {
+		g.metrics.Call("unattributed")
+		log.Printf("aiusage: refused an AI call without tenant/feature (feature=%q)", feature)
+		return ErrUnattributed
+	}
+	res, err := g.store.Reserve(ctx, ReserveRequest{TenantID: tenantID, Feature: feature, Provider: r.provider, Model: r.model,
+		EstInputTokens: estIn, MaxOutputTokens: maxOut, TTL: r.ttl})
 	if err != nil {
 		var be *BudgetError
 		if errors.As(err, &be) {
-			w.g.metrics.Call("denied")
-			w.g.metrics.Denied(be.Scope(), be.Reason)
-			log.Printf("aiusage: AI call refused tenant=%s feature=%s: %v", req.TenantID, req.Feature, be)
-			return aiports.GenerateResponse{}, err
+			g.metrics.Call("denied")
+			g.metrics.Denied(be.Scope(), be.Reason)
+			log.Printf("aiusage: AI call refused tenant=%s feature=%s: %v", tenantID, feature, be)
+			return err
 		}
-		w.g.metrics.Call("store_error")
-		return aiports.GenerateResponse{}, fmt.Errorf("aiusage: budget check failed, call not made: %w", err)
+		g.metrics.Call("store_error")
+		return fmt.Errorf("aiusage: budget check failed, call not made: %w", err)
 	}
-	w.g.reportCrossings(res.Crossings)
-	resp, callErr := w.gen.Generate(ctx, req)
+	g.reportCrossings(res.Crossings)
+	in, out, callErr := call()
 	if callErr != nil {
-		w.g.metrics.Call("error")
+		g.metrics.Call("error")
 	} else {
-		w.g.metrics.Call("allowed")
+		g.metrics.Call("allowed")
 	}
 	// settle even when ctx was cancelled or timed out: the reservation must be replaced by what was really consumed
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -106,19 +183,19 @@ func (w *guarded) Generate(ctx context.Context, req aiports.GenerateRequest) (ai
 		if attempt > 0 {
 			select {
 			case <-sctx.Done():
-			case <-time.After(time.Duration(attempt) * w.g.settleBackoff):
+			case <-time.After(time.Duration(attempt) * g.settleBackoff):
 			}
 		}
-		if crossings, serr = w.g.store.Settle(sctx, res.ID, resp.InputTokens, resp.OutputTokens, callErr); serr == nil || sctx.Err() != nil {
+		if crossings, serr = g.store.Settle(sctx, res.ID, in, out, callErr); serr == nil || sctx.Err() != nil {
 			break
 		}
 	}
 	if serr != nil {
 		// the reservation keeps counting and, once expired, is charged at its RESERVED value (never dropped)
-		log.Printf("aiusage: cannot settle reservation %s (tenant=%s feature=%s in=%d out=%d): %v", res.ID, req.TenantID, req.Feature, resp.InputTokens, resp.OutputTokens, serr)
+		log.Printf("aiusage: cannot settle reservation %s (tenant=%s feature=%s in=%d out=%d): %v", res.ID, tenantID, feature, in, out, serr)
 	}
-	w.g.reportCrossings(crossings)
-	return resp, callErr
+	g.reportCrossings(crossings)
+	return callErr
 }
 
 func (g *Guard) reportCrossings(crossings []Crossing) {

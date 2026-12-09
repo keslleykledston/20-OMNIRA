@@ -25,3 +25,17 @@ func PlatformGenerator(guard *aiusage.Guard, provider, apiKey, model string, tim
 	}
 	return guard.Wrap(gen, provider, model, timeout), nil
 }
+
+// PlatformChat is the ONLY constructor of a chat generator (multi-turn, tool calling) on the platform's AI key: the provider adapter
+// wrapped by the budget guard. A provider without chat support yields ports.ErrChatUnsupported. The architecture test fails if anything
+// else calls aiadapters.NewChatGenerator outside tests.
+func PlatformChat(guard *aiusage.Guard, provider, apiKey, model string, timeout time.Duration) (aiports.ChatGenerator, error) {
+	if guard == nil {
+		return nil, ErrNoGuard
+	}
+	gen, err := aiadapters.NewChatGenerator(provider, apiKey, model, timeout)
+	if err != nil {
+		return nil, err
+	}
+	return guard.WrapChat(gen, provider, model, timeout), nil
+}
