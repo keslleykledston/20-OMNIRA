@@ -378,6 +378,14 @@ func (s *Service) create(ctx context.Context, c caller, in domain.OpenInput, fac
 		}
 		customer = facts.GroupAccountID
 	}
+	// a private conversation whose contact belongs to exactly ONE company is identified with it; with several the attendant chooses (the panel asks),
+	// with none the session stays without a company until someone picks one. Group conversations never get here (their company is the group's link).
+	if customer == nil && contact != nil && s.timeline != nil && !(facts != nil && facts.Kind == KindGroup) {
+		if linked, err := s.timeline.LinkedCustomers(ctx, *contact); err == nil && len(linked) == 1 {
+			id := linked[0].ID
+			customer = &id
+		}
+	}
 	if facts == nil { // a contact that comes from the conversation row is valid by its foreign key; only one the caller names has to be proven to exist
 		if err := s.mustExist(ctx, contact, s.repo.ContactExists, "contact_id"); err != nil {
 			return nil, err
@@ -385,6 +393,11 @@ func (s *Service) create(ctx context.Context, c caller, in domain.OpenInput, fac
 	}
 	if err := s.mustExist(ctx, in.CustomerID, s.repo.CustomerExists, "customer_id"); err != nil {
 		return nil, err
+	}
+	if in.CustomerID != nil && !(facts != nil && facts.Kind == KindGroup) { // the same rule as Patch: a contact's session never names a company outside the contact's own
+		if err := s.customerAllowed(ctx, contact, facts, *in.CustomerID); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.mustExist(ctx, in.QueueID, s.repo.QueueExists, "queue_id"); err != nil {
 		return nil, err
@@ -610,6 +623,16 @@ func (s *Service) Messages(ctx context.Context, id uuid.UUID, cursor string, lim
 }
 
 // Patch classifies a session: who the customer is, which department, which category. Only an active session can be edited.
+//
+// Which company may be chosen (decision of the owner, P0 "empresa do atendimento"):
+//   - a WhatsApp group's session: the company linked to the group (wa_groups.account_id) and no other; a group with no company accepts any company the
+//     caller can see. The choice lives on the SESSION only, the group's own link is never touched;
+//   - any other session: a company linked to the session's contact; a contact with no link at all accepts any company the caller can see. A contact with
+//     links never gets a company outside them (that would mix one company's data into another's history);
+//   - the participant who wrote, or the phone, never decide the company: only the contact row and the group row do.
+//
+// Changing the company rewrites nothing else: cases, tasks and tickets keep the company they were opened with, and the contact's and the group's own
+// links stay as they are. The event and the audit row carry the company before and after (ids only).
 func (s *Service) Patch(ctx context.Context, id uuid.UUID, in domain.PatchInput, expectedVersion int) (*domain.Session, error) {
 	c, err := s.who(ctx)
 	if err != nil {
@@ -621,7 +644,10 @@ func (s *Service) Patch(ctx context.Context, id uuid.UUID, in domain.PatchInput,
 	if in.Empty() {
 		return nil, domain.Invalid("nothing to change")
 	}
-	sess, _, err := s.lockedSession(ctx, id)
+	if in.ClearCustomer && in.CustomerID != nil {
+		return nil, domain.Invalid("customer_id and clear_customer cannot go together")
+	}
+	sess, facts, err := s.lockedSession(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -634,6 +660,14 @@ func (s *Service) Patch(ctx context.Context, id uuid.UUID, in domain.PatchInput,
 	if err := s.mustExist(ctx, in.CustomerID, s.repo.CustomerExists, "customer_id"); err != nil {
 		return nil, err
 	}
+	if in.CustomerID != nil {
+		if err := s.customerAllowed(ctx, sess.ContactID, facts, *in.CustomerID); err != nil {
+			return nil, err
+		}
+	}
+	if in.ClearCustomer && facts != nil && facts.Kind == KindGroup && facts.GroupAccountID != nil {
+		return nil, domain.Invalid("the company of this group's attendance is the one linked to the group")
+	}
 	if err := s.mustExist(ctx, in.QueueID, s.repo.QueueExists, "queue_id"); err != nil {
 		return nil, err
 	}
@@ -641,17 +675,27 @@ func (s *Service) Patch(ctx context.Context, id uuid.UUID, in domain.PatchInput,
 		return nil, err
 	}
 	changed := map[string]any{}
-	if in.CustomerID != nil {
+	auditMeta := map[string]any{}
+	switch {
+	case in.CustomerID != nil && !sameID(sess.CustomerID, in.CustomerID):
+		changed["customer_id_from"], auditMeta["customer_id_from"] = idString(sess.CustomerID), idString(sess.CustomerID)
 		sess.CustomerID = in.CustomerID
-		changed["customer_id"] = in.CustomerID.String()
+		changed["customer_id"], auditMeta["customer_id_to"] = in.CustomerID.String(), in.CustomerID.String()
+	case in.ClearCustomer && sess.CustomerID != nil:
+		changed["customer_id_from"], auditMeta["customer_id_from"] = idString(sess.CustomerID), idString(sess.CustomerID)
+		sess.CustomerID = nil
+		changed["customer_id"], auditMeta["customer_id_to"] = nil, nil
 	}
-	if in.QueueID != nil {
+	if in.QueueID != nil && !sameID(sess.QueueID, in.QueueID) {
 		sess.QueueID = in.QueueID
 		changed["queue_id"] = in.QueueID.String()
 	}
-	if in.CategoryID != nil {
+	if in.CategoryID != nil && !sameID(sess.CategoryID, in.CategoryID) {
 		sess.CategoryID = in.CategoryID
 		changed["category_id"] = in.CategoryID.String()
+	}
+	if len(changed) == 0 {
+		return sess, nil // everything asked is already so: no new version, no history
 	}
 	if err := s.repo.UpdateSession(ctx, sess, expectedVersion); err != nil {
 		return nil, err
@@ -663,8 +707,49 @@ func (s *Service) Patch(ctx context.Context, id uuid.UUID, in domain.PatchInput,
 	if err := s.emit(ctx, c, domain.EvSessionClassified, sess, at, changed, ""); err != nil {
 		return nil, err
 	}
-	s.record(ctx, c, ActionSessionClassified, ResourceSession, sess.ID, map[string]any{"fields": len(changed)})
+	auditMeta["fields"] = len(changed)
+	s.record(ctx, c, ActionSessionClassified, ResourceSession, sess.ID, auditMeta)
 	return sess, nil
+}
+
+func sameID(a, b *uuid.UUID) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func idString(id *uuid.UUID) any {
+	if id == nil {
+		return nil
+	}
+	return id.String()
+}
+
+// customerAllowed applies the rule documented on Patch. The existence of the company under RLS was already proven by the caller.
+func (s *Service) customerAllowed(ctx context.Context, contact *uuid.UUID, facts *ports.ConversationFacts, customer uuid.UUID) error {
+	if facts != nil && facts.Kind == KindGroup {
+		if facts.GroupAccountID != nil && *facts.GroupAccountID != customer {
+			return domain.Invalid("customer_id is not the company linked to this group")
+		}
+		return nil
+	}
+	if contact == nil || s.timeline == nil {
+		return nil
+	}
+	linked, err := s.timeline.LinkedCustomers(ctx, *contact)
+	if err != nil {
+		return err
+	}
+	if len(linked) == 0 {
+		return nil
+	}
+	for _, l := range linked {
+		if l.ID == customer {
+			return nil
+		}
+	}
+	return domain.Invalid("customer_id is not linked to this contact")
 }
 
 // SetStatus moves an active session between open, in progress and waiting. Closing and reopening have their own operations (they ask for other keys).

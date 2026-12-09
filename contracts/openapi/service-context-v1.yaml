@@ -82,7 +82,11 @@ paths:
       operationId: classifyServiceSession
       tags: [Service sessions]
       summary: Classify an active session (customer, department, category)
-      description: Needs `service.update` and `If-Match`. Only the fields sent change; nothing is cleared in this version. A closed session is read-only.
+      description: >-
+        Needs `service.update` and `If-Match`. Only the fields sent change; the only field that can be cleared is the customer, with `clear_customer: true`. A closed session is read-only.
+        Customer rule: in a WhatsApp group's session only the company linked to the group is accepted (and it cannot be cleared); in any other session the company must be one of the contact's linked
+        companies, or any company the caller can see when the contact has none (400 `invalid` otherwise, like every refused reference of this module). Choosing a company changes the session only: the contact's and the group's own links and the cases already opened keep theirs.
+        The event and the audit row carry the company before and after (ids only). Asking for what is already so changes nothing (no new version).
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
         - { $ref: '#/components/parameters/SessionId' }
@@ -862,6 +866,7 @@ components:
       additionalProperties: false
       properties:
         customer_id: { type: string, format: uuid }
+        clear_customer: { type: boolean, description: "Back to no company. Cannot be sent together with customer_id; refused for a group that has a company." }
         queue_id: { type: string, format: uuid }
         category_id: { type: string, format: uuid }
     CloseRequest:

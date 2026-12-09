@@ -220,15 +220,17 @@ func (in OpenInput) Hash() string {
 	return fingerprint("open", id(in.ConversationID), id(in.ContactID), id(in.CustomerID), id(in.QueueID), id(in.CategoryID), in.OriginChannel, in.ExternalProtocol, in.Source)
 }
 
-// PatchInput classifies a session. Only the fields that are set change; a field is never cleared in this version.
+// PatchInput classifies a session. Only the fields that are set change. The only field that can be cleared is the customer, and only by saying so
+// (ClearCustomer): a missing customer_id means "leave it alone", never "remove it".
 type PatchInput struct {
-	CustomerID *uuid.UUID
-	QueueID    *uuid.UUID
-	CategoryID *uuid.UUID
+	CustomerID    *uuid.UUID
+	ClearCustomer bool
+	QueueID       *uuid.UUID
+	CategoryID    *uuid.UUID
 }
 
 func (in PatchInput) Empty() bool {
-	return in.CustomerID == nil && in.QueueID == nil && in.CategoryID == nil
+	return in.CustomerID == nil && !in.ClearCustomer && in.QueueID == nil && in.CategoryID == nil
 }
 
 type CloseInput struct {

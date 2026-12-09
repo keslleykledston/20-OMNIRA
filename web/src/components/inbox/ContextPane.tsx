@@ -29,6 +29,9 @@ import { classificationAPI } from '../../lib/contacts';
 import { currentUserId } from '../../lib/session';
 import { useAccess } from '../../lib/useAccess';
 import ServiceSessionPanel from '../service/ServiceSessionPanel';
+import { serviceSessionKey } from '../service/ProtocolTag';
+import { serviceAPI } from '../../lib/serviceContext';
+import { accountsAPI } from '../../lib/accounts';
 
 interface ContextPaneProps {
   conversationId: string;
@@ -168,10 +171,33 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
     enabled: !!tenantId && !!conversation?.contact_id,
     retry: false,
   });
-  const contactCompanyNames = [...(links.data?.accounts ?? [])]
+  // ADR-0061: a WhatsApp group's conversation has no contact; the pane names the group and its company instead
+  const group = conversation?.conversation_kind === 'group';
+  const activeLinks = [...(links.data?.accounts ?? [])]
     .filter((l) => l.status === 'active')
-    .sort((a, b) => Number(b.primary) - Number(a.primary))
-    .map((l) => l.account_name);
+    .sort((a, b) => Number(b.primary) - Number(a.primary));
+  // The company chosen for THIS attendance (same query as the protocol panel, so one request serves both) goes first: the external ticket form preselects it.
+  // The server still checks the company it receives; this only saves the attendant a click.
+  const attendance = useQuery({
+    queryKey: [...serviceSessionKey(conversationId)],
+    queryFn: () => serviceAPI.ofConversation(conversationId),
+    enabled: !!tenantId && !!conversationId,
+    retry: false,
+  });
+  const sessionCompanyId = attendance.data?.customer_id ?? null;
+  const sessionLink = activeLinks.find((l) => l.account_id === sessionCompanyId);
+  const needsName = !!sessionCompanyId && !sessionLink && !(group && conversation?.group_account_name);
+  const sessionCompanyLookup = useQuery({
+    queryKey: ['service-company-name', 'ticket', tenantId, sessionCompanyId],
+    queryFn: async () => (await accountsAPI.get(sessionCompanyId!)) ?? null,
+    enabled: needsName,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const sessionCompanyName = sessionLink?.account_name ?? (group ? conversation?.group_account_name : undefined) ?? sessionCompanyLookup.data?.name;
+  const contactCompanyNames = sessionCompanyName
+    ? [sessionCompanyName, ...activeLinks.map((l) => l.account_name).filter((n) => n !== sessionCompanyName)]
+    : activeLinks.map((l) => l.account_name);
   const channelLines = useChannelLines();
   // The line this conversation runs on is already in the list and the chat; the section only exists to reach the person through ANOTHER line.
   const otherLines = (channelLines.data ?? []).filter((l) => l.id !== conversation?.channel_connection_id && l.can_send_text);
@@ -183,8 +209,6 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
       ? conversation.assigned_to_name ? `${conversation.assigned_to_name} (você)` : 'Você'
       : conversation.assigned_to_name || 'Outro atendente';
   const internal = conversation?.conversation_kind === 'internal';
-  // ADR-0061: a WhatsApp group's conversation has no contact; the pane names the group and its company instead
-  const group = conversation?.conversation_kind === 'group';
   const canAct = conversation?.contact_kind !== 'spam' && !closed;
   const [copied, setCopied] = useState(false);
   const copyPhone = async () => {
@@ -333,7 +357,7 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
 
       {!internal && (
         <CollapsibleSection id="service-session" title="Protocolo e tarefas" icon="tickets" defaultOpen>
-          <ServiceSessionPanel conversationId={conversationId} can={can} conversationClosed={closed} group={group} />
+          <ServiceSessionPanel conversationId={conversationId} can={can} conversationClosed={closed} group={group} groupCompanyName={conversation?.group_account_name} />
         </CollapsibleSection>
       )}
 

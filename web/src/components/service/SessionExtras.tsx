@@ -11,6 +11,7 @@ import {
   type ServiceSession,
 } from '../../lib/serviceContext'
 import type { DelegatedTarget } from '../../lib/attendance'
+import CompanyPicker from './CompanyPicker'
 
 const when = (iso: string) => new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
 const TITLE = 'mb-1 text-xs font-semibold uppercase text-text-tertiary'
@@ -31,15 +32,19 @@ export default function SessionExtras({ session, can, hub, scope }: Props) {
   const [adding, setAdding] = useState(false) // the occurrence field is opened on demand
   const [error, setError] = useState<string | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
+  // the company of a new occurrence: the attendance's by default; another one only when the person picks it (the server checks it)
+  const [caseCompany, setCaseCompany] = useState<string | null>(null)
+  const company = caseCompany ?? session.customer_id
   const openKey = useRef(newKey())
 
   const casesKey = ['service-cases', scope, session.id]
   const cases = useQuery({ queryKey: casesKey, queryFn: () => serviceAPI.casesOfSession(session.id, hub), retry: false })
   const addCase = useMutation({
-    mutationFn: () => serviceAPI.openCase({ title: title.trim(), session_id: session.id }, openKey.current, hub),
+    mutationFn: () => serviceAPI.openCase({ title: title.trim(), session_id: session.id, ...(caseCompany && caseCompany !== session.customer_id ? { customer_id: caseCompany } : {}) }, openKey.current, hub),
     onSuccess: () => {
       openKey.current = newKey()
       setTitle('')
+      setCaseCompany(null)
       setAdding(false)
       setError(null)
       void qc.invalidateQueries({ queryKey: casesKey })
@@ -67,10 +72,16 @@ export default function SessionExtras({ session, can, hub, scope }: Props) {
             ))}
           </ul>
           {can('service.create') && (adding ? (
-            <form className="mt-2 flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (title.trim()) addCase.mutate() }}>
-              <Input aria-label="Nova ocorrência" placeholder="Nova ocorrência" value={title} maxLength={200} autoFocus onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setAdding(false); setTitle('') } }} />
-              <ActionIcon type="submit" icon="plus" label="Abrir ocorrência" disabled={addCase.isPending || !title.trim()} />
-              <ActionIcon icon="close" label="Cancelar ocorrência" onClick={() => { setAdding(false); setTitle('') }} />
+            <form className="mt-2 space-y-2" onSubmit={(e) => { e.preventDefault(); if (title.trim()) addCase.mutate() }}>
+              <div className="flex items-center gap-2">
+                <Input aria-label="Nova ocorrência" placeholder="Nova ocorrência" value={title} maxLength={200} autoFocus onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setAdding(false); setTitle(''); setCaseCompany(null) } }} />
+                <ActionIcon type="submit" icon="plus" label="Abrir ocorrência" disabled={addCase.isPending || !title.trim()} />
+                <ActionIcon icon="close" label="Cancelar ocorrência" onClick={() => { setAdding(false); setTitle(''); setCaseCompany(null) }} />
+              </div>
+              {/* the same picker as the attendance's; a group's company stays the group's (the server refuses another) */}
+              {(session.contact_id || !session.customer_id) && (
+                <CompanyPicker value={company} onChange={setCaseCompany} contactId={session.contact_id} hub={hub} scope={scope} ariaLabel="Empresa da ocorrência" />
+              )}
             </form>
           ) : (
             <Button size="sm" variant="tertiary" className="mt-1" onClick={() => setAdding(true)} disabled={addCase.isPending}>

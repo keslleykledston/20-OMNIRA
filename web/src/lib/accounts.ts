@@ -1,6 +1,8 @@
 import axios from 'axios';
 import { API_BASE } from './config';
 import { authHeaders, getTenantId, handleUnauthorized, isUnauthorized } from './session';
+import { ACTING_HEADER } from './acting';
+import type { DelegatedTarget } from './acting';
 
 // Mirrors internal/accounts/adapters/http.go (ADR-0018). A customer account is the local, stable identity of an organization
 // the tenant serves; a provider (CRM) company is only a LINK to it.
@@ -65,9 +67,13 @@ async function call<T>(fn: () => Promise<{ data: T }>): Promise<T> {
 }
 
 export const accountsAPI = {
-  list: (filters: { q?: string; status?: AccountStatus } = {}) =>
+  // `target` = attending an instance through the Hub from the Workspace panel (the server answers within that grant only). `limit` is the server's (1-100).
+  list: (filters: { q?: string; status?: AccountStatus; limit?: number } = {}, target?: DelegatedTarget) =>
     call<{ items: Account[] }>(() =>
-      axios.get(base(), { headers: authHeaders(), params: { ...(filters.q ? { q: filters.q } : {}), ...(filters.status ? { status: filters.status } : {}) } }),
+      axios.get(target ? `${API_BASE}/tenants/${target.tenantId}/accounts` : base(), {
+        headers: { ...authHeaders(), ...(target ? { [ACTING_HEADER]: `hub:${target.hubId}` } : {}) },
+        params: { ...(filters.q ? { q: filters.q } : {}), ...(filters.status ? { status: filters.status } : {}), ...(filters.limit ? { limit: filters.limit } : {}) },
+      }),
     ).then((d) => d.items ?? []),
   get: (id: string) => call<Account>(() => axios.get(`${base()}/${id}`, { headers: authHeaders() })),
   create: (body: { name: string; account_type: AccountType }) => call<Account>(() => axios.post(base(), body, { headers: authHeaders() })),

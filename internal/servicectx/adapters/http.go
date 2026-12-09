@@ -331,9 +331,10 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 }
 
 type patchBody struct {
-	CustomerID *uuid.UUID `json:"customer_id"`
-	QueueID    *uuid.UUID `json:"queue_id"`
-	CategoryID *uuid.UUID `json:"category_id"`
+	CustomerID    *uuid.UUID `json:"customer_id"`
+	ClearCustomer bool       `json:"clear_customer"`
+	QueueID       *uuid.UUID `json:"queue_id"`
+	CategoryID    *uuid.UUID `json:"category_id"`
 }
 
 func (h *Handler) patch(w http.ResponseWriter, r *http.Request) {
@@ -348,7 +349,7 @@ func (h *Handler) patch(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	s, err := h.svc.Patch(r.Context(), id, domain.PatchInput{CustomerID: b.CustomerID, QueueID: b.QueueID, CategoryID: b.CategoryID}, ifMatch(r))
+	s, err := h.svc.Patch(r.Context(), id, domain.PatchInput{CustomerID: b.CustomerID, ClearCustomer: b.ClearCustomer, QueueID: b.QueueID, CategoryID: b.CategoryID}, ifMatch(r))
 	if err != nil {
 		fail(w, err)
 		return
