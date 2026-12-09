@@ -563,32 +563,32 @@ func (s *Server) RegisterWorkspaceHandlers(dbPool *pgxpool.Pool) {
 	s.mux.Handle("GET /api/v1/me/operations", authnMiddleware(userSession(http.HandlerFunc(h.ListMyOperations))))
 }
 
-func (s *Server) RegisterHubHandlers(dbPool *pgxpool.Pool, adminAPI, accessAPI, groupOrganizerAPI bool) {
+func (s *Server) RegisterHubHandlers(dbPool *pgxpool.Pool, adminAPI, accessAPI, groupOrganizerAPI, legacyInbox bool) {
 	if s.authenticator == nil {
 		return
 	}
 	authnMiddleware := authn.WebMiddleware(s.authenticator, s.sessionStore)
 	userSession := tenancyadapters.UserSessionMiddleware(dbPool)
-	h := hubadapters.NewHTTPHandler(dbPool).WithAdminAPI(adminAPI).WithAccessAPI(accessAPI).WithGroupOrganizerAPI(groupOrganizerAPI).WithClaimHook(&s.claimHook)
+	h := hubadapters.NewHTTPHandler(dbPool).WithAdminAPI(adminAPI).WithAccessAPI(accessAPI).WithGroupOrganizerAPI(groupOrganizerAPI).WithLegacyInbox(legacyInbox).WithClaimHook(&s.claimHook)
 	h = h.WithAttachments(s.outboundAttachments) // nil unless outbound media is on: the Hub's composer then offers no files
 	if s.natsConn != nil {
 		// the change signal of the aggregated tab (no content; see hub/adapters/events.go). Authentication only: a stream never sits behind the request transaction.
 		h = h.WithEvents(s.natsConn, hubadapters.EventsOptions{SessionRecheck: s.streamCredentialRecheck()})
-		s.mux.Handle("GET /api/v1/hubs/{hub_id}/events", authnMiddleware(http.HandlerFunc(h.StreamEvents)))
+		s.mux.Handle("GET /api/v1/hubs/{hub_id}/events", authnMiddleware(h.LegacyInbox("events", http.HandlerFunc(h.StreamEvents))))
 	}
 	s.mux.Handle("GET /api/v1/hubs", authnMiddleware(userSession(http.HandlerFunc(h.ListMyHubs))))
-	s.mux.Handle("GET /api/v1/hubs/{hub_id}/inbox", authnMiddleware(userSession(http.HandlerFunc(h.ListInbox))))
-	s.mux.Handle("GET /api/v1/hubs/{hub_id}/inbox/{item_id}", authnMiddleware(userSession(http.HandlerFunc(h.OpenInboxItem))))
-	s.mux.Handle("POST /api/v1/hubs/{hub_id}/inbox/{item_id}/claim", authnMiddleware(userSession(http.HandlerFunc(h.ClaimItem))))
-	s.mux.Handle("POST /api/v1/hubs/{hub_id}/inbox/{item_id}/messages", authnMiddleware(userSession(http.HandlerFunc(h.ReplyItem))))
-	s.mux.Handle("GET /api/v1/hubs/{hub_id}/inbox/{item_id}/channel", authnMiddleware(userSession(http.HandlerFunc(h.ChannelItem))))
+	s.mux.Handle("GET /api/v1/hubs/{hub_id}/inbox", authnMiddleware(h.LegacyInbox("list", userSession(http.HandlerFunc(h.ListInbox)))))
+	s.mux.Handle("GET /api/v1/hubs/{hub_id}/inbox/{item_id}", authnMiddleware(h.LegacyInbox("open", userSession(http.HandlerFunc(h.OpenInboxItem)))))
+	s.mux.Handle("POST /api/v1/hubs/{hub_id}/inbox/{item_id}/claim", authnMiddleware(h.LegacyInbox("claim", userSession(http.HandlerFunc(h.ClaimItem)))))
+	s.mux.Handle("POST /api/v1/hubs/{hub_id}/inbox/{item_id}/messages", authnMiddleware(h.LegacyInbox("reply", userSession(http.HandlerFunc(h.ReplyItem)))))
+	s.mux.Handle("GET /api/v1/hubs/{hub_id}/inbox/{item_id}/channel", authnMiddleware(h.LegacyInbox("channel", userSession(http.HandlerFunc(h.ChannelItem)))))
 	if s.outboundAttachments != nil && s.uploadBuffer != nil {
 		// ADR-0024 x ADR-0040: a Hub agent's files. The body is read before the session, like a member's upload.
-		s.mux.Handle("POST /api/v1/hubs/{hub_id}/inbox/{item_id}/attachments", authnMiddleware(s.uploadBuffer(userSession(http.HandlerFunc(h.UploadAttachment)))))
-		s.mux.Handle("DELETE /api/v1/hubs/{hub_id}/inbox/{item_id}/attachments/{attachment_id}", authnMiddleware(userSession(http.HandlerFunc(h.RemoveAttachment))))
+		s.mux.Handle("POST /api/v1/hubs/{hub_id}/inbox/{item_id}/attachments", authnMiddleware(h.LegacyInbox("attachment_upload", s.uploadBuffer(userSession(http.HandlerFunc(h.UploadAttachment))))))
+		s.mux.Handle("DELETE /api/v1/hubs/{hub_id}/inbox/{item_id}/attachments/{attachment_id}", authnMiddleware(h.LegacyInbox("attachment_remove", userSession(http.HandlerFunc(h.RemoveAttachment)))))
 	}
-	s.mux.Handle("GET /api/v1/hubs/{hub_id}/inbox/{item_id}/transfer-candidates", authnMiddleware(userSession(http.HandlerFunc(h.TransferCandidates))))
-	s.mux.Handle("POST /api/v1/hubs/{hub_id}/inbox/{item_id}/transfer", authnMiddleware(userSession(http.HandlerFunc(h.TransferItem))))
+	s.mux.Handle("GET /api/v1/hubs/{hub_id}/inbox/{item_id}/transfer-candidates", authnMiddleware(h.LegacyInbox("transfer_candidates", userSession(http.HandlerFunc(h.TransferCandidates)))))
+	s.mux.Handle("POST /api/v1/hubs/{hub_id}/inbox/{item_id}/transfer", authnMiddleware(h.LegacyInbox("transfer", userSession(http.HandlerFunc(h.TransferItem)))))
 	if adminAPI {
 		// ADR-0038 phase 3: the instances this person may manage through the hub (the same flag as the managed channel routes).
 		s.mux.Handle("GET /api/v1/hubs/{hub_id}/managed", authnMiddleware(userSession(http.HandlerFunc(h.ListManaged))))

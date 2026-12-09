@@ -27,7 +27,7 @@ vi.mock('../pages/HubInboxPage', () => ({
 
 let mine: { id: string; legal_name: string; trade_name?: string }[] = [];
 let companies: { id: string; name: string; full_context?: boolean; open?: number; unanswered?: number }[] = [];
-let hubs: { id: string; name: string; role: string }[] = [{ id: 'hub-1', name: 'K3G', role: 'hub_agent' }];
+let hubs: { id: string; name: string; role: string; legacy_inbox_enabled?: boolean }[] = [{ id: 'hub-1', name: 'K3G', role: 'hub_agent' }];
 let companiesByHub: Record<string, typeof companies> = {};
 let probeFails = false;
 
@@ -172,6 +172,46 @@ describe('Conversas tabs', () => {
     await userEvent.click(await screen.findByRole('tab', { name: 'Beta Hub' }));
     expect(switchTenant).not.toHaveBeenCalled();
     expect(await screen.findByTestId('hub-inbox')).toHaveTextContent('only:B');
+  });
+
+  describe('legacy Hub inbox switch (legacy_inbox_enabled)', () => {
+    const NOTICE = 'Seu acesso a esta empresa não inclui atendimento completo. Peça ao administrador na tela de Acessos';
+
+    it('on (or absent from an older server): the text view of an instance without serving keys is the fallback, as before', async () => {
+      mine = [T1];
+      companies = [{ id: 'T1', name: 'Alfa' }, { id: 'B', name: 'Beta Hub' }];
+      hubs = [{ id: 'hub-1', name: 'K3G', role: 'hub_agent', legacy_inbox_enabled: true }];
+      renderAt(<ConversationsEntry />, '/inbox?instancia=B');
+      expect(await screen.findByTestId('hub-inbox')).toHaveTextContent('only:B');
+      expect(screen.queryByText(new RegExp(NOTICE))).toBeNull();
+    });
+
+    it('off, several instances: the objective notice replaces the legacy list (the page is not even mounted)', async () => {
+      mine = [T1];
+      companies = [{ id: 'T1', name: 'Alfa' }, { id: 'B', name: 'Beta Hub' }];
+      hubs = [{ id: 'hub-1', name: 'K3G', role: 'hub_agent', legacy_inbox_enabled: false }];
+      renderAt(<ConversationsEntry />, '/inbox?instancia=B');
+      expect(await screen.findByRole('status')).toHaveTextContent(NOTICE);
+      expect(screen.queryByTestId('hub-inbox')).toBeNull();
+    });
+
+    it('off, the only instance is the limited one: same notice, no list', async () => {
+      mine = [];
+      companies = [{ id: 'B', name: 'Beta Hub' }];
+      hubs = [{ id: 'hub-1', name: 'K3G', role: 'hub_agent', legacy_inbox_enabled: false }];
+      renderAt(<ConversationsEntry />);
+      expect(await screen.findByRole('status')).toHaveTextContent(NOTICE);
+      expect(screen.queryByTestId('hub-inbox')).toBeNull();
+    });
+
+    it('off does not touch an instance served with the full context: the Workspace is still the destination', async () => {
+      mine = [T1];
+      companies = [{ id: 'T1', name: 'Alfa' }, { id: 'B', name: 'Beta Hub', full_context: true }];
+      hubs = [{ id: 'hub-1', name: 'K3G', role: 'hub_agent', legacy_inbox_enabled: false }];
+      renderAt(<ConversationsEntry />, '/inbox?instancia=T1');
+      expect(await screen.findByRole('tab', { name: 'Beta Hub' })).toBeInTheDocument();
+      expect(screen.queryByRole('status')).toBeNull();
+    });
   });
 
   it('when the session is on an instance that is no longer the person\'s, it moves once to the first one that is', async () => {

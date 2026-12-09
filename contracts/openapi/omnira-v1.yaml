@@ -2147,6 +2147,8 @@ paths:
         chosen by the client, and a `tenant_id` query parameter is rejected with 400.
         A WhatsApp group's conversation (ADR-0061 G4) is listed only when the hub's contract with that tenant AND the
         caller's grant both hold `group.read`, and the contract's queue scope covers the conversation's queue.
+        Legacy inbox switch: with `OMNIRA_HUB_LEGACY_INBOX_ENABLED=false` this route answers 410 Gone, except the Workspace's
+        instance probe (`limit=1` with no filter, or `include=company_counts`).
       parameters:
         - name: hub_id
           in: path
@@ -7050,6 +7052,9 @@ components:
               can_manage_groups:
                 type: boolean
                 description: At least one tenant where the contract delegates the 'groups' scope specifically (ADR-0059); unlike can_manage_instances, this does NOT light up for a contract that only delegates channels/integrations. The server decides every request again.
+              legacy_inbox_enabled:
+                type: boolean
+                description: "`OMNIRA_HUB_LEGACY_INBOX_ENABLED`. false = the per-item routes under `/hubs/{hub_id}/inbox/{item_id}` and `/hubs/{hub_id}/events` answer 410 Gone (JSON `{error: legacy_inbox_disabled, message, workspace_path}`) and the UI shows a notice instead of the legacy list. The instance probe (`GET /hubs/{hub_id}/inbox` with `limit=1` or `include=company_counts`) keeps answering."
     HubAccessPerson:
       type: object
       required: [user_id, email, name]

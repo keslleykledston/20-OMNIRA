@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import HubAccessPage, { instanceLabel } from '../pages/HubAccessPage';
@@ -238,6 +238,18 @@ describe('HubAccessPage', () => {
     await waitFor(() => expect(axios.put).toHaveBeenCalled());
     expect(String(vi.mocked(axios.put).mock.calls[0][0])).toMatch(/\/access\/agents\/u-x\/instances\/A$/);
     expect(vi.mocked(axios.put).mock.calls[0][1]).toMatchObject({ mode: 'reply' });
+  });
+
+  it('a marked grant says what happens to it when the legacy inbox goes away (on: warning; off: already the rule)', async () => {
+    ov.agents[1] = { ...ov.agents[1], grants: [{ tenant_id: 'A', mode: 'reply', keys: ['conversation.read'], review_pending: true, review_withheld: ['media.read'] }] };
+    renderAt(<HubAccessPage />);
+    let note = await screen.findByLabelText('Revisão pendente — x@k3g.com em Alfa');
+    expect(note).toHaveTextContent(/Se o inbox legado do Hub for desligado, esta pessoa atenderá só pelo que está liberado acima/);
+    cleanup();
+    hubs = [{ id: 'hub-1', name: 'K3G Solutions', role: 'hub_admin', can_manage_access: true, can_manage_companies: true, legacy_inbox_enabled: false }];
+    renderAt(<HubAccessPage />);
+    note = await screen.findByLabelText('Revisão pendente — x@k3g.com em Alfa');
+    expect(note).toHaveTextContent(/O inbox legado do Hub está desligado: esta pessoa atende só pelo que está liberado acima/);
   });
 
   it('labels', () => {

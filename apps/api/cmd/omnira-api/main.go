@@ -283,7 +283,7 @@ func main() {
 		srv.RegisterWorkspaceHandlers(dbPool)
 	}
 	if cfg.HubAPIEnabled {
-		srv.RegisterHubHandlers(dbPool, cfg.HubAdminAPIEnabled, cfg.HubAccessAPIEnabled, cfg.GroupOrganizerAPIEnabled)
+		srv.RegisterHubHandlers(dbPool, cfg.HubAdminAPIEnabled, cfg.HubAccessAPIEnabled, cfg.GroupOrganizerAPIEnabled, cfg.HubLegacyInboxEnabled)
 	}
 	// F6 (ADR-0054 §2.1): Update Manager API. holder "omnira-api" distingue este processo do
 	// daemon no lock do ledger local (nunca retido entre chamadas — ver updatemgr.Service.writeLedgerRun).

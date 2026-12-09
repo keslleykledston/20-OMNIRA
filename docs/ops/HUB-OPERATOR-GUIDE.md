@@ -10,6 +10,7 @@ Estado: `LAB` (piloto interno supervisionado; **não** é produção geral). Sin
 | `OMNIRA_HUB_ADMIN_API_ENABLED` | true | painel de instâncias/empresas (operador/administrador) |
 | `OMNIRA_HUB_ACCESS_API_ENABLED` | true | painel `/acessos` (somente `hub_admin`) |
 | `OMNIRA_HUB_SERVE_ENABLED` | true | atender uma empresa pelo Hub (`X-Omnira-Acting-As`) |
+| `OMNIRA_HUB_LEGACY_INBOX_ENABLED` | true (padrão) | inbox legado por item (`/hubs/{id}/inbox/{item}…`, `/hubs/{id}/events`); `false` = 410 Gone apontando para o Workspace, e a tela mostra aviso em vez da lista. Reversível; uso em `omnira_hub_legacy_inbox_requests_total{route}` |
 | `OMNIRA_HUB_PROJECTOR_ENABLED` / `_INTERVAL_SECONDS` | true / 60 | projeção da caixa agregada (worker) |
 | `OMNIRA_HUB_DISTRIBUTOR_ENABLED` / `_INTERVAL_SECONDS` | true / 15 | distribuição automática dos pools (worker) |
 | `OMNIRA_SESSION_CTX_KEY` | (segredo, arquivo 600) | chave do contexto de sessão assinado (ADR-0042) |
