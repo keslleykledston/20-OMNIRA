@@ -7,6 +7,7 @@
 # Requires: docker, curl, python3; running containers omnira-postgres (55434) and omnira-nats (4222).
 # Uses a throwaway DB (omnira_w3), a throwaway WAHA container and local API/worker containers.
 set -uo pipefail
+WAHA_IMG="${WAHA_IMAGE:-devlikeapro/waha:gows-2026.11.1}"   # the pinned WAHA image; WAHA_IMAGE overrides it to test a newer one
 cd "$(dirname "$0")/.."
 
 UNTIL_QR=0; KEEP=0
@@ -46,7 +47,7 @@ say "0/6 Pre-flight"
 for c in docker curl python3; do command -v $c >/dev/null || die "missing $c"; done
 docker ps --format '{{.Names}}' | grep -qx omnira-postgres || die "container omnira-postgres is not running"
 docker ps --format '{{.Names}}' | grep -qx omnira-nats || die "container omnira-nats is not running"
-docker image inspect devlikeapro/waha:gows-2026.8.2 >/dev/null 2>&1 || docker pull -q devlikeapro/waha:gows-2026.8.2 >/dev/null || die "cannot get WAHA image"
+docker image inspect $WAHA_IMG >/dev/null 2>&1 || docker pull -q $WAHA_IMG >/dev/null || die "cannot get WAHA image"
 ok "docker, postgres, nats, WAHA image"
 
 say "1/6 Database, images, containers"
@@ -69,7 +70,7 @@ docker build -q -f Dockerfile.worker -t omnira-worker:w3 . >/dev/null || die "wo
 docker rm -f omnira-w3-api omnira-w3-worker omnira-w3-waha >/dev/null 2>&1
 docker run -d --name omnira-w3-waha --add-host=host.docker.internal:host-gateway -p 127.0.0.1:$WAHA_PORT:3000 \
   -e WAHA_API_KEY=$WAHA_KEY -e WHATSAPP_DEFAULT_ENGINE=GOWS -e WAHA_DASHBOARD_ENABLED=false -e WHATSAPP_SWAGGER_ENABLED=false \
-  devlikeapro/waha:gows-2026.8.2 >/dev/null || die "cannot start WAHA"
+  $WAHA_IMG >/dev/null || die "cannot start WAHA"
 KEY=$(head -c 32 /dev/urandom | base64)
 ENVS=(-e OMNIRA_ENV=test -e OMNIRA_AUTH_MODE=mock -e OMNIRA_CREDENTIALS_KEY="$KEY" -e OMNIRA_WAHA_ENABLED=true -e OMNIRA_WAHA_BASE_URL=http://127.0.0.1:$WAHA_PORT -e OMNIRA_WAHA_API_KEY=$WAHA_KEY
       -e OMNIRA_DATABASE_URL="postgres://omnira_app:omnira_app@127.0.0.1:55434/$DB?sslmode=disable" -e OMNIRA_NATS_URL=nats://127.0.0.1:4222)

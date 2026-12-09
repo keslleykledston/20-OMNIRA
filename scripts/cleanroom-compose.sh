@@ -8,6 +8,7 @@
 #   scripts/cleanroom-compose.sh           run and tear down
 #   scripts/cleanroom-compose.sh --keep    leave the stack up
 set -uo pipefail
+WAHA_IMG="${WAHA_IMAGE:-devlikeapro/waha:gows-2026.11.1}"   # the pinned WAHA image; WAHA_IMAGE overrides it to test a newer one
 cd "$(dirname "$0")/.."
 KEEP=0; [ "${1:-}" = "--keep" ] && KEEP=1
 P="${CR_PROJECT:-omnira-cr}"   # CR_PROJECT: a unique project name when several clean rooms may run at once (scripts/e2e-journeys.sh)
@@ -47,7 +48,7 @@ cleanup() {
 trap cleanup EXIT
 die() { echo "ERROR: $*" >&2; "${DC[@]}" ps -a 2>&1 | tail -12; "${DC[@]}" logs --tail 15 api worker migrate 2>&1 | tail -40; exit 1; }
 [ -d web/node_modules ] || die "run npm ci in web/ first"
-docker image inspect devlikeapro/waha:gows-2026.8.2 >/dev/null 2>&1 || docker pull -q devlikeapro/waha:gows-2026.8.2 >/dev/null || die "cannot get the WAHA image"
+docker image inspect $WAHA_IMG >/dev/null 2>&1 || docker pull -q $WAHA_IMG >/dev/null || die "cannot get the WAHA image"
 
 echo "== compose up (postgres, nats, migrate, api, worker, web, waha, mailpit)"
 "${DC[@]}" up -d --build --wait --wait-timeout 240 api worker web waha mailpit >"$OVR.up.log" 2>&1 || { tail -20 "$OVR.up.log"; die "compose up"; }

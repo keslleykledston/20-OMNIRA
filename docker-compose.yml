@@ -338,7 +338,7 @@ services:
     restart: unless-stopped
 
   waha:
-    image: devlikeapro/waha:gows-2026.8.2
+    image: ${WAHA_IMAGE:-devlikeapro/waha:gows-2026.11.1}
     profiles:
       - whatsapp-unofficial
     environment:

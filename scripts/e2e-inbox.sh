@@ -10,6 +10,7 @@
 #   scripts/e2e-inbox.sh            run and tear down
 #   scripts/e2e-inbox.sh --keep     leave everything up afterwards
 set -uo pipefail
+WAHA_IMG="${WAHA_IMAGE:-devlikeapro/waha:gows-2026.11.1}"   # the pinned WAHA image; WAHA_IMAGE overrides it to test a newer one
 cd "$(dirname "$0")/.."
 KEEP=0; [ "${1:-}" = "--keep" ] && KEEP=1
 DB=omnira_e2e; API_PORT=28961; WEB_PORT=4173; WAHA_PORT=23200; SMTP_PORT=12525; WAHA_KEY=e2ekey; PG_PORT=55434; NATS_PORT="${E2E_NATS_PORT:-4222}"; VALKEY_PORT="${E2E_VALKEY_PORT:-26379}"
@@ -48,10 +49,10 @@ echo "== images and containers"
 docker build -q -f Dockerfile.api -t omnira-api:e2e . >/dev/null || die "api build"
 docker build -q -f Dockerfile.worker -t omnira-worker:e2e . >/dev/null || die "worker build"
 docker rm -f omnira-e2e-api omnira-e2e-worker omnira-e2e-waha omnira-e2e-valkey >/dev/null 2>&1
-docker image inspect devlikeapro/waha:gows-2026.8.2 >/dev/null 2>&1 || docker pull -q devlikeapro/waha:gows-2026.8.2 >/dev/null || die "cannot get the WAHA image"
+docker image inspect $WAHA_IMG >/dev/null 2>&1 || docker pull -q $WAHA_IMG >/dev/null || die "cannot get the WAHA image"
 docker run -d --name omnira-e2e-waha -p 127.0.0.1:$WAHA_PORT:3000 --add-host=host.docker.internal:host-gateway \
   -e WAHA_API_KEY=$WAHA_KEY -e WHATSAPP_DEFAULT_ENGINE=GOWS -e WAHA_DASHBOARD_ENABLED=false -e WHATSAPP_SWAGGER_ENABLED=false \
-  devlikeapro/waha:gows-2026.8.2 >/dev/null || die "waha start"
+  $WAHA_IMG >/dev/null || die "waha start"
 for i in $(seq 1 40); do curl -sf -o /dev/null -H "X-Api-Key: $WAHA_KEY" localhost:$WAHA_PORT/health && break; sleep 1; done
 # Presence (IAM4.2-A): its own throwaway Valkey, never the dev stack's — ephemeral by design,
 # so a fresh instance per run is correct, not a shortcut.
