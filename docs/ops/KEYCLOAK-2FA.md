@@ -55,7 +55,7 @@ segurança/biometria) não foi ligado nesta fatia: o fluxo aceita uma etapa com 
   - **login do app** (`POST /api/v1/auth/mobile/token`): sincroniza o grupo e, em `enforce`, administrador sem `otp` recebe 403
     `{"error":"admin_mfa_required"}` e nenhuma instalação; o app abre o login de novo (o Keycloak agora pede o código).
   - **uso e renovação da sessão do app**: a instalação guarda se o login provou o segundo fator (`auth_families.second_factor_at`,
-    migration 000226). Quem entrou no app como agente e virou administrador recebe 403 `admin_mfa_required` no **próximo uso** do access
+    migration 000227). Quem entrou no app como agente e virou administrador recebe 403 `admin_mfa_required` no **próximo uso** do access
     token e no **refresh** (o refresh recusado não gasta o token; se o papel sair, volta a funcionar). Instalações anteriores à migration
     contam como "sem segundo fator": administradores entram de novo no app uma vez.
 - **Lacuna conhecida (só navegador).** Quem vira administrador com uma sessão **do navegador** já aberta continua nela até ela acabar (no
@@ -69,7 +69,7 @@ segurança/biometria) não foi ligado nesta fatia: o fluxo aceita uma etapa com 
 | `deploy/keycloak/configure-2fa.sh` | `status` / `prepare` / `enforce` / `rollback`, idempotente, com backup do realm antes de mudar |
 | `deploy/nginx/keycloak-public-locations.conf`, `keycloak-proxy-params.conf` | o que o nginx público abre e fecha no host do Keycloak |
 | `internal/platform/authn/oidc_admin_mfa.go`, `oidc.go` | modo, a regra única (`adminMFAGate`), callback, Bearer, `action=totp` |
-| `internal/platform/authn/mobile.go`, `device_store.go`, `migrations/000226_*` | regra no login, uso e refresh do app |
+| `internal/platform/authn/mobile.go`, `device_store.go`, `migrations/000227_*` | regra no login, uso e refresh do app |
 | `internal/platform/authn/postgres.go` (`RequiresAdminMFA`) | quem é administrador |
 | `internal/tenancy/adapters/keycloak_mfa.go` (`RequireMFA`) | entra no grupo |
 | `web/src/pages/PasswordChangePage.tsx` | botão "Configurar verificação em duas etapas" |
@@ -225,7 +225,7 @@ e cada passo fica nos eventos do Keycloak.
 
 - UNIT: `go test ./internal/platform/authn ./internal/tenancy/adapters ./internal/platform/config` ok (Bearer: admin sem `otp` 403
   `admin_mfa_required` nas três fronteiras, agente 200, erro de política falha fechada, `sync`/`off` nunca recusam).
-- POSTGRES (`scripts/test-integration-one.sh`, banco descartável, migrations até 000226): pacote `authn` inteiro ok;
+- POSTGRES (`scripts/test-integration-one.sh`, banco descartável, migrations até 000227): pacote `authn` inteiro ok;
   `TestPostgresRequiresAdminMFA` (Tenant A/B, revogados, convites); app: login de admin sem `otp` 403 sem instalação e com entrada no grupo,
   com `otp` acesso e refresh ok, agente promovido recusado no uso e no refresh e de volta ao normal ao perder o papel; `httpserver` e
   `hub/provisioning` (Device/People) ok.

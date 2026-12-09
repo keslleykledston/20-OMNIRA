@@ -75,7 +75,7 @@ type DeviceCredential struct {
 	UserID   uuid.UUID
 	DeviceID uuid.UUID
 	TokenKey string // digest of the access token (hex), the key SSE rechecks with
-	// SecondFactor: the login that opened this installation proved a second factor (auth_families.second_factor_at, 000226)
+	// SecondFactor: the login that opened this installation proved a second factor (auth_families.second_factor_at, 000227)
 	SecondFactor bool
 }
 
