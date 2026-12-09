@@ -35,27 +35,39 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 test.afterAll(async () => { for (const c of ctxs) await c.close().catch(() => {}); });
 test.beforeEach(async () => { await geminiReset(); await ctl('/crm/mode', { down: false }); await ctl('/gemini/mode', { down: false }); });
 
-test('CJ00 preparação: linha WhatsApp (WAHA simulado), conversa do cliente, CRM K3G simulado conectado, chamado ligado à conversa', async ({ browser }) => {
+test('CJ00 preparação: linha WhatsApp (WAHA simulado), conversa do cliente, CRM K3G simulado conectado, chamado e empresa ligados à conversa', async ({ browser }) => {
   cls(2);
   const admin = await open(browser, 'ADMINA');
-  const created = await admin.api.post(`${A}/channels/waha/connections`, { risk_acknowledged: true });
-  expect(created.status, JSON.stringify(created.body)).toBe(201);
-  s.conn = created.body.id;
-  expect((await admin.api.post(`${A}/channels/waha/connections/${s.conn}/session/start`)).status).toBe(200);
-  s.session = (await ctl('/waha/sessions')).find((x: any) => x.webhookUrl.includes('/webhooks/v1/whatsapp/waha/')).name;
-  await ctl('/crm/seed', { companies: [{ id: '7001', name: 'Mercado Bom Preço', cnpj: '11222333000181', isActive: true }, { id: '7002', name: 'Padaria Central', cnpj: '22333444000190', isActive: true }],
-    contacts: [{ id: 'c-1', name: 'Cliente Jornada', phone: `+${CUSTOMER}`, email: '', companyId: '7001' }] });
-  const crm = await admin.api.post(`${A}/channels/connections`, { provider: 'k3g_crm', inputs: { base_url: env.crm, token: env.crmToken } });
-  expect(crm.status, JSON.stringify(crm.body)).toBe(201);
-  expect((await admin.api.post(`${A}/channels/connections/${crm.body.id}/test`)).status).toBe(200);
-  expect((await say('Oi, estou sem internet desde ontem')).status).toBe(200);
   const agent = await open(browser, 'AGENT1');
+  if (!s.conn) { // idempotent: a --keep re-run reuses what the first pass built
+    const created = await admin.api.post(`${A}/channels/waha/connections`, { risk_acknowledged: true });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    s.conn = created.body.id;
+    expect((await admin.api.post(`${A}/channels/waha/connections/${s.conn}/session/start`)).status).toBe(200);
+    s.session = (await ctl('/waha/sessions')).find((x: any) => x.webhookUrl.includes('/webhooks/v1/whatsapp/waha/')).name;
+    await ctl('/crm/seed', { companies: [{ id: '7001', name: 'Mercado Bom Preço', cnpj: '11222333000181', isActive: true }, { id: '7002', name: 'Padaria Central', cnpj: '22333444000190', isActive: true }],
+      contacts: [{ id: 'c-1', name: 'Cliente Jornada', phone: `+${CUSTOMER}`, email: '', companyId: '7001' }] });
+    const crm = await admin.api.post(`${A}/channels/connections`, { provider: 'k3g_crm', inputs: { base_url: env.crm, token: env.crmToken } });
+    expect(crm.status, JSON.stringify(crm.body)).toBe(201);
+    expect((await admin.api.post(`${A}/channels/connections/${crm.body.id}/test`)).status).toBe(200);
+    expect((await say('Oi, estou sem internet desde ontem')).status).toBe(200);
+  }
   const conv = await eventually('conversation', async () => (await agent.api.get(`${A}/inbox/conversations?limit=100`)).body?.items ?? [], (i: any[]) => i.some((c) => c.contact_phone === `+${CUSTOMER}`));
-  s.conv = conv.find((c: any) => c.contact_phone === `+${CUSTOMER}`).id;
+  const row = conv.find((c: any) => c.contact_phone === `+${CUSTOMER}`);
+  s.conv = row.id;
   await agent.api.post(`${A}/inbox/conversations/${s.conv}/assign`);
-  const t = await agent.api.post(`${A}/conversations/${s.conv}/ticket`, { selected_customer_external_id: '7001', subject: 'Sem internet desde ontem', description: 'Cliente relata queda total' }, { 'Idempotency-Key': `cj00-${env.run}` });
-  expect([200, 201], JSON.stringify(t.body)).toContain(t.status);
-  s.ticket = String((await ctl('/crm/tickets')).find((x: any) => x.name === 'Sem internet desde ontem').id);
+  if (!s.ticket) {
+    const t = await agent.api.post(`${A}/conversations/${s.conv}/ticket`, { selected_customer_external_id: '7001', subject: 'Sem internet desde ontem', description: 'Cliente relata queda total' }, { 'Idempotency-Key': `cj00-${env.run}` });
+    expect([200, 201], JSON.stringify(t.body)).toContain(t.status);
+    s.ticket = String((await ctl('/crm/tickets')).find((x: any) => x.name === 'Sem internet desde ontem').id);
+  }
+  // the company the ticket created (account + external link) is made one of THIS contact's companies, the way an attendant classifies the contact
+  const accounts = (await admin.api.get(`${A}/accounts?limit=100`)).body;
+  const acc = (accounts.items ?? accounts).find((x: any) => /Mercado Bom Preço/.test(x.name ?? x.legal_name ?? ''));
+  expect(acc, JSON.stringify(accounts).slice(0, 400)).toBeTruthy();
+  const contactId = (await admin.api.get(`${A}/inbox/conversations/${s.conv}`)).body.contact_id;
+  const link = await admin.api.post(`${A}/contacts/${contactId}/accounts`, { account_id: acc.id, relationship_type: 'owner', primary: true });
+  expect([200, 201, 409], JSON.stringify(link.body)).toContain(link.status);
   const cur = (await agent.api.get(`${A}/conversations/${s.conv}/crm/tickets`)).body;
   s.company = cur?.company?.id;
   expect(s.company, JSON.stringify(cur)).toBeTruthy();

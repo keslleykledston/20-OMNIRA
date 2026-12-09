@@ -24,13 +24,14 @@
 # Output: the Playwright list, then one line per journey (PASS/FAIL + classification) and the file $E2E_OUT/journeys-summary.txt.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-REF=""; KEEP=0; SCRIPTS=1; COPILOT=0; PWARGS=()
+REF=""; KEEP=0; SCRIPTS=1; COPILOT=0; NOROLL=0; PWARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --ref) REF="$2"; shift 2 ;;
     --keep) KEEP=1; shift ;;
     --no-scripts) SCRIPTS=0; shift ;;
     --copilot) COPILOT=1; SCRIPTS=0; shift ;;
+    --no-rollback) NOROLL=1; shift ;;   # with --copilot: skip phase 2 (the api restarted with the flags OFF), e.g. to iterate on a --keep stack with the flags ON
     -g) PWARGS+=(-g "$2"); shift 2 ;;
     --) shift; PWARGS+=("$@"); break ;;
     *) PWARGS+=("$1"); shift ;;
@@ -247,6 +248,7 @@ set +e
 if [ "$COPILOT" = 1 ]; then
   (cd "$SRC/web" && COPILOT_PHASE=on npx playwright test -c playwright.copilot.config.ts --grep-invert '@rollback' "${PWARGS[@]}")
   PW=$?
+  if [ "$NOROLL" = 0 ]; then
   echo "== phase 2: the api restarted with EVERY Copilot flag OFF (rollback by flags)"
   kill "$API_PID" 2>/dev/null || true; wait "$API_PID" 2>/dev/null || true
   start_api OMNIRA_COPILOT_WORKSPACE_ENABLED=false OMNIRA_COPILOT_DELEGATED_ENABLED=false OMNIRA_COPILOT_MEDIA_ENABLED=false
@@ -254,6 +256,7 @@ if [ "$COPILOT" = 1 ]; then
   (cd "$SRC/web" && COPILOT_PHASE=off npx playwright test -c playwright.copilot.config.ts --grep '@rollback' "${PWARGS[@]}")
   PW2=$?
   [ "$PW2" -ne 0 ] && PW=$PW2
+  fi
 else
   (cd "$SRC/web" && npx playwright test -c playwright.journeys.config.ts "${PWARGS[@]}")
   PW=$?
