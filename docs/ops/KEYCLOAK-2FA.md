@@ -223,7 +223,19 @@ e cada passo fica nos eventos do Keycloak.
 
 ## Evidência (2026-12-08, worktree `simp/keycloak-2fa`)
 
-Preenchida com os resultados reais das execuções; ver a entrega da fatia.
+- UNIT: `go test ./internal/platform/authn ./internal/tenancy/adapters ./internal/platform/config` ok (Bearer: admin sem `otp` 403
+  `admin_mfa_required` nas três fronteiras, agente 200, erro de política falha fechada, `sync`/`off` nunca recusam).
+- POSTGRES (`scripts/test-integration-one.sh`, banco descartável, migrations até 000226): pacote `authn` inteiro ok;
+  `TestPostgresRequiresAdminMFA` (Tenant A/B, revogados, convites); app: login de admin sem `otp` 403 sem instalação e com entrada no grupo,
+  com `otp` acesso e refresh ok, agente promovido recusado no uso e no refresh e de volta ao normal ao perder o papel; `httpserver` e
+  `hub/provisioning` (Device/People) ok.
+- HTTP/E2E (`scripts/test-keycloak-2fa.sh`, Keycloak 25 descartável + api real em `enforce`): 49 PASS, 0 FAIL. Inclui rollback para fluxo
+  próprio do realm, recusa do rollback sem registro e com fluxo apagado (vistos vermelhos antes contra o script antigo:
+  `CONFIGURE_SCRIPT=<versão anterior> E2E=0`, 4 FAIL), break-glass desligado → ligado → desligado e trocado com eventos de login e de admin
+  gravados, Bearer de agente 200 / mesmo token após promoção 403 / admin com código 200, opt-in do agente e desligamento pelo operador.
+- nginx: `scripts/test-keycloak-nginx.sh` 29/29.
+- NÃO EXECUTADO: app nativo contra Keycloak real (o realm de teste não tem `omnira-mobile`; coberto com IdP falso + Postgres real);
+  habilitar o break-glass por SQL; alerta ligado a monitor; Playwright (usado navegador HTTP próprio); nada em produção.
 
 ## Riscos e limites
 - Sessão **do navegador** aberta antes da promoção vale até expirar (lacuna acima); as do app são recusadas no uso seguinte.
