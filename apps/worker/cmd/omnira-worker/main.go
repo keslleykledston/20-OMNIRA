@@ -212,7 +212,7 @@ func main() {
 	hc := health.NewHealthCheck(dbPool, nc)
 	// Platform AI budget guard (simp/ai-cost): every call to the platform's AI key in this process goes through it.
 	aiCounters := aiusage.NewCounters()
-	aiGuard := aiusage.NewGuard(aiusageadapters.NewPostgresBudget(dbPool), aiCounters)
+	aiGuard := aiusage.NewGuard(aiusageadapters.NewPostgresBudget(dbPool).WithRequireBudget(cfg.AIRequireBudget), aiCounters)
 	hc.ExtraMetrics = aiCounters.Render
 
 	// HTTP handlers for metrics/health

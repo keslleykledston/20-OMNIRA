@@ -59,8 +59,16 @@ reservado** (status `expired`), nunca descartada; os alertas de 80%/100% que ess
 Reserva, acerto e cobrança das expiradas pegam primeiro um único `pg_advisory_xact_lock` (ordem única de locks, sem deadlock). Falha do banco na reserva = **não chama** (fail-closed).
 
 **Limites** (`ai_budget_limits`): por período **dia** ou **mês** (calendário UTC), em tokens e/ou US$ estimados. Global (só operador),
-teto por organização (operador) e limite próprio da organização (admin do tenant, nunca acima do teto; vale o menor). Sem nenhuma linha
-= sem limite — o console avisa "Nenhum limite global configurado".
+teto por organização (operador) e limite próprio da organização (admin do tenant, nunca acima do teto; vale o menor).
+
+**IA paga bloqueada até configurar (`OMNIRA_AI_REQUIRE_BUDGET`, padrão `true`).** Com a IA habilitada, a reserva é recusada com
+`aiusage.DenyNotConfigured` (`budget_not_configured`) se não existir **limite da plataforma** (linha `tenant_id` NULL com `max_tokens` ou
+`max_cost_usd`; teto/limite de organização não conta) e com `price_missing` se o modelo não tiver preço em `ai_model_prices` (em qualquer
+limite, não só no de US$). Os dois são `ErrBudgetExceeded`: os consumidores degradam como com a IA desligada (429 no copiloto/resumo,
+porta de erro nos fluxos, `budget_exceeded` nos tópicos/janelas/grupos); atendimento, envio e tickets seguem. O console `/admin/consumo-ia`
+mostra o motivo (`require_budget`, `blocked_reasons`, `unpriced_models` no `GET /api/v1/platform/ai-budget`). Só o literal
+`OMNIRA_AI_REQUIRE_BUDGET=false` volta ao comportamento antigo (sem limite = sem teto; sem preço = custo NULL), para laboratório.
+**Mudança de comportamento:** quem usava a IA sem limite global/preço fica sem IA até configurar.
 
 **O limite é de ADMISSÃO, por estimativa.** Cada chamada é admitida se *consumo acertado + reservas vivas + estimativa dela*
 (entrada estimada + saída máxima) cabe no limite. A estimativa de entrada é conservadora, mas não é garantia: chamadas admitidas
@@ -91,4 +99,4 @@ pelo guard e continuam normais.
 do tenant (admin: `GET /tenants/{t}/integrations/ai/budget`, `PUT .../budget/limits`).
 
 **Pendências do dono:** definir limite global (dia/mês) e os preços dos modelos em uso (`OMNIRA_AI_MODEL*`) antes de ligar em produção;
-sem isso o guard só registra e não limita.
+sem isso, com `OMNIRA_AI_REQUIRE_BUDGET=true` (padrão) a IA fica bloqueada.

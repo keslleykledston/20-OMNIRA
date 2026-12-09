@@ -137,7 +137,7 @@ func main() {
 	// Platform AI budget guard (simp/ai-cost): every call to the platform's AI key reserves budget first; limits and prices are set in
 	// the admin console / Settings. Built here so the summary endpoint, the intelligence routes and the group copilot share it.
 	aiCounters := aiusage.NewCounters()
-	aiGuard := aiusage.NewGuard(aiusageadapters.NewPostgresBudget(dbPool), aiCounters)
+	aiGuard := aiusage.NewGuard(aiusageadapters.NewPostgresBudget(dbPool).WithRequireBudget(cfg.AIRequireBudget), aiCounters)
 	srv.SetAIGuard(aiGuard, aiCounters.Render)
 
 	// Valkey (presence, IAM4.2-A): optional at boot like NATS above — a
@@ -474,7 +474,7 @@ func main() {
 	}
 	if erpCipherErr == nil && erpCipher != nil {
 		srv.RegisterAIIntegrationHandlers(dbPool, tenancyadapters.NewAIIntegrationHandler(dbPool, auditadapters.NewPostgresAuditEventRepository(dbPool), erpCipher).WithUsage(aiusageadapters.NewPostgresLedger(dbPool)).
-			WithPlatformBudget(aiusageadapters.NewPostgresBudget(dbPool)))
+			WithPlatformBudget(aiusageadapters.NewPostgresBudget(dbPool).WithRequireBudget(cfg.AIRequireBudget)))
 	} else {
 		log.Printf("AI integration settings disabled: credential cipher unavailable")
 	}
@@ -520,7 +520,7 @@ func main() {
 	srv.RegisterSLAAlertFeatureFlagHandlers(dbPool, groupsadapters.NewSLAAlertFeatureFlagHandler(dbPool))
 	srv.RegisterContextIntelligenceV2FeatureFlagHandlers(dbPool, intelligenceadapters.NewContextIntelligenceV2FeatureFlagHandler(dbPool))
 	// simp/ai-cost: the operator's platform AI budget page (limits, prices, billed amounts) in the admin console
-	srv.RegisterAIBudgetOperatorHandlers(dbPool, aiusageadapters.NewOperatorHandler(dbPool, aiusageadapters.NewPostgresBudget(dbPool)))
+	srv.RegisterAIBudgetOperatorHandlers(dbPool, aiusageadapters.NewOperatorHandler(dbPool, aiusageadapters.NewPostgresBudget(dbPool).WithRequireBudget(cfg.AIRequireBudget)))
 	// Platform operator authority (ADR-0038) does not depend on Hub, Update Manager, or any other
 	// feature's own flag — registered unconditionally so the admin console's nav guard never goes
 	// dark just because an unrelated platform feature happens to be disabled on this host.

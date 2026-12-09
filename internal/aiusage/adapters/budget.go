@@ -31,12 +31,21 @@ var (
 type PostgresBudget struct {
 	pool *pgxpool.Pool
 	now  func() time.Time
+	// requireBudget (OMNIRA_AI_REQUIRE_BUDGET, default true): Reserve refuses every call while the platform has no limit or the
+	// model has no price. False is for laboratories only.
+	requireBudget bool
 }
 
 var _ aiusage.BudgetStore = (*PostgresBudget)(nil)
 
 func NewPostgresBudget(pool *pgxpool.Pool) *PostgresBudget {
-	return &PostgresBudget{pool: pool, now: time.Now}
+	return &PostgresBudget{pool: pool, now: time.Now, requireBudget: true}
+}
+
+// WithRequireBudget sets OMNIRA_AI_REQUIRE_BUDGET (the constructor default is true: paid AI blocked until budget and prices exist).
+func (s *PostgresBudget) WithRequireBudget(v bool) *PostgresBudget {
+	s.requireBudget = v
+	return s
 }
 
 // budgetLockKey is the transaction-scoped advisory lock every accounting write (Reserve, Settle and the charge of expired
@@ -264,6 +273,22 @@ func (s *PostgresBudget) Reserve(ctx context.Context, r aiusage.ReserveRequest) 
 		if priced {
 			if err := q.QueryRow(ctx, `SELECT (`+costExpr("$1", "$2", "$3::numeric", "$4::numeric")+`)::float8`, estIn, estOut, pin, pout).Scan(&estCost); err != nil {
 				return err
+			}
+		}
+		// OMNIRA_AI_REQUIRE_BUDGET: the paid AI is blocked while the platform has no limit or the model has no price. It comes before
+		// the limit loop so the refusal names the missing configuration, and a missing platform limit cannot be hidden by a tenant one.
+		if s.requireBudget {
+			hasPlatformLimit := false
+			for _, l := range limits {
+				if !l.tenant && (l.tokens != nil || l.costUSD != nil) {
+					hasPlatformLimit = true
+				}
+			}
+			switch {
+			case !hasPlatformLimit:
+				denial = &aiusage.BudgetError{Platform: true, Period: aiusage.PeriodMonth, Reason: aiusage.DenyNotConfigured}
+			case !priced:
+				denial = &aiusage.BudgetError{Platform: true, Period: aiusage.PeriodMonth, Reason: aiusage.DenyPriceMissing}
 			}
 		}
 		// platform limits first: the error names the platform when both would refuse
@@ -637,6 +662,9 @@ func (s *PostgresBudget) TenantOverview(ctx context.Context, tenantID uuid.UUID,
 // PlatformOverview is the operator's view: platform limits and usage, every organization's month, prices and billed amounts.
 func (s *PostgresBudget) PlatformOverview(ctx context.Context, actor uuid.UUID, now time.Time) (aiusage.PlatformOverview, error) {
 	var ov aiusage.PlatformOverview
+	ov.RequireBudget = s.requireBudget
+	ov.BlockedReasons = []string{}
+	ov.UnpricedModels = []aiusage.ModelRef{}
 	err := s.system(ctx, func(ctx context.Context, q platformdb.Querier) error {
 		if err := isOperator(ctx, q, actor); err != nil {
 			return err
@@ -663,6 +691,33 @@ func (s *PostgresBudget) PlatformOverview(ctx context.Context, actor uuid.UUID, 
 		}
 		if ov.Month, err = readUsage(ctx, q, nil, aiusage.PeriodMonth, now); err != nil {
 			return err
+		}
+		// why the paid AI is blocked (OMNIRA_AI_REQUIRE_BUDGET): no platform limit, and/or a model called in the last 30 days without a price
+		if s.requireBudget {
+			if len(ov.Limits) == 0 {
+				ov.BlockedReasons = append(ov.BlockedReasons, aiusage.DenyNotConfigured)
+			}
+			mrows, err := q.Query(ctx, `SELECT DISTINCT c.provider, c.model FROM ai_budget_calls c
+				WHERE c.created_at > now() - interval '30 days' AND NOT EXISTS (SELECT 1 FROM ai_model_prices p WHERE p.provider=c.provider AND p.model=c.model)
+				ORDER BY 1, 2 LIMIT 50`)
+			if err != nil {
+				return err
+			}
+			for mrows.Next() {
+				var m aiusage.ModelRef
+				if err := mrows.Scan(&m.Provider, &m.Model); err != nil {
+					mrows.Close()
+					return err
+				}
+				ov.UnpricedModels = append(ov.UnpricedModels, m)
+			}
+			mrows.Close()
+			if err := mrows.Err(); err != nil {
+				return err
+			}
+			if len(ov.UnpricedModels) > 0 {
+				ov.BlockedReasons = append(ov.BlockedReasons, aiusage.DenyPriceMissing)
+			}
 		}
 		month := aiusage.PeriodMonth.Start(now)
 		rows, err = q.Query(ctx, `SELECT t.id, t.legal_name, COALESCE(c.calls,0), COALESCE(c.denied,0), COALESCE(c.used_tokens,0), COALESCE(c.used_cost_usd,0)::float8, COALESCE(c.unpriced_calls,0)

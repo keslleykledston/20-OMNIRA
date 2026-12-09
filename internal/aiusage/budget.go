@@ -42,6 +42,10 @@ const (
 	DenyTokens       = "tokens"        // the token limit would be crossed
 	DenyCost         = "cost"          // the estimated cost limit would be crossed
 	DenyPriceMissing = "price_missing" // a cost limit exists but the model has no price: the guard cannot bound it, so it refuses
+	// DenyNotConfigured: the platform has no limit at all (no row with tenant NULL and max_tokens or max_cost_usd), so the paid AI
+	// stays blocked until the operator sets one (OMNIRA_AI_REQUIRE_BUDGET, default on). With a limit but no price for the model the
+	// reason is DenyPriceMissing. Both are ErrBudgetExceeded: consumers degrade as when AI is off.
+	DenyNotConfigured = "budget_not_configured"
 )
 
 // ErrBudgetExceeded is the typed error every consumer checks with errors.Is: a limit refused the call; nothing was sent to the
@@ -179,12 +183,23 @@ type TenantLine struct {
 	Limits   []Limit   `json:"limits"`
 }
 
-// PlatformOverview is what a platform operator sees.
+// ModelRef names a provider/model pair (the key of ai_model_prices).
+type ModelRef struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+}
+
+// PlatformOverview is what a platform operator sees. RequireBudget is OMNIRA_AI_REQUIRE_BUDGET: when true the paid AI is blocked
+// while there is no platform limit (BlockedReasons has DenyNotConfigured) or while a model that was called has no price
+// (DenyPriceMissing, UnpricedModels lists the models seen in the last 30 days without a price).
 type PlatformOverview struct {
-	Limits  []Limit      `json:"limits"`
-	Day     Usage        `json:"day"`
-	Month   Usage        `json:"month"`
-	Tenants []TenantLine `json:"tenants"`
-	Prices  []Price      `json:"prices"`
-	Billed  []Billed     `json:"billed"`
+	RequireBudget  bool         `json:"require_budget"`
+	BlockedReasons []string     `json:"blocked_reasons"`
+	UnpricedModels []ModelRef   `json:"unpriced_models"`
+	Limits         []Limit      `json:"limits"`
+	Day            Usage        `json:"day"`
+	Month          Usage        `json:"month"`
+	Tenants        []TenantLine `json:"tenants"`
+	Prices         []Price      `json:"prices"`
+	Billed         []Billed     `json:"billed"`
 }

@@ -116,6 +116,9 @@ x-omnira-runtime: &omnira-runtime
   OMNIRA_AI_API_KEY: ${OMNIRA_AI_API_KEY-}
   OMNIRA_GEMINI_API_KEY: ${OMNIRA_GEMINI_API_KEY-}
   OMNIRA_AI_TIMEOUT_SECONDS: ${OMNIRA_AI_TIMEOUT_SECONDS-}
+  # Default true (empty = true): paid AI is refused until a platform limit AND the model's price are set in the admin console.
+  # Only the literal "false" turns it off (laboratory).
+  OMNIRA_AI_REQUIRE_BUDGET: ${OMNIRA_AI_REQUIRE_BUDGET-}
   OMNIRA_AI_MODEL_TOPIC_CLASSIFY: ${OMNIRA_AI_MODEL_TOPIC_CLASSIFY-}
   OMNIRA_AI_MODEL_TOPIC_SUMMARY: ${OMNIRA_AI_MODEL_TOPIC_SUMMARY-}
   OMNIRA_AI_MODEL_COPILOT: ${OMNIRA_AI_MODEL_COPILOT-}
