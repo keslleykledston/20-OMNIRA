@@ -4,6 +4,8 @@ import path from 'path'
 
 export default defineConfig({
   plugins: [react()],
+  // The managed worktree mounts node_modules read-only; keep Vite/Vitest caches outside that symlink.
+  cacheDir: '/tmp/omnira-copilot-vite-cache',
   test: {
     globals: true,
     environment: 'jsdom',

@@ -4,6 +4,7 @@ import { Icon } from '../primitives';
 import { ATTACHMENT_ACCEPT, UploadedAttachment, formatBytes } from '../../lib/attachments';
 import { onSessionEnd } from '../../lib/session';
 import { applyVariables, filterQuickReplies, slashQuery, type QuickReply, type QuickReplyVars } from '../../lib/quickReplies';
+import UnsavedChangesGuard from '../UnsavedChangesGuard';
 
 // Drafts live in memory per conversation: switching to another attendance must never carry the text over (it could go to the
 // wrong person) nor lose what was typed for the previous one.
@@ -15,6 +16,14 @@ onSessionEnd(() => {
   drafts.clear();
   attachmentDrafts.clear();
 });
+
+/** Read or replace the existing per-conversation composer draft (used by Copilot's "use as draft" action). */
+export const getComposerDraft = (draftKey: string) => drafts.get(draftKey) ?? '';
+export function setComposerDraft(draftKey: string, text: string) {
+  if (text) drafts.set(draftKey, text);
+  else drafts.delete(draftKey);
+  window.dispatchEvent(new CustomEvent('omnira:composer-draft', { detail: { draftKey, text } }));
+}
 
 interface MessageComposerProps {
   /** Identifies whose draft this is (tenant + conversation). */
@@ -85,6 +94,19 @@ export default function MessageComposer({
     setSlash(null);
     setDismissedAt(null);
   }, [draftKey]);
+
+  useEffect(() => {
+    const syncDraft = (event: Event) => {
+      const detail = (event as CustomEvent<{ draftKey: string; text: string }>).detail;
+      if (detail?.draftKey !== keyRef.current) return;
+      setTextState(detail.text);
+      setAttachmentState(null);
+      attachmentDrafts.delete(detail.draftKey);
+      setAttachError(null);
+    };
+    window.addEventListener('omnira:composer-draft', syncDraft);
+    return () => window.removeEventListener('omnira:composer-draft', syncDraft);
+  }, []);
 
   const matches = quickReplies && slash ? filterQuickReplies(quickReplies, slash.query) : [];
   const menuOpen = !disabled && !!slash && dismissedAt !== slash.start && matches.length > 0;
@@ -198,6 +220,7 @@ export default function MessageComposer({
   const canSend = (!!text.trim() || !!attachment) && !disabled && !uploading;
   return (
     <div className="space-y-1.5">
+      <UnsavedChangesGuard dirty={!!text.trim() || !!attachment} />
       {label && (
         <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-text-tertiary">
           <span className="flex items-center gap-1.5">

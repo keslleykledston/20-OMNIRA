@@ -101,6 +101,8 @@ const url = (conversationId: string, target: DelegatedTarget | undefined, rest =
 
 export async function addConversationTicketFollowup(params: {
   conversationId: string;
+  /** Selected CRM ticket in the same company as the active attendance (Copilot sidebar). */
+  externalTicketId?: string;
   content: string;
   isPrivate: boolean;
   messageIds: string[];
@@ -108,11 +110,11 @@ export async function addConversationTicketFollowup(params: {
   idempotencyKey: string;
   target?: DelegatedTarget;
 }): Promise<AddFollowupResult> {
-  const { conversationId, content, isPrivate, messageIds, attachmentIds, idempotencyKey, target } = params;
+  const { conversationId, externalTicketId, content, isPrivate, messageIds, attachmentIds, idempotencyKey, target } = params;
   try {
     const res = await axios.post(
       url(conversationId, target),
-      { content, private: isPrivate, message_ids: messageIds, attachment_ids: attachmentIds },
+      { content, private: isPrivate, message_ids: messageIds, attachment_ids: attachmentIds, ...(externalTicketId ? { external_ticket_id: externalTicketId, client_request_id: idempotencyKey } : {}) },
       { headers: { ...scopedHeaders(target), 'Idempotency-Key': idempotencyKey, 'Content-Type': 'application/json' } },
     );
     return { kind: 'ok', data: res.data };

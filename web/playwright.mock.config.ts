@@ -4,7 +4,7 @@ import { defineConfig, devices } from '@playwright/test';
 // Used for UI surfaces whose backend is covered by Go integration tests (for example the topic panel, ADR-0017).
 export default defineConfig({
   testDir: './e2e',
-  testMatch: /.*\.mock\.spec\.ts/,
+  testMatch: /.*(?:\.mock|copilot-visual)\.spec\.ts/,
   fullyParallel: false,
   workers: 1,
   retries: 0,
