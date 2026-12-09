@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/omnira/omnira/internal/platform/authn"
@@ -50,24 +51,48 @@ type retryFollowupFilesRequest struct {
 
 type reconcileFollowupRequest struct {
 	Scope    string      `json:"scope"`    // "followup" | "files" (ignored for "auto": the attempt says what is uncertain)
-	Decision string      `json:"decision"` // "auto" (read the CRM) | "exists" | "missing" (the person's own decision)
+	Decision string      `json:"decision"` // "auto" (read the CRM: a verdict, never a confirmation by resemblance) | "exists" | "missing" | "candidate" (the person's own decisions)
 	FileIDs  []uuid.UUID `json:"file_ids"`
+	// CandidateID (decision "candidate", scope followup): the CRM follow-up id the person was shown as a probable match.
+	CandidateID string `json:"candidate_id"`
+	// FileCandidates (decision "candidate", scope files): file id -> the CRM attachment id the person was shown for it.
+	FileCandidates map[uuid.UUID]string `json:"file_candidates"`
 }
 
 // readFileResponse / readResponse: what reading the CRM concluded. Ids, classes and counts only; never the text, a file name taken from the CRM or its words.
 type readFileResponse struct {
-	ID     string `json:"id"`
-	Result string `json:"result"` // confirmed | probable | not_found | ambiguous | unknown
-	Match  string `json:"match,omitempty"`
+	ID          string `json:"id"`
+	Result      string `json:"result"` // proven | probable_match | not_found | ambiguous | unreadable
+	Reason      string `json:"reason,omitempty"`
+	Match       string `json:"match,omitempty"`
+	CandidateID string `json:"candidate_id,omitempty"`
+}
+
+// readCandidateResponse: the CRM item that looks like the uncertain follow-up (a probable match, NOT confirmed): its id, date and size, never the text.
+type readCandidateResponse struct {
+	ID    string     `json:"id"`
+	At    *time.Time `json:"at,omitempty"`
+	Chars int        `json:"chars"`
 }
 
 type readResponse struct {
-	Scope      string             `json:"scope"`
-	Result     string             `json:"result"` // confirmed | not_found | partial | ambiguous | unreadable
-	Reason     string             `json:"reason,omitempty"`
-	Truncated  bool               `json:"truncated"`
-	Candidates int                `json:"candidates"`
-	Files      []readFileResponse `json:"files"`
+	Scope      string                 `json:"scope"`
+	Result     string                 `json:"result"` // proven | probable_match | not_found | ambiguous | unreadable
+	Reason     string                 `json:"reason,omitempty"`
+	Truncated  bool                   `json:"truncated"`
+	Candidates int                    `json:"candidates"`
+	Candidate  *readCandidateResponse `json:"candidate,omitempty"`
+	Files      []readFileResponse     `json:"files"`
+}
+
+// pendingResponse: the follow-up (no id) waits for a person ("Pendente de reconciliação"); what the last reading concluded and the probable candidate.
+type pendingResponse struct {
+	Verdict        string     `json:"verdict,omitempty"`
+	Reason         string     `json:"reason,omitempty"`
+	CandidateID    string     `json:"candidate_id,omitempty"`
+	CandidateAt    *time.Time `json:"candidate_at,omitempty"`
+	CandidateChars int        `json:"candidate_chars,omitempty"`
+	CheckedAt      *time.Time `json:"checked_at,omitempty"`
 }
 
 type followupFileResponse struct {
@@ -81,6 +106,10 @@ type followupFileResponse struct {
 	FailureCode      string `json:"failure_code,omitempty"`
 	ManualResolution string `json:"manual_resolution,omitempty"`
 	SendCount        int    `json:"send_count"`
+	// an UNCERTAIN file: what the last reading concluded (a probable match is not confirmed) and the CRM's attachment id of the candidate
+	ReadVerdict string `json:"read_verdict,omitempty"`
+	ReadReason  string `json:"read_reason,omitempty"`
+	CandidateID string `json:"candidate_id,omitempty"`
 }
 
 // followupResponse is the ONE body of every answer about an attempt (success or not), so the screen always has the state of each file. Never the text, a URL,
@@ -101,6 +130,8 @@ type followupResponse struct {
 	FailureCode      string                 `json:"failure_code,omitempty"`
 	Replayed         bool                   `json:"replayed"`
 	Files            []followupFileResponse `json:"files"`
+	// Pending: while the follow-up itself is uncertain (no id, no decision): "Pendente de reconciliação"
+	Pending *pendingResponse `json:"pending_reconciliation,omitempty"`
 	// Read: only on the answer of the automatic "Conferir no CRM"
 	Read *readResponse `json:"read,omitempty"`
 }
@@ -128,12 +159,20 @@ func followupBody(res *ticketsapplication.FollowupResult, code string) followupR
 	}
 	for _, f := range res.Files {
 		b.Files = append(b.Files, followupFileResponse{ID: f.ID.String(), Position: f.Position, MessageID: f.SourceMessageID.String(), Name: f.Name, MIME: f.MIME, SizeBytes: f.SizeBytes,
-			State: string(f.State), FailureCode: f.FailureCode, ManualResolution: f.ManualResolution, SendCount: f.SendCount})
+			State: string(f.State), FailureCode: f.FailureCode, ManualResolution: f.ManualResolution, SendCount: f.SendCount,
+			ReadVerdict: f.ReadVerdict, ReadReason: f.ReadReason, CandidateID: f.CandidateID})
+	}
+	if res.Pending != nil {
+		p := res.Pending
+		b.Pending = &pendingResponse{Verdict: p.Verdict, Reason: p.Reason, CandidateID: p.CandidateID, CandidateAt: p.CandidateAt, CandidateChars: p.CandidateChars, CheckedAt: p.CheckedAt}
 	}
 	if res.Read != nil {
 		rd := &readResponse{Scope: string(res.Read.Scope), Result: string(res.Read.Result), Reason: res.Read.Reason, Truncated: res.Read.Truncated, Candidates: res.Read.Candidates, Files: []readFileResponse{}}
 		for _, f := range res.Read.Files {
-			rd.Files = append(rd.Files, readFileResponse{ID: f.FileID.String(), Result: f.Result, Match: f.Match})
+			rd.Files = append(rd.Files, readFileResponse{ID: f.FileID.String(), Result: string(f.Result), Reason: f.Reason, Match: f.Match, CandidateID: f.CandidateID})
+		}
+		if c := res.Read.Candidate; c != nil {
+			rd.Candidate = &readCandidateResponse{ID: c.ID, At: c.At, Chars: c.Chars}
 		}
 		b.Read = rd
 	}
@@ -301,12 +340,16 @@ func (h *CRMHandlers) RetryTicketFollowupFiles(w http.ResponseWriter, r *http.Re
 }
 
 // ReconcileTicketFollowup — POST .../ticket/followup/{attempt_id}/reconcile, body {"decision": "auto"} or {"scope": "followup"|"files", "decision": "exists"|"missing", "file_ids": [...]}.
-//   - "auto" ("Conferir no CRM"): READS the CRM ticket's timeline and settles what it can prove (adopts the id of a follow-up found exactly once, confirms the files
-//     listed in the follow-up's entry, marks the absent ones not found). What it cannot prove (the read failed, an unknown shape, a cut list, several fits) is
-//     left as it was, and the answer's "read" says so: the person then decides with "exists" / "missing". Same permission as the other routes.
+//   - "auto" ("Conferir no CRM"): READS the CRM ticket's timeline and answers a VERDICT in "read": proven | probable_match | not_found | ambiguous | unreadable.
+//     Only "proven" (an identifier OMNIRA already holds reappeared) changes a state. A match by name, or by text fingerprint, is only "probable_match": the
+//     attempt / file stays pending reconciliation, with the candidate (id, date, size) in the answer; nothing is adopted, rejected or sent. Same permission as
+//     the other routes.
 //   - "exists" / "missing": records what the person found in the CRM about something uncertain.
+//   - "candidate": the person explicitly confirms the probable match they were shown: {"scope":"followup","decision":"candidate","candidate_id":"..."} or
+//     {"scope":"files","decision":"candidate","file_candidates":{"<file id>":"<attachment id>"}}. Each id must be the one the last reading recorded (409
+//     CANDIDATE_NOT_CURRENT otherwise). Recorded with who and when, and audited.
 //
-// Neither ever sends anything to the CRM.
+// None ever sends anything to the CRM.
 func (h *CRMHandlers) ReconcileTicketFollowup(w http.ResponseWriter, r *http.Request) {
 	tid, cid, actor, ok := h.followupPrelude(w, r)
 	if !ok {
@@ -332,7 +375,7 @@ func (h *CRMHandlers) ReconcileTicketFollowup(w http.ResponseWriter, r *http.Req
 	}
 	res, err := h.addTicketFollowupService.ReconcileFollowup(r.Context(), ticketsapplication.ReconcileFollowupCommand{
 		TenantID: tid, ConversationID: cid, ActorUserID: actor, AttemptID: aid, Scope: ticketsapplication.ResolveScope(req.Scope),
-		FileIDs: req.FileIDs, Decision: ticketsdomain.ManualResolution(req.Decision),
+		FileIDs: req.FileIDs, Decision: ticketsdomain.ManualResolution(req.Decision), CandidateID: req.CandidateID, FileCandidates: req.FileCandidates,
 	})
 	if err != nil {
 		failFollowup(w, err)
@@ -381,6 +424,8 @@ func failFollowup(w http.ResponseWriter, err error) {
 		followupFail(w, http.StatusConflict, "FILE_NOT_RETRYABLE", "a selected file is not in a state that may be sent again")
 	case errors.Is(err, ticketsapplication.ErrNothingToResolve), errors.Is(err, ticketsadapters.ErrFollowupResolutionNotApplicable):
 		followupFail(w, http.StatusConflict, "NOTHING_TO_RESOLVE", "nothing is waiting for a decision")
+	case errors.Is(err, ticketsapplication.ErrCandidateNotCurrent):
+		followupFail(w, http.StatusConflict, "CANDIDATE_NOT_CURRENT", "the confirmed CRM item is not the current candidate: check the CRM again")
 	case errors.Is(err, ticketsapplication.ErrNoteIdempotencyMismatch):
 		followupFail(w, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED", "idempotency key already used with a different follow-up")
 	default:

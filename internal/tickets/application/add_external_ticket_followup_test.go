@@ -68,6 +68,7 @@ type fakeFileStore struct {
 	order   []uuid.UUID
 	locks   int
 	attempt *fakeNoteAttempts
+	reads   []*ticketsdomain.FollowupRead
 }
 
 func newFakeFileStore(a *fakeNoteAttempts) *fakeFileStore {

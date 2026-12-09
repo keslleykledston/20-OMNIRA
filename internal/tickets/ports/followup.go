@@ -38,24 +38,42 @@ type FollowupFileStore interface {
 	ResolveFiles(ctx context.Context, attemptID, actor uuid.UUID, fileIDs []uuid.UUID, decision ticketsdomain.ManualResolution) (int, error)
 	// ResolveFollowup records the decision of a person about a follow-up whose outcome is unknown (outcome_unknown, no id). It only applies once.
 	ResolveFollowup(ctx context.Context, attemptID, actor uuid.UUID, decision ticketsdomain.ManualResolution) (*ticketsdomain.ExternalNoteAttempt, error)
-	// KnownFollowupIDs: the follow-up ids already kept for this external ticket by ANY attempt of the tenant. An id that belongs to another attempt is never adopted.
+	// KnownFollowupIDs: the follow-up ids already kept for this external ticket by ANY attempt of the tenant. An id that belongs to another attempt is never a candidate.
 	KnownFollowupIDs(ctx context.Context, provider, externalTicketID string) ([]string, error)
-	// AdoptFollowupID records the id of a follow-up the CRM was READ to hold (the answer of the write was lost): only an attempt that is outcome_unknown, has no id
-	// and no manual decision becomes confirmed_success, and only when no other attempt of the ticket already holds that id (ErrFollowupIDNotAdoptable otherwise).
-	AdoptFollowupID(ctx context.Context, attemptID uuid.UUID, followupID string) (*ticketsdomain.ExternalNoteAttempt, error)
-	// ReconcileFiles records what READING the CRM showed about files that are uncertain: confirmed (with the CRM's attachment id) or rejected NOT_FOUND_IN_CRM
-	// (nothing there: sending it again, to the same follow-up and only when asked, is safe). It only moves files that are still uncertain and returns how many.
+	// ConfirmFollowupCandidate records the EXPLICIT decision of a person that the CRM item they were shown (a probable match, never proven by the system) is their
+	// follow-up: only an attempt that is outcome_unknown, has no id and no manual decision becomes confirmed_success with that id (manual_resolution exists, who and
+	// when), and only when no other attempt of the ticket already holds that id (ErrFollowupIDNotAdoptable otherwise). It also stamps who confirmed on the read row.
+	ConfirmFollowupCandidate(ctx context.Context, attemptID, actor uuid.UUID, candidateID string) (*ticketsdomain.ExternalNoteAttempt, error)
+	// ConfirmFileCandidates is the same for files that are uncertain: each file becomes confirmed with the attachment id the person was shown (by hand: manual_resolution
+	// exists, who and when). It only moves files that are still uncertain and returns how many.
+	ConfirmFileCandidates(ctx context.Context, attemptID, actor uuid.UUID, candidates map[uuid.UUID]string) (int, error)
+	// ReconcileFiles records what READING the CRM PROVED about uncertain files: confirmed with the attachment id OMNIRA already held and the CRM listed again. It is never
+	// used for a probable match, and it never rejects a file (a file not found stays uncertain until a person decides). It only moves files that are still
+	// uncertain and returns how many.
 	ReconcileFiles(ctx context.Context, attemptID uuid.UUID, updates []FileReadResult) (int, error)
+	// RecordReads keeps the last verdict of a reading (upsert per follow-up / file); it replaces an older one, including its candidate.
+	RecordReads(ctx context.Context, attemptID, actor uuid.UUID, reads []NewFollowupRead) error
+	// ListReads returns the recorded readings of an attempt (the follow-up's and its files').
+	ListReads(ctx context.Context, attemptID uuid.UUID) ([]ticketsdomain.FollowupRead, error)
 	// Lock serializes the operations on ONE attempt until the transaction ends (two clicks, two tabs, two agents).
 	Lock(ctx context.Context, attemptID uuid.UUID) error
 }
 
-// FileReadResult is what reading the CRM showed about ONE uncertain file. To is confirmed (ExternalAttachmentID is then required) or rejected.
+// FileReadResult is what reading the CRM PROVED about ONE uncertain file: To is always confirmed, with the attachment id (required) the CRM listed again.
 type FileReadResult struct {
 	FileID               uuid.UUID
 	To                   ticketsdomain.FileState
-	FailureCode          string
 	ExternalAttachmentID string
+}
+
+// NewFollowupRead is one verdict to keep. FileID uuid.Nil is the follow-up's own. Candidate* are set for a probable match only.
+type NewFollowupRead struct {
+	FileID         uuid.UUID
+	Verdict        ticketsdomain.ReadVerdict
+	Reason         string
+	CandidateID    string
+	CandidateAt    *time.Time
+	CandidateChars *int
 }
 
 var (

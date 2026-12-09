@@ -845,6 +845,13 @@ func TestFollowupWithFilesOnTheCRMTicketThroughTheRealHandler(t *testing.T) {
 		if err := w.app.QueryRow(w.ctx, `SELECT count(*) FROM ticket_external_followup_files`).Scan(&n); err == nil && n != 0 {
 			t.Errorf("rows visible with no session: %d", n)
 		}
+		if _, err := w.app.Exec(w.ctx, `DELETE FROM ticket_external_followup_reads`); err == nil {
+			t.Error("the application role can DELETE readings")
+		}
+		var reads int
+		if err := w.app.QueryRow(w.ctx, `SELECT count(*) FROM ticket_external_followup_reads`).Scan(&reads); err == nil && reads != 0 {
+			t.Errorf("readings visible with no session: %d", reads)
+		}
 		// the down refuses while there is history
 		if _, err := w.owner.Exec(w.ctx, `DO $$ BEGIN IF EXISTS (SELECT 1 FROM ticket_external_followup_files) THEN RAISE EXCEPTION 'guard'; END IF; END $$`); err == nil {
 			t.Error("history exists, so the down's guard must raise")

@@ -223,28 +223,69 @@ func (s *FollowupFileStore) KnownFollowupIDs(ctx context.Context, provider, exte
 	return out, rows.Err()
 }
 
-// reconciledByRead marks (in failure_code, which a confirmed attempt otherwise leaves empty) that the id was found by reading the CRM, not returned by the write.
-const reconciledByRead = "RECONCILED_BY_READ"
+// manualCandidate marks (in failure_code, which a confirmed attempt otherwise leaves empty) that the id is the one a PERSON confirmed from a probable match.
+const manualCandidate = "MANUAL_CANDIDATE"
 
-func (s *FollowupFileStore) AdoptFollowupID(ctx context.Context, attemptID uuid.UUID, followupID string) (*domain.ExternalNoteAttempt, error) {
+func (s *FollowupFileStore) ConfirmFollowupCandidate(ctx context.Context, attemptID, actor uuid.UUID, candidateID string) (*domain.ExternalNoteAttempt, error) {
 	tenantID, err := attemptTenantOf(ctx)
 	if err != nil {
 		return nil, err
 	}
-	a, err := scanNoteAttempt(platformdb.QuerierFromContext(ctx, s.pool).QueryRow(ctx, `
+	q := platformdb.QuerierFromContext(ctx, s.pool)
+	a, err := scanNoteAttempt(q.QueryRow(ctx, `
 		UPDATE ticket_external_note_attempts a
-		SET state = 'confirmed_success', failure_code = $4, external_followup_id = $3, updated_at = now()
+		SET state = 'confirmed_success', failure_code = $5, external_followup_id = $3, manual_resolution = 'exists', resolved_by_user_id = $4, resolved_at = now(), updated_at = now()
 		WHERE a.tenant_id = $1 AND a.id = $2 AND a.state = 'outcome_unknown' AND a.external_followup_id IS NULL AND a.manual_resolution IS NULL
+		  AND EXISTS (SELECT 1 FROM ticket_external_followup_reads r
+		              WHERE r.tenant_id = a.tenant_id AND r.attempt_id = a.id AND r.file_id IS NULL AND r.verdict = 'probable_match' AND r.candidate_id = $3)
 		  AND NOT EXISTS (SELECT 1 FROM ticket_external_note_attempts o
 		                  WHERE o.tenant_id = a.tenant_id AND o.provider = a.provider AND o.external_ticket_id = a.external_ticket_id AND o.external_followup_id = $3)
-		RETURNING `+noteAttemptColumns, tenantID, attemptID, followupID, reconciledByRead))
+		RETURNING `+noteAttemptColumns, tenantID, attemptID, candidateID, actor, manualCandidate))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ports.ErrFollowupIDNotAdoptable
 	}
 	if err != nil {
-		return nil, fmt.Errorf("tickets: adopt follow-up id: %w", err)
+		return nil, fmt.Errorf("tickets: confirm follow-up candidate: %w", err)
+	}
+	if _, err := q.Exec(ctx, `
+		UPDATE ticket_external_followup_reads SET confirmed_by_user_id = $4, confirmed_at = now()
+		WHERE tenant_id = $1 AND attempt_id = $2 AND file_id IS NULL AND candidate_id = $3`, tenantID, attemptID, candidateID, actor); err != nil {
+		return nil, fmt.Errorf("tickets: stamp the confirmed candidate: %w", err)
 	}
 	return a, nil
+}
+
+func (s *FollowupFileStore) ConfirmFileCandidates(ctx context.Context, attemptID, actor uuid.UUID, candidates map[uuid.UUID]string) (int, error) {
+	tenantID, err := attemptTenantOf(ctx)
+	if err != nil {
+		return 0, err
+	}
+	q := platformdb.QuerierFromContext(ctx, s.pool)
+	n := 0
+	for fileID, cand := range candidates {
+		if cand == "" {
+			return n, fmt.Errorf("tickets: a confirmed file candidate needs the CRM's attachment id")
+		}
+		tag, err := q.Exec(ctx, `
+			UPDATE ticket_external_followup_files f
+			SET state = 'confirmed', failure_code = NULL, external_attachment_id = $4, manual_resolution = 'exists', resolved_by_user_id = $5, resolved_at = now(), updated_at = now()
+			WHERE f.tenant_id = $1 AND f.attempt_id = $2 AND f.id = $3 AND f.state = 'uncertain'
+			  AND EXISTS (SELECT 1 FROM ticket_external_followup_reads r
+			              WHERE r.tenant_id = f.tenant_id AND r.attempt_id = f.attempt_id AND r.file_id = f.id AND r.verdict = 'probable_match' AND r.candidate_id = $4)`,
+			tenantID, attemptID, fileID, cand, actor)
+		if err != nil {
+			return n, fmt.Errorf("tickets: confirm file candidate: %w", err)
+		}
+		if tag.RowsAffected() == 1 {
+			n++
+			if _, err := q.Exec(ctx, `
+				UPDATE ticket_external_followup_reads SET confirmed_by_user_id = $5, confirmed_at = now()
+				WHERE tenant_id = $1 AND attempt_id = $2 AND file_id = $3 AND candidate_id = $4`, tenantID, attemptID, fileID, cand, actor); err != nil {
+				return n, fmt.Errorf("tickets: stamp the confirmed candidate: %w", err)
+			}
+		}
+	}
+	return n, nil
 }
 
 func (s *FollowupFileStore) ReconcileFiles(ctx context.Context, attemptID uuid.UUID, updates []ports.FileReadResult) (int, error) {
@@ -255,29 +296,85 @@ func (s *FollowupFileStore) ReconcileFiles(ctx context.Context, attemptID uuid.U
 	q := platformdb.QuerierFromContext(ctx, s.pool)
 	n := 0
 	for _, u := range updates {
-		var code, ext *string
-		switch u.To {
-		case domain.FileConfirmed:
-			if u.ExternalAttachmentID == "" {
-				return n, fmt.Errorf("tickets: a file confirmed by reading needs the CRM's attachment id")
-			}
-			ext = &u.ExternalAttachmentID
-		case domain.FileRejected:
-			c := u.FailureCode
-			code = &c
-		default:
-			return n, fmt.Errorf("tickets: a read can only confirm or reject a file, not %q", u.To)
+		if u.To != domain.FileConfirmed {
+			return n, fmt.Errorf("tickets: a read can only confirm a file it proved, not %q", u.To)
 		}
+		if u.ExternalAttachmentID == "" {
+			return n, fmt.Errorf("tickets: a file confirmed by reading needs the CRM's attachment id")
+		}
+		// proven = the id OMNIRA already held for this file: the update refuses any other id
 		tag, err := q.Exec(ctx, `
 			UPDATE ticket_external_followup_files
-			SET state = $4, failure_code = $5, external_attachment_id = $6, updated_at = now()
-			WHERE tenant_id = $1 AND attempt_id = $2 AND id = $3 AND state = 'uncertain'`, tenantID, attemptID, u.FileID, string(u.To), code, ext)
+			SET state = 'confirmed', failure_code = NULL, updated_at = now()
+			WHERE tenant_id = $1 AND attempt_id = $2 AND id = $3 AND state = 'uncertain' AND external_attachment_id = $4`, tenantID, attemptID, u.FileID, u.ExternalAttachmentID)
 		if err != nil {
 			return n, fmt.Errorf("tickets: reconcile follow-up file: %w", err)
 		}
 		n += int(tag.RowsAffected())
 	}
 	return n, nil
+}
+
+func (s *FollowupFileStore) RecordReads(ctx context.Context, attemptID, actor uuid.UUID, reads []ports.NewFollowupRead) error {
+	tenantID, err := attemptTenantOf(ctx)
+	if err != nil {
+		return err
+	}
+	q := platformdb.QuerierFromContext(ctx, s.pool)
+	for _, r := range reads {
+		var fileID *uuid.UUID
+		if r.FileID != uuid.Nil {
+			f := r.FileID
+			fileID = &f
+		}
+		var reason, cand *string
+		if r.Reason != "" {
+			reason = &r.Reason
+		}
+		if r.CandidateID != "" {
+			cand = &r.CandidateID
+		}
+		// one row per follow-up / file (the partial unique indexes of 000233); an older reading, and its candidate, is replaced
+		const set = `verdict = EXCLUDED.verdict, reason = EXCLUDED.reason, candidate_id = EXCLUDED.candidate_id, candidate_at = EXCLUDED.candidate_at,
+			candidate_chars = EXCLUDED.candidate_chars, checked_by_user_id = EXCLUDED.checked_by_user_id, checked_at = now(), confirmed_by_user_id = NULL, confirmed_at = NULL`
+		target := `(tenant_id, attempt_id) WHERE file_id IS NULL`
+		if fileID != nil {
+			target = `(tenant_id, attempt_id, file_id) WHERE file_id IS NOT NULL`
+		}
+		if _, err := q.Exec(ctx, `
+			INSERT INTO ticket_external_followup_reads (tenant_id, attempt_id, file_id, verdict, reason, candidate_id, candidate_at, candidate_chars, checked_by_user_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			ON CONFLICT `+target+` DO UPDATE SET `+set,
+			tenantID, attemptID, fileID, string(r.Verdict), reason, cand, r.CandidateAt, r.CandidateChars, actor); err != nil {
+			return fmt.Errorf("tickets: record follow-up read: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *FollowupFileStore) ListReads(ctx context.Context, attemptID uuid.UUID) ([]domain.FollowupRead, error) {
+	tenantID, err := attemptTenantOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := platformdb.QuerierFromContext(ctx, s.pool).Query(ctx, `
+		SELECT id, tenant_id, attempt_id, file_id, verdict, COALESCE(reason, ''), COALESCE(candidate_id, ''), candidate_at, candidate_chars, checked_by_user_id, checked_at, confirmed_by_user_id, confirmed_at
+		FROM ticket_external_followup_reads WHERE tenant_id = $1 AND attempt_id = $2 ORDER BY file_id NULLS FIRST, checked_at`, tenantID, attemptID)
+	if err != nil {
+		return nil, fmt.Errorf("tickets: list follow-up reads: %w", err)
+	}
+	defer rows.Close()
+	var out []domain.FollowupRead
+	for rows.Next() {
+		var r domain.FollowupRead
+		var v string
+		if err := rows.Scan(&r.ID, &r.TenantID, &r.AttemptID, &r.FileID, &v, &r.Reason, &r.CandidateID, &r.CandidateAt, &r.CandidateChars, &r.CheckedBy, &r.CheckedAt, &r.ConfirmedBy, &r.ConfirmedAt); err != nil {
+			return nil, fmt.Errorf("tickets: read follow-up read: %w", err)
+		}
+		r.Verdict = domain.ReadVerdict(v)
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 func (s *FollowupFileStore) Lock(ctx context.Context, attemptID uuid.UUID) error {
