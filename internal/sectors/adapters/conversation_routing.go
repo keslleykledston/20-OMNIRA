@@ -128,7 +128,7 @@ func (h *Handler) GetConversationRouting(w http.ResponseWriter, r *http.Request)
 		var wake *time.Time
 		if !heldByPerson {
 			err = q.QueryRow(r.Context(), `SELECT min(due_at) FROM routing_engine_timers WHERE tenant_id=$1 AND conversation_id=$2 AND episode=$3 AND state IN ('pending','leased') AND kind IN ('open_wakeup','step_wait')`,
-			tc.TenantID, id, episode).Scan(&wake)
+				tc.TenantID, id, episode).Scan(&wake)
 			if err == nil && wake != nil {
 				st["next_attempt_at"] = wake
 			}
