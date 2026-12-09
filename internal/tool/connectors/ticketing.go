@@ -283,6 +283,8 @@ type TimelineItem struct {
 type TimelineAttachment struct {
 	ID   string
 	Name string
+	// EventID: the follow-up the CRM ties the attachment to, when the entry says so (the upload answer's own key). "" when it does not.
+	EventID string
 }
 
 // TicketFile is one file to attach. Open is called right before it is sent (the bytes are streamed, never held whole in memory) and may be called once.

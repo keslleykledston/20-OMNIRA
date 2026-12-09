@@ -28,7 +28,7 @@ func unexpectedTimeline(msg string, err error) error {
 //   - a root array, or an object whose "items" or "timeline" is an array (exactly one of them); anything else is TicketingUnexpectedFormat;
 //   - every entry must be an object; an entry with neither id nor eventId cannot be matched and is only counted (Skipped); a non-empty list in which NO entry
 //     has an id is not a timeline this connector understands (TicketingUnexpectedFormat);
-//   - no key beyond id, eventId, content, isPrivate, attachments (+ date when RFC 3339) is read;
+//   - no key beyond id, eventId, content, isPrivate, attachments (+ date when RFC 3339; inside an attachment: id, name, eventId) is read;
 //   - there is no paging in the OpenAPI: only the first page is read, and Truncated is set when the answer itself says there is more (nextCursor, hasMore, or a
 //     total above the number of entries).
 func (c *K3GTicketingConnector) GetTicketTimeline(ctx context.Context, externalTicketID string) (*TicketTimeline, error) {
@@ -154,14 +154,15 @@ func readTimelineAttachment(raw json.RawMessage) TimelineAttachment {
 		return TimelineAttachment{Name: strings.TrimSpace(s)}
 	}
 	var o struct {
-		ID   json.RawMessage `json:"id"`
-		Name json.RawMessage `json:"name"`
+		ID      json.RawMessage `json:"id"`
+		Name    json.RawMessage `json:"name"`
+		EventID json.RawMessage `json:"eventId"`
 	}
 	if json.Unmarshal(raw, &o) != nil {
 		return TimelineAttachment{}
 	}
 	name, _ := jsonStringOrEmpty(o.Name)
-	return TimelineAttachment{ID: jsonIDText(o.ID), Name: strings.TrimSpace(name)}
+	return TimelineAttachment{ID: jsonIDText(o.ID), Name: strings.TrimSpace(name), EventID: jsonIDText(o.EventID)}
 }
 
 // jsonHasValue: a JSON value that says something (not null, "", false or 0).

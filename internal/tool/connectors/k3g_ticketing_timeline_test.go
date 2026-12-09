@@ -86,6 +86,18 @@ func TestK3GGetTicketTimelineAcceptsNumericIDsAndPlainAttachmentNames(t *testing
 	}
 }
 
+func TestK3GGetTicketTimelineReadsTheAttachmentsOwnEventIDWhenItIsThere(t *testing.T) {
+	body := `[{"id":"fu-1","content":"x","isPrivate":false,"attachments":[{"id":"att-1","name":"a.png","eventId":"fu-1"},{"id":"att-2","name":"b.png"},{"id":"att-3","name":"c.png","eventId":7}]}]`
+	tl, err := timelineConn(t, body, 0, nil, nil).GetTicketTimeline(context.Background(), "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := tl.Items[0].Attachments
+	if at[0].EventID != "fu-1" || at[1].EventID != "" || at[2].EventID != "7" {
+		t.Fatalf("attachments = %+v", at)
+	}
+}
+
 func TestK3GGetTicketTimelineUnexpectedFormatFailsClosed(t *testing.T) {
 	cases := map[string]string{
 		"not json":               `<html>oops</html>`,
