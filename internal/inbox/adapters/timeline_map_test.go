@@ -53,3 +53,16 @@ func TestToTimelineEventNamesEachKindOfChange(t *testing.T) {
 		}
 	}
 }
+
+// A follow-up with files tells how many files the CRM confirmed on it, as a number; a plain note (extra "0") and a row with no count carry none.
+func TestTimelineNoteEventCarriesTheConfirmedFilesCountOnly(t *testing.T) {
+	for _, c := range []struct {
+		extra string
+		want  int
+	}{{"3", 3}, {"0", 0}, {"", 0}, {"nao-e-numero", 0}} {
+		ev, ok := toTimelineEvent(timelineRow{src: "ticket_note", code: "public", from: "28180", by: "Ana", extra: c.extra, at: time.Now(), id: "x"})
+		if !ok || ev.Kind != "ticket_note_added" || ev.Files != c.want {
+			t.Errorf("extra %q: ok=%v kind=%q files=%d, want %d", c.extra, ok, ev.Kind, ev.Files, c.want)
+		}
+	}
+}

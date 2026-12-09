@@ -85,6 +85,8 @@ type CRMHandlers struct {
 	updateExternalTicketStatusService externalTicketStatusMutator
 	// addTicketNoteService registers a note on the conversation's CRM ticket (crm_handlers_ticket_note.go). Nil until wired.
 	addTicketNoteService externalTicketNoter
+	// addTicketFollowupService is the follow-up WITH FILES (crm_handlers_ticket_followup.go). Nil until wired.
+	addTicketFollowupService externalTicketFollowup
 	// conversationContacts derives contact_id from a conversation, server-
 	// side, for the PRODUCT.7B2B post-success evidence hook. Nil is a
 	// valid runtime state: the hook simply skips (best-effort, never fails
