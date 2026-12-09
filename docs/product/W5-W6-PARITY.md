@@ -8,7 +8,7 @@
   removido); painel de operações recolhível (lembrado por aba do navegador, `sessionStorage`) e mostra a operação limitada (sem lista nem
   stream; abre a visão de texto).
 - **Passo 2 (branch `simp/access-perms`, migration 000226, decisão do dono 2026-12-08).** O painel de Acessos grava chaves: "Só leitura" →
-  preset `leitura`, "Ler e responder" → `atendimento`, sempre ∩ teto do contrato (`provisioning.PanelModePresets`, `GrantSpec.ServingMode`;
+  preset `leitura`, "Ler e responder" → `atendimento` + `conversation.transfer` (semântica do legado; preset do hubctl inalterado), sempre ∩ teto do contrato (`provisioning.PanelModePresets`, `GrantSpec.ServingMode`;
   convite aplicado no 1º acesso idem). A 000226 dá às concessões vivas SEM chave exatamente o que o inbox legado já dava (tabela abaixo),
   dentro do teto, e as marca para revisão (`serving_review_pending` + `serving_review_withheld`, visíveis na matriz; "Manter como está" auditado ou
   "Liberar o modo completo"). Equivalência provada em Postgres real (seção "Passo 2: equivalência"). O inbox legado **continua** (outra fatia
@@ -51,7 +51,7 @@ por `ResolveHubAccess`/`replying` (concessão + contrato + `queueAllowed` + `can
 - **Não vê o que não deve:** empresa B (outro tenant, teto vazio) = nada e 404; fila fora do contrato `listed` = fora da lista; contrato `none` =
   nada; concessão revogada = 404; concessão vencida/revogada não é tocada pelo backfill; contato interno = fora da lista/abrir/mensagens para o
   delegado sem chave de contato (vermelho antes da correção: 4 asserções).
-- `access_modes_integration_test.go`: modos gravam `leitura`/`atendimento` ∩ teto; responder preserva chaves do hubctl, ler corta para leitura;
+- `access_modes_integration_test.go`: modos gravam `leitura`/`atendimento`+transfer ∩ teto; escolha explícita igual às chaves do backfill sobrevive ao down (painel e "Manter"), concessão intocada volta a `{}`; arquivo e mensagens de contato interno = 404 mesmo com `media.read`; responder preserva chaves do hubctl, ler corta para leitura;
   renovar após revogar começa do preset; teto de B só com `conversation.read` → só essa chave e `ceiling_missing` no overview; "Manter" auditado,
   agente comum = 404; escolher modo responde à revisão.
 - `scripts/test-migration-sequence.sh`: 000226 sobre dados (responder com teto amplo → 4 chaves legadas; ler com teto vazio → nada; ambos marcados);

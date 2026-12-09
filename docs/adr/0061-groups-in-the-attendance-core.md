@@ -398,7 +398,7 @@ Participantes: nome do autor vem de `channel_participants`, sem política delega
   `TestContractQueueScopeIsExplicit`, oráculos de custo (`serving_policy_cost`, `hub_reach_policy`, `destinations`).
 
 
-**Painel de Acessos = chaves (000226, 2026-12-08).** Os modos ler/responder gravam os presets `leitura`/`atendimento` ∩ teto; concessões antigas
+**Painel de Acessos = chaves (000226, 2026-12-08).** Os modos ler/responder gravam `leitura` / `atendimento` + `conversation.transfer` ∩ teto; concessões antigas
 sem chave recebem só o equivalente do inbox legado (ler → `conversation.read`; responder → + claim, reply, transfer), marcadas para revisão.
 Nenhum modo dá `group.read`. Contato interno sai do alcance do delegado sem chave de contato via `tenant_internal_contact_ids`. Detalhes e
 provas: `docs/product/W5-W6-PARITY.md` ("Passo 2").

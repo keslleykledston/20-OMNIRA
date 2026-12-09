@@ -136,6 +136,21 @@ func TestADelegateWithoutContactKeysNeverSeesInternalContacts(t *testing.T) {
 	if visible, _ := tenancyadapters.ServingConversationVisible(w.ctx, w.app, reader, w.tenant["A"], w.hub, w.conv["A"]); !visible {
 		t.Error("an ordinary conversation must stay visible to the stream")
 	}
+	// the files and the messages of that conversation stay out too, even for a delegate holding media.read (still no contact key)
+	w.ceiling("A", "conversation.read", "media.read")
+	viewer := w.hubAgent("viewer")
+	w.grantKeys(w.grant(viewer, "A"), "conversation.read", "media.read")
+	internalMsg, _ := w.mediaOf("A", "A2")
+	if code, _ := api.do(http.MethodGet, viewer, "/api/v1/tenants/"+w.tenant["A"].String()+"/messages/"+internalMsg.String()+"/media", "", nil); code != 404 {
+		t.Errorf("a file of an internal contact's conversation (media.read, no contact key): %d, want 404", code)
+	}
+	if code, _ := api.do(http.MethodGet, viewer, api.conv("A", "A2")+"/messages", "", nil); code != 404 {
+		t.Errorf("messages of an internal contact's conversation (media.read, no contact key): %d, want 404", code)
+	}
+	ordinaryMsg, _ := w.mediaOf("A", "A")
+	if code, _ := api.do(http.MethodGet, viewer, "/api/v1/tenants/"+w.tenant["A"].String()+"/messages/"+ordinaryMsg.String()+"/media", "", nil); code == 404 || code == 403 {
+		t.Errorf("a file of an ordinary conversation must pass the internal-contact check: %d", code)
+	}
 	// the helper answers nobody outside the company: a stranger learns no ids
 	stranger := w.user("stranger")
 	var ids []uuid.UUID

@@ -1,5 +1,6 @@
 -- Rollback of 000226: back to the schema of 000225 with the SAME access. A grant whose keys are still exactly what the backfill wrote gets '{}' back
--- (the Hub inbox serves it as before: it never looked at keys); a grant whose keys a person chose afterwards keeps them (an explicit decision).
+-- (the Hub inbox serves it as before: it never looked at keys); a grant whose keys a person wrote afterwards keeps them (an explicit decision:
+-- every write by the panel, hubctl or the review clears serving_backfilled_keys, even when it lands on the same keys).
 UPDATE effective_access_grants SET permissions = '{}', grant_version = grant_version + 1, updated_at = now()
  WHERE serving_backfilled_keys IS NOT NULL AND permissions = serving_backfilled_keys;
 DROP FUNCTION tenant_internal_contact_ids(UUID);

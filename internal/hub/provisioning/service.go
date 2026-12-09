@@ -476,6 +476,16 @@ type GrantSpec struct {
 // their files and the contact card (leitura); "reply" = that plus taking a conversation and answering it (atendimento).
 var PanelModePresets = map[string]string{"read": "leitura", "reply": "atendimento"}
 
+// PanelModeKeys is what a panel mode writes before the ceiling cut: its preset, and for "reply" also conversation.transfer (the legacy Hub inbox
+// let whoever could reply hand a conversation to a colleague; decisão do orquestrador 2026-12-08). The hubctl preset atendimento is unchanged.
+func PanelModeKeys(mode string) []string {
+	keys := append([]string{}, ServingPresets[PanelModePresets[mode]]...)
+	if mode == "reply" {
+		keys = append(keys, "conversation.transfer")
+	}
+	return keys
+}
+
 // LegacyServingKeys is what the Hub's text inbox let a grant WITHOUT keys do, as keys (mirror of hub_legacy_serving_keys, migration 000226):
 // read = list, open and read the text; reply = also take it, answer it (text and outbound files) and hand it over to a hub colleague or release it.
 func LegacyServingKeys(canReply bool) []string {
@@ -494,7 +504,7 @@ var readOnlyKeys = map[string]bool{"conversation.read": true, "media.read": true
 // for "read", keeps only its reading keys plus the preset. Everything is cut to the contract's ceiling; withheld = the preset's keys the ceiling lacks.
 // The SetServing invariants hold on the result: claim needs read, reply needs claim, group.read needs read.
 func servingKeysForMode(mode string, prior []string, priorLive bool, ceiling []string) (keys, withheld []string) {
-	preset := ServingPresets[PanelModePresets[mode]]
+	preset := PanelModeKeys(mode)
 	set := map[string]bool{}
 	if priorLive {
 		for _, k := range prior {
@@ -521,6 +531,7 @@ func servingKeysForMode(mode string, prior []string, priorLive bool, ceiling []s
 	}
 	if !set["conversation.claim"] {
 		delete(set, "conversation.reply")
+		delete(set, "conversation.transfer")
 	}
 	keys = []string{}
 	for k := range set {
@@ -630,7 +641,7 @@ func (s *Service) Grant(ctx context.Context, spec GrantSpec) (uuid.UUID, error) 
 		if spec.ServingMode != "" {
 			keys, withheld := servingKeysForMode(spec.ServingMode, priorKeys, priorLive, ceiling)
 			// an explicit choice of the mode is also the administrator's review of a grant marked by migration 000226
-			if _, err := q.Exec(c, `UPDATE effective_access_grants SET permissions = $2, serving_review_pending = false, serving_review_withheld = '{}',
+			if _, err := q.Exec(c, `UPDATE effective_access_grants SET permissions = $2, serving_review_pending = false, serving_review_withheld = '{}', serving_backfilled_keys = NULL,
 			                        grant_version = grant_version + 1, updated_at = now() WHERE id = $1`, id, keys); err != nil {
 				return err
 			}
@@ -825,7 +836,7 @@ func (s *Service) SetServing(ctx context.Context, hub, tenant, user uuid.UUID, k
 				return invalid("%q is above the contract's ceiling for this company: the platform must delegate it first", k)
 			}
 		}
-		if _, err := q.Exec(c, `UPDATE effective_access_grants SET permissions = $2, can_reply = $3, serving_review_pending = false, serving_review_withheld = '{}',
+		if _, err := q.Exec(c, `UPDATE effective_access_grants SET permissions = $2, can_reply = $3, serving_review_pending = false, serving_review_withheld = '{}', serving_backfilled_keys = NULL,
 		                        grant_version = grant_version + 1, updated_at = now() WHERE id = $1`,
 			grant, clean, has("conversation.reply")); err != nil {
 			return err
@@ -855,7 +866,7 @@ func (s *Service) KeepServingReview(ctx context.Context, hub, tenant, user uuid.
 		if !pending {
 			return nil // idempotent
 		}
-		if _, err := q.Exec(c, `UPDATE effective_access_grants SET serving_review_pending = false, serving_review_withheld = '{}', updated_at = now() WHERE id = $1`, id); err != nil {
+		if _, err := q.Exec(c, `UPDATE effective_access_grants SET serving_review_pending = false, serving_review_withheld = '{}', serving_backfilled_keys = NULL, updated_at = now() WHERE id = $1`, id); err != nil {
 			return err
 		}
 		return s.audit(c, q, &tenant, "hub.grant.review_kept", "hub_grant", id, map[string]any{"hub_id": hub, "user_id": user, "permissions": keys, "not_granted": withheld})

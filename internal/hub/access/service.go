@@ -397,8 +397,8 @@ func ceilingMissing(ceiling []string) []string {
 	}
 	seen := map[string]bool{}
 	out := []string{}
-	for _, preset := range []string{provisioning.PanelModePresets["read"], provisioning.PanelModePresets["reply"]} {
-		for _, k := range provisioning.ServingPresets[preset] {
+	for _, mode := range []string{"read", "reply"} {
+		for _, k := range provisioning.PanelModeKeys(mode) {
 			if !have[k] && !seen[k] {
 				seen[k] = true
 				out = append(out, k)

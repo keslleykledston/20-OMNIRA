@@ -7,6 +7,7 @@ package adapters_test
 
 import (
 	"encoding/json"
+	"os"
 	"slices"
 	"testing"
 
@@ -48,8 +49,10 @@ func TestAccessPanelModesWriteThePresetsInsideTheCeiling(t *testing.T) {
 	full := provisioning.ServingPresets["completo_fin"]
 	w.ceiling("A", append(append([]string{}, full...), "group.read")...)
 	w.ceiling("B", "conversation.read")
+	// "responder" = atendimento + conversation.transfer (the legacy inbox let a replier hand over; decisão do orquestrador 2026-12-08)
+	replyKeys := append(slices.Clone(provisioning.ServingPresets["atendimento"]), "conversation.transfer")
 
-	t.Run("ler = leitura, responder = atendimento; can_reply follows the mode", func(t *testing.T) {
+	t.Run("ler = leitura, responder = atendimento + transfer; can_reply follows the mode", func(t *testing.T) {
 		if code := api.set(admin, agent, "A", "read", nil); code != 204 {
 			t.Fatalf("read: %d", code)
 		}
@@ -61,13 +64,13 @@ func TestAccessPanelModesWriteThePresetsInsideTheCeiling(t *testing.T) {
 			t.Fatalf("reply: %d", code)
 		}
 		k, _, _, _ = w.keysOf(w.grantOf(agent, "A"))
-		if !eq(k, provisioning.ServingPresets["atendimento"]...) {
+		if !eq(k, replyKeys...) {
 			t.Errorf("reply keys = %v", k)
 		}
 		if w.count(`SELECT count(*) FROM effective_access_grants WHERE id = $1 AND can_reply`, w.grantOf(agent, "A")) != 1 {
 			t.Error("reply must keep can_reply (the Hub inbox still reads it)")
 		}
-		for _, key := range []string{"group.read", "conversation.finalize", "conversation.transfer", "ticket.create"} {
+		for _, key := range []string{"group.read", "conversation.finalize", "ticket.create"} {
 			if slices.Contains(k, key) {
 				t.Errorf("the panel's reply mode granted %s, which no mode means", key)
 			}
@@ -105,8 +108,8 @@ func TestAccessPanelModesWriteThePresetsInsideTheCeiling(t *testing.T) {
 		if code := api.set(admin, agent, "A", "reply", nil); code != 204 {
 			t.Fatalf("reply: %d", code)
 		}
-		if k, _, _, _ := w.keysOf(g); !eq(k, provisioning.ServingPresets["atendimento"]...) {
-			t.Errorf("renewed keys = %v (old finalize/transfer must not come back)", k)
+		if k, _, _, _ := w.keysOf(g); !eq(k, replyKeys...) {
+			t.Errorf("renewed keys = %v (old finalize must not come back)", k)
 		}
 	})
 
@@ -124,7 +127,7 @@ func TestAccessPanelModesWriteThePresetsInsideTheCeiling(t *testing.T) {
 		for _, in := range ov.Instances {
 			switch in.TenantID {
 			case w.tenant["B"]:
-				if !eq(in.CeilingMissing, "contact.read", "conversation.claim", "conversation.reply", "media.read") {
+				if !eq(in.CeilingMissing, "contact.read", "conversation.claim", "conversation.reply", "conversation.transfer", "media.read") {
 					t.Errorf("B ceiling_missing = %v", in.CeilingMissing)
 				}
 			case w.tenant["A"]:
@@ -179,9 +182,57 @@ func TestAccessPanelModesWriteThePresetsInsideTheCeiling(t *testing.T) {
 		if code := api.set(admin, answered, "A", "reply", nil); code != 204 {
 			t.Fatalf("reply: %d", code)
 		}
-		if k, wh, _, p := w.keysOf(ga); p || len(wh) != 0 || !eq(k, append(slices.Clone(provisioning.ServingPresets["atendimento"]), "conversation.transfer")...) {
-			// "reply" never narrows the keys the grant already holds: the backfilled transfer stays
+		if k, wh, _, p := w.keysOf(ga); p || len(wh) != 0 || !eq(k, replyKeys...) {
 			t.Errorf("a mode answers the review: keys=%v withheld=%v pending=%v", k, wh, p)
+		}
+	})
+
+	// Codex MEDIUM: the down of 000226 gives '{}' back to a grant whose keys are still the backfill's; a person's later choice that lands on the
+	// very same keys is a decision and must survive the rollback. Every write by the panel/hubctl/review clears the backfill's mark.
+	t.Run("an explicit choice equal to the backfilled keys survives the 000226 down; an untouched backfilled grant goes back to no keys", func(t *testing.T) {
+		chosen := w.hubAgent("chosen")
+		gc := w.grant(chosen, "B") // B's ceiling holds only conversation.read: backfill "ler" and panel "ler" both give {conversation.read}
+		keptB := w.hubAgent("keptB")
+		gkB := w.grant(keptB, "B")
+		untouched := w.hubAgent("untouched")
+		gu := w.grant(untouched, "B")
+		var back, marked int
+		w.must(w.owner.QueryRow(w.ctx, `SELECT backfilled, marked FROM hub_backfill_legacy_serving()`).Scan(&back, &marked))
+		for _, g := range []uuid.UUID{gc, gkB, gu} {
+			if k, _, bf, _ := w.keysOf(g); !eq(k, "conversation.read") || !eq(bf, "conversation.read") {
+				t.Fatalf("backfill on B: keys=%v backfilled=%v", k, bf)
+			}
+		}
+		if code := api.set(admin, chosen, "B", "read", nil); code != 204 {
+			t.Fatalf("read: %d", code)
+		}
+		if code := api.keep(admin, keptB, "B"); code != 204 {
+			t.Fatalf("keep: %d", code)
+		}
+		for name, g := range map[string]uuid.UUID{"panel mode": gc, "review keep": gkB} {
+			if k, _, bf, _ := w.keysOf(g); !eq(k, "conversation.read") || bf != nil {
+				t.Errorf("%s: keys=%v backfilled=%v (an explicit write must clear the backfill's mark)", name, k, bf)
+			}
+		}
+		down, err := os.ReadFile("../../../migrations/000226_hub_grant_serving_backfill.down.sql")
+		w.must(err)
+		tx, err := w.owner.Begin(w.ctx)
+		w.must(err)
+		defer func() { _ = tx.Rollback(w.ctx) }()
+		_, err = tx.Exec(w.ctx, string(down))
+		w.must(err)
+		after := map[uuid.UUID][]string{}
+		for _, g := range []uuid.UUID{gc, gkB, gu} {
+			var k []string
+			w.must(tx.QueryRow(w.ctx, `SELECT permissions FROM effective_access_grants WHERE id = $1`, g).Scan(&k))
+			after[g] = k
+		}
+		w.must(tx.Rollback(w.ctx))
+		if !eq(after[gc], "conversation.read") || !eq(after[gkB], "conversation.read") {
+			t.Errorf("the down erased explicit choices: panel mode=%v, review keep=%v", after[gc], after[gkB])
+		}
+		if len(after[gu]) != 0 {
+			t.Errorf("the down must give an untouched backfilled grant its '{}' back: %v", after[gu])
 		}
 	})
 }

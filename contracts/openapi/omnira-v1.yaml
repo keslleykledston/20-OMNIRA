@@ -3644,8 +3644,8 @@ paths:
       tags: [Hub]
       summary: Set what an agent may do in one instance - none, read, or read and reply (audited, effective at once)
       description: |
-        read writes the keys of preset leitura (conversations, their files, the contact card) and reply those of atendimento (also take and
-        answer), always inside the contract's ceiling and its queues; keys chosen before by hubctl are kept by reply and cut to their reading
+        read writes the keys of preset leitura (conversations, their files, the contact card) and reply those of atendimento plus conversation.transfer (also take,
+        answer and hand over to a hub colleague, as the Hub inbox allowed), always inside the contract's ceiling and its queues; keys chosen before by hubctl are kept by reply and cut to their reading
         part by read. Choosing a mode also answers a review left by migration 000226.
       parameters:
         - { name: hub_id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -6940,7 +6940,7 @@ components:
               ceiling_missing:
                 type: array
                 items: { type: string }
-                description: Keys of the panel's modes (presets leitura / atendimento) that the contract's ceiling does not delegate; a mode is written only inside the ceiling (raising it is hubctl's)
+                description: Keys of the panel's modes (leitura / atendimento + conversation.transfer) that the contract's ceiling does not delegate; a mode is written only inside the ceiling (raising it is hubctl's)
         agents:
           type: array
           items:

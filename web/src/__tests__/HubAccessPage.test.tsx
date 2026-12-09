@@ -215,7 +215,7 @@ describe('HubAccessPage', () => {
     renderAt(<HubAccessPage />);
     const legend = await screen.findByLabelText('O que cada acesso permite');
     expect(legend).toHaveTextContent(/Só leitura:.*anexos.*ficha do contato.*Não assume nem responde/);
-    expect(legend).toHaveTextContent(/Ler e responder:.*assume e responde/);
+    expect(legend).toHaveTextContent(/Ler e responder:.*assume, responde e transfere para um colega/);
     const table = await screen.findByRole('table');
     expect(within(table).getByText('Filas: Suporte')).toBeInTheDocument();
     expect(within(table).getByText(/contrato antigo: revisar/)).toBeInTheDocument();

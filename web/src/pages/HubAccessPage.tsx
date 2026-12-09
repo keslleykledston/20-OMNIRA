@@ -263,7 +263,7 @@ export function ModeLegend() {
   return (
     <div className="rounded-control border border-border-subtle bg-surface-muted px-3 py-2 text-xs text-text-secondary" aria-label="O que cada acesso permite">
       <p><span className="font-medium text-text-primary">Só leitura:</span> vê as conversas das filas que o contrato da instância cobre, abre os anexos recebidos e a ficha do contato. Não assume nem responde.</p>
-      <p className="mt-1"><span className="font-medium text-text-primary">Ler e responder:</span> o mesmo, e também assume e responde as conversas dessas filas.</p>
+      <p className="mt-1"><span className="font-medium text-text-primary">Ler e responder:</span> o mesmo, e também assume, responde e transfere para um colega do hub as conversas dessas filas.</p>
       <p className="mt-1">Nenhum modo libera grupos de WhatsApp, finalizar atendimento, chamados ou outras filas: isso é combinado no contrato e definido pela plataforma.</p>
     </div>
   );

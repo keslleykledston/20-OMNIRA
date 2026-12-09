@@ -34,7 +34,7 @@ COMMENT ON COLUMN effective_access_grants.serving_review_pending IS
   'Set by migration 000226 when a legacy grant got only the keys the Hub inbox already gave; a hub admin reviews it (Acessos). Cleared by any explicit write of the keys (panel mode, hubctl serving grant).';
 COMMENT ON COLUMN effective_access_grants.serving_review_withheld IS
   'Keys the panel mode would give (preset leitura/atendimento) or the legacy needed, NOT granted: new resources (files, contact card) or outside the contract ceiling.';
-COMMENT ON COLUMN effective_access_grants.serving_backfilled_keys IS 'The keys migration 000226 wrote (trace and rollback); NULL = not backfilled.';
+COMMENT ON COLUMN effective_access_grants.serving_backfilled_keys IS 'The keys migration 000226 wrote, while nobody chose keys since (rollback: the down gives ''{}'' back only to these). NULL = not backfilled, or a person wrote the keys afterwards (panel mode, hubctl serving grant, review keep): an explicit decision the down keeps.';
 
 -- The legacy capability of a grant, as keys (one definition; the Go mirror is provisioning.LegacyServingKeys).
 CREATE FUNCTION hub_legacy_serving_keys(p_can_reply BOOLEAN) RETURNS TEXT[]
@@ -48,12 +48,12 @@ $$;
 CREATE FUNCTION hub_panel_mode_keys(p_can_reply BOOLEAN) RETURNS TEXT[]
 LANGUAGE sql IMMUTABLE AS $$
   SELECT CASE WHEN p_can_reply
-              THEN ARRAY['contact.read', 'conversation.claim', 'conversation.read', 'conversation.reply', 'media.read']
+              THEN ARRAY['contact.read', 'conversation.claim', 'conversation.read', 'conversation.reply', 'conversation.transfer', 'media.read']
               ELSE ARRAY['contact.read', 'conversation.read', 'media.read'] END
 $$;
 
--- The backfill, as a function so the integration tests prove the very statement the migration ran. Idempotent: a grant it already wrote
--- (serving_backfilled_keys set) or already marked is left alone.
+-- The backfill, as a function so the integration tests prove the very statement the migration ran. Idempotent: a grant it already wrote or
+-- marked (serving_review_marked_at set, never cleared) is left alone, even after a person answered its review.
 -- Not callable by the application role.
 CREATE FUNCTION hub_backfill_legacy_serving() RETURNS TABLE (backfilled INT, marked INT)
 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
@@ -69,7 +69,7 @@ BEGIN
     FROM effective_access_grants g JOIN hub_tenant_service_contracts c ON c.id = g.service_contract_id
     WHERE g.status = 'active' AND (g.valid_until IS NULL OR g.valid_until > now())
       AND NOT ('conversation.read' = ANY (g.permissions))
-      AND g.serving_backfilled_keys IS NULL
+      AND g.serving_review_marked_at IS NULL
     ORDER BY g.id
     FOR UPDATE OF g
   LOOP
