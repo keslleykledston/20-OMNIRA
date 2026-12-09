@@ -437,3 +437,64 @@ func TestExtErrUploadRefusalsAreProblemDocuments(t *testing.T) {
 
 // noMedia is a MediaSender that is never reached by these refusals (they all happen before the handler).
 type noMedia struct{ adapters.MediaSender }
+
+// 403 queue_not_allowed / channel_not_allowed is about what the ADMINISTRATOR configured on the installation, not about existence: for an installation with a
+// list the answer is the same for a queue (or line) that exists, one that does not and one of another company, so it says nothing about any of them. Without a
+// list, a queue that is not the company's is 422 invalid_target ("does not exist"), never a 403 and never a hint about another company.
+func TestExtErrStartAllowListRefusalsDoNotTellExistenceApart(t *testing.T) {
+	e := newEnv(t)
+	e.writeAPI()
+	tn, other := e.tenant(), e.tenant()
+	admin := e.member(tn, "tenant_admin")
+	conn := e.connection(tn)
+	qIn, qOut, qForeign := e.queue(tn), e.queue(tn), e.queue(other)
+	foreignConn := e.connection(other)
+	code, raw := e.admin(admin, tn, http.MethodPost, "", map[string]any{"name": "limitada", "scopes": startScopes, "queue_ids": []string{qIn.String()}, "channel_ids": []string{conn.String()}, "rate_limit_per_min": 6000})
+	if code != http.StatusCreated {
+		t.Fatalf("create = %d %s", code, raw)
+	}
+	var lim created
+	_ = json.Unmarshal(raw, &lim)
+	free := e.install(admin, tn, "sem lista", startScopes...)
+	start := func(tok, key string, body map[string]any) exchange {
+		b, _ := json.Marshal(body)
+		return e.exchange(e.ext, "POST", "/api/v1/external/conversations", tok, map[string]string{"Idempotency-Key": key}, b)
+	}
+	var shapes []string
+	for i, q := range []uuid.UUID{qOut, qForeign, uuid.New()} {
+		x := start(lim.Credential.Token, fmt.Sprintf("err-start-q-%04d", i), map[string]any{"phone_e164": "+5592999993001", "queue_id": q})
+		assertProblem(t, "queue outside the list", x, http.StatusForbidden, "queue_not_allowed", q.String())
+		shapes = append(shapes, x.shape())
+	}
+	if shapes[0] != shapes[1] || shapes[1] != shapes[2] {
+		t.Errorf("queue_not_allowed differs by what the queue is: %v", shapes)
+	}
+	shapes = nil
+	for i, c := range []uuid.UUID{conn, foreignConn, uuid.New()} {
+		if c == conn {
+			continue
+		}
+		x := start(lim.Credential.Token, fmt.Sprintf("err-start-c-%04d", i), map[string]any{"phone_e164": "+5592999993002", "channel_id": c})
+		assertProblem(t, "line outside the list", x, http.StatusForbidden, "channel_not_allowed", c.String())
+		shapes = append(shapes, x.shape())
+	}
+	if shapes[0] != shapes[1] {
+		t.Errorf("channel_not_allowed differs by what the line is: %v", shapes)
+	}
+	// no list: the company's own queue is fine, another company's or an invented one is "does not exist", the same document
+	var s2 []string
+	for i, q := range []uuid.UUID{qForeign, uuid.New()} {
+		x := start(free.Credential.Token, fmt.Sprintf("err-start-f-%04d", i), map[string]any{"phone_e164": "+5592999993003", "queue_id": q})
+		assertProblem(t, "queue that is not the company's", x, http.StatusUnprocessableEntity, "invalid_target", q.String())
+		s2 = append(s2, x.shape())
+	}
+	if s2[0] != s2[1] {
+		t.Errorf("invalid_target differs: %v", s2)
+	}
+	// the same key with another body is refused on this route too
+	ok := start(free.Credential.Token, "err-start-key-0001", map[string]any{"phone_e164": "+5592999993004", "channel_id": conn})
+	if ok.Code != http.StatusCreated {
+		t.Fatalf("start = %d %s", ok.Code, ok.Raw)
+	}
+	assertProblem(t, "start key reused with another phone", start(free.Credential.Token, "err-start-key-0001", map[string]any{"phone_e164": "+5592999993005", "channel_id": conn}), http.StatusUnprocessableEntity, "idempotency_key_reused")
+}
