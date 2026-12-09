@@ -91,6 +91,9 @@ type Config struct {
 	WahaBaseURL           string
 	WahaAPIKey            string
 	WahaEngine            string
+	// OutboundRecipientAllowlist (OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST): homologation guard; when set, the worker sends only to these
+	// addresses (parsed and enforced by channels/application.RecipientAllowlist). Empty = no guard.
+	OutboundRecipientAllowlist string
 	// MediaDir: where the media pipeline keeps files (ADR-0016). Empty disables the pipeline reader.
 	MediaDir string
 	// ClamAVAddr: clamd host:port used by the worker's antivirus stage.
@@ -266,6 +269,7 @@ func Load() *Config {
 		WahaBaseURL:                          getEnv("OMNIRA_WAHA_BASE_URL", "http://waha:3000"),
 		WahaAPIKey:                           os.Getenv("OMNIRA_WAHA_API_KEY"),
 		WahaEngine:                           getEnv("OMNIRA_WAHA_ENGINE", "GOWS"),
+		OutboundRecipientAllowlist:           os.Getenv("OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST"),
 		MediaDir:                             os.Getenv("OMNIRA_MEDIA_DIR"),
 		ClamAVAddr:                           os.Getenv("OMNIRA_CLAMAV_ADDR"),
 		WhisperURL:                           os.Getenv("OMNIRA_WHISPER_URL"),

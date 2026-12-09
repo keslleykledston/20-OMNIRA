@@ -65,6 +65,10 @@ var (
 	// service window is closed). Permanent for a free-text message: the person is told, nothing is retried.
 	ErrSessionWindowClosed = errors.New("channel: customer service window closed, a template is required")
 
+	// ErrRecipientNotAllowed — OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST is set (homologation) and the address is not on it. Raised by
+	// ChannelService before the provider is called: nothing was sent. Permanent, never retried.
+	ErrRecipientNotAllowed = errors.New("channel: recipient not in the outbound allowlist")
+
 	ErrAuthentication      = errors.New("channel: provider authentication failed")
 	ErrConfiguration       = errors.New("channel: provider configuration invalid")
 	ErrRateLimited         = errors.New("channel: provider rate limited")

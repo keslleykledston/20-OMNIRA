@@ -6,6 +6,8 @@ package delivery_test
 import (
 	"context"
 	"testing"
+
+	"github.com/omnira/omnira/internal/channels/ports"
 )
 
 func TestAGroupMessageGoesToTheGroupWithItsQuote(t *testing.T) {
@@ -31,5 +33,18 @@ func TestAGroupMessageOnALineThatCannotSendToGroupsFails(t *testing.T) {
 	}
 	if sender.calls != 0 || store.job.Status != "failed" || store.failure != "group_send_unsupported" {
 		t.Fatalf("calls=%d status=%s failure=%q", sender.calls, store.job.Status, store.failure)
+	}
+}
+
+// Homologation recipient guard: a refusal by OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST ends the message as failed with its own readable
+// class, never retried (nothing reached the provider).
+func TestARecipientOutsideTheAllowlistFailsWithoutRetry(t *testing.T) {
+	h, store, sender, raw := setup(t)
+	sender.err = ports.ErrRecipientNotAllowed
+	if err := h.Handle(context.Background(), raw, 1); err != nil {
+		t.Fatal(err)
+	}
+	if store.job.Status != "failed" || store.failure != "recipient_not_allowlisted" {
+		t.Fatalf("status=%s failure=%q", store.job.Status, store.failure)
 	}
 }

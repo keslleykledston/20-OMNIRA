@@ -343,6 +343,15 @@ func main() {
 			registry.Register(domain.ProviderMetaCloud, metaProvider)
 		}
 		channelSvc := channelapp.NewChannelService(channeladapters.NewPostgresChannelConnectionRepository(dbPool), registry)
+		// Homologation recipient guard: every send below (delivery, group SLA alert) goes through channelSvc. Invalid list = refuse to start.
+		recipientAllowlist, err := channelapp.ParseRecipientAllowlist(cfg.OutboundRecipientAllowlist)
+		if err != nil {
+			log.Fatalf("%v", err)
+		}
+		if recipientAllowlist != nil {
+			channelSvc.WithRecipientAllowlist(recipientAllowlist)
+			log.Printf("Outbound recipient allowlist ACTIVE (homologation): %d entries; every other recipient is refused before the provider\n", recipientAllowlist.Len())
+		}
 		deliveryHandler, err := delivery.NewHandler(delivery.NewPostgresOutboundStore(dbPool), channelSvc, delivery.MaxAttempts)
 		if err != nil {
 			log.Fatalf("failed to configure delivery worker: %v", err)

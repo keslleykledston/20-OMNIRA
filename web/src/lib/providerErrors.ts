@@ -59,6 +59,7 @@ export function explainFailure(reason: string | undefined): FailureExplanation |
     configuration: 'O canal não está configurado corretamente.',
     channel_not_active: 'O canal não está ativo.',
     rate_limited: 'Limite de envios atingido. Tente de novo em instantes.',
+    recipient_not_allowlisted: 'Envio bloqueado: este ambiente de homologação só envia para os destinos de teste autorizados.',
   }
   return { text: classes[raw] ?? 'Não foi possível entregar a mensagem.' }
 }
