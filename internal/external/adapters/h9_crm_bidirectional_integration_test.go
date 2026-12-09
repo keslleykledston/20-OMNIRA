@@ -1,7 +1,9 @@
 package adapters_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -251,14 +253,14 @@ func TestCRMBidirStartWithTextOutsideTheWindowIsRefusedAtomicallyAndWahaHasNoWin
 	}
 }
 
-// KNOWN GAP (characterization, see docs/product/K3G-CRM-BIDIRECIONAL.md §1): the "reuse" half of POST /conversations looks the conversation up by phone
-// WITHOUT the visibility rule every other door of the external API uses (queue/line allow-list, contact classified internal or spam). Today an
-// installation limited to queue A that asks for the phone of a contact whose open conversation sits in queue B gets that conversation's id and
-// control state back (200, or 409 not_holder/held_by_other when it names a message), instead of the uniform "not yours". No message content is exposed
-// and a message is never sent (the control rules still refuse it), but the existence of the conversation and who holds it are.
-// When this is fixed, flip the three assertions below to the refusal that is chosen (the unique index conversations_open_contact_channel_uq makes
-// "create another one" impossible, so the answer has to be a refusal, not a second conversation).
-func TestCRMBidirKnownGapStartReusesAConversationOutsideTheInstallationsView(t *testing.T) {
+// ADR-0050 reuse half, fixed (was a KNOWN GAP of the October review): FindOpenConversation looks a phone up WITHOUT the visibility rule every other
+// door of the external API uses (queue/line allow-list, contact classified internal or spam). An installation limited to queue A that asks for the
+// phone of a contact whose open conversation sits in queue B used to get that conversation's id and control state back (200, or 409 not_holder /
+// held_by_other when it named a message), instead of the uniform "not yours".
+// The unique index conversations_open_contact_channel_uq makes "create another one" impossible, so the answer is a refusal: `409 held_by_other`,
+// the very document a visible conversation held by someone else gets, with no ETag and no id of the conversation. A conversation this installation
+// itself holds stays reusable even when it is outside its view (it created it; the ids are already its own).
+func TestCRMBidirStartNeverReusesAConversationOutsideTheInstallationsView(t *testing.T) {
 	e := newEnv(t)
 	e.writeAPI()
 	tn := e.tenant()
@@ -278,12 +280,19 @@ func TestCRMBidirKnownGapStartReusesAConversationOutsideTheInstallationsView(t *
 		}
 		return p
 	}
+	refused := func(what string, r startResp, conv uuid.UUID) {
+		t.Helper()
+		if r.Code != http.StatusConflict || r.Doc.Code != "held_by_other" {
+			t.Errorf("%s = %d %s, want 409 held_by_other", what, r.Code, r.Raw)
+		}
+		if bytes.Contains(r.Raw, []byte(conv.String())) || r.Doc.ConversationID != uuid.Nil || r.Doc.ContactID != uuid.Nil {
+			t.Errorf("%s names the conversation or the contact: %s", what, r.Raw)
+		}
+	}
 
 	// (a) the conversation sits in a queue the installation may not use
 	convB, contactB := e.conv(tn, convOpts{conn: &conn, queue: &qB})
-	if r := e.start(lim.Credential.Token, "bidir-gap-000001", map[string]any{"phone_e164": phoneOf(contactB)}); r.Code != http.StatusOK || r.Doc.ConversationID != convB {
-		t.Errorf("GAP (a) changed: start for a contact living in a queue outside the allow-list = %d %s (was 200 with the conversation id)", r.Code, r.Raw)
-	}
+	refused("start for a contact living in a queue outside the allow-list", e.start(lim.Credential.Token, "bidir-gap-000001", map[string]any{"phone_e164": phoneOf(contactB)}), convB)
 	// the very same conversation is invisible through every other door
 	if code, _, _ := e.callExt(http.MethodGet, "/api/v1/external/conversations/"+convB.String(), lim.Credential.Token, nil); code != http.StatusNotFound {
 		t.Errorf("GET of that conversation = %d, want 404", code)
@@ -294,16 +303,30 @@ func TestCRMBidirKnownGapStartReusesAConversationOutsideTheInstallationsView(t *
 	if code, _, _ := e.callExt(http.MethodGet, "/api/v1/external/conversations/"+convI.String(), lim.Credential.Token, nil); code != http.StatusNotFound {
 		t.Errorf("GET of an internal contact's conversation = %d, want 404", code)
 	}
-	if r := e.start(lim.Credential.Token, "bidir-gap-000002", map[string]any{"phone_e164": phoneOf(contactI)}); r.Code != http.StatusOK || r.Doc.ConversationID != convI {
-		t.Errorf("GAP (b) changed: start for an internal contact = %d %s (was 200 with the conversation id)", r.Code, r.Raw)
-	}
+	refused("start for an internal contact", e.start(lim.Credential.Token, "bidir-gap-000002", map[string]any{"phone_e164": phoneOf(contactI)}), convI)
 
-	// (c) it still never sends: the message path refuses (nobody holds it) and nothing is queued
-	if r := e.start(lim.Credential.Token, "bidir-gap-000003", map[string]any{"phone_e164": phoneOf(contactB), "message": map[string]any{"text": "oi"}}); r.Code != http.StatusConflict || r.Doc.Code != "not_holder" {
-		t.Errorf("GAP (c) changed: start with a message toward that conversation = %d %s (was 409 not_holder)", r.Code, r.Raw)
-	}
+	// (c) a message toward that conversation: the same refusal, and nothing is queued
+	refused("start with a message toward that conversation", e.start(lim.Credential.Token, "bidir-gap-000003", map[string]any{"phone_e164": phoneOf(contactB), "message": map[string]any{"text": "oi"}}), convB)
 	if n := e.count(`SELECT count(*) FROM outbox_events WHERE tenant_id=$1`, tn); n != 0 {
 		t.Errorf("a job was queued: %d", n)
+	}
+
+	// (d) the answer does not depend on what the invisible conversation is like (free, or held by a person): same status, same code, no ETag
+	e.exec(`UPDATE conversations SET control_kind='tenant_user', control_holder_id=$2, control_version=control_version+1, control_since=now(), control_origin='workspace' WHERE id=$1`, convB, e.member(tn, "tenant_agent"))
+	r := e.start(lim.Credential.Token, "bidir-gap-000004", map[string]any{"phone_e164": phoneOf(contactB)})
+	refused("start toward an invisible conversation held by a person", r, convB)
+
+	// (e) what this installation holds itself stays reusable even if the contact is classified internal: it made it, the ids are its own
+	e.n++
+	phone := fmt.Sprintf("+5592955%06d", e.n)
+	e.exec(`INSERT INTO contacts(id,tenant_id,display_name,phone_e164,kind,internal_role) VALUES($1,$2,'Equipe',$3,'internal','partner')`, uuid.New(), tn, phone)
+	first := e.start(lim.Credential.Token, "bidir-gap-000005", map[string]any{"phone_e164": phone, "queue_id": qA, "channel_id": conn})
+	if first.Code != http.StatusCreated || !first.Doc.Created {
+		t.Fatalf("start for a phone with no conversation = %d %s", first.Code, first.Raw)
+	}
+	again := e.start(lim.Credential.Token, "bidir-gap-000006", map[string]any{"phone_e164": phone, "queue_id": qA, "channel_id": conn})
+	if again.Code != http.StatusOK || again.Doc.ConversationID != first.Doc.ConversationID || again.Doc.Created {
+		t.Errorf("start again for a conversation this installation holds = %d %s, want 200 with the same conversation", again.Code, again.Raw)
 	}
 }
 

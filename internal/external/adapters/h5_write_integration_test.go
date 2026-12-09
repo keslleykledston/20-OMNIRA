@@ -75,13 +75,13 @@ func (e *env) writeAPI(opts ...func(*adapters.WriteDeps)) {
 	post("notes", domain.ScopeMessageNote, w.Note())
 	post("finalize", domain.ScopeConversationFinalize, w.Finalize())
 	post("heartbeat", domain.ScopeConversationClaim, w.Heartbeat())
-	buffer := messagesadapters.UploadBuffer(func() bool { return deps.Media != nil }, func(r *http.Request) (uuid.UUID, bool) {
+	buffer := messagesadapters.UploadBufferRefusing(func() bool { return deps.Media != nil }, func(r *http.Request) (uuid.UUID, bool) {
 		p, ok := adapters.PrincipalFrom(r.Context())
 		if !ok || p == nil {
 			return uuid.Nil, false
 		}
 		return p.InstallationID, true
-	})
+	}, adapters.UploadRefusal)
 	post("attachments", domain.ScopeMessageSend, buffer(w.UploadAttachment(func(ctx context.Context) (string, string, []byte, bool) {
 		return messagesadapters.UploadedFileFromContext(ctx)
 	})))

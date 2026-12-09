@@ -73,6 +73,7 @@ func (h *MeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		externalMetric.Inc("error")
+		w.Header().Set("Retry-After", "5")
 		WriteProblem(w, r, http.StatusServiceUnavailable, "unavailable", "Temporarily unavailable", "Try again shortly.")
 		return
 	}
