@@ -1,0 +1,21 @@
+# Dev local atras de https://omnira.devops.k3gsolutions.com.br (nginx do host -> web 127.0.0.1:${DEV_PORT_WEB}).
+# Carregado por scripts/dev-devops.sh por cima do docker-compose.yml. Substitui o docker-compose.override.yml local (nao versionado).
+#  * web publica em 127.0.0.1:23000 (a 3000 do compose base pertence a outro projeto deste host); api nao publica porta (o web faz proxy de /api);
+#  * api/worker resolvem o issuer auth.devops pelo host (nginx do host termina o TLS): hairpin NAT nao volta a partir da bridge;
+#  * nada de WhatsApp: WAHA fica no perfil whatsapp-unofficial (nao ativado aqui) e Meta/WAHA sao desligados no arquivo de ajustes.
+services:
+  api:
+    ports: !override []
+    extra_hosts: !override
+      - auth.devops.k3gsolutions.com.br:host-gateway
+    environment:
+      TZ: America/Manaus
+  worker:
+    extra_hosts: !override
+      - auth.devops.k3gsolutions.com.br:host-gateway
+    environment:
+      TZ: America/Manaus
+  web:
+    ports: !override ["127.0.0.1:${DEV_PORT_WEB:-23000}:80"]
+    environment:
+      TZ: America/Manaus
