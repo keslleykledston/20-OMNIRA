@@ -21,6 +21,7 @@ export default function RoutingPanel({ conversationId, target }: { conversationI
   if (q.isError || !q.data) return <p className="px-4 pb-4 text-xs text-text-tertiary">O roteamento desta conversa não está disponível agora.</p>
   const r = q.data
   const now = new Date()
+  const ownedStale = r.status === 'open' && !!r.assigned && !!r.engine && ['queued', 'waiting_open', 'manual_required'].includes(r.engine.state)
   const tz = r.schedule?.timezone
   return (
     <section aria-label="Roteamento" className="space-y-3 px-4 pb-4 text-sm">
@@ -40,9 +41,11 @@ export default function RoutingPanel({ conversationId, target }: { conversationI
 
       {r.engine && (
         <div className="rounded-control bg-surface-muted p-2">
-          <p className="font-medium text-text-primary">{ENGINE_STATE_LABELS[r.engine.state] ?? r.engine.state}</p>
+          {/* An attendant took the conversation by hand: the engine's record may still say it is waiting in a queue, but the person who has it is
+              the authority (the Atendente row above), so the panel never says "na fila, aguardando" about a conversation somebody is attending. */}
+          <p className="font-medium text-text-primary">{ENGINE_STATE_LABELS[ownedStale ? 'assigned' : r.engine.state] ?? r.engine.state}</p>
           {r.status === 'open' && !r.assigned && typeof r.engine.waiting_seconds === 'number' && <p className="text-xs text-text-secondary">Espera: {humanDuration(r.engine.waiting_seconds)}</p>}
-          {r.engine.next_attempt_at && <p className="text-xs text-text-secondary">Próxima tentativa: {when(r.engine.next_attempt_at, tz)}</p>}
+          {!ownedStale && r.engine.next_attempt_at && <p className="text-xs text-text-secondary">Próxima tentativa: {when(r.engine.next_attempt_at, tz)}</p>}
           {r.engine.hops > 0 && <p className="text-xs text-text-secondary">Já passou por {r.engine.hops} {r.engine.hops === 1 ? 'etapa' : 'etapas'} de transbordo.</p>}
         </div>
       )}

@@ -64,6 +64,7 @@ export default function MessageMedia({ message, tenantId }: MessageMediaProps) {
 }
 
 const COLLAPSE_AT = 280;
+const PENDING_SLOW_MS = 3 * 60_000;
 
 /**
  * Text derived from the attachment (today the local audio transcript). It is untrusted data: it is rendered as
@@ -76,7 +77,13 @@ function DerivedText({ message }: { message: MessageItem }) {
 
   const label = <div className="mb-0.5 text-[11px] font-medium uppercase tracking-wide text-text-tertiary">Transcrição automática · IA local</div>;
   if (status === 'pending') {
-    return <div role="status" className="mt-1.5 text-xs text-text-secondary">Transcrevendo o áudio…</div>;
+    // The service keeps retrying on its own (up to 30 min) when the speech engine is down: after a few minutes say so, instead of looking busy forever.
+    const slow = Date.now() - new Date(message.created_at).getTime() > PENDING_SLOW_MS;
+    return (
+      <div role="status" className="mt-1.5 text-xs text-text-secondary">
+        {slow ? 'A transcrição está demorando. O sistema tenta de novo sozinho; o áudio continua disponível para ouvir.' : 'Transcrevendo o áudio…'}
+      </div>
+    );
   }
   if (status === 'empty') {
     return <div className="mt-1.5 text-xs text-text-secondary">Sem fala identificada neste áudio.</div>;

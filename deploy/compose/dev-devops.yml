@@ -1,0 +1,31 @@
+# Dev local atras de https://omnira.devops.k3gsolutions.com.br (nginx do host -> web 127.0.0.1:${DEV_PORT_WEB}).
+# Carregado por scripts/dev-devops.sh por cima do docker-compose.yml. Substitui o docker-compose.override.yml local (nao versionado).
+#  * web publica em 127.0.0.1:23000 (a 3000 do compose base pertence a outro projeto deste host); api nao publica porta (o web faz proxy de /api);
+#  * api/worker resolvem o issuer auth.devops pelo host (nginx do host termina o TLS): hairpin NAT nao volta a partir da bridge;
+#  * WhatsApp: so o WAHA (perfil whatsapp-unofficial, ativado por scripts/dev-devops.sh) com volumes NOVOS (waha_dev_*): as sessoes reais do volume
+#    20-omnira_waha_sessions nao sao carregadas; o Meta (oficial) fica desligado no arquivo de ajustes.
+services:
+  api:
+    ports: !override []
+    extra_hosts: !override
+      - auth.devops.k3gsolutions.com.br:host-gateway
+    environment:
+      TZ: America/Manaus
+  worker:
+    extra_hosts: !override
+      - auth.devops.k3gsolutions.com.br:host-gateway
+    environment:
+      TZ: America/Manaus
+  web:
+    ports: !override ["127.0.0.1:${DEV_PORT_WEB:-23000}:80"]
+    environment:
+      TZ: America/Manaus
+  waha:
+    environment:
+      WAHA_API_KEY: ${OMNIRA_WAHA_API_KEY-}
+    volumes: !override
+      - waha_dev_sessions:/app/.sessions
+      - waha_dev_media:/app/.media
+volumes:
+  waha_dev_sessions:
+  waha_dev_media:

@@ -117,7 +117,7 @@ export default function MessageBubble({ message, sender }: MessageBubbleProps) {
         {!message.body && <div className="flex justify-end">{timeMark('')}</div>}
 
         {isOutbound && message.status === 'failed' && (
-          <p role="status" className="mt-0.5 text-[11px] font-medium leading-tight text-status-danger">
+          <p role="status" className="mt-0.5 pr-14 text-[11px] font-medium leading-tight text-status-danger">
             Não foi entregue{reason ? `: ${reason}` : '.'}
           </p>
         )}
