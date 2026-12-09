@@ -266,23 +266,26 @@ test('J12 encerra sem perder histórico: finaliza pela API, a conversa fecha e a
   s.conv = fresh[0].id;
 });
 
-test('J13 nova demanda no grupo após encerrar: finaliza o atendimento do grupo; a mensagem seguinte fica guardada e entra no próximo atendimento', async ({ browser }) => {
+test('J13 nova demanda no grupo após encerrar: finaliza o atendimento do grupo; a mensagem seguinte abre sozinha um atendimento novo (ADR-0061)', async ({ browser }) => {
+  // ADR-0061 ("Ciclo de vida igual ao 1:1"): with no open conversation (never opened or finalized) the next message opens a
+  // NEW one; the finalized one is never reopened.
+  cls(2);
   const admin = await open(browser, 'ADMINA');
   await hold(admin.api, s.groupConv!, 'ADMINA');
-  const f = await admin.api.post(`${A}/inbox/conversations/${s.groupConv}/finalize`, { reason: 'resolved' });
+  const finalized = s.groupConv!;
+  const f = await admin.api.post(`${A}/inbox/conversations/${finalized}/finalize`, { reason: 'resolved' });
   expect(f.status, JSON.stringify(f.body)).toBe(200);
   expect((await groupSay(GROUP, 'Agora o portão eletrônico não abre')).status).toBe(200);
-  // the message is never lost: it is kept in the group (wa_group_messages) or already in a new conversation
-  await eventually('message kept', () => sql(`SELECT (SELECT count(*) FROM messages WHERE tenant_id='${env.ta}' AND body='Agora o portão eletrônico não abre') + (SELECT count(*) FROM wa_group_messages WHERE tenant_id='${env.ta}' AND body='Agora o portão eletrônico não abre')`), (v) => v !== '0');
-  await new Promise((r) => setTimeout(r, 3000));
-  const autoOpened = sql(`SELECT count(*) FROM conversations WHERE tenant_id='${env.ta}' AND wa_group_id='${s.groupId}' AND status='open'`) !== '0';
-  test.info().annotations.push({ type: 'observed', description: autoOpened ? 'a new attendance opened by itself' : 'no attendance opened by itself: the message waits in the group until someone opens one' });
-  cls(autoOpened ? 2 : 3, autoOpened ? '' : 'o grupo não abre atendimento sozinho após encerrar (o privado abre, J12): a nova demanda espera alguém abrir');
+  const fresh = await eventually('a new open attendance of the group', () =>
+    sql(`SELECT id FROM conversations WHERE tenant_id='${env.ta}' AND wa_group_id='${s.groupId}' AND status='open'`), (v) => v !== '');
+  expect(fresh).not.toBe(finalized);
+  expect(sql(`SELECT status FROM conversations WHERE id='${finalized}'`)).toBe('closed');
+  await eventually('the new demand inside the new attendance', () => msgs(admin.api, fresh), (m: any[]) => m.some((x) => x.body === 'Agora o portão eletrônico não abre'));
+  // asking for the group's attendance returns that same new conversation, not a second one
   const att = await admin.api.post(`${A}/groups/${s.groupId}/attendance`, {});
   expect([200, 201]).toContain(att.status);
-  expect(att.body.conversation_id).not.toBe(s.groupConv);
-  s.groupConv = att.body.conversation_id;
-  await eventually('the new demand inside the new attendance', () => msgs(admin.api, s.groupConv!), (m: any[]) => m.some((x) => x.body === 'Agora o portão eletrônico não abre'));
+  expect(att.body.conversation_id).toBe(fresh);
+  s.groupConv = fresh;
 });
 
 test('J14 demandas simultâneas no grupo: duas ocorrências abertas no mesmo atendimento de grupo', async ({ browser }) => {
