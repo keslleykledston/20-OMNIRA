@@ -11,12 +11,12 @@ Rótulos: **FUNCIONA-PROVADO** (teste rodou verde nesta sessão) · **CÓDIGO-SE
 2. A refatoração "grupo = conversa" **não vazou** grupo, telefone nem JID pela API externa; escrita em conversa de grupo é 404 no handler e 42501 no banco (teste novo).
 3. **Divergência de contrato**: o relatório de entregas que o CRM recebeu descreve nota como `POST /messages {visibility:"private"}` e template como `{name,language,components}`. O contrato real é `POST /notes {text}` e `template {id, params}`. O payload do relatório é recusado (422), sem mandar nada ao cliente; mas o CRM que seguir o relatório não funciona.
 4. **QUEBRADO, corrigido**: a prévia `last_message` da listagem mostrava uma nota interna como mensagem normal; agora traz `private: true` (commit `e1d00a6c`).
-5. **QUEBRADO, aberto (menor)**: `POST /conversations` reaproveita conversa por telefone sem a regra de visibilidade (fila fora da allowlist, contato interno/spam). Devolve id e estado de controle; não vaza conteúdo nem envia. Teste de caracterização commitado; correção exige decisão de produto (§1.5).
+5. **QUEBRADO, corrigido (menor)**: `POST /conversations` reaproveitava conversa por telefone sem a regra de visibilidade (fila fora da allowlist, contato interno/spam) e devolvia id e estado de controle. Agora recusa `409 held_by_other` sem id e sem ETag (§1.5, §6).
 6. **AUSENTE por desenho**: escrita em grupo pela API externa, `kind`/`is_group` (grupo nunca é conversa nem contato), `/agents`, lido/não lido, identidade verificada do agente, busca por nome. "Paridade bidirecional de grupos" **NÃO COMPROVADA**.
 7. Já existe e funciona: editar aplicação externa na tela (nome, escopos, filas, linhas, fora do horário), tokens com rotação mostrada uma vez, webhooks, histórico de alterações (vitest 9/9, testes de backend verdes).
 8. Documentação desatualizada: o guia da wiki (§3 e §10) e `referencia/MAPEAMENTO-CHATWOOT-OMNIRA.md` ainda dizem que abrir conversa, nota, grupos e templates "não existem". Corrigir antes de reentregar ao CRM. O OpenAPI está certo e **não é servido por URL**.
 9. Depende do CRM: adaptar a fachada `/api/support/chatwoot/*` ao contrato nativo, trocar o payload de template e de nota, e responder o pedido `docs/ops/crm-handoff/PEDIDO-CRM-TIMELINE-ANEXOS-TOKEN.md` (chave opaca, idempotência de follow-up, `isPrivate`, limites de anexo).
-10. Depende do dono: número do Gateway de alertas (mesmo do atendimento ou outro), decidir a regra do reuso fora da visibilidade (§1.5), liberar a flag de anexos de saída se o CRM for enviar arquivo, e o teste ao vivo com número de teste (nada disso foi feito aqui).
+10. Depende do dono: número do Gateway de alertas (mesmo do atendimento ou outro), confirmar a escolha `409 held_by_other` para o reuso fora da visibilidade (§1.5; a alternativa `404` está descrita), liberar a flag de anexos de saída se o CRM for enviar arquivo, e o teste ao vivo com número de teste (nada disso foi feito aqui).
 
 ---
 
@@ -55,7 +55,7 @@ Mutação feita: removi do `Visibility.Conversation` os dois predicados de grupo
 | E.164 `^\+[1-9][0-9]{6,14}$`; inválido = 422 `invalid_phone` | FUNCIONA-PROVADO | `read_http.go:453`; teste novo (sem `+`, letras, curto). Nota: qualquer erro de corpo (campo desconhecido) também responde `invalid_phone` |
 | Allowlist de canal da instalação | FUNCIONA-PROVADO | idem; `ResolveChannel` em `start_store.go` |
 | Tenant vem só da credencial; outro tenant não reaproveita nem pega canal alheio | FUNCIONA-PROVADO | `TestWriteStartConversationScopeChannelAndTenancyGuards` |
-| Reuso respeita a visibilidade (fila fora da allowlist, contato interno/spam) | **QUEBRADO (menor)** | ver §1.5 |
+| Reuso respeita a visibilidade (fila fora da allowlist, contato interno/spam) | **FUNCIONA-PROVADO (corrigido)** | `TestCRMBidirStartNeverReusesAConversationOutsideTheInstallationsView`; ver §1.5 |
 | Exemplo do relatório de entregas (`template {name, language, components}`) | **DIVERGENTE**: recusado 422 | teste novo; contrato real `template {id, params}` (`start_http.go:41`) |
 
 ### 1.3 ADR-0051 grupos, ADR-0052 templates, ADR-0053 nota
@@ -98,10 +98,11 @@ Mutação feita: removi do `Visibility.Conversation` os dois predicados de grupo
 | Quem atende grupo | pessoa do Workspace ou delegado do Hub | ADR-0061 |
 | **Paridade bidirecional de grupos** | **NÃO COMPROVADA** (leitura sim, escrita não existe) | não escrevi código para isso, conforme pedido |
 
-### 1.5 Achado aberto: reuso em `POST /conversations` ignora a visibilidade
+### 1.5 Achado corrigido: reuso em `POST /conversations` ignorava a visibilidade
 
-`FindOpenConversation` (`start_store.go:30-45`) procura por telefone só com tenant e canal. As outras portas usam `Visibility.Conversation` (fila da allowlist, contato `internal`/`spam`). Sonda real (`TestCRMBidirKnownGapStartReusesAConversationOutsideTheInstallationsView`, hoje **verde porque documenta o defeito**): instalação limitada à fila A, telefone de contato cuja conversa está na fila B, ou contato `internal`: `POST /conversations` devolve **200** com o `conversation_id` e o estado de controle, enquanto `GET /conversations/{id}` da mesma conversa dá 404. Com mensagem, dá 409 `not_holder`. Não envia nada nem vaza texto. Quando for corrigido, inverter as três asserções.
-Não corrigi: não dá para "criar outra" (índice único `conversations_open_contact_channel_uq`, migration `000016`), então a resposta tem de ser uma recusa, e a escolha do código (404 uniforme × 409 novo) é decisão de produto. Custo da correção: P (um predicado + teste).
+`FindOpenConversation` (`start_store.go`) procura por telefone só com tenant e canal. As outras portas usam `Visibility.Conversation` (fila da allowlist, contato `internal`/`spam`). Antes: instalação limitada à fila A, telefone de contato cuja conversa está na fila B, ou contato `internal`: `POST /conversations` devolvia **200** com o `conversation_id`, o `contact_id` e o estado de controle (e `ETag`), enquanto `GET /conversations/{id}` da mesma conversa dava 404; com `message`, 409 `not_holder`.
+**Corrigido** (`start_http.go`): a conversa achada passa pela mesma regra de visibilidade, antes do lock e de novo sob ele. Fora da visibilidade e não segurada por esta instalação: `409 held_by_other`, o mesmo documento de uma conversa visível segurada por outro, **sem** `conversation_id`, `contact_id` nem `ETag` (teste `TestCRMBidirStartNeverReusesAConversationOutsideTheInstallationsView`; com ou sem `message`, livre ou segurada por pessoa: a mesma resposta). O que a própria instalação segura continua reaproveitável, mesmo que o contato seja `internal` (ela mesma criou; os ids já são dela).
+**Decisão registrada (para o dono confirmar)**: não dá para "criar outra" (índice único `conversations_open_contact_channel_uq`, migration `000016`), então a resposta tem de ser uma recusa. Escolhi `409 held_by_other` e não `404 not_found`: 404 num POST de criação diz "o recurso não existe", e o CRM tentaria de novo ou criaria o contato; 409 diz o que é verdade ("há outro titular, não é seu") e é o código que o CRM já trata (README do pacote, ADR-0050). **Resíduo aceito**: o CRM aprende que existe conversa aberta para aquele telefone fora da sua visão (ele já conhece o telefone; nada de id, fila, titular ou conteúdo). A alternativa 404 teria o mesmo resíduo, só com um nome pior.
 
 ---
 
@@ -156,7 +157,7 @@ Validação contra o código e contra os testes da §1.2 (**SIMULADO**: nenhum a
 |---|---|---|
 | E.164 | `^\+[1-9][0-9]{6,14}$`, 422 `invalid_phone` | FUNCIONA-PROVADO |
 | Organização | vem só da credencial; `tenant_id`/`X-Tenant-ID` na requisição = 400 `tenant_not_accepted` (`middleware.go:68`) | FUNCIONA-PROVADO |
-| Operação (setor) | `queue_id` opcional, validado contra a allowlist e a existência (`start_http.go:179-190`); **ignorado quando reaproveita conversa** | CÓDIGO-SEM-PROVA para `queue_not_allowed` |
+| Operação (setor) | `queue_id` opcional, validado contra a allowlist e a existência (`start_http.go:179-190`); **ignorado quando reaproveita conversa** | FUNCIONA-PROVADO (`TestExtErrStartAllowListRefusalsDoNotTellExistenceApart`) |
 | Canal | `channel_id` opcional; sem ele, o único canal ativo de texto da allowlist; 0 = `channel_unavailable`, 2+ = `channel_ambiguous` | FUNCIONA-PROVADO |
 | Allowlist | por instalação (`queue_ids`, `channel_ids`), editável na tela | FUNCIONA-PROVADO |
 | Titularidade | criar = titular; reusar livre = precisa `claim` antes (2 chamadas); em posse de outro = 409 | FUNCIONA-PROVADO |
@@ -183,6 +184,124 @@ Arquivo separado, objetivo, para o agente do CRM: `docs/ops/crm-handoff/PEDIDO-C
 
 ---
 
+## 6. Erros da API externa
+
+Verificação feita na branch `simp/ext-errors` (base `94c4ef4a`), sobre `/api/v1/external/*` (`problem.go`, `middleware.go`, `read_http.go`, `write_http.go`, `start_http.go`, `events_http.go`, `me_http.go`, `visibility.go`). Provas: `h10_errors_integration_test.go` (Postgres real, handlers reais, papel `omnira_app`), `problem_unit_test.go`, e os testes `h1`..`h9` que já existiam. Exemplos de resposta reais, copiados de saída de teste: `docs/ops/crm-handoff/EXEMPLOS-API-EXTERNA.md`. Contrato: `contracts/openapi/omnira-external-v1.yaml` (a cópia em `docs/ops/crm-handoff/` é idêntica; `external_contract_test.go` falha se divergirem).
+
+### 6.1 A regra (decisão do dono)
+
+| Status | Quando | Nunca |
+|---|---|---|
+| `401` | credencial ausente, malformada, desconhecida, revogada, suspensa, vencida (a causa nunca é dita) | usado para falta de escopo ou de visibilidade |
+| `403` | **ausência de escopo** para a ação (`forbidden_scope`), julgada logo depois da credencial, antes de olhar id, corpo ou visibilidade. Também as recusas de configuração da instalação (§6.4) | usado para "existe mas não é seu" |
+| `404` | o recurso não existe **ou** está fora da visibilidade autorizada: um só documento, mesmo `code`, mesmo corpo, mesmos cabeçalhos | diferenciar os dois casos |
+| `409` | conflito de titularidade ou de estado (`held_by_other`, `not_holder`, `conversation_closed`, `conversation_changed`, `outside_hours`, `request_in_progress`...) | usado para versão velha |
+| `412` | `If-Match` desatualizado (`stale_control_version`; o `ETag` da resposta é a versão de agora). `428` quando faltou | |
+| `422` | corpo ou regra de negócio inválidos (`window_closed`, `invalid_*`, `idempotency_key_reused`) | |
+| `429` | limite excedido, sempre com `Retry-After` (segundos) | |
+| `503` | indisponibilidade temporária (banco, pool, antivírus, dependência), sempre com `Retry-After` e sem causa no corpo | revelar SQL, host ou id |
+
+Corpo: sempre `application/problem+json` com `type` (`urn:omnira:problem:<code>`), `title`, `status`, `detail` (frase fixa), `code` (estável) e `request_id` (igual ao `X-Request-ID`); `Cache-Control: no-store`. O teste `assertProblem` falha se o corpo citar SQL, driver, pilha ou `tenant_id`.
+
+### 6.2 Condições comuns a toda rota
+
+| Condição | Hoje (status `code`) | Alvo | Conforme? |
+|---|---|---|---|
+| `tenant_id` na query, `X-Tenant-ID`, `X-Omnira-Acting-As` | 400 `tenant_not_accepted` | 400 | sim |
+| Sem `Authorization: Bearer`, token malformado, chave desconhecida, revogada, suspensa, vencida | 401 `unauthenticated` + `WWW-Authenticate` | 401 | sim (`TestExternalAuthenticationMatrix`, `TestExtErrMissingScope...`) |
+| Muitas credenciais ruins do mesmo endereço (30/min) | 429 `rate_limited` + `Retry-After` | 429 | sim |
+| Banco fora ao validar a credencial | 503 `unavailable` + `Retry-After: 5` | 503 | sim (`TestExtErrUnavailable...`) |
+| Limite por minuto da instalação | 429 `rate_limited` + `Retry-After` | 429 | sim (`TestEachInstallationHasItsOwnRateLimit`) |
+| Escopo ausente | 403 `forbidden_scope` (nomeia o escopo). Igual para id existente, inexistente ou mal formado | 403 | sim, provado nas 23 rotas que exigem escopo (`TestExtErrMissingScopeIs403BeforeAnythingAboutTheResource`) |
+| Instalação suspensa/revogada entre a autenticação e o commit | 401 `unauthenticated` | 401 | sim |
+| Id da rota que não é UUID | 404 `not_found` (igual a inexistente) | 404 | sim |
+| Falha inesperada (pool, timeout, banco, bug) | 503 `unavailable` + `Retry-After: 5`, sem causa | 503 | **sim, com ressalva P3**: toda falha inesperada é 503; não existe 500 neste módulo |
+| `Idempotency-Key` ausente ou fora de `[A-Za-z0-9._:-]{8,128}` (comandos) | 400 `invalid_request` | 400 (contrato) | sim |
+| `If-Match` exigido e ausente | 428 `if_match_required` | 428 | sim |
+| `If-Match` fora do formato `"control-N"` | 400 `invalid_request` | 400 | sim |
+| `If-Match` desatualizado | 412 `stale_control_version` + `ETag` atual | 412 | sim (409 fica só para titularidade) |
+| `Content-Type` diferente de JSON | 415 `unsupported_media_type` | 415 | sim |
+| Corpo com campo desconhecido, segundo objeto, tipo errado | 422 `invalid_request` (em `POST /conversations`: 422 `invalid_phone`) | 422 | sim; o nome `invalid_phone` para qualquer erro de corpo do start é impreciso, mas é o que o ADR-0050 e o CRM conhecem (P2) |
+| Corpo acima de 64 KiB | 400 `invalid_request` | 413 | **não, proposta P1** |
+| Mesma `Idempotency-Key`, **outro** corpo (o hash inclui a conversa: outra conversa também) | 422 `idempotency_key_reused` | 422 (contrato; o rascunho IETF também usa 422) | sim |
+| Mesma chave e mesmo corpo | resposta guardada, `Idempotent-Replay: true`, mesmo `message_id`, mesmo depois de a conversa sair da visão | 200/2xx | sim (`TestWriteReplayOutlivesAChangeOfVisibility`) |
+| Mesma chave chegando ao mesmo tempo | 409 `request_in_progress` + `Retry-After: 1` | 409 | sim |
+| Rota ou método que não existe (o roteador do Go) | 404/405 `text/plain` | problem+json | **não, proposta P4** |
+| `panic` do servidor | 500 `text/plain` (`responsegate`, fora deste módulo) | 503/500 problem+json | **não, proposta P5** |
+
+### 6.3 Por rota
+
+Escopo = o que a rota exige (`403 forbidden_scope` sem ele). "404*" = o documento único de §6.1: id inexistente, de outra empresa, conversa com a equipe, contato `internal` ou `spam`, conversa de grupo, fila ou linha fora da lista da instalação, grupo desligado. Provado, para cada rota com id e cada motivo, por `TestExtErrNotFoundIsOneDocumentWhateverTheReason` (compara status, `Content-Type`, `ETag`, `Retry-After` e todos os campos do corpo menos `request_id`).
+
+| Rota | Escopo | Condição | Hoje | Conforme? |
+|---|---|---|---|---|
+| `GET /me` | nenhum | só as comuns | | sim (503 agora com `Retry-After`) |
+| `GET /conversations` | `conversation.read` | `limit`, `cursor`, `status`, `sort`, filtro UUID ou `control` inválidos | 400 `invalid_request` | sim |
+| `GET /conversations/{id}` | `conversation.read` | 404* | 404 `not_found` | sim |
+| `GET /conversations/{id}/messages` | `message.read` | 404*; `limit`/`cursor`/`order` inválidos | 404 / 400 | sim |
+| `GET /queues`, `GET /templates` | `conversation.read` / `template.read` | só as comuns | | sim |
+| `GET /contacts/{id}` | `contact.read` | 404* (contato só existe através de conversa visível) | 404 | sim |
+| `GET /contacts?phone_e164=` | `contact.read` | telefone fora de E.164; nenhum contato visível | 400 `invalid_request`; 404 `not_found` | sim |
+| `GET /media/{id}` | `media.read` | 404* (a visibilidade é julgada antes do estado do arquivo); arquivo em verificação; bloqueado; expirado; acima de 64 MiB | 404; 409 `media_pending`; 403 `media_blocked`; 410 `media_gone`; 413 `media_too_large` | 404 sim; os outros **sim**, exceto `media_blocked` (P6) |
+| `GET /groups` | `group.read.external` | só as comuns | | sim |
+| `GET /groups/{id}/messages`, `/participants` | `group.read.external` | 404*; `limit`/`cursor`/`order` inválidos | 404 / 400 | sim |
+| `GET /sync/checkpoint` | `events.read` | só as comuns | | sim |
+| `GET /events` | `events.read` | `after`/`limit` ausentes ou inválidos; `after` mais velho que o retido ou maior que o topo (mesma resposta: um número forjado não diz nada de nenhuma empresa) | 400 `invalid_request`; 410 `resync_required` | sim |
+| `POST /conversations` | `contact.write` **e** `conversation.open` (falta um: 403) | corpo inválido; E.164 inválido | 422 `invalid_phone` | sim (P2) |
+| | | `channel_id`/`queue_id` fora da lista da instalação | 403 `channel_not_allowed` / `queue_not_allowed` | sim, §6.4 |
+| | | `queue_id` que não existe ou é de outra empresa (instalação sem lista) | 422 `invalid_target` | sim |
+| | | nenhuma linha de texto ativa; mais de uma sem `channel_id` | 409 `channel_unavailable`; 422 `channel_ambiguous` | sim |
+| | | telefone com conversa aberta **visível** segurada por outro | 409 `held_by_other` | sim |
+| | | telefone com conversa aberta **fora da visibilidade** e não segurada por esta instalação | 409 `held_by_other` sem id e sem `ETag` | **sim (corrigido nesta rodada, §1.5)** |
+| | | reuso de conversa livre com `message` | 409 `not_holder` | sim |
+| | | `message` com texto fora da janela, template inválido | 422 `window_closed`, `invalid_template`, `invalid_message` | sim |
+| `POST /conversations/{id}/claim` | `conversation.claim` | 404*; fora do horário da fila sem permissão; outro titular; encerrada; `If-Match` enviado e velho | 404; 409 `outside_hours`; 409 `held_by_other`; 409 `conversation_closed`; 412 | sim |
+| `POST .../release`, `.../heartbeat` | `conversation.claim` | 404*; sem `If-Match`; velho; não titular; outro titular; encerrada | 404; 428; 412; 409 `not_holder`/`held_by_other`/`conversation_closed` | sim |
+| `POST .../transfer` | `conversation.transfer` | 404*; `queue_id` fora da lista da instalação; fila ou pessoa inexistente ou inelegível; `If-Match` | 404; 403 `queue_not_allowed`; 422 `invalid_target`; 428/412; 409 | sim, §6.4 |
+| `POST .../messages` | `message.send` | 404*; `If-Match`; titularidade; janela de 24 h; texto/template inválido; anexo inexistente, de outra conversa ou já enviado; linha sem anexo; empresa sem anexos | 404; 428/412; 409 `not_holder`/`held_by_other`/`conversation_closed`/`channel_unavailable`/`conversation_changed`; 422 `window_closed`/`invalid_message`/`invalid_template`/`invalid_caption`/`attachment_unavailable`/`media_unsupported`/`media_unavailable`; 403 `capability_disabled` | sim |
+| `POST .../notes` | `message.note` | 404*; titularidade; texto vazio ou acima de 4000 | 404; 409; 428/412; 422 `invalid_note` | sim |
+| `POST .../finalize` | `conversation.finalize` | 404*; titularidade; motivo inválido; conversa que não é de cliente | 404; 409; 428/412; 422 `invalid_request`/`not_a_customer_conversation` | sim |
+| `POST .../attachments` | `message.send` | 404*; não titular; mídia desligada no servidor; sem parte `file`; acima de 16 MiB; cota; limite por minuto (20 por instalação); antivírus fora | 404; 409; 501 `media_not_enabled`; 400 `invalid_request`; 413 `file_too_large`; 409 `too_many_attachments`/`attachment_quota`; 429 `upload_rate` + `Retry-After`; 503 `scanner_unavailable` + `Retry-After`; 422 `file_rejected`/`file_blocked`/`media_unsupported`; 403 `capability_disabled` | **sim (corrigido nesta rodada: as recusas do buffer eram `text/plain`, o 429 e o 503 não tinham `Retry-After`)** |
+
+### 6.4 Os 403 que não são "falta de escopo"
+
+| Código | Decide | Justificativa |
+|---|---|---|
+| `channel_not_allowed`, `queue_not_allowed` | **manter 403** | É recusa de **configuração da instalação** (a lista que o administrador da empresa escolheu), não vazamento: com lista, a resposta é a mesma para fila/linha que existe, que não existe e que é de outra empresa (`TestExtErrStartAllowListRefusalsDoNotTellExistenceApart`), então não diz nada sobre nenhuma delas. 404 aqui diria "não existe" a quem acabou de ver a fila na própria lista (`GET /queues`). O CRM, o README do pacote e o ADR-0050 §4 já tratam 403. Instalação sem lista e fila que não é da empresa: 422 `invalid_target`, o mesmo documento da fila inventada. |
+| `capability_disabled` | manter | Chave da empresa (anexos de saída), igual para todos; não revela recurso. |
+| `forbidden` | manter | A camada de aplicação recusou uma operação que a aplicação nunca deveria tentar; não alcançável por uma chamada válida. |
+| `media_blocked` (GET `/media/{id}`) | **proposta P6** | É "arquivo bloqueado pelo antivírus", não escopo. Mudar o status exige o CRM. |
+
+### 6.5 Corrigido nesta rodada (compatível, pequeno, com teste vermelho antes)
+
+| # | Desvio | Correção | Prova |
+|---|---|---|---|
+| C1 | `POST /conversations` reaproveitava conversa fora da visibilidade e devolvia id/contato/controle (existência vazada; 200 contra 404 das outras portas) | recusa `409 held_by_other` sem ids nem `ETag`; o que a instalação segura continua reaproveitável | `TestCRMBidirStartNeverReusesAConversationOutsideTheInstallationsView` (era o teste de lacuna conhecida) |
+| C2 | `429 upload_rate` e `503 scanner_unavailable` sem `Retry-After` (o README do pacote já prometia) | `Retry-After: 10` e `5` | `TestExternalProblemsThatAskToWaitCarryRetryAfter` |
+| C3 | `GET /me` com `503` sem `Retry-After` | `Retry-After: 5` | `TestExtErrUnavailableIs503WithRetryAfterAndNoCause` |
+| C4 | Recusas do buffer de upload em `/attachments` (501, 400, 413, 429, 503) em `text/plain`, o 429 sem `Retry-After` | `problem+json` com `code` (`media_not_enabled`, `invalid_request`, `file_too_large`, `upload_rate`, `unavailable`); status iguais; o Workspace continua em texto | `TestExtErrUploadRefusalsAreProblemDocuments` |
+| C5 | OpenAPI dizia 30 uploads por minuto; o que vale é 20 por instalação (o buffer corta antes do 30 da aplicação) | contrato corrigido | leitura do código |
+
+### 6.6 Mudanças incompatíveis propostas (NÃO feitas; o contrato atual fica)
+
+| # | Proposta | Impacto se mudar | Por que não agora |
+|---|---|---|---|
+| P1 | Corpo acima de 64 KiB: 400 `invalid_request` para 413 | CRM que trata 400 como "corpo ruim, corrija" passa a ver 413 | o contrato lista 400 nessas rotas; ganho pequeno |
+| P2 | `POST /conversations`: `invalid_phone` só para telefone; os demais erros de corpo viram `invalid_request` | CRM que testa `code == "invalid_phone"` para qualquer 422 do start | ADR-0050 §4 e `h5`/`h9` fixam `invalid_phone` |
+| P3 | Separar falha que passa (banco, pool, timeout: 503 + `Retry-After`) de bug determinístico (500 `internal_error`, sem `Retry-After`) | o cliente de exemplo repete 5xx com a mesma chave; um 500 passaria a ser "não repita" para quem seguir o novo contrato | hoje todo erro inesperado é 503: seguro para comandos (idempotentes), mas esconde bug atrás de "tente de novo" |
+| P4 | Rota ou método inexistente em `/api/v1/external/*` com `problem+json` (hoje `text/plain` do roteador) | um catch-all em `/api/v1/external/` transformaria o 405 de método errado em 404 | exige tratar método; sem vazamento (a resposta não depende de recurso) |
+| P5 | `panic` devolver `problem+json` (`responsegate` é da plataforma, não deste módulo) | afeta todas as rotas do servidor | fora do escopo |
+| P6 | `media_blocked`: 403 para 422 (ou 451) | CRM que trata 403 como "falta escopo" | o README do pacote documenta 403 |
+
+### 6.7 Limitações
+
+- Provado só em Postgres efêmero, handlers reais, sem WAHA, Meta nem CRM real. O 503 foi simulado com o pool de conexões fechado, não derrubando um Postgres.
+- A resposta 404 é indistinguível em status, corpo e cabeçalhos; o tempo de resposta não foi medido (a rota de comando não trava a conversa invisível, a visível sim, mas ambas respondem em milissegundos).
+- O 409 `held_by_other` de `POST /conversations` para conversa fora da visão ainda diz "há conversa aberta para este telefone" (§1.5).
+- `POST /conversations` para telefone de contato `internal` ou `spam` sem conversa ainda cria uma conversa que a instalação segura mas não consegue ler pelas outras rotas. Não mudei: o fluxo de alerta para telefones da equipe pode depender disso.
+
+---
+
 ## Anexo: o que não deu para provar
 
 | Item | Motivo |
@@ -190,5 +309,5 @@ Arquivo separado, objetivo, para o agente do CRM: `docs/ops/crm-handoff/PEDIDO-C
 | Entrega real a WhatsApp (WAHA/Meta), recibo de leitura, template aprovado de verdade | proibido nesta missão; só a fila foi verificada |
 | Anexo de saída em produção | flag e cota por empresa; sem teste ao vivo |
 | Tela de edição em navegador real | só vitest com API simulada |
-| Webhook de grupo específico, `queue_not_allowed` no start, chave reutilizada com corpo diferente no start | só pelo código |
+| Webhook de grupo específico | só pelo código |
 | Qualquer comportamento do CRM real | não acessado; ver o pedido |

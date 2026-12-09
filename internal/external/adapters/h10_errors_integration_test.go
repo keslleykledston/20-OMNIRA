@@ -262,6 +262,10 @@ func TestExtErrMissingScopeIs403BeforeAnythingAboutTheResource(t *testing.T) {
 		)
 	}
 	routes = append(routes, route{"POST", "/api/v1/external/conversations", "contact.write"})
+	noEvents := e.install(admin, tn, "sem events.read", "conversation.read")
+	for _, r := range []route{{"GET", "/api/v1/external/sync/checkpoint", "events.read"}, {"GET", "/api/v1/external/events?after=0", "events.read"}} {
+		assertProblem(t, r.method+" "+r.path, e.exchange(e.ext, r.method, r.path, noEvents.Credential.Token, nil, nil), http.StatusForbidden, "forbidden_scope")
+	}
 	for _, r := range routes {
 		var body []byte
 		hdr := map[string]string{}

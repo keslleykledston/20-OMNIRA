@@ -83,6 +83,21 @@ func TestExamplesCRMHandoff(t *testing.T) {
 	}
 	doc.do("`not_holder`: existe conversa aberta, ninguém a segura, e a chamada traz `message`. Reusar nunca assume a conversa: faça `claim` antes", "", "POST", "/api/v1/external/conversations", tok,
 		map[string]string{"Idempotency-Key": "alerta-rede-0005"}, map[string]any{"phone_e164": freePhone, "channel_id": waha, "message": map[string]any{"text": "oi"}})
+	// an installation limited to one queue, and a phone whose conversation lives in another queue
+	otherQueue := e.queue(tn)
+	code, raw = e.admin(admin, tn, http.MethodPost, "", map[string]any{"name": "CRM so fila A", "scopes": allScopes, "queue_ids": []string{queue.String()}, "rate_limit_per_min": 6000})
+	if code != http.StatusCreated {
+		t.Fatalf("create limited = %d %s", code, raw)
+	}
+	var limitedApp created
+	_ = json.Unmarshal(raw, &limitedApp)
+	elsewhere, _ := e.conv(tn, convOpts{conn: &waha, queue: &otherQueue})
+	var elsewherePhone string
+	if err := e.seed.QueryRow(e.ctx, `SELECT ct.phone_e164 FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=$1`, elsewhere).Scan(&elsewherePhone); err != nil {
+		t.Fatal(err)
+	}
+	doc.do("Fora da visibilidade: instalação limitada à fila A, e o telefone tem conversa aberta na fila B. `409 held_by_other` sem id da conversa, sem contato e sem `ETag` (o `GET` dessa conversa é 404)", "", "POST", "/api/v1/external/conversations", limitedApp.Credential.Token,
+		map[string]string{"Idempotency-Key": "alerta-rede-0006"}, map[string]any{"phone_e164": elsewherePhone, "channel_id": waha})
 	// a work conversation on the WAHA line
 	work := doc.do("Criar na linha WAHA sem mensagem (a conversa nasce segurada por esta instalação)", "", "POST", "/api/v1/external/conversations", tok,
 		map[string]string{"Idempotency-Key": "atendimento-0001"}, map[string]any{"phone_e164": "+5592999990103", "channel_id": waha, "queue_id": queue})
