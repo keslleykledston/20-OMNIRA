@@ -2,10 +2,12 @@ package adapters
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 )
@@ -14,8 +16,9 @@ import (
 //   - an upload that was never attached to a message and expired (24 h) or was taken out of the composer: the row is deleted;
 //   - a sent file older than the retention window (60 days, like inbound media): the row is marked purged and stays as the record.
 //
-// The ROW changes first, in one statement that takes the row lock the send path also takes (so a send and a sweep of the same upload
-// cannot both win), and the FILE is removed afterwards. A crash in between leaves an orphan file, which the orphan pass collects.
+// Unsent uploads: the ROW is deleted first, in one statement that takes the row lock the send path also takes (so a send and a sweep of the same upload
+// cannot both win), and the FILE is removed afterwards (a crash in between leaves an orphan file, which the orphan pass collects).
+// Sent files: erased under the per-tenant retention lock (see Once), because a legal hold must be able to stop them.
 // Messages still queued are never purged: their file has not been delivered yet.
 type OutboundSweeper struct {
 	pool      *pgxpool.Pool
@@ -83,24 +86,65 @@ func (s *OutboundSweeper) Once(ctx context.Context) (deleted, purged int, err er
 		}
 		deleted++
 	}
-	sent, err := s.returning(ctx, `
-		WITH d AS (
-		  SELECT om.id FROM message_outbound_media om
+	// Sent files: candidates are listed first, then EACH is erased under the per-tenant retention lock (the one a legal hold takes when it is created)
+	// after re-checking the same eligibility, so a hold created after the list was read still protects the file. The file is removed inside the same
+	// transaction that marks the row; if the removal fails nothing is marked and the next sweep retries.
+	const sentEligible = `
+		  om.message_id IS NOT NULL AND om.file_purged_at IS NULL AND m.status <> 'queued'
+		  AND om.created_at < retention_media_cutoff(om.tenant_id, now() - make_interval(secs => $1::float8), $2)
+		  AND NOT retention_media_held(om.tenant_id, om.conversation_id)`
+	var cands []outboundRef
+	if err := s.system(ctx, func(ctx context.Context, q platformdb.Querier) error {
+		rows, err := q.Query(ctx, `SELECT om.tenant_id, om.id FROM message_outbound_media om
 		  JOIN messages m ON m.tenant_id = om.tenant_id AND m.id = om.message_id
-		  WHERE om.message_id IS NOT NULL AND om.file_purged_at IS NULL AND m.status <> 'queued'
-		    AND om.created_at < retention_media_cutoff(om.tenant_id, now() - make_interval(secs => $1::float8), $2)
-		    AND NOT retention_media_held(om.tenant_id, om.conversation_id)
-		  ORDER BY om.created_at LIMIT 200 FOR UPDATE OF om SKIP LOCKED)
-		UPDATE message_outbound_media o SET file_purged_at = now() FROM d WHERE o.id = d.id
-		RETURNING o.tenant_id, o.id`, s.retention.Seconds(), s.usePolicy)
-	if err != nil {
+		  WHERE `+sentEligible+` ORDER BY om.created_at LIMIT 200`, s.retention.Seconds(), s.usePolicy)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r outboundRef
+			if err := rows.Scan(&r.tenantID, &r.id); err != nil {
+				return err
+			}
+			cands = append(cands, r)
+		}
+		return rows.Err()
+	}); err != nil {
 		return deleted, 0, err
 	}
-	for _, r := range sent {
-		if err := s.files.Remove(r.tenantID, r.id); err != nil {
+	for _, r := range cands {
+		r := r
+		done := false
+		err := s.system(ctx, func(ctx context.Context, q platformdb.Querier) error {
+			if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('omnira.retention.' || $1::text, 0))`, r.tenantID); err != nil {
+				return err
+			}
+			var id uuid.UUID
+			err := q.QueryRow(ctx, `SELECT om.id FROM message_outbound_media om
+			  JOIN messages m ON m.tenant_id = om.tenant_id AND m.id = om.message_id
+			  WHERE om.tenant_id = $3 AND om.id = $4 AND`+sentEligible+` FOR UPDATE OF om`, s.retention.Seconds(), s.usePolicy, r.tenantID, r.id).Scan(&id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if err := s.files.Remove(r.tenantID, r.id); err != nil {
+				return err
+			}
+			if _, err := q.Exec(ctx, `UPDATE message_outbound_media SET file_purged_at = now() WHERE tenant_id = $1 AND id = $2`, r.tenantID, r.id); err != nil {
+				return err
+			}
+			done = true
+			return nil
+		})
+		if err != nil {
 			return deleted, purged, err
 		}
-		purged++
+		if done {
+			purged++
+		}
 	}
 	return deleted, purged, nil
 }

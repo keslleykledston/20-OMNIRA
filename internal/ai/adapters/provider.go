@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"os"
 	"strings"
 	"time"
 
@@ -59,11 +60,20 @@ func NewTextGenerator(provider, apiKey, model string, timeout time.Duration) (po
 func NewChatGenerator(provider, apiKey, model string, timeout time.Duration) (ports.ChatGenerator, error) {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case ProviderGemini:
-		g, err := NewGeminiGenerator(GeminiConfig{APIKey: apiKey, Model: model, Timeout: timeout})
+		g, err := NewGeminiGenerator(GeminiConfig{BaseURL: testBaseURL(), APIKey: apiKey, Model: model, Timeout: timeout})
 		if err != nil {
 			return nil, err
 		}
 		return g, nil
 	}
 	return nil, ports.ErrChatUnsupported
+}
+
+// testBaseURL: the end-to-end harness points the REAL binary at a simulated Gemini (scripts/e2e-copilot-journeys.sh). It is honoured ONLY when OMNIRA_ENV is exactly
+// "test"; in any other environment the variable is ignored, so a stray value can never redirect the platform's AI traffic.
+func testBaseURL() string {
+	if os.Getenv("OMNIRA_ENV") != "test" {
+		return ""
+	}
+	return strings.TrimSpace(os.Getenv("OMNIRA_AI_GEMINI_BASE_URL"))
 }

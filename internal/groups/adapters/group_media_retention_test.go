@@ -64,3 +64,24 @@ func TestGroupMediaSweepFollowsPolicyAndHonoursHolds(t *testing.T) {
 		}
 	}
 }
+
+// CP.07 (Codex round 1, HIGH): a hold created after the candidate list was read still protects the group's file (erase re-checks under the retention lock).
+func TestGroupMediaPurgeSeesAHoldCreatedAfterTheCandidateList(t *testing.T) {
+	e := newEnv(t)
+	tenant, conn := e.tenant()
+	g := e.group(tenant, conn, jid1, "Com retenção legal", true)
+	m := e.groupMediaMessage(tenant, g, "/api/files/x.jpg", "image/jpeg")
+	e.exec(`UPDATE wa_group_message_media SET status='clean', created_at = now() - interval '400 days' WHERE group_message_id=$1`, m)
+	repo := NewGroupMediaRepository(e.app)
+	cutoff := time.Now().Add(-60 * 24 * time.Hour)
+	cands, err := repo.ExpiredFiles(e.ctx, cutoff, 100)
+	if err != nil || len(cands) != 1 {
+		t.Fatalf("want one candidate, got %d err=%v", len(cands), err)
+	}
+	e.exec(`INSERT INTO retention_legal_holds(tenant_id,scope,reason) VALUES($1,'tenant','litígio em andamento')`, tenant)
+	removed := false
+	purged, err := repo.PurgeFile(e.ctx, cands[0], cutoff, func() error { removed = true; return nil })
+	if err != nil || purged || removed {
+		t.Fatalf("the hold must stop the erase: purged=%v removed=%v err=%v", purged, removed, err)
+	}
+}

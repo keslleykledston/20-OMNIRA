@@ -282,19 +282,27 @@ func (p *Processor) retry(ctx context.Context, w ports.Work, max int, reason str
 
 // PurgeExpired removes files older than the retention window. The derived text stays with the message.
 func (p *Processor) PurgeExpired(ctx context.Context) (int, error) {
-	items, err := p.repo.ExpiredFiles(ctx, p.now().Add(-p.cfg.Retention), 200)
+	cutoff := p.now().Add(-p.cfg.Retention)
+	items, err := p.repo.ExpiredFiles(ctx, cutoff, 200)
 	if err != nil {
 		return 0, err
 	}
 	n := 0
 	for _, w := range items {
-		if err := p.store.Remove(w); err != nil {
-			return n, fmt.Errorf("remove %s: %w", w.ID, err)
-		}
-		if err := p.repo.MarkPurged(ctx, w); err != nil {
+		w := w
+		// the candidate list can be stale by now (a legal hold may have been created since): the repository re-checks under the retention lock
+		purged, err := p.repo.PurgeFile(ctx, w, cutoff, func() error {
+			if err := p.store.Remove(w); err != nil {
+				return fmt.Errorf("remove %s: %w", w.ID, err)
+			}
+			return nil
+		})
+		if err != nil {
 			return n, err
 		}
-		n++
+		if purged {
+			n++
+		}
 	}
 	return n, nil
 }

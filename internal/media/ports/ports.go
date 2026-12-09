@@ -59,7 +59,11 @@ type Repository interface {
 	Retry(ctx context.Context, w Work, delay time.Duration, reason string) error
 	// ExpiredFiles returns rows whose file is older than the retention window and not yet purged.
 	ExpiredFiles(ctx context.Context, olderThan time.Time, limit int) ([]Work, error)
-	MarkPurged(ctx context.Context, w Work) error
+	// PurgeFile erases ONE file under the per-tenant retention lock, the same lock that creating a legal hold (and changing the policy) takes: inside it the row
+	// is re-checked against the SAME eligibility ExpiredFiles used (window, not purged, no hold), then remove() runs and the row is marked, all in one
+	// transaction. A hold that landed after the candidate list was read is therefore seen (purged=false, remove not called); a hold that lands after
+	// the commit finds the file already erased. If remove fails nothing is marked and the file is retried at the next sweep.
+	PurgeFile(ctx context.Context, w Work, olderThan time.Time, remove func() error) (purged bool, err error)
 }
 
 // TenantGate is an OPTIONAL capability of a repository (ADR-0038): run something for a company ONLY while it is active, and keep

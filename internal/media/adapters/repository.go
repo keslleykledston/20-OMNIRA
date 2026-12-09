@@ -2,10 +2,12 @@ package adapters
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/omnira/omnira/internal/media/ports"
@@ -185,6 +187,42 @@ func (r *PostgresRepository) MarkPurged(ctx context.Context, w ports.Work) error
 		_, err := db.Exec(ctx, `UPDATE message_media SET file_purged_at=now(), updated_at=now() WHERE tenant_id=$1 AND id=$2`, w.TenantID, w.ID)
 		return err
 	})
+}
+
+// PurgeFile: see ports.Repository. The lock is the one retention_hold_serialize() takes when a legal hold (or the policy) is written.
+func (r *PostgresRepository) PurgeFile(ctx context.Context, w ports.Work, olderThan time.Time, remove func() error) (bool, error) {
+	purged := false
+	err := r.system(ctx, func(ctx context.Context, db platformdb.Querier) error {
+		if _, err := db.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('omnira.retention.' || $1::text, 0))`, w.TenantID); err != nil {
+			return err
+		}
+		var id uuid.UUID
+		err := db.QueryRow(ctx, `
+			SELECT mm.id FROM message_media mm
+			LEFT JOIN messages m ON m.tenant_id = mm.tenant_id AND m.id = mm.message_id
+			WHERE mm.tenant_id = $1 AND mm.id = $2 AND mm.file_purged_at IS NULL AND mm.status IN ('clean','quarantined','failed')
+			  AND mm.created_at < retention_media_cutoff(mm.tenant_id, $3, $4)
+			  AND NOT retention_media_held(mm.tenant_id, m.conversation_id)
+			FOR UPDATE OF mm`, w.TenantID, w.ID, olderThan, r.useRetentionPolicy).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // no longer eligible (a hold appeared, the policy changed, someone else purged it): leave the file alone
+		}
+		if err != nil {
+			return err
+		}
+		if err := remove(); err != nil {
+			return err
+		}
+		if _, err := db.Exec(ctx, `UPDATE message_media SET file_purged_at=now(), updated_at=now() WHERE tenant_id=$1 AND id=$2`, w.TenantID, w.ID); err != nil {
+			return err
+		}
+		purged = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return purged, nil
 }
 
 // requireOne turns "no row matched" into an error: a verdict that did not land must not look like success.

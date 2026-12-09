@@ -2,10 +2,12 @@ package adapters
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	mediaports "github.com/omnira/omnira/internal/media/ports"
@@ -189,6 +191,42 @@ func (r *GroupMediaRepository) MarkPurged(ctx context.Context, w mediaports.Work
 		_, err := db.Exec(ctx, `UPDATE wa_group_message_media SET file_purged_at=now(), updated_at=now() WHERE tenant_id=$1 AND id=$2`, w.TenantID, w.ID)
 		return err
 	})
+}
+
+// PurgeFile: see ports.Repository (same lock and re-check as the 1:1 media, against the group tables).
+func (r *GroupMediaRepository) PurgeFile(ctx context.Context, w mediaports.Work, olderThan time.Time, remove func() error) (bool, error) {
+	purged := false
+	err := r.system(ctx, func(ctx context.Context, db platformdb.Querier) error {
+		if _, err := db.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('omnira.retention.' || $1::text, 0))`, w.TenantID); err != nil {
+			return err
+		}
+		var id uuid.UUID
+		err := db.QueryRow(ctx, `
+			SELECT wm.id FROM wa_group_message_media wm
+			LEFT JOIN wa_group_messages gm ON gm.tenant_id = wm.tenant_id AND gm.id = wm.group_message_id
+			WHERE wm.tenant_id = $1 AND wm.id = $2 AND wm.file_purged_at IS NULL AND wm.status IN ('clean','quarantined','failed')
+			  AND wm.created_at < retention_media_cutoff(wm.tenant_id, $3, $4)
+			  AND NOT retention_group_media_held(wm.tenant_id, gm.group_id)
+			FOR UPDATE OF wm`, w.TenantID, w.ID, olderThan, r.useRetentionPolicy).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := remove(); err != nil {
+			return err
+		}
+		if _, err := db.Exec(ctx, `UPDATE wa_group_message_media SET file_purged_at=now(), updated_at=now() WHERE tenant_id=$1 AND id=$2`, w.TenantID, w.ID); err != nil {
+			return err
+		}
+		purged = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return purged, nil
 }
 
 func requireOneGroupMedia(affected int64, err error) error {

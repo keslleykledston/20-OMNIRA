@@ -83,11 +83,14 @@ func (r *fakeRepo) ExpiredFiles(_ context.Context, before time.Time, _ int) ([]p
 	}
 	return out, nil
 }
-func (r *fakeRepo) MarkPurged(_ context.Context, w ports.Work) error {
+func (r *fakeRepo) PurgeFile(_ context.Context, w ports.Work, _ time.Time, remove func() error) (bool, error) {
+	if err := remove(); err != nil {
+		return false, err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.rows[w.ID].purged = true
-	return nil
+	return true, nil
 }
 func (r *fakeRepo) get(id uuid.UUID) row { r.mu.Lock(); defer r.mu.Unlock(); return *r.rows[id] }
 
