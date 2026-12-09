@@ -29,7 +29,8 @@ docker run -d --name "$KC" --label omnira.test=kc2fa -p "127.0.0.1:$PORT:$PORT" 
   -e KC_HOSTNAME="http://localhost:$PORT" -e KC_HTTP_ENABLED=true \
   -v "$PWD/deploy/keycloak/omnira-realm.json:/opt/keycloak/data/import/omnira-realm.json:ro" \
   quay.io/keycloak/keycloak:25.0 start-dev --import-realm >/dev/null
-for _ in $(seq 1 150); do curl -sf "http://127.0.0.1:$PORT/realms/omnira/.well-known/openid-configuration" >/dev/null && break; sleep 2; done
+for _ in $(seq 1 450); do curl -sf "http://127.0.0.1:$PORT/realms/omnira/.well-known/openid-configuration" >/dev/null && break; sleep 2; done
+curl -sf "http://127.0.0.1:$PORT/realms/omnira/.well-known/openid-configuration" >/dev/null || { echo "FAIL: Keycloak did not start in 15 min (host load: $(cut -d" " -f1-3 /proc/loadavg))"; exit 1; }
 
 kc() { docker exec -i "$KC" /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kc.cfg; }
 docker exec -i "$KC" sh -c 'read -r P; KC_CLI_PASSWORD="$P" /opt/keycloak/bin/kcadm.sh config credentials --server "http://localhost:'"$PORT"'" --realm master --user admin --config /tmp/kc.cfg >/dev/null' < "$WORK/admin.pw"
