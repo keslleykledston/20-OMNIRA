@@ -84,8 +84,11 @@ paths:
       summary: Classify an active session (customer, department, category)
       description: >-
         Needs `service.update` and `If-Match`. Only the fields sent change; the only field that can be cleared is the customer, with `clear_customer: true`. A closed session is read-only.
-        Customer rule: in a WhatsApp group's session only the company linked to the group is accepted (and it cannot be cleared); in any other session the company must be one of the contact's linked
-        companies, or any company the caller can see when the contact has none (400 `invalid` otherwise, like every refused reference of this module). Choosing a company changes the session only: the contact's and the group's own links and the cases already opened keep theirs.
+        Customer rule: in a WhatsApp group's session only the company linked to the group is accepted (and it cannot be cleared); a group with no company accepts any company the caller can see.
+        In any other session the caller may pick any company visible to them in their effective context (their own organization, or only the instance of a Hub grant), explicitly: the contact's linked
+        companies are the ones offered first, a company outside them is accepted and flagged `outside_contact_links: true` in the event and the audit row (ids only); a company the caller cannot see is 400 `invalid`, like every refused reference of this module.
+        Changing the company of a group's session needs the authority over the group itself (`group.read`, effective, and the group readable by the caller): without it the change is refused (403, never read as "no restriction").
+        Choosing a company changes the session only: the contact's and the group's own links and the cases already opened keep theirs.
         The event and the audit row carry the company before and after (ids only). Asking for what is already so changes nothing (no new version).
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
@@ -268,7 +271,9 @@ paths:
       summary: Open a case (ocorrência)
       description: |
         Needs `service.create` (and `service.assign` to give it a team or an agent). A case is deliberate: the system never makes one for a conversation by itself.
-        With `session_id` the session is kept as the case's origin and its customer is inherited when none is given.
+        With `session_id` the session is kept as the case's origin and its customer is inherited when none is given. In a WhatsApp group's attendance the case (the demand) may name another
+        company the caller can see, explicitly: the group's company and its session do not change, and the audit row carries `customer_id_from`/`customer_id_to` and `outside_group_company: true` (ids only).
+        That needs the authority over the group (`group.read` and the group readable by the caller), else 403.
         `Idempotency-Key` makes a retry return the same case (200, `Idempotent-Replay: true`); with another request, 422.
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
