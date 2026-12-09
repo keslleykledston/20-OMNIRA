@@ -200,6 +200,24 @@ func (h *WriteHandler) startTransact(ctx context.Context, p *domain.Principal, p
 		var cur conversationcontrol.State
 		var created bool
 		if found {
+			// The phone lookup is not the visibility rule of the other doors, so ask it here: a conversation outside this installation's view (a queue or a
+			// line it may not use, a staff conversation, a contact classified internal or spam) is NOT reusable, and its id, its contact and its control
+			// stay unsaid. Creating another one is impossible (unique open conversation per contact and line), so the answer is the refusal a visible
+			// conversation held by someone else already gets: 409 held_by_other, with no ETag. What this installation holds itself stays reusable.
+			// Judged before the lock (a conversation outside the view is never locked on behalf of an application) and again under it.
+			visible, _, err := h.visibleConversation(ctx, q, &cmdInput{p: p, conv: convID, vis: NewVisibility(p, al)})
+			if err != nil {
+				return err
+			}
+			if !visible {
+				peek, err := h.ctl.Get(ctx, q, p.TenantID, convID)
+				if err != nil {
+					return h.fromControl(err, nil)
+				}
+				if !peek.HeldBy(conversationcontrol.KindCRMApplication, p.InstallationID) {
+					return errStartOutOfView()
+				}
+			}
 			cur, err = h.ctl.Lock(ctx, q, p.TenantID, convID)
 			if err != nil {
 				return h.fromControl(err, &cur)
@@ -208,10 +226,16 @@ func (h *WriteHandler) startTransact(ctx context.Context, p *domain.Principal, p
 			case cur.HeldBy(conversationcontrol.KindCRMApplication, p.InstallationID):
 				// already mine: proceed, no control change
 			case cur.Free():
+				if !visible {
+					return errStartOutOfView() // released by this installation between the look and the lock
+				}
 				if pl.Message != nil {
 					return refuse(http.StatusConflict, "not_holder", "Not the holder", "This installation does not hold the conversation: claim it first.", &cur)
 				}
 			default:
+				if !visible {
+					return errStartOutOfView()
+				}
 				return refuse(http.StatusConflict, "held_by_other", "Held by someone else", "Another holder has the conversation.", &cur)
 			}
 		} else {
@@ -283,6 +307,12 @@ func (h *WriteHandler) startTransact(ctx context.Context, p *domain.Principal, p
 		return nil
 	})
 	return out, stored, replay, err
+}
+
+// errStartOutOfView is the answer to "start" for a phone whose open conversation this installation may not see: the document of a visible conversation held
+// by someone else, with no control state (so no ETag and nothing that tells the two apart).
+func errStartOutOfView() error {
+	return refuse(http.StatusConflict, "held_by_other", "Held by someone else", "Another holder has the conversation.", nil)
 }
 
 // fromStart maps what resolving a channel for a NEW conversation can refuse.
