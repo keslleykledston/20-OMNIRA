@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	auditadapters "github.com/omnira/omnira/internal/audit/adapters"
@@ -56,14 +57,66 @@ type followupCRM struct {
 	timelines []map[string]any
 	uploads   []fixtureUpload
 	seq       int32
+	// the READ side (GET .../timeline): rd is the mode, stored what the CRM "holds" (every follow-up it accepted, with the files attached to it)
+	rd     string
+	reads  int
+	stored []*storedEntry
+}
+
+// storedEntry is a follow-up the FIXTURE CRM holds; attachments are the files that were attached to it by an upload that reached it.
+type storedEntry struct {
+	id, content string
+	private     bool
+	atts        []map[string]any
 }
 
 func newFollowupCRM(t *testing.T) *followupCRM {
 	t.Helper()
-	c := &followupCRM{tl: "ok", up: "ok"}
+	c := &followupCRM{tl: "ok", up: "ok", rd: "ok"}
 	c.srv = httptest.NewServer(http.HandlerFunc(c.serve))
 	t.Cleanup(c.srv.Close)
 	return c
+}
+
+func (c *followupCRM) setRead(rd string) { c.mu.Lock(); c.rd = rd; c.mu.Unlock() }
+func (c *followupCRM) nReads() int       { c.mu.Lock(); defer c.mu.Unlock(); return c.reads }
+func (c *followupCRM) nStored() int      { c.mu.Lock(); defer c.mu.Unlock(); return len(c.stored) }
+func (c *followupCRM) storedID(i int) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stored[i].id
+}
+
+// readAnswer is the GET .../timeline of the fixture. The wrapper and the attachment keys are the fixture's own guess (NOT VERIFIED against the real CRM).
+func (c *followupCRM) readAnswer(rw http.ResponseWriter) {
+	c.mu.Lock()
+	c.reads++
+	rd := c.rd
+	var items []map[string]any
+	for _, e := range c.stored {
+		it := map[string]any{"id": e.id, "eventId": e.id, "author": "x", "date": time.Now().UTC().Format(time.RFC3339), "type": "followup", "content": e.content, "isPrivate": e.private}
+		if rd != "hidden" {
+			it["attachments"] = append([]map[string]any{}, e.atts...)
+		}
+		items = append(items, it)
+		if rd == "dup" {
+			items = append(items, it)
+		}
+	}
+	c.mu.Unlock()
+	switch rd {
+	case "500":
+		rw.WriteHeader(500)
+		_, _ = rw.Write([]byte(`{"error":"boom"}`))
+	case "badbody":
+		_, _ = rw.Write([]byte(`<html>ok</html>`))
+	case "empty":
+		_ = json.NewEncoder(rw).Encode(map[string]any{"items": []any{}})
+	case "cut":
+		_ = json.NewEncoder(rw).Encode(map[string]any{"items": items, "nextCursor": "page-2"})
+	default:
+		_ = json.NewEncoder(rw).Encode(map[string]any{"items": items})
+	}
 }
 
 func (c *followupCRM) set(tl, up string) { c.mu.Lock(); c.tl, c.up = tl, up; c.mu.Unlock() }
@@ -80,6 +133,8 @@ func (c *followupCRM) serve(rw http.ResponseWriter, r *http.Request) {
 	tl, up := c.tl, c.up
 	c.mu.Unlock()
 	switch {
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/timeline"):
+		c.readAnswer(rw)
 	case strings.HasSuffix(r.URL.Path, "/timeline"):
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -87,6 +142,17 @@ func (c *followupCRM) serve(rw http.ResponseWriter, r *http.Request) {
 		c.timelines = append(c.timelines, body)
 		c.mu.Unlock()
 		switch tl {
+		case "lost": // the CRM stores the follow-up and the answer never arrives
+			id := fmt.Sprintf("fu-%d-%s", atomic.AddInt32(&c.seq, 1), uuid.NewString()[:8])
+			text, _ := body["content"].(string)
+			priv, _ := body["isPrivate"].(bool)
+			c.mu.Lock()
+			c.stored = append(c.stored, &storedEntry{id: id, content: text, private: priv})
+			c.mu.Unlock()
+			if hj, ok := rw.(http.Hijacker); ok {
+				conn, _, _ := hj.Hijack()
+				_ = conn.Close()
+			}
 		case "500":
 			rw.WriteHeader(500)
 			_, _ = rw.Write([]byte(`{"error":"boom"}`))
@@ -96,6 +162,11 @@ func (c *followupCRM) serve(rw http.ResponseWriter, r *http.Request) {
 			_, _ = rw.Write([]byte(`<html>ok</html>`))
 		default:
 			id := fmt.Sprintf("fu-%d-%s", atomic.AddInt32(&c.seq, 1), uuid.NewString()[:8])
+			text, _ := body["content"].(string)
+			priv, _ := body["isPrivate"].(bool)
+			c.mu.Lock()
+			c.stored = append(c.stored, &storedEntry{id: id, content: text, private: priv})
+			c.mu.Unlock()
 			_ = json.NewEncoder(rw).Encode(map[string]any{"ok": true, "source": "crm", "followup": map[string]any{"id": id, "eventId": id, "content": "x", "attachments": []any{}}})
 		}
 	case strings.HasSuffix(r.URL.Path, "/attachments"):
@@ -118,6 +189,15 @@ func (c *followupCRM) serve(rw http.ResponseWriter, r *http.Request) {
 		}
 		c.mu.Lock()
 		c.uploads = append(c.uploads, u)
+		if up == "ok" || up == "drop" { // the files reached the CRM and were tied to the follow-up
+			for _, e := range c.stored {
+				if e.id == u.followupID {
+					for _, f := range u.files {
+						e.atts = append(e.atts, map[string]any{"id": "att-" + f.name, "name": f.name})
+					}
+				}
+			}
+		}
 		c.mu.Unlock()
 		switch up {
 		case "400":
@@ -127,7 +207,7 @@ func (c *followupCRM) serve(rw http.ResponseWriter, r *http.Request) {
 			rw.WriteHeader(401)
 		case "500":
 			rw.WriteHeader(500)
-		case "drop":
+		case "drop", "dropearly":
 			if hj, ok := rw.(http.Hijacker); ok {
 				conn, _, _ := hj.Hijack()
 				_ = conn.Close()
