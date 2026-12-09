@@ -63,6 +63,21 @@ Migrations da rodada: 226 access, 227 device second factor (2FA), 228 ai-cost, 2
 
 **Pedidos únicos ao dono**, sem duplicar nas seções seguintes, estão consolidados em “Retomada — leia primeiro”.
 
+## RC1 — estado após a integração bidirecional K3G CRM (atualizado 2026-12-09) — LEIA ANTES DA "Retomada" abaixo
+
+Esta seção **substitui** as linhas "K3G CRM", "Seleção de empresa" e "Novos itens do dono" da Retomada onde divergirem. Tudo abaixo: sem push, tag, merge na main, deploy ou produção. Evidência persistente: `/data/cafegpt/tmp/omnira-evidence/` (`rc1-txgate/proofs.txt`, `crm-contract/`). Lista única do dono: [ops/RC1-HOMOLOGATION.md](ops/RC1-HOMOLOGATION.md). Verificação da API externa, matriz Chatwoot e pedido ao CRM: [product/K3G-CRM-BIDIRECIONAL.md](product/K3G-CRM-BIDIRECIONAL.md), [ops/crm-handoff/PEDIDO-CRM-TIMELINE-ANEXOS-TOKEN.md](ops/crm-handoff/PEDIDO-CRM-TIMELINE-ANEXOS-TOKEN.md).
+
+| Fatia (branch `simp/*`, mesclada) | Estado | Rótulo |
+|---|---|---|
+| Resposta de escrita só após commit confirmado (`ResponseGate`, commit/rollback com contexto destacado, 15 s; panic depois de responder → 500) | feito, 6 provas em Postgres real | POSTGRES VERIFIED |
+| Empresa fora dos vínculos do contato; grupo mantém empresa padrão; Hub sem `group.read` não altera empresa de grupo (falha fechada) | feito | POSTGRES + J23 navegador (WAHA simulado) |
+| Padrões seguros: IA paga bloqueada sem teto global e preço (`OMNIRA_AI_REQUIRE_BUDGET=true`); nó HTTP fechado por padrão; 2FA/nginx do Keycloak em Keycloak descartável; poller com 3 provas | feito | REAL (Keycloak descartável) / FIXTURE (CRM) |
+| Nota no chamado do CRM (`POST …/timeline`, contrato oficial) — migration 000231 | feito | FIXTURE |
+| Follow-up com anexos (`POST …/attachments` + `followupId`; estados por arquivo; quarentena recusada) — migration 000232 | feito | FIXTURE |
+| API externa (ADR-0050..0053), titularidade, headless | verificada na branch atual; ver K3G-CRM-BIDIRECIONAL.md | SIMULADO (Postgres; sem WAHA/Meta/CRM reais) |
+
+Fatos importantes: (1) o contrato REAL da nota interna externa é `POST /external/conversations/{id}/notes {text}` e do template `{id, params}`; o relatório de outubro que o CRM recebeu descreve outra forma (`/messages` + `visibility`), logo o CRM precisa ser corrigido (está no pedido ao CRM) — decisão do dono: manter o endpoint ou aceitar alias. (2) Paridade de grupos pela API externa: leitura sim, escrita AUSENTE por desenho; não declarar bidirecional. (3) `POST /external/conversations` reaproveita conversa por telefone sem a regra de visibilidade de fila/contato interno/spam (QUEBRADO menor, aberto, teste documenta). (4) Credencial do CRM = chave de API opaca (Bearer); permissões dela sobre timeline/attachments NÃO provadas. (5) SSE e mídia externa não seguram transação; mídia do inbox/grupos >4 MiB transmite dentro da sessão limitada pelo `WriteTimeout` de 15 s (sem `statement_timeout` no repositório). (6) Migrations em uso: até 000232.
+
 ## Retomada — leia primeiro (atualizado 2026-12-09, árvore testada `3d46badb`)
 
 - **Onde:** branch `refactor/omnira-product-simplification`, worktree `/tmp/omnira-product-simplification`. Sem push, tag, merge na main, deploy ou ação em produção. Todas as fatias estão mescladas (incl. `simp/company-context` e `simp/legacy-inbox-transition`).
