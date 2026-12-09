@@ -118,7 +118,12 @@ def kc_sign_in(b, email, password, *, secret=None, new_password=None, kc_action=
 
 
 def configure(action):
-    out = subprocess.run(args.configure + " " + action, shell=True, capture_output=True, text=True)
+    # the script is idempotent: on a loaded host kcadm itself can time out (unknown_error); run it again, as an operator would
+    for attempt in range(3):
+        out = subprocess.run(args.configure + " " + action, shell=True, capture_output=True, text=True)
+        if out.returncode == 0:
+            break
+        print(f"  configure-2fa.sh {action} attempt {attempt + 1} failed: {(out.stdout + out.stderr).strip().splitlines()[-1:]}", flush=True)
     return out.returncode, out.stdout + out.stderr
 
 
