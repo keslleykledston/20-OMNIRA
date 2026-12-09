@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/omnira/omnira/internal/aiusage"
@@ -81,29 +83,99 @@ func loadLimits(ctx context.Context, q platformdb.Querier, tenantID uuid.UUID) (
 	return out, rows.Err()
 }
 
-// price returns US$ per million tokens (in, out) and whether the model has a configured price.
-func price(ctx context.Context, q platformdb.Querier, provider, model string) (float64, float64, bool, error) {
-	var in, out float64
-	err := q.QueryRow(ctx, `SELECT input_usd_per_mtok::float8, output_usd_per_mtok::float8 FROM ai_model_prices WHERE provider=$1 AND model=$2`, provider, model).Scan(&in, &out)
+// costSQL is the cost of a call in US$ from tokens ($a input, $b output) and a price per million tokens ($c, $d), kept at 12
+// decimals and rounded UP: a priced call with tokens never costs zero, so many tiny calls cannot slip under a US$ limit.
+// NULL price -> NULL cost (unknown).
+const costSQL = `ceil((%s::numeric * %s + %s::numeric * %s) * 1000000) / 1000000000000`
+
+func costExpr(in, out, pin, pout string) string { return fmt.Sprintf(costSQL, in, pin, out, pout) }
+
+// priceSnapshot reads the model's price once, as exact numerics (Valid=false = unpriced). The reservation stores it and the
+// settle uses the stored copy, so a price edited or deleted during the call never changes how the call is charged.
+func priceSnapshot(ctx context.Context, q platformdb.Querier, provider, model string) (pgtype.Numeric, pgtype.Numeric, error) {
+	var in, out pgtype.Numeric
+	err := q.QueryRow(ctx, `SELECT input_usd_per_mtok, output_usd_per_mtok FROM ai_model_prices WHERE provider=$1 AND model=$2`, provider, model).Scan(&in, &out)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, 0, false, nil
+		return pgtype.Numeric{}, pgtype.Numeric{}, nil
 	}
-	return in, out, err == nil, err
+	return in, out, err
 }
 
-func cost(inPerM, outPerM float64, in, out int64) float64 {
-	return (float64(in)*inPerM + float64(out)*outPerM) / 1_000_000
+// chargeCall adds one call row (already in its final status) to the four counters, platform first, and returns them. A settled /
+// released call counts the tokens the provider reported; an expired one counts its RESERVED tokens and cost (conservative).
+func chargeCall(ctx context.Context, q platformdb.Querier, id uuid.UUID) (uuid.UUID, time.Time, map[counterKey]counterRow, error) {
+	var tenantID uuid.UUID
+	var created time.Time
+	if err := q.QueryRow(ctx, `SELECT tenant_id, created_at FROM ai_budget_calls WHERE id=$1`, id).Scan(&tenantID, &created); err != nil {
+		return uuid.Nil, time.Time{}, nil, err
+	}
+	day, month := aiusage.PeriodDay.Start(created), aiusage.PeriodMonth.Start(created)
+	counters := map[counterKey]counterRow{}
+	for _, k := range []struct {
+		tenant *uuid.UUID
+		period aiusage.Period
+		start  time.Time
+	}{{nil, aiusage.PeriodDay, day}, {nil, aiusage.PeriodMonth, month}, {&tenantID, aiusage.PeriodDay, day}, {&tenantID, aiusage.PeriodMonth, month}} {
+		var c counterRow
+		if err := q.QueryRow(ctx, `
+			WITH b AS (
+			  SELECT CASE WHEN status='expired' THEN reserved_tokens ELSE input_tokens::bigint + output_tokens END AS tokens, cost_usd
+			  FROM ai_budget_calls WHERE id=$4)
+			INSERT INTO ai_budget_counters AS c (tenant_id, period, period_start, calls, used_tokens, used_cost_usd, unpriced_calls)
+			SELECT $1, $2, $3, 1, b.tokens, COALESCE(b.cost_usd, 0), CASE WHEN b.cost_usd IS NULL AND b.tokens > 0 THEN 1 ELSE 0 END FROM b
+			ON CONFLICT (tenant_id, period, period_start) DO UPDATE SET calls = c.calls + 1, used_tokens = c.used_tokens + EXCLUDED.used_tokens,
+			  used_cost_usd = c.used_cost_usd + EXCLUDED.used_cost_usd, unpriced_calls = c.unpriced_calls + EXCLUDED.unpriced_calls
+			RETURNING used_tokens, used_cost_usd::float8, alerted_80_at IS NOT NULL, alerted_100_at IS NOT NULL`,
+			k.tenant, string(k.period), k.start, id).Scan(&c.used, &c.cost, &c.alerted80, &c.alerted100); err != nil {
+			return uuid.Nil, time.Time{}, nil, err
+		}
+		counters[counterKey{k.tenant != nil, k.period}] = c
+	}
+	return tenantID, created, counters, nil
+}
+
+// chargeExpired turns every reservation past its expiry (never settled: the settle failed or the process died) into consumption
+// at its reserved value. Never dropped: an accounting write that failed must not reopen the budget. Runs under the platform
+// counter locks taken by Reserve (every writer takes those first), so touching another tenant's counters cannot deadlock.
+func chargeExpired(ctx context.Context, q platformdb.Querier) error {
+	rows, err := q.Query(ctx, `UPDATE ai_budget_calls SET status='expired', cost_usd=reserved_cost_usd, settled_at=now(),
+		reason='not settled before expiry: charged at the reserved value'
+		WHERE status='reserved' AND expires_at <= now() RETURNING id`)
+	if err != nil {
+		return err
+	}
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, _, _, err := chargeCall(ctx, q, id); err != nil {
+			return err
+		}
+		log.Printf("aiusage: reservation %s expired without settle; charged at the reserved value", id)
+	}
+	return nil
 }
 
 // Reserve: lock the four counters (platform day/month, tenant day/month — always in that order, so concurrent calls never
-// deadlock), add the live reservations, check every limit, then record either the reservation or the refusal.
+// deadlock), charge expired reservations, add the live ones, check every limit, then record either the reservation or the refusal.
 func (s *PostgresBudget) Reserve(ctx context.Context, r aiusage.ReserveRequest) (aiusage.Reservation, error) {
 	if r.TenantID == uuid.Nil || r.Feature == "" {
 		return aiusage.Reservation{}, aiusage.ErrUnattributed
 	}
 	now := s.now().UTC()
 	day, month := aiusage.PeriodDay.Start(now), aiusage.PeriodMonth.Start(now)
-	estTokens := int64(max(r.EstInputTokens, 0) + max(r.MaxOutputTokens, 0))
+	estIn, estOut := int64(max(r.EstInputTokens, 0)), int64(max(r.MaxOutputTokens, 0))
+	estTokens := estIn + estOut
 	ttl := r.TTL
 	if ttl <= 0 {
 		ttl = 5 * time.Minute
@@ -115,26 +187,35 @@ func (s *PostgresBudget) Reserve(ctx context.Context, r aiusage.ReserveRequest) 
 			VALUES (NULL,'day',$2),(NULL,'month',$3),($1,'day',$2),($1,'month',$3) ON CONFLICT DO NOTHING`, r.TenantID, day, month); err != nil {
 			return err
 		}
-		counters := map[counterKey]counterRow{}
-		rows, err := q.Query(ctx, `SELECT tenant_id IS NOT NULL, period, used_tokens, used_cost_usd::float8 FROM ai_budget_counters
-			WHERE (tenant_id IS NULL OR tenant_id = $1) AND ((period='day' AND period_start=$2) OR (period='month' AND period_start=$3))
-			ORDER BY tenant_id NULLS FIRST, period FOR UPDATE`, r.TenantID, day, month)
-		if err != nil {
+		lockCounters := func() (map[counterKey]counterRow, error) {
+			counters := map[counterKey]counterRow{}
+			rows, err := q.Query(ctx, `SELECT tenant_id IS NOT NULL, period, used_tokens, used_cost_usd::float8 FROM ai_budget_counters
+				WHERE (tenant_id IS NULL OR tenant_id = $1) AND ((period='day' AND period_start=$2) OR (period='month' AND period_start=$3))
+				ORDER BY tenant_id NULLS FIRST, period FOR UPDATE`, r.TenantID, day, month)
+			if err != nil {
+				return nil, err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var k counterKey
+				var p string
+				var c counterRow
+				if err := rows.Scan(&k.tenant, &p, &c.used, &c.cost); err != nil {
+					return nil, err
+				}
+				k.period = aiusage.Period(p)
+				counters[k] = c
+			}
+			return counters, rows.Err()
+		}
+		if _, err := lockCounters(); err != nil {
 			return err
 		}
-		for rows.Next() {
-			var k counterKey
-			var p string
-			var c counterRow
-			if err := rows.Scan(&k.tenant, &p, &c.used, &c.cost); err != nil {
-				rows.Close()
-				return err
-			}
-			k.period = aiusage.Period(p)
-			counters[k] = c
+		if err := chargeExpired(ctx, q); err != nil {
+			return err
 		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
+		counters, err := lockCounters() // re-read: charging expired reservations may have raised them
+		if err != nil {
 			return err
 		}
 		var platTok, tenTok int64
@@ -148,11 +229,17 @@ func (s *PostgresBudget) Reserve(ctx context.Context, r aiusage.ReserveRequest) 
 		if err != nil {
 			return err
 		}
-		inP, outP, priced, err := price(ctx, q, r.Provider, r.Model)
+		pin, pout, err := priceSnapshot(ctx, q, r.Provider, r.Model)
 		if err != nil {
 			return err
 		}
-		estCost := cost(inP, outP, int64(max(r.EstInputTokens, 0)), int64(max(r.MaxOutputTokens, 0)))
+		priced := pin.Valid && pout.Valid
+		var estCost float64
+		if priced {
+			if err := q.QueryRow(ctx, `SELECT (`+costExpr("$1", "$2", "$3::numeric", "$4::numeric")+`)::float8`, estIn, estOut, pin, pout).Scan(&estCost); err != nil {
+				return err
+			}
+		}
 		// platform limits first: the error names the platform when both would refuse
 		for _, l := range limits {
 			c := counters[counterKey{l.tenant, l.period}]
@@ -166,7 +253,7 @@ func (s *PostgresBudget) Reserve(ctx context.Context, r aiusage.ReserveRequest) 
 				reason = aiusage.DenyTokens
 			case l.costUSD != nil && !priced:
 				reason = aiusage.DenyPriceMissing
-			case l.costUSD != nil && c.cost+resCost+estCost > *l.costUSD+1e-9:
+			case l.costUSD != nil && c.cost+resCost+estCost > *l.costUSD:
 				reason = aiusage.DenyCost
 			}
 			if reason != "" && (denial == nil || (!l.tenant && !denial.Platform)) {
@@ -187,13 +274,15 @@ func (s *PostgresBudget) Reserve(ctx context.Context, r aiusage.ReserveRequest) 
 				fmt.Sprintf("%s %s %s", denial.Scope(), denial.Period, denial.Reason))
 			return err
 		}
-		var resCost *float64
+		var pinArg, poutArg any // nil = unpriced (NULL snapshot, NULL reserved cost)
 		if priced {
-			resCost = &estCost
+			pinArg, poutArg = pin, pout
 		}
-		return q.QueryRow(ctx, `INSERT INTO ai_budget_calls (tenant_id, feature, provider, model, status, reserved_tokens, reserved_cost_usd, expires_at)
-			VALUES ($1,$2,$3,$4,'reserved',$5,$6, now() + $7::interval) RETURNING id`,
-			r.TenantID, trim(r.Feature, 60), trim(r.Provider, 40), trim(r.Model, 100), estTokens, resCost, fmt.Sprintf("%d seconds", int(ttl.Seconds()))).Scan(&res.ID)
+		return q.QueryRow(ctx, `INSERT INTO ai_budget_calls (tenant_id, feature, provider, model, status, reserved_tokens,
+			  price_input_usd_per_mtok, price_output_usd_per_mtok, reserved_cost_usd, expires_at)
+			VALUES ($1,$2,$3,$4,'reserved',$5, $6::numeric, $7::numeric, `+costExpr("$8", "$9", "$6::numeric", "$7::numeric")+`, now() + $10::interval) RETURNING id`,
+			r.TenantID, trim(r.Feature, 60), trim(r.Provider, 40), trim(r.Model, 100), estTokens, pinArg, poutArg, estIn, estOut,
+			fmt.Sprintf("%d seconds", int(ttl.Seconds()))).Scan(&res.ID)
 	})
 	if err != nil {
 		return aiusage.Reservation{}, err
@@ -211,120 +300,111 @@ func trim(s string, n int) string {
 	return s
 }
 
-// Settle replaces the reservation by the reported usage, adds it to the four counters and reports first-time threshold crossings
-// (each also written as an audit event). A call that is no longer 'reserved' (already settled) is a no-op.
+// Settle replaces the reservation by the reported usage priced with the reservation's own price snapshot, adds it to the four
+// counters and reports first-time threshold crossings (each also written as an audit event). A call that is no longer 'reserved'
+// (already settled, or expired and charged at its reserved value) is a no-op.
 func (s *PostgresBudget) Settle(ctx context.Context, id uuid.UUID, inputTokens, outputTokens int, callErr error) ([]aiusage.Crossing, error) {
 	in, out := int64(max(inputTokens, 0)), int64(max(outputTokens, 0))
 	var crossings []aiusage.Crossing
 	err := s.system(ctx, func(ctx context.Context, q platformdb.Querier) error {
+		// platform counter locks first, like every writer (see chargeExpired)
 		var tenantID uuid.UUID
 		var created time.Time
-		var provider, model string
-		err := q.QueryRow(ctx, `SELECT tenant_id, created_at, provider, model FROM ai_budget_calls WHERE id=$1 AND status='reserved' FOR UPDATE`, id).
-			Scan(&tenantID, &created, &provider, &model)
+		err := q.QueryRow(ctx, `SELECT tenant_id, created_at FROM ai_budget_calls WHERE id=$1 AND status='reserved'`, id).Scan(&tenantID, &created)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		inP, outP, priced, err := price(ctx, q, provider, model)
-		if err != nil {
+		if _, err := q.Exec(ctx, `SELECT 1 FROM ai_budget_counters WHERE tenant_id IS NULL AND
+			((period='day' AND period_start=$1) OR (period='month' AND period_start=$2)) ORDER BY period FOR UPDATE`,
+			aiusage.PeriodDay.Start(created), aiusage.PeriodMonth.Start(created)); err != nil {
 			return err
-		}
-		var callCost *float64
-		addCost, unpriced := 0.0, 0
-		if priced {
-			c := cost(inP, outP, in, out)
-			callCost, addCost = &c, c
-		} else if in+out > 0 {
-			unpriced = 1
 		}
 		status, reason := "settled", ""
 		if callErr != nil {
 			status, reason = "released", trim(callErr.Error(), 200)
 		}
-		if _, err := q.Exec(ctx, `UPDATE ai_budget_calls SET status=$2, input_tokens=$3, output_tokens=$4, cost_usd=$5, reason=$6, settled_at=now() WHERE id=$1`,
-			id, status, in, out, callCost, reason); err != nil {
-			return err
-		}
-		day, month := aiusage.PeriodDay.Start(created), aiusage.PeriodMonth.Start(created)
-		counters := map[counterKey]counterRow{}
-		for _, k := range []struct {
-			tenant *uuid.UUID
-			period aiusage.Period
-			start  time.Time
-		}{{nil, aiusage.PeriodDay, day}, {nil, aiusage.PeriodMonth, month}, {&tenantID, aiusage.PeriodDay, day}, {&tenantID, aiusage.PeriodMonth, month}} {
-			var c counterRow
-			if err := q.QueryRow(ctx, `INSERT INTO ai_budget_counters AS c (tenant_id, period, period_start, calls, used_tokens, used_cost_usd, unpriced_calls)
-				VALUES ($1,$2,$3,1,$4,$5,$6)
-				ON CONFLICT (tenant_id, period, period_start) DO UPDATE SET calls = c.calls + 1, used_tokens = c.used_tokens + EXCLUDED.used_tokens,
-				  used_cost_usd = c.used_cost_usd + EXCLUDED.used_cost_usd, unpriced_calls = c.unpriced_calls + EXCLUDED.unpriced_calls
-				RETURNING used_tokens, used_cost_usd::float8, alerted_80_at IS NOT NULL, alerted_100_at IS NOT NULL`,
-				k.tenant, string(k.period), k.start, in+out, addCost, unpriced).Scan(&c.used, &c.cost, &c.alerted80, &c.alerted100); err != nil {
-				return err
-			}
-			counters[counterKey{k.tenant != nil, k.period}] = c
-		}
-		limits, err := loadLimits(ctx, q, tenantID)
+		tag, err := q.Exec(ctx, `UPDATE ai_budget_calls SET status=$2, input_tokens=$3::bigint, output_tokens=$4::bigint, reason=$5, settled_at=now(),
+			cost_usd = CASE WHEN price_input_usd_per_mtok IS NULL THEN NULL ELSE `+costExpr("$3::bigint", "$4::bigint", "price_input_usd_per_mtok", "price_output_usd_per_mtok")+` END
+			WHERE id=$1 AND status='reserved'`, id, status, in, out, reason)
 		if err != nil {
 			return err
 		}
-		ratios := map[counterKey]float64{}
-		for _, l := range limits {
-			k := counterKey{l.tenant, l.period}
-			c := counters[k]
-			if l.tokens != nil {
-				ratios[k] = maxRatio(ratios[k], c.used, float64(*l.tokens))
-			}
-			if l.costUSD != nil {
-				ratios[k] = maxRatioF(ratios[k], c.cost, *l.costUSD)
-			}
+		if tag.RowsAffected() == 0 { // charged as expired meanwhile
+			return nil
 		}
-		for _, k := range []counterKey{{false, aiusage.PeriodDay}, {false, aiusage.PeriodMonth}, {true, aiusage.PeriodDay}, {true, aiusage.PeriodMonth}} {
-			ratio, ok := ratios[k]
-			if !ok {
-				continue
-			}
-			c := counters[k]
-			var scope *uuid.UUID
-			if k.tenant {
-				scope = &tenantID
-			}
-			start := k.period.Start(created)
-			for _, lvl := range []struct {
-				level   int
-				at      float64
-				already bool
-				column  string
-			}{{80, 0.8, c.alerted80, "alerted_80_at"}, {100, 1.0, c.alerted100, "alerted_100_at"}} {
-				if lvl.already || ratio < lvl.at {
-					continue
-				}
-				tag, err := q.Exec(ctx, `UPDATE ai_budget_counters SET `+lvl.column+` = now() WHERE tenant_id IS NOT DISTINCT FROM $1::uuid AND period=$2 AND period_start=$3 AND `+lvl.column+` IS NULL`,
-					scope, string(k.period), start)
-				if err != nil {
-					return err
-				}
-				if tag.RowsAffected() == 0 {
-					continue
-				}
-				cr := aiusage.Crossing{Period: k.period, Level: lvl.level, Ratio: ratio}
-				if scope != nil {
-					cr.TenantID = *scope
-				}
-				crossings = append(crossings, cr)
-				meta, _ := json.Marshal(map[string]any{"period": k.period, "period_start": start.Format("2006-01-02"), "level": lvl.level, "ratio": ratio})
-				if _, err := q.Exec(ctx, `INSERT INTO audit_events (id, tenant_id, actor_id, action, resource_type, resource_id, outcome, correlation_id, metadata)
-					VALUES ($1, $2, NULL, $3, 'ai_budget', $4, 'success', $5, $6)`,
-					uuid.New(), scope, fmt.Sprintf("ai_budget.threshold_%d", lvl.level), string(k.period), uuid.NewString(), meta); err != nil {
-					return err
-				}
-			}
+		tenantID, created, counters, err := chargeCall(ctx, q, id)
+		if err != nil {
+			return err
 		}
-		return nil
+		crossings, err = crossThresholds(ctx, q, tenantID, created, counters)
+		return err
 	})
 	return crossings, err
+}
+
+// crossThresholds records the 80% / 100% crossings of the limits that apply to the counters just updated (once per period).
+func crossThresholds(ctx context.Context, q platformdb.Querier, tenantID uuid.UUID, created time.Time, counters map[counterKey]counterRow) ([]aiusage.Crossing, error) {
+	var crossings []aiusage.Crossing
+	limits, err := loadLimits(ctx, q, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	ratios := map[counterKey]float64{}
+	for _, l := range limits {
+		k := counterKey{l.tenant, l.period}
+		c := counters[k]
+		if l.tokens != nil {
+			ratios[k] = maxRatio(ratios[k], c.used, float64(*l.tokens))
+		}
+		if l.costUSD != nil {
+			ratios[k] = maxRatioF(ratios[k], c.cost, *l.costUSD)
+		}
+	}
+	for _, k := range []counterKey{{false, aiusage.PeriodDay}, {false, aiusage.PeriodMonth}, {true, aiusage.PeriodDay}, {true, aiusage.PeriodMonth}} {
+		ratio, ok := ratios[k]
+		if !ok {
+			continue
+		}
+		c := counters[k]
+		var scope *uuid.UUID
+		if k.tenant {
+			scope = &tenantID
+		}
+		start := k.period.Start(created)
+		for _, lvl := range []struct {
+			level   int
+			at      float64
+			already bool
+			column  string
+		}{{80, 0.8, c.alerted80, "alerted_80_at"}, {100, 1.0, c.alerted100, "alerted_100_at"}} {
+			if lvl.already || ratio < lvl.at {
+				continue
+			}
+			tag, err := q.Exec(ctx, `UPDATE ai_budget_counters SET `+lvl.column+` = now() WHERE tenant_id IS NOT DISTINCT FROM $1::uuid AND period=$2 AND period_start=$3 AND `+lvl.column+` IS NULL`,
+				scope, string(k.period), start)
+			if err != nil {
+				return nil, err
+			}
+			if tag.RowsAffected() == 0 {
+				continue
+			}
+			cr := aiusage.Crossing{Period: k.period, Level: lvl.level, Ratio: ratio}
+			if scope != nil {
+				cr.TenantID = *scope
+			}
+			crossings = append(crossings, cr)
+			meta, _ := json.Marshal(map[string]any{"period": k.period, "period_start": start.Format("2006-01-02"), "level": lvl.level, "ratio": ratio})
+			if _, err := q.Exec(ctx, `INSERT INTO audit_events (id, tenant_id, actor_id, action, resource_type, resource_id, outcome, correlation_id, metadata)
+				VALUES ($1, $2, NULL, $3, 'ai_budget', $4, 'success', $5, $6)`,
+				uuid.New(), scope, fmt.Sprintf("ai_budget.threshold_%d", lvl.level), string(k.period), uuid.NewString(), meta); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return crossings, nil
 }
 
 func maxRatio(cur float64, used int64, limit float64) float64 {

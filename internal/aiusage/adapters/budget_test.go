@@ -113,7 +113,7 @@ func TestBudgetTokenLimitPerTenantReservesSettlesAndRefuses(t *testing.T) {
 	}
 }
 
-func TestBudgetFailedCallFreesTheReservationAndExpiredOnesStopCounting(t *testing.T) {
+func TestBudgetFailedCallFreesTheReservationAndExpiredOnesAreCharged(t *testing.T) {
 	e := newLEnv(t)
 	e.resetPlatform()
 	op := e.operator()
@@ -137,12 +137,13 @@ func TestBudgetFailedCallFreesTheReservationAndExpiredOnesStopCounting(t *testin
 	if _, err := st.Reserve(e.ctx, rr(a, 800, 100)); err != nil {
 		t.Fatalf("a failed call must free its reservation: %v", err)
 	}
-	// a reservation of a crashed process (never settled) stops counting once expired
+	// a reservation of a crashed process (never settled) is NOT dropped once expired: it becomes consumption at its reserved
+	// value (Codex HIGH 2; see TestBudgetUnsettledReservationIsChargedAtTheReservedValueAfterExpiry)
 	if _, err := e.seed.Exec(e.ctx, `UPDATE ai_budget_calls SET expires_at = now() - interval '1 second' WHERE tenant_id=$1 AND status='reserved'`, a); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Reserve(e.ctx, rr(a, 800, 100)); err != nil {
-		t.Fatalf("an expired reservation must not block: %v", err)
+	if _, err := st.Reserve(e.ctx, rr(a, 800, 100)); !errors.Is(err, aiusage.ErrBudgetExceeded) {
+		t.Fatalf("an expired, never-settled reservation must keep counting: %v", err)
 	}
 }
 
@@ -395,4 +396,123 @@ type countingGen struct {
 func (g *countingGen) Generate(context.Context, aiports.GenerateRequest) (aiports.GenerateResponse, error) {
 	g.calls.Add(1)
 	return aiports.GenerateResponse{OutputText: "ok", InputTokens: g.in, OutputTokens: g.out}, nil
+}
+
+// Codex HIGH 1: a priced call with tokens never costs zero (rounded UP, never to zero), so many tiny calls cannot slip under a
+// US$ limit.
+func TestBudgetTinyPricedCallsNeverCostZeroAndStillHitTheCostLimit(t *testing.T) {
+	e := newLEnv(t)
+	e.resetPlatform()
+	op := e.operator()
+	a := e.tenant()
+	st := NewPostgresBudget(e.app)
+	if err := st.SetPrice(e.ctx, op, "gemini", "gemini-test", 0.01, 0.01); err != nil { // 10 tokens = US$ 0.0000001
+		t.Fatal(err)
+	}
+	if err := st.SetOperatorLimit(e.ctx, op, &a, aiusage.PeriodMonth, nil, ptrF(0.000001)); err != nil {
+		t.Fatal(err)
+	}
+	allowed := 0
+	for i := 0; i < 30; i++ {
+		res, err := st.Reserve(e.ctx, rr(a, 5, 5))
+		if errors.Is(err, aiusage.ErrBudgetExceeded) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Settle(e.ctx, res.ID, 5, 5, nil); err != nil {
+			t.Fatal(err)
+		}
+		allowed++
+	}
+	if allowed == 0 || allowed > 10 {
+		t.Fatalf("allowed %d calls of US$ 0.0000001 under a US$ 0.000001 limit (want 1..10)", allowed)
+	}
+	var minCost float64
+	if err := e.seed.QueryRow(e.ctx, `SELECT min(cost_usd)::float8 FROM ai_budget_calls WHERE tenant_id=$1 AND status='settled'`, a).Scan(&minCost); err != nil || minCost <= 0 {
+		t.Fatalf("a priced call with tokens cost %v (err %v), want > 0", minCost, err)
+	}
+}
+
+// Codex HIGH 2: a reservation never settled (settle failed, process died) is charged at its RESERVED value once expired, never
+// dropped: the ceiling cannot be crossed because an accounting write failed.
+func TestBudgetUnsettledReservationIsChargedAtTheReservedValueAfterExpiry(t *testing.T) {
+	e := newLEnv(t)
+	e.resetPlatform()
+	op := e.operator()
+	a := e.tenant()
+	st := NewPostgresBudget(e.app)
+	if err := st.SetOperatorLimit(e.ctx, op, &a, aiusage.PeriodMonth, ptrI(1000), nil); err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.Reserve(e.ctx, rr(a, 500, 200)) // 700 reserved, never settled
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.seed.Exec(e.ctx, `UPDATE ai_budget_calls SET expires_at = now() - interval '1 second' WHERE id=$1`, res.ID); err != nil {
+		t.Fatal(err)
+	}
+	// 700 is now consumption: 400 more does not fit
+	if _, err := st.Reserve(e.ctx, rr(a, 200, 200)); !errors.Is(err, aiusage.ErrBudgetExceeded) {
+		t.Fatalf("the expired reservation must still count: %v", err)
+	}
+	var used int64
+	_ = e.seed.QueryRow(e.ctx, `SELECT used_tokens FROM ai_budget_counters WHERE tenant_id=$1 AND period='month'`, a).Scan(&used)
+	if used < 700 {
+		t.Fatalf("counter = %d, want >= the 700 reserved", used)
+	}
+	var status string
+	_ = e.seed.QueryRow(e.ctx, `SELECT status FROM ai_budget_calls WHERE id=$1`, res.ID).Scan(&status)
+	if status != "expired" {
+		t.Fatalf("status = %s", status)
+	}
+	// a late settle of the charged reservation changes nothing (no double count, no refund)
+	if _, err := st.Settle(e.ctx, res.ID, 10, 10, nil); err != nil {
+		t.Fatal(err)
+	}
+	var after int64
+	_ = e.seed.QueryRow(e.ctx, `SELECT used_tokens FROM ai_budget_counters WHERE tenant_id=$1 AND period='month'`, a).Scan(&after)
+	if after != used {
+		t.Fatalf("late settle changed the counter %d -> %d", used, after)
+	}
+}
+
+// Codex MEDIUM: the settle uses the price snapshotted at reservation; changing or deleting the price meanwhile does not change it.
+func TestBudgetSettleUsesThePriceSnapshotOfTheReservation(t *testing.T) {
+	e := newLEnv(t)
+	e.resetPlatform()
+	op := e.operator()
+	a := e.tenant()
+	st := NewPostgresBudget(e.app)
+	if err := st.SetPrice(e.ctx, op, "gemini", "gemini-test", 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	r1, err := st.Reserve(e.ctx, rr(a, 10, 10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := st.Reserve(e.ctx, rr(a, 10, 10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetPrice(e.ctx, op, "gemini", "gemini-test", 100, 100); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Settle(e.ctx, r1.ID, 1_000_000, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeletePrice(e.ctx, op, "gemini", "gemini-test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Settle(e.ctx, r2.ID, 1_000_000, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []uuid.UUID{r1.ID, r2.ID} {
+		var c *float64
+		_ = e.seed.QueryRow(e.ctx, `SELECT cost_usd::float8 FROM ai_budget_calls WHERE id=$1`, id).Scan(&c)
+		if c == nil || *c != 1 {
+			t.Fatalf("cost = %v, want the snapshot price (US$ 1 for 1M input tokens)", c)
+		}
+	}
 }

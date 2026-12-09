@@ -39,7 +39,7 @@ CREATE TABLE ai_budget_counters (
   calls          INT NOT NULL DEFAULT 0 CHECK (calls >= 0),
   denied         INT NOT NULL DEFAULT 0 CHECK (denied >= 0),
   used_tokens    BIGINT NOT NULL DEFAULT 0 CHECK (used_tokens >= 0),
-  used_cost_usd  NUMERIC(14,6) NOT NULL DEFAULT 0 CHECK (used_cost_usd >= 0),
+  used_cost_usd  NUMERIC(24,12) NOT NULL DEFAULT 0 CHECK (used_cost_usd >= 0),
   unpriced_calls INT NOT NULL DEFAULT 0 CHECK (unpriced_calls >= 0), -- calls whose model had no price: their cost is not in used_cost_usd
   alerted_80_at  TIMESTAMPTZ,
   alerted_100_at TIMESTAMPTZ,
@@ -53,12 +53,18 @@ CREATE TABLE ai_budget_calls (
   feature           TEXT NOT NULL CHECK (char_length(feature) BETWEEN 1 AND 60),
   provider          TEXT NOT NULL CHECK (char_length(provider) BETWEEN 1 AND 40),
   model             TEXT NOT NULL DEFAULT '' CHECK (char_length(model) <= 100),
-  status            TEXT NOT NULL CHECK (status IN ('reserved', 'settled', 'released', 'denied')),
+  -- expired = never settled before expires_at (settle failed / process died): charged at the RESERVED value, never dropped
+  status            TEXT NOT NULL CHECK (status IN ('reserved', 'settled', 'released', 'denied', 'expired')),
   reserved_tokens   BIGINT NOT NULL DEFAULT 0 CHECK (reserved_tokens >= 0),
-  reserved_cost_usd NUMERIC(14,6) CHECK (reserved_cost_usd IS NULL OR reserved_cost_usd >= 0),
+  reserved_cost_usd NUMERIC(24,12) CHECK (reserved_cost_usd IS NULL OR reserved_cost_usd >= 0),
+  -- price snapshot taken at reservation (NULL = unpriced); the settle uses it, so a price change during the call changes nothing
+  price_input_usd_per_mtok  NUMERIC(12,6) CHECK (price_input_usd_per_mtok IS NULL OR price_input_usd_per_mtok >= 0),
+  price_output_usd_per_mtok NUMERIC(12,6) CHECK (price_output_usd_per_mtok IS NULL OR price_output_usd_per_mtok >= 0),
+  CHECK ((price_input_usd_per_mtok IS NULL) = (price_output_usd_per_mtok IS NULL)),
   input_tokens      INT NOT NULL DEFAULT 0 CHECK (input_tokens >= 0),
   output_tokens     INT NOT NULL DEFAULT 0 CHECK (output_tokens >= 0),
-  cost_usd          NUMERIC(14,6) CHECK (cost_usd IS NULL OR cost_usd >= 0), -- NULL = price unknown
+  -- NULL = price unknown. Costs keep 12 decimals and are rounded UP (a priced call with tokens never costs zero)
+  cost_usd          NUMERIC(24,12) CHECK (cost_usd IS NULL OR cost_usd >= 0),
   reason            TEXT NOT NULL DEFAULT '' CHECK (char_length(reason) <= 200),
   created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
   expires_at        TIMESTAMPTZ NOT NULL,                                   -- a reservation never settled stops counting here

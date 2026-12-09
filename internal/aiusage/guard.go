@@ -24,13 +24,15 @@ type Guard struct {
 	store   BudgetStore
 	metrics GuardMetrics
 	now     func() time.Time
+	// settleBackoff spaces the settle retries (a transient database error must not lose the real usage)
+	settleBackoff time.Duration
 }
 
 func NewGuard(store BudgetStore, metrics GuardMetrics) *Guard {
 	if metrics == nil {
 		metrics = noMetrics{}
 	}
-	return &Guard{store: store, metrics: metrics, now: time.Now}
+	return &Guard{store: store, metrics: metrics, now: time.Now, settleBackoff: 200 * time.Millisecond}
 }
 
 type noMetrics struct{}
@@ -97,9 +99,21 @@ func (w *guarded) Generate(ctx context.Context, req aiports.GenerateRequest) (ai
 	// settle even when ctx was cancelled or timed out: the reservation must be replaced by what was really consumed
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	crossings, serr := w.g.store.Settle(sctx, res.ID, resp.InputTokens, resp.OutputTokens, callErr)
+	var crossings []Crossing
+	var serr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-sctx.Done():
+			case <-time.After(time.Duration(attempt) * w.g.settleBackoff):
+			}
+		}
+		if crossings, serr = w.g.store.Settle(sctx, res.ID, resp.InputTokens, resp.OutputTokens, callErr); serr == nil || sctx.Err() != nil {
+			break
+		}
+	}
 	if serr != nil {
-		// the reservation keeps counting until it expires; the real usage of this call is then missing from the counters
+		// the reservation keeps counting and, once expired, is charged at its RESERVED value (never dropped)
 		log.Printf("aiusage: cannot settle reservation %s (tenant=%s feature=%s in=%d out=%d): %v", res.ID, req.TenantID, req.Feature, resp.InputTokens, resp.OutputTokens, serr)
 	}
 	for _, c := range crossings {

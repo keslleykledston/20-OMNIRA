@@ -140,3 +140,31 @@ func TestGuardReleasesTheReservationOnProviderErrorAndOnCancelledContext(t *test
 		t.Fatalf("settle ran on a dead context: %v", st.settleCtx)
 	}
 }
+
+type flakySettle struct {
+	fakeStore
+	fails int
+}
+
+func (s *flakySettle) Settle(ctx context.Context, id uuid.UUID, in, out int, err error) ([]Crossing, error) {
+	s.settled = append(s.settled, settleCall{id, in, out, err})
+	if s.fails > 0 {
+		s.fails--
+		return nil, errors.New("db blip")
+	}
+	return nil, nil
+}
+
+// Codex HIGH 2: a transient settle failure is retried, so the real usage is not lost.
+func TestGuardRetriesAFailedSettle(t *testing.T) {
+	st := &flakySettle{fails: 2}
+	g := NewGuard(st, nil)
+	g.settleBackoff = time.Millisecond
+	gen := &fakeGen{resp: aiports.GenerateResponse{InputTokens: 7, OutputTokens: 3}}
+	if _, err := g.Wrap(gen, "gemini", "m", time.Second).Generate(context.Background(), req()); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.settled) != 3 {
+		t.Fatalf("settle attempts = %d, want 3", len(st.settled))
+	}
+}
