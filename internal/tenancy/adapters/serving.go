@@ -105,7 +105,7 @@ func serveDelegated(w http.ResponseWriter, r *http.Request, next http.Handler, p
 		return
 	}
 	tw := platformdb.NewResponseGate(w)
-	defer tw.Send()
+	defer tw.Finish()
 	serr := platformdb.WithTenantSession(r.Context(), pool, principal.UserID, false, func(ctx context.Context) error {
 		tc, err := resolveServeContext(ctx, pool, hubID, tenantID, principal.UserID)
 		if err != nil {

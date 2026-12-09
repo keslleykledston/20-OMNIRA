@@ -57,7 +57,7 @@ func AuthorizationMiddleware(pool *pgxpool.Pool, authzSvc *application.Authoriza
 			}
 
 			tw := platformdb.NewResponseGate(w)
-			defer tw.Send()
+			defer tw.Finish()
 			sessionErr := platformdb.WithTenantSession(r.Context(), pool, principal.UserID, false, func(ctx context.Context) error {
 				// Autorizar acesso (já roda com app.current_user_id setado)
 				tenantContext, err := authzSvc.AuthorizeAccessToTenant(ctx, tenantUUID, principal.UserID)
@@ -124,7 +124,7 @@ func UserSessionMiddleware(pool *pgxpool.Pool) func(http.Handler) http.Handler {
 			}
 
 			tw := platformdb.NewResponseGate(w)
-			defer tw.Send()
+			defer tw.Finish()
 			sessionErr := platformdb.WithTenantSession(r.Context(), pool, principal.UserID, false, func(ctx context.Context) error {
 				next.ServeHTTP(tw, r.WithContext(ctx))
 				return nil

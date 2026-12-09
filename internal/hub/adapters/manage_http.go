@@ -42,7 +42,7 @@ func ManageSession(pool *pgxpool.Pool) func(http.Handler) http.Handler {
 				return
 			}
 			tw := platformdb.NewResponseGate(w)
-			defer tw.Send()
+			defer tw.Finish()
 			serr := platformdb.WithTenantSession(r.Context(), pool, principal.UserID, false, func(ctx context.Context) error {
 				tc, err := resolveManageContext(ctx, pool, hubID, tenantID, principal.UserID)
 				if err != nil {
