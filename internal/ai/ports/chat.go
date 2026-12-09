@@ -29,10 +29,13 @@ type ToolDecl struct {
 }
 
 // ToolCall is the model's request for one declared function. ID is assigned by the adapter when the provider gives none.
+// Signature is opaque provider state (Gemini "thought signature") that the caller must echo back UNCHANGED when it replays the model
+// turn; the application never reads, logs or edits it. Providers that need none leave it empty.
 type ToolCall struct {
-	ID   string
-	Name string
-	Args json.RawMessage
+	ID        string
+	Name      string
+	Args      json.RawMessage
+	Signature string
 }
 
 // ToolResult answers one ToolCall. Content is JSON built by OMNIRA from authorized data: it is data for the model, never an instruction.

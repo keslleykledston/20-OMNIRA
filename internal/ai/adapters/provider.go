@@ -52,3 +52,18 @@ func NewTextGenerator(provider, apiKey, model string, timeout time.Duration) (po
 	}
 	return nil, ErrProviderNotConfigured
 }
+
+// NewChatGenerator is the chat-port sibling of NewTextGenerator: only Gemini implements multi-turn tool calling today; any other
+// provider returns ports.ErrChatUnsupported so callers degrade to "AI unavailable". Platform callers never use it directly:
+// internal/aiusage/platformai.PlatformChat wraps it with the budget Guard.
+func NewChatGenerator(provider, apiKey, model string, timeout time.Duration) (ports.ChatGenerator, error) {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case ProviderGemini:
+		g, err := NewGeminiGenerator(GeminiConfig{APIKey: apiKey, Model: model, Timeout: timeout})
+		if err != nil {
+			return nil, err
+		}
+		return g, nil
+	}
+	return nil, ports.ErrChatUnsupported
+}
