@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react';
 import { addConversationTicketNote } from '../lib/tickets';
-import { checkConversationFollowupInCRM, readVerdictText, type FollowupRead } from '../lib/ticketFollowup';
+import { checkConversationFollowupInCRM, confirmConversationFollowupCandidate, readVerdictText, type FollowupPending, type FollowupRead } from '../lib/ticketFollowup';
 import type { DelegatedTarget } from '../lib/acting';
 import { Button } from './primitives';
 import { TicketFollowupDialog } from './TicketFollowupDialog';
+import { CrmProbableMatch } from './CrmProbableMatch';
 
 // "Adicionar nota ao chamado": registers a note on the CRM ticket the conversation is linked to (POST .../ticket/note). One request per click, never repeated by
 // this screen. The CRM gives no way to tell whether a note that timed out arrived, so that case is its own state (uncertain) with its own words, and the only
@@ -38,6 +39,10 @@ export function TicketNoteBox({ conversationId, externalTicketId, target }: { co
   const [checking, setChecking] = useState(false);
   const [readInfo, setReadInfo] = useState<FollowupRead | null>(null);
   const [checkFailed, setCheckFailed] = useState(false);
+  // the CRM item that LOOKS like the note (a probable match, never confirmed by the system) and whether the person confirmed it
+  const [pending, setPending] = useState<FollowupPending | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [confirmedByPerson, setConfirmedByPerson] = useState(false);
   // One key per note being written: a double click (or a re-click after an uncertain answer) is the SAME attempt, so the server answers instead of sending again.
   const keyRef = useRef<string>(crypto.randomUUID());
   const inFlightRef = useRef(false);
@@ -53,6 +58,8 @@ export function TicketNoteBox({ conversationId, externalTicketId, target }: { co
     setErrorKey(null);
     setAttemptId(null);
     setReadInfo(null);
+    setPending(null);
+    setConfirmedByPerson(false);
     setCheckFailed(false);
     const result = await addConversationTicketNote({ conversationId, content: text, isPrivate, idempotencyKey: keyRef.current, target });
     inFlightRef.current = false;
@@ -88,8 +95,8 @@ export function TicketNoteBox({ conversationId, externalTicketId, target }: { co
     setText(value);
   };
 
-  // "Conferir no CRM": the server READS the ticket's timeline and adopts the note only if it finds it exactly once. Nothing is sent; what it cannot prove stays
-  // uncertain and the person decides (below).
+  // "Conferir no CRM": the server READS the ticket's timeline and answers a verdict. A note that merely looks like one in the CRM is only a PROBABLE match: it stays
+  // "pendente de reconciliação" and the person confirms it (below) or decides otherwise. Nothing is sent.
   const checkInCRM = async () => {
     if (!attemptId || checking) return;
     setChecking(true);
@@ -102,11 +109,30 @@ export function TicketNoteBox({ conversationId, externalTicketId, target }: { co
       return;
     }
     setReadInfo(r.data.read ?? null);
+    setPending(r.data.pending_reconciliation ?? null);
     if (r.data.outcome === 'sent' || r.data.outcome === 'replay_sent') {
-      setPhase('sent'); // found in the CRM: it is on the ticket, there is nothing to send again
+      setPhase('sent'); // proven in the CRM: it is on the ticket, there is nothing to send again
       setText('');
       keyRef.current = crypto.randomUUID();
     }
+  };
+
+  // "Confirmo que é este": the person's explicit decision about the probable match (recorded with who and when). Nothing is sent.
+  const confirmCandidate = async () => {
+    if (!attemptId || confirming || !pending?.candidate_id) return;
+    setConfirming(true);
+    const r = await confirmConversationFollowupCandidate({ conversationId, attemptId, scope: 'followup', candidateId: pending.candidate_id, target });
+    setConfirming(false);
+    if (r.kind === 'ok' && (r.data.outcome === 'sent' || r.data.outcome === 'replay_sent')) {
+      setConfirmedByPerson(true);
+      setPhase('sent');
+      setText('');
+      keyRef.current = crypto.randomUUID();
+      return;
+    }
+    setPending(null);
+    setReadInfo(null);
+    setCheckFailed(true); // the candidate is not the current one (or the CRM state changed): read again
   };
 
   // The person checked the ticket in the CRM and wants it sent again: an explicit new attempt.
@@ -177,18 +203,28 @@ export function TicketNoteBox({ conversationId, externalTicketId, target }: { co
 
       <div aria-live="polite">
         {sending && <p className="mt-2 text-xs text-text-secondary">Enviando nota ao CRM…</p>}
-        {phase === 'sent' && !readInfo && <p className="mt-2 text-xs text-status-success">Nota enviada ao chamado.</p>}
-        {phase === 'sent' && readInfo && <p className="mt-2 text-xs text-status-success">{readVerdictText(readInfo)}</p>}
+        {phase === 'sent' && confirmedByPerson && <p className="mt-2 text-xs text-status-success">Você confirmou que a nota está no chamado. Nada foi enviado de novo.</p>}
+        {phase === 'sent' && !confirmedByPerson && !readInfo && <p className="mt-2 text-xs text-status-success">Nota enviada ao chamado.</p>}
+        {phase === 'sent' && !confirmedByPerson && readInfo && <p className="mt-2 text-xs text-status-success">{readVerdictText(readInfo)}</p>}
         {phase === 'rejected' && <p className="mt-2 text-xs text-status-danger">O CRM recusou a nota. Nada foi gravado no chamado.</p>}
         {phase === 'in_progress' && <p className="mt-2 text-xs text-status-warning">Esta nota ainda está sendo enviada. Aguarde um instante.</p>}
         {phase === 'duplicate' && <p className="mt-2 text-xs text-status-warning">Esta mesma nota acabou de ser enviada a este chamado. Não foi enviada de novo.</p>}
         {phase === 'error' && errorKey && <p className="mt-2 text-xs text-status-danger">{ERROR_TEXT[errorKey] ?? 'Não foi possível enviar a nota.'}</p>}
         {phase === 'uncertain' && (
           <div className="mt-2 rounded-control border border-status-warning-border bg-status-warning-soft p-2 text-xs text-status-warning" role="alert">
-            <p className="font-semibold">Resultado incerto</p>
+            <p className="font-semibold">Pendente de reconciliação (resultado incerto)</p>
             <p className="mt-1">Não foi possível confirmar se a nota chegou. Confira o chamado no CRM antes de reenviar.</p>
             {readInfo && <p className="mt-1" data-testid="note-read-verdict">{readVerdictText(readInfo)}</p>}
-            {checkFailed && <p className="mt-1">Não foi possível ler o chamado no CRM agora. Confira lá antes de reenviar.</p>}
+            {pending?.verdict === 'probable_match' && pending.candidate_id && (
+              <CrmProbableMatch
+                candidateAt={pending.candidate_at}
+                candidateChars={pending.candidate_chars}
+                busy={confirming || checking}
+                onConfirm={() => void confirmCandidate()}
+                noun="registro"
+              />
+            )}
+            {checkFailed && <p className="mt-1">Não foi possível concluir a conferência agora. Confira o chamado no CRM antes de reenviar.</p>}
             <div className="mt-2 flex flex-wrap gap-2">
               {attemptId && (
                 <Button type="button" size="sm" variant="secondary" isLoading={checking} disabled={checking} onClick={() => void checkInCRM()}>
