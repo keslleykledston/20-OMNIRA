@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { test, type Browser, type BrowserContext } from '@playwright/test';
-import { crmCreateTicket, ctl, enableCopilotPanel, env, eventually, expect, geminiRequests, geminiReset, geminiScript, openCopilotTab, person, session, setup, shot, sql, T, apiOf, type Api } from './support';
+import { crmCreateTicket, ctl, enableCopilotPanel, enterInstanceAndOpen, env, eventually, expect, geminiRequests, geminiReset, geminiScript, openCopilotTab, person, session, setup, shot, sql, T, apiOf, type Api } from './support';
 
 // CP.05 — the Copilot journeys, REAL browser (Chromium) + REAL backend (scripts/e2e-journeys.sh --copilot: PostgreSQL with FORCE RLS, NATS, Keycloak OIDC, omnira-api,
 // omnira-worker, the built web app). SIMULATED: Gemini, the K3G CRM, WhatsApp (WAHA) and clamd (web/e2e-journeys/fake-providers.mjs). NOT covered here: a real
@@ -32,8 +32,16 @@ const functionResults = (reqs: any[]) => JSON.stringify(reqs.flatMap((r) => r.bo
 const auditCount = (action: string, extra = '') => Number(sql(`SELECT count(*) FROM audit_events WHERE tenant_id='${env.ta}' AND action='${action}' ${extra}`));
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
+/** Types the question in the panel and presses send (works with or without the quick-question chips, which only show on an empty session). */
+const askInPanel = async (page: import('@playwright/test').Page, text: string) => {
+  await page.getByLabel('Assistência privada ao agente', { exact: true }).fill(text);
+  await page.getByRole('button', { name: 'Enviar pergunta ao Copiloto' }).click();
+};
+
 test.afterAll(async () => { for (const c of ctxs) await c.close().catch(() => {}); });
-test.beforeEach(async () => { await geminiReset(); await ctl('/crm/mode', { down: false }); await ctl('/gemini/mode', { down: false }); });
+// the ticket-open notice of CJ00 already went to the customer: only a NEW send during a journey could be the assistant's
+let sends0 = 0;
+test.beforeEach(async () => { sends0 = (await ctl('/waha/sends')).length; await geminiReset(); await ctl('/crm/mode', { down: false }); await ctl('/gemini/mode', { down: false }); });
 
 test('CJ00 preparação: linha WhatsApp (WAHA simulado), conversa do cliente, CRM K3G simulado conectado, chamado e empresa ligados à conversa', async ({ browser }) => {
   cls(2);
@@ -110,8 +118,9 @@ test('CJ02 atendimento delegado pelo Hub: o agente do Hub usa o MESMO Copiloto n
   const mine = await agent.api.get(`${A}/conversations/${s.conv}/copilot/session`);
   expect(JSON.stringify(mine.body)).not.toContain('queda total de internet.');
   // browser: the same panel inside the Hub's context (delegated flag + acting tab)
-  await enableCopilotPanel(hub.page, { acting: { hub: env.hub, tenant: env.ta, name: 'ISP Roraima' } });
-  await openCopilotTab(hub.page, s.conv!);
+  await enableCopilotPanel(hub.page, { delegated: true });
+  await enterInstanceAndOpen(hub.page, 'ISP Roraima', 'Cliente Jornada');
+  await openCopilotTab(hub.page, null);
   await expect(hub.page.getByText('Assistência privada ao agente · sessão deste atendimento')).toBeVisible();
   await shot(hub.page, 'cj02-painel-copiloto-hub-delegado');
 });
@@ -125,7 +134,7 @@ test('CJ03 conversa individual + pergunta contextual (navegador): o modelo consu
   await geminiScript(answer(`O cliente relata queda total desde ontem. [[ref:message:${inbound.id}]]`, [{ name: 'get_recent_messages', args: {} }]));
   await enableCopilotPanel(agent.page);
   const panel = await openCopilotTab(agent.page, s.conv!);
-  await agent.page.getByRole('button', { name: 'O que o cliente pede?' }).click();
+  await askInPanel(agent.page, 'O que o cliente pede?');
   await expect(panel.getByText('O cliente relata queda total desde ontem.')).toBeVisible({ timeout: 30_000 });
   await shot(agent.page, 'cj03-pergunta-contextual');
   const reqs = await geminiRequests();
@@ -136,7 +145,7 @@ test('CJ03 conversa individual + pergunta contextual (navegador): o modelo consu
   const stored = (await agent.api.get(`${A}/conversations/${s.conv}/copilot/session`)).body;
   expect(stored.messages.find((m: any) => m.role === 'assistant').sources.length).toBeGreaterThan(0);
   // the assistant answer never became a customer message
-  expect((await ctl('/waha/sends')).length).toBe(0);
+  expect((await ctl('/waha/sends')).length).toBe(sends0);
 });
 
 test('CJ04 grupo com participantes: o Copiloto lê a conversa do grupo e identifica quem falou', async ({ browser }) => {
@@ -182,7 +191,7 @@ test('CJ06 consulta de chamado: o modelo lista os chamados da empresa e abre um,
   await geminiScript(answer(`Há o chamado #${s.ticket} aberto para a empresa. [[ref:ticket:${s.ticket}]]`, [{ name: 'list_company_tickets', args: { scope: 'active' } }, { name: 'get_ticket', args: { external_id: s.ticket } }]));
   await enableCopilotPanel(agent.page);
   const panel = await openCopilotTab(agent.page, s.conv!);
-  await agent.page.getByRole('button', { name: 'Há chamado aberto?' }).click();
+  await askInPanel(agent.page, 'Há chamado aberto?');
   await expect(panel.getByText(`Há o chamado #${s.ticket} aberto`)).toBeVisible({ timeout: 30_000 });
   await shot(agent.page, 'cj06-consulta-chamado');
   const crmReqs: any[] = await ctl('/crm/requests');
@@ -211,13 +220,13 @@ test('CJ08 proposta de nota privada: o modelo só PREPARA; nada vai ao CRM nem a
   await geminiScript(answer('Preparei uma nota privada no chamado para você revisar.', [{ name: 'propose_ticket_followup', args: { external_ticket_id: s.ticket, text: 'Cliente confirmou queda total; aguardando técnico.', private: true } }]));
   await enableCopilotPanel(agent.page);
   const panel = await openCopilotTab(agent.page, s.conv!);
-  await agent.page.getByRole('button', { name: 'Quais pendências existem?' }).click();
+  await askInPanel(agent.page, 'Quais pendências existem?');
   const card = panel.getByRole('region', { name: 'Proposta de ação' }).or(panel.locator('section[aria-label="Proposta de ação"]')).first();
   await expect(card).toBeVisible({ timeout: 30_000 });
   await expect(card).toContainText('Cliente confirmou queda total');
   await shot(agent.page, 'cj08-proposta-nota-privada');
   expect((await ctl('/crm/notes')).length, 'nothing written before the human confirms').toBe(notesBefore);
-  expect((await ctl('/waha/sends')).length).toBe(0);
+  expect((await ctl('/waha/sends')).length).toBe(sends0);
   const props = (await agent.api.get(`${A}/conversations/${s.conv}/copilot/session`)).body.proposals;
   expect(props.some((p: any) => p.kind === 'ticket_followup' && p.state === 'proposed')).toBe(true);
 });
@@ -260,7 +269,7 @@ test('CJ10 anexo autorizado sob demanda: o modelo pede UMA imagem da conversa; e
   expect(inline.length, 'exactly one file was sent, in the turn after the tool result').toBe(1);
   expect(inline[0].mimeType).toBe('image/png');
   expect(reqs[0].inline.length, 'the first call (before the model asked) carries no media').toBe(0);
-  expect((await ctl('/waha/sends')).length, 'nothing was sent to the customer').toBe(0);
+  expect((await ctl('/waha/sends')).length, 'nothing was sent to the customer').toBe(sends0);
 });
 
 test('CJ11 mídia recusada: de outra conversa ou em quarentena/infectada o modelo recebe recusa e NENHUM byte sai', async ({ browser }) => {

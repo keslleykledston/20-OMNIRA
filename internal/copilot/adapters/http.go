@@ -185,7 +185,13 @@ func (h *Handler) Status(w http.ResponseWriter, r *http.Request) {
 		state = "unavailable"
 	}
 	_ = rc
-	writeJSON(w, http.StatusOK, map[string]any{"state": state, "modalities": []string{"text"}, "video_on_demand": false})
+	// what the assistant can look at in THIS server: text always; the conversation's own images, PDFs, audio and short video only on request (the model asks, one file at a
+	// time) and only while the media switch is on. "video_on_demand" stays false: no video is ever sent unless the model asks for that one message.
+	modalities := []string{"text"}
+	if state == "ok" && h.svc.MediaEnabled() {
+		modalities = append(modalities, "image", "document", "audio", "video")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"state": state, "modalities": modalities, "video_on_demand": false})
 }
 
 func (h *Handler) GetSession(w http.ResponseWriter, r *http.Request) {

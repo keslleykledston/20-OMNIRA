@@ -18,17 +18,19 @@ export const geminiScript = (replies: unknown[]) => ctl('/gemini/script', { repl
 export const geminiRequests = async (): Promise<any[]> => (await fetch(`${env.ctl}/gemini/requests`, { method: 'POST', body: '{}' })).json();
 export const geminiReset = () => ctl('/gemini/reset');
 
-/** The Copilot panel flag is a per-browser opt-in of the web app (localStorage); `acting` makes the tab work as the Hub agent inside that instance. */
-export async function enableCopilotPanel(page: Page, opts: { acting?: { hub: string; tenant: string; name: string } } = {}) {
+/** The Copilot panel flags are per-browser opt-ins of the web app (localStorage). `delegated` also opts into the Hub-delegated Copilot (the tab still has to enter the instance through the UI). */
+export async function enableCopilotPanel(page: Page, opts: { delegated?: boolean } = {}) {
   await page.addInitScript((o) => {
     localStorage.setItem('omnira.copilot.panel', '1');
-    if (o.acting) {
-      localStorage.setItem('omnira.copilot.delegated', '1');
-      localStorage.setItem('tenantId', o.acting.tenant);
-      localStorage.setItem('actingHub', o.acting.hub);
-      localStorage.setItem('actingName', o.acting.name);
-    }
+    if (o.delegated) localStorage.setItem('omnira.copilot.delegated', '1');
   }, opts);
+}
+
+/** The Hub agent works INSIDE an instance the way a person does: Conversas > the instance of the Hub in the operations list > the conversation. */
+export async function enterInstanceAndOpen(page: Page, instanceName: string, contactName: string) {
+  await page.goto('/inbox');
+  await page.getByText(instanceName, { exact: false }).first().click({ timeout: 30_000 });
+  await page.getByText(contactName).first().click({ timeout: 30_000 });
 }
 
 const SHOTS = process.env.COPILOT_SHOTS_DIR ?? `${process.env.E2E_OUT ?? '/tmp'}/screens`;
@@ -38,8 +40,8 @@ export async function shot(page: Page, name: string) {
 }
 
 /** Panel > tab "Copiloto" of the conversation, in the real browser. */
-export async function openCopilotTab(page: Page, conv: string) {
-  await page.goto(`/inbox?conversation_id=${conv}`);
+export async function openCopilotTab(page: Page, conv: string | null) {
+  if (conv) await page.goto(`/inbox?conversation_id=${conv}`);
   const panel = page.getByTestId('copilot-panel');
   const details = page.getByRole('button', { name: 'Abrir detalhes do atendimento' });
   await expect(details.or(panel).first()).toBeVisible({ timeout: 30_000 });
