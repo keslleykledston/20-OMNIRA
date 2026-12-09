@@ -47,6 +47,7 @@ test('CJ00 preparação: linha WhatsApp (WAHA simulado), conversa do cliente, CR
     contacts: [{ id: 'c-1', name: 'Cliente Jornada', phone: `+${CUSTOMER}`, email: '', companyId: '7001' }] });
   const crm = await admin.api.post(`${A}/channels/connections`, { provider: 'k3g_crm', inputs: { base_url: env.crm, token: env.crmToken } });
   expect(crm.status, JSON.stringify(crm.body)).toBe(201);
+  expect((await admin.api.post(`${A}/channels/connections/${crm.body.id}/test`)).status).toBe(200);
   expect((await say('Oi, estou sem internet desde ontem')).status).toBe(200);
   const agent = await open(browser, 'AGENT1');
   const conv = await eventually('conversation', async () => (await agent.api.get(`${A}/inbox/conversations?limit=100`)).body?.items ?? [], (i: any[]) => i.some((c) => c.contact_phone === `+${CUSTOMER}`));

@@ -208,7 +208,8 @@ if [ "$COPILOT" = 1 ]; then
   # CP.05: platform AI = the simulated Gemini (the base URL override is honoured only with OMNIRA_ENV=test); every Copilot flag ON for the first phase
   COMMON+=(OMNIRA_AI_ENABLED=true OMNIRA_AI_PROVIDER=gemini OMNIRA_AI_API_KEY=fake-e2e-gemini-key OMNIRA_AI_MODEL=gemini-fake OMNIRA_AI_GEMINI_BASE_URL="http://127.0.0.1:$GEMPORT")
   COPILOT_ON=(OMNIRA_COPILOT_WORKSPACE_ENABLED=true OMNIRA_COPILOT_DELEGATED_ENABLED=true OMNIRA_COPILOT_MEDIA_ENABLED=true)
-  psql_o -c "INSERT INTO ai_budget_limits (tenant_id, set_by, period, max_tokens) VALUES (NULL, 'operator', 'month', 5000000)" >/dev/null
+  # the guard refuses a model it has no price for ("OMNIRA does not invent prices"): a synthetic price for the simulated model, platform token limit 5M/month
+  psql_o -c "INSERT INTO ai_model_prices (provider, model, input_usd_per_mtok, output_usd_per_mtok) VALUES ('gemini', 'gemini-fake', 0.10, 0.40)" -c "INSERT INTO ai_budget_limits (tenant_id, set_by, period, max_tokens) VALUES (NULL, 'operator', 'month', 5000000)" >/dev/null
 fi
 start_api() {
   env "${COMMON[@]}" "$@" OMNIRA_AUTH_MODE=oidc OMNIRA_AUTH_ISSUER="$ISSUER" OMNIRA_AUTH_CLIENT_ID=omnira-web OMNIRA_AUTH_AUDIENCE=omnira-web OMNIRA_AUTH_CLIENT_SECRET="$CLIENT_SECRET" \
