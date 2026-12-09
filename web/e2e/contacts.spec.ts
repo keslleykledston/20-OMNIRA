@@ -14,7 +14,7 @@ async function login(page: Page, email: string) {
 test('list shows a real contact and opens its detail', async ({ page }) => {
   await login(page, ADMIN)
   await page.goto('/contacts')
-  await expect(page.getByRole('heading', { name: 'Contatos' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Pessoas', level: 1 })).toBeVisible() // the contacts page is titled "Pessoas" (contacts + internal team)
 
   const row = page.getByRole('row', { name: /Maria Souza/ })
   await expect(row).toBeVisible()
@@ -34,5 +34,5 @@ test('detail back link returns to the contacts list', async ({ page }) => {
 
   await page.getByRole('button', { name: 'Contatos' }).click()
   await expect(page).toHaveURL(/\/contacts$/)
-  await expect(page.getByRole('heading', { name: 'Contatos' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Pessoas', level: 1 })).toBeVisible() // the contacts page is titled "Pessoas" (contacts + internal team)
 })
