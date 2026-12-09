@@ -7,7 +7,9 @@ INSERT INTO users(id,external_subject,email,status) VALUES
  ON CONFLICT DO NOTHING;
 INSERT INTO tenants(id,legal_name,status) VALUES
  ('11111111-1111-1111-1111-111111111111','E2E Co','active'),
- ('22222222-aaaa-aaaa-aaaa-aaaaaaaaaaaa','Other Tenant','active') ON CONFLICT DO NOTHING;
+ ('22222222-aaaa-aaaa-aaaa-aaaaaaaaaaaa','Other Tenant','active')
+ -- the compose seed service (tools/seed-dev.sql) creates 1111 first as 'Test Company LTDA'; the specs expect these names
+ ON CONFLICT (id) DO UPDATE SET legal_name = EXCLUDED.legal_name;
 INSERT INTO memberships(tenant_id,user_id,role_id,status)
  SELECT '11111111-1111-1111-1111-111111111111','22222222-2222-2222-2222-222222222222',id,'active' FROM roles WHERE key='tenant_agent' AND tenant_id IS NULL
  ON CONFLICT DO NOTHING;

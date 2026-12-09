@@ -18,6 +18,11 @@ export OMNIRA_DB_NAME=omnira_cr POSTGRES_PASSWORD="$(rand)" OMNIRA_APP_DB_PASSWO
 export OMNIRA_CREDENTIALS_KEY="$(head -c 32 /dev/urandom | base64)"
 WK="$(rand)"; export WAHA_API_KEY="$WK" OMNIRA_WAHA_API_KEY="$WK" OMNIRA_WAHA_ENABLED=true
 export OMNIRA_PUBLIC_BASE_URL=http://api:8080   # WAHA reaches the API by service name: real webhook path
+# Invitation e-mail: the API sends to the compose `mailpit` service (dev profile) and the invitation-email spec reads it through
+# Mailpit's HTTP API on a published port (a container cannot reach a port opened on a firewalled host; the reverse works).
+MAILPIT_PORT=$(free_port)
+export OMNIRA_SMTP_HOST=mailpit OMNIRA_SMTP_PORT=1025 OMNIRA_SMTP_TLS=none OMNIRA_SMTP_FROM=no-reply@omnira.test
+export OMNIRA_WEB_BASE_URL="http://127.0.0.1:$WEB_PORT"   # the link in the e-mail points at the web container
 
 OVR="$(mktemp --suffix=.yml)"
 cat > "$OVR" <<YML
@@ -31,6 +36,7 @@ services:
   web:      { container_name: !reset null, ports: !override ["127.0.0.1:$WEB_PORT:80"] }
   waha:     { container_name: !reset null }
   valkey:   { container_name: !reset null, ports: !override [] }
+  mailpit:  { container_name: !reset null, ports: !override ["127.0.0.1:$MAILPIT_PORT:8025"] }
 YML
 DC=(docker compose -p $P -f docker-compose.yml -f "$OVR" --profile dev --profile whatsapp-unofficial)
 cleanup() {
@@ -42,8 +48,8 @@ die() { echo "ERROR: $*" >&2; "${DC[@]}" ps -a 2>&1 | tail -12; "${DC[@]}" logs 
 [ -d web/node_modules ] || die "run npm ci in web/ first"
 docker image inspect devlikeapro/waha:gows-2026.8.2 >/dev/null 2>&1 || docker pull -q devlikeapro/waha:gows-2026.8.2 >/dev/null || die "cannot get the WAHA image"
 
-echo "== compose up (postgres, nats, migrate, api, worker, web, waha)"
-"${DC[@]}" up -d --build --wait --wait-timeout 240 api worker web waha >"$OVR.up.log" 2>&1 || { tail -20 "$OVR.up.log"; die "compose up"; }
+echo "== compose up (postgres, nats, migrate, api, worker, web, waha, mailpit)"
+"${DC[@]}" up -d --build --wait --wait-timeout 240 api worker web waha mailpit >"$OVR.up.log" 2>&1 || { tail -20 "$OVR.up.log"; die "compose up"; }
 echo "== migrations applied by the migrate service"
 "${DC[@]}" logs migrate 2>&1 | grep -E "applying 000027|up to date" | tail -2
 PGC=$("${DC[@]}" ps -q postgres)
@@ -70,7 +76,7 @@ for path in / "$(curl -s "http://127.0.0.1:$WEB_PORT/" | grep -o '/assets/[^"]*\
 done
 echo "== playwright against the compose stack"
 (cd web && E2E_DB=$OMNIRA_DB_NAME E2E_PG_CONTAINER="$PGC" E2E_BASE_URL="http://127.0.0.1:$WEB_PORT" E2E_API_URL="http://127.0.0.1:$API_PORT" \
-  E2E_WAHA_URL=http://127.0.0.1:1 E2E_WAHA_KEY=x npx playwright test -c playwright.inbox.config.ts)
+  E2E_WAHA_URL=http://127.0.0.1:1 E2E_WAHA_KEY=x E2E_MAILPIT_URL=http://127.0.0.1:$MAILPIT_PORT npx playwright test -c playwright.inbox.config.ts)
 RC=$?
 [ $RC -ne 0 ] && { echo "--- api"; "${DC[@]}" logs --tail 20 api; echo "--- worker"; "${DC[@]}" logs --tail 10 worker | grep -v '^.*published'; }
 exit $RC
