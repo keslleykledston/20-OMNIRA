@@ -19,7 +19,7 @@ segurança/biometria) não foi ligado nesta fatia: o fluxo aceita uma etapa com 
 - **Só o Keycloak tem segundo fator.** Nenhum código, segredo TOTP ou tela de 2FA no OMNIRA. Recursos nativos do Keycloak 25:
   required action `CONFIGURE_TOTP`, fluxo de navegador `omnira-browser-mfa` com subfluxos condicionais (`Condition - user role`,
   `Condition - user configured`, `OTP Form`), grupo `omnira-mfa-required` que carrega o papel de realm `omnira-mfa-required`, e o mapeador
-  AMR no cliente `omnira-web` (`amr: ["pwd","otp"]`).
+  AMR nos clientes `omnira-web` e `omnira-mobile` (quando existe) (`amr: ["pwd","otp"]`).
 - **Fluxo `omnira-browser-mfa`** (criado por `deploy/keycloak/configure-2fa.sh`):
   cookie (SSO) | redirecionador de IdP | formulários: usuário+senha, depois
   (a) quem tem o papel `omnira-mfa-required`: código sempre (registra na hora se não tiver);
@@ -33,8 +33,9 @@ segurança/biometria) não foi ligado nesta fatia: o fluxo aceita uma etapa com 
   do grupo: mais rígido, nunca mais fraco, e sem corrida entre telas.
 - **`OMNIRA_AUTH_ADMIN_MFA`** (api): `off` (padrão; nada muda) | `sync` (põe administradores no grupo; nunca bloqueia) | `enforce` (sync e
   confere o token). Exige `OMNIRA_AUTH_MODE=oidc` e o provisionador (`OMNIRA_INVITE_PROVISION_LOGIN=true`); senão a api não sobe.
-- **Decisão sobre `amr`/`acr` (rotas administrativas).** O OMNIRA não lê o token a cada requisição: o token só existe no callback, que cria a
-  sessão opaca. Por isso a conferência é **no callback**, uma vez por login, e não por rota. Em `enforce`, um administrador cujo token não
+- **Decisão sobre `amr`/`acr` (rotas administrativas).** No navegador o OMNIRA não lê o token a cada requisição: o token só existe
+  no callback, que cria a sessão opaca. Por isso, para o navegador, a conferência é **no callback**, uma vez por login, e não por rota
+  (Bearer e app: ver "Uma regra, todas as portas"). Em `enforce`, um administrador cujo token não
   traz `otp` em `amr` não ganha sessão: o navegador é mandado de volta ao Keycloak com `prompt=login` (agora o fluxo pede o código, porque a
   conta acabou de entrar no grupo), **no máximo duas vezes**: cadastrar o autenticador (`CONFIGURE_TOTP`, uma ação obrigatória) não põe
   `otp` no `amr` no Keycloak 25, então quem ainda não tinha autenticador digita o primeiro código na segunda volta. Se ainda vier sem código
@@ -46,9 +47,20 @@ segurança/biometria) não foi ligado nesta fatia: o fluxo aceita uma etapa com 
   com as referências `pwd`/`otp` gravadas nas etapas do fluxo) é preservado no SSO (provado). Armadilha achada no teste: sem
   `default.reference.maxAge` nas etapas, o Keycloak 25 só conta a etapa feita no mesmo segundo do token (o `amr` vinha vazio ou só com
   `otp`); o script grava o máximo da sessão SSO do realm (36000 s) e corrige um fluxo antigo ao rodar de novo.
-- **Lacuna conhecida.** Quem vira administrador com uma sessão do OMNIRA já aberta continua nela até ela acabar (no máximo
-  `OMNIRA_SESSION_MAX_LIFETIME`, hoje 10 h) ou ser revogada; o código passa a ser pedido no login seguinte. Para cortar na hora: revogar
-  sessões (abaixo).
+- **Uma regra, todas as portas** (`adminMFAGate`, `oidc_admin_mfa.go`). Além do callback do navegador, a mesma função vale para:
+  - **token OIDC como Bearer** (ferramentas, scripts; `Middleware`/`WebMiddleware`): em `enforce`, token de administrador sem `otp` no
+    `amr` recebe **403 `admin_mfa_required`** em toda requisição (um token *password grant* do Keycloak não traz `otp`: é exatamente o
+    atalho que isso fecha). Agente passa como antes. Um token com `otp` não custa consulta; sem `otp`, uma consulta por requisição.
+    Nenhuma chamada ao Keycloak por requisição (a entrada no grupo acontece nos logins).
+  - **login do app** (`POST /api/v1/auth/mobile/token`): sincroniza o grupo e, em `enforce`, administrador sem `otp` recebe 403
+    `{"error":"admin_mfa_required"}` e nenhuma instalação; o app abre o login de novo (o Keycloak agora pede o código).
+  - **uso e renovação da sessão do app**: a instalação guarda se o login provou o segundo fator (`auth_families.second_factor_at`,
+    migration 000226). Quem entrou no app como agente e virou administrador recebe 403 `admin_mfa_required` no **próximo uso** do access
+    token e no **refresh** (o refresh recusado não gasta o token; se o papel sair, volta a funcionar). Instalações anteriores à migration
+    contam como "sem segundo fator": administradores entram de novo no app uma vez.
+- **Lacuna conhecida (só navegador).** Quem vira administrador com uma sessão **do navegador** já aberta continua nela até ela acabar (no
+  máximo `OMNIRA_SESSION_MAX_LIFETIME`, hoje 10 h) ou ser revogada; o código passa a ser pedido no login seguinte. Para cortar na hora:
+  revogar sessões (abaixo). Também um stream SSE já aberto do app só cai quando o access token (15 min) expira.
 
 ## Peças versionadas
 
@@ -56,7 +68,8 @@ segurança/biometria) não foi ligado nesta fatia: o fluxo aceita uma etapa com 
 |---|---|
 | `deploy/keycloak/configure-2fa.sh` | `status` / `prepare` / `enforce` / `rollback`, idempotente, com backup do realm antes de mudar |
 | `deploy/nginx/keycloak-public-locations.conf`, `keycloak-proxy-params.conf` | o que o nginx público abre e fecha no host do Keycloak |
-| `internal/platform/authn/oidc_admin_mfa.go`, `oidc.go` | modo, conferência no callback, `action=totp` |
+| `internal/platform/authn/oidc_admin_mfa.go`, `oidc.go` | modo, a regra única (`adminMFAGate`), callback, Bearer, `action=totp` |
+| `internal/platform/authn/mobile.go`, `device_store.go`, `migrations/000226_*` | regra no login, uso e refresh do app |
 | `internal/platform/authn/postgres.go` (`RequiresAdminMFA`) | quem é administrador |
 | `internal/tenancy/adapters/keycloak_mfa.go` (`RequireMFA`) | entra no grupo |
 | `web/src/pages/PasswordChangePage.tsx` | botão "Configurar verificação em duas etapas" |
@@ -77,7 +90,8 @@ Variáveis do `configure-2fa.sh` no destino: `KEYCLOAK_CONTAINER=omnira-keycloak
    /opt/omnira/private/keycloak-backups/keycloak-$(date -u +%Y%m%dT%H%M%SZ).dump` (0600). O script grava sozinho o export parcial do
    realm (papéis, grupos, clientes, fluxos; segredos mascarados) antes de cada mudança.
 2. **Código.** Implantar a api com `OMNIRA_AUTH_ADMIN_MFA=off` (padrão): nada muda.
-3. **`configure-2fa.sh status`, depois `prepare`.** Cria papel, grupo, política TOTP, fluxo (não ligado) e o claim `amr`. Login de todos
+3. **`configure-2fa.sh status`, depois `prepare`.** Cria papel, grupo, política TOTP, fluxo (não ligado) e o claim `amr` (`omnira-web` e,
+   se existir, `omnira-mobile`; outro nome: `OMNIRA_MOBILE_CLIENT`). Login de todos
    continua igual (o fluxo do realm ainda é `browser`). `status` deve terminar com `flow=ok browserFlow=browser`.
 4. **O operador primeiro.** O dono/operador registra o próprio autenticador: OMNIRA > Alterar senha > **Configurar verificação em duas
    etapas** (ou `https://auth.../realms/omnira/account/` > Signing in). Sai e entra de novo: o Keycloak já pede o código (o fluxo padrão
@@ -86,15 +100,19 @@ Variáveis do `configure-2fa.sh` no destino: `KEYCLOAK_CONTAINER=omnira-keycloak
 6. **`OMNIRA_AUTH_ADMIN_MFA=sync`** no `.env` (append com `printf >>`, backup antes) e recriar a api. A cada login de administrador o log diz
    `put in the two-step group`. Conferir quem já entrou: console > Groups > `omnira-mfa-required` > Members (ou `configure-2fa.sh status`,
    campo `members`). Avisar os administradores: "no próximo login o OMNIRA vai pedir para cadastrar um autenticador no celular".
-7. **`configure-2fa.sh enforce`.** Liga o fluxo. A partir daí, membros do grupo: senha + código (cadastram na hora se ainda não têm).
+7. **`configure-2fa.sh enforce`.** Grava o fluxo de navegador atual no atributo do realm `omnira2faPreviousBrowserFlow` (e confere
+   que gravou) e só então liga o fluxo. A partir daí, membros do grupo: senha + código (cadastram na hora se ainda não têm).
    Testar com uma conta administradora de teste em janela anônima.
 8. **Depois de todos os administradores ativos terem entrado ao menos uma vez:** `OMNIRA_AUTH_ADMIN_MFA=enforce` e recriar a api. Agora o
    OMNIRA também recusa sessão de administrador sem código (pega quem tinha sessão SSO antiga ou foi promovido sem estar no grupo).
 9. **nginx** (seção abaixo).
 
 **Rollback** (qualquer passo, em minutos, sem perder dados), nesta ordem: (1) `OMNIRA_AUTH_ADMIN_MFA=off` (ou `sync`) e recriar a api;
-(2) `configure-2fa.sh rollback` (volta o fluxo `browser`; quem registrou autenticador continua dando o código, pelo fluxo padrão; quem não
-registrou entra só com senha). Na ordem inversa, uma api ainda em `enforce` mandaria administradores sem código de volta à tela de login.
+(2) `configure-2fa.sh rollback` (volta o fluxo **gravado pelo `enforce`** em `omnira2faPreviousBrowserFlow`, não um nome fixo; quem
+registrou autenticador continua dando o código, pelo fluxo padrão; quem não registrou entra só com senha). Se o registro não existe (realm
+ligado por uma versão antiga do script, atributo apagado) ou aponta para um fluxo que não existe mais, o rollback **para sem mudar nada**
+e diz o comando manual: ver o campo `browserFlow` no export do realm feito antes do `enforce` (`realm-omnira-before-2fa-enforce-*.json`)
+e `kcadm.sh update realms/omnira -s browserFlow=<fluxo>`. Na ordem inversa, uma api ainda em `enforce` mandaria administradores sem código de volta à tela de login.
 Papel, grupo e fluxo sem uso não mudam nada e podem ficar. Para voltar ao estado exato anterior: o dump do passo 1.
 
 ## Console e realm `master` fora do nginx público
@@ -152,16 +170,55 @@ outro caminho, aplicar o mesmo snippet nele.
 - Depois: trocar a senha (e-mail `UPDATE_PASSWORD`), remover o autenticador se o celular foi o comprometido, reativar
   (`person reactivate`).
 
-### Acesso administrativo emergencial (break-glass) — documentado, não criado
-- Uma conta no realm **master** só para emergência (`breakglass-<aaaamm>`), papel `admin`, senha longa aleatória e TOTP obrigatório
-  (required action `CONFIGURE_TOTP` no primeiro login; o fluxo padrão do master pede o código a quem registrou). Também ligar
+### Acesso administrativo emergencial (break-glass) — documentado, não criado em produção
+Uma conta de emergência **desligada por padrão**. Não existe porta dos fundos ligada: a conta só abre algo nos minutos em que alguém a liga,
+e cada passo fica nos eventos do Keycloak.
+
+**Criar (uma vez, só com ordem do dono)**
+- Realm **master**, usuário `breakglass-<aaaamm>`, papel `admin`, senha longa aleatória, **`enabled=false`** desde a criação. Ligar
   `bruteForceProtected` no master.
-- Senha e semente/QR guardados **offline** (envelope lacrado no cofre, ou cofre de senhas offline com dois responsáveis); nunca em
-  repositório, chat, e-mail ou `.env`.
-- Só alcançável pela rede interna: com o nginx acima, o master e o console não existem de fora; o caminho é o túnel SSH ao host
+  ```
+  kcadm.sh create users -r master -s username=breakglass-<aaaamm> -s enabled=false
+  kcadm.sh add-roles -r master --uusername breakglass-<aaaamm> --rolename admin
+  kcadm.sh set-password -r master --username breakglass-<aaaamm>      # pede a senha no terminal; nunca na linha de comando
+  ```
+- Senha guardada **offline** (envelope lacrado no cofre, ou cofre de senhas offline com dois responsáveis); nunca em repositório, chat,
+  e-mail ou `.env`. O TOTP é registrado no primeiro uso (required action `CONFIGURE_TOTP` na conta) e a semente vai para o mesmo cofre.
+- Só alcançável pela rede interna: com o nginx abaixo, o master e o console não existem de fora; o caminho é o túnel SSH ao host
   (`ssh -L 8888:127.0.0.1:8888 omnira-remoto`), exigindo a chave SSH de quem opera.
-- Uso: registrar no chamado quem, quando e por quê; ao terminar, trocar a senha e regenerar o TOTP da conta, e guardar de novo. Revisar a
-  cada 6 meses (login de teste pelo túnel).
+
+**Usar: ligar → usar → desligar e trocar**
+1. Abrir chamado: quem, quando, por quê; avisar o dono.
+2. **Ligar**, por quem ainda tem admin do master: `kcadm.sh update users/<id> -r master -s enabled=true`
+   (`kcadm.sh get users -r master -q username=breakglass-<aaaamm> --fields id,enabled`).
+   Se nenhum admin do master funciona (o motivo do break-glass): com acesso root ao host, no banco do Keycloak
+   `UPDATE user_entity SET enabled = true WHERE username = 'breakglass-<aaaamm>' AND realm_id = (SELECT id FROM realm WHERE name = 'master');`
+   e `docker restart omnira-keycloak` (o cache de usuários do Keycloak não vê a mudança direta no banco). **Este caminho por SQL NÃO foi
+   executado** no teste (o Keycloak descartável usa banco embutido); o caminho por kcadm foi.
+3. Usar pelo túnel, só para o necessário.
+4. **Desligar e trocar** no mesmo atendimento: `kcadm.sh update users/<id> -r master -s enabled=false`;
+   `kcadm.sh set-password -r master --username breakglass-<aaaamm>`; apagar a credencial `otp` (`kcadm.sh get users/<id>/credentials -r
+   master`, depois `delete users/<id>/credentials/<cred-id>`) e repor `CONFIGURE_TOTP` (`-s 'requiredActions=["CONFIGURE_TOTP"]'`);
+   `kcadm.sh create users/<id>/logout -r master`. Nova senha no cofre. Fechar o chamado com os eventos (abaixo).
+5. Revisar a cada 6 meses: ligar, login de teste pelo túnel, desligar, trocar (mesmo roteiro).
+
+**Eventos e alerta** (Realm settings > Events, nos realms `master` **e** `omnira`)
+- Ligar eventos de login e de admin, com detalhes e retenção de 90 dias:
+  ```
+  kcadm.sh update realms/master -s eventsEnabled=true -s eventsExpiration=7776000 -s adminEventsEnabled=true \
+    -s adminEventsDetailsEnabled=true \
+    -s 'enabledEventTypes=["LOGIN","LOGIN_ERROR","CODE_TO_TOKEN","LOGOUT","UPDATE_TOTP","REMOVE_TOTP","UPDATE_PASSWORD","RESET_PASSWORD"]'
+  ```
+  (o mesmo em `realms/omnira`). Para alerta por log, os eventos também saem no log do container com
+  `KC_SPI_EVENTS_LISTENER_JBOSS_LOGGING_SUCCESS_LEVEL=info` (listener `jboss-logging`, já padrão do realm).
+- O que vigiar (consulta: `kcadm.sh get events -r master -q user=<id>`, `kcadm.sh get admin-events -r master`):
+  - **qualquer** `LOGIN` ou `LOGIN_ERROR` da conta `breakglass-*` (fora de um chamado aberto = incidente);
+  - evento de admin `UPDATE users/<id do break-glass>` (alguém ligou a conta) e `ACTION .../reset-password`;
+  - `LOGIN_ERROR` em rajada em qualquer conta do master (força bruta; `bruteForceProtected` bloqueia, o alerta avisa);
+  - no realm `omnira`: `REMOVE_TOTP`, `DELETE users/<id>/credentials/*` (autenticador removido por admin), mudanças de
+    `authentication/*` e de `browserFlow` (alguém desligando o 2FA).
+- Sem monitor ligado a isso hoje: a recomendação é um job (cron do host ou o monitor já usado) que rode as duas consultas acima a cada 5 min
+  e avise pelo canal de alertas. **NÃO EXECUTADO** em produção; provado só que os eventos são gravados (Keycloak descartável).
 - O admin de dia a dia do master (o de `KEYCLOAK_ADMIN`) também deve registrar TOTP (passo 5 da implantação).
 
 ## Evidência (2026-12-08, worktree `simp/keycloak-2fa`)
@@ -169,7 +226,9 @@ outro caminho, aplicar o mesmo snippet nele.
 Preenchida com os resultados reais das execuções; ver a entrega da fatia.
 
 ## Riscos e limites
-- Sessão aberta antes da promoção vale até expirar (lacuna acima).
+- Sessão **do navegador** aberta antes da promoção vale até expirar (lacuna acima); as do app são recusadas no uso seguinte.
+- `enforce` recusa tokens Bearer de administradores sem `otp`: um script que usa *password grant* com conta administradora para de
+  funcionar (uso esperado: contas de serviço não administradoras ou tokens com código).
 - A sincronização com o grupo depende do provisionador; em `sync`, uma falha só gera log e é refeita no próximo login.
 - `enforce` com o realm sem o fluxo (`rollback` feito mas a api ainda em `enforce`) faz administradores voltarem à tela de login: o rollback é
   sempre nos dois lados (script e variável), na ordem: primeiro `OMNIRA_AUTH_ADMIN_MFA=sync/off`, depois `configure-2fa.sh rollback`.

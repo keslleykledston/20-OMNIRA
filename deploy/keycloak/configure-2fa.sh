@@ -5,12 +5,15 @@
 #   configure-2fa.sh prepare   creates what 2FA needs WITHOUT changing anyone's sign-in:
 #                                realm role + group omnira-mfa-required (the group carries the role; OMNIRA puts administrators in it),
 #                                required action CONFIGURE_TOTP enabled, TOTP policy (6 digits, 30 s, SHA1: every authenticator app),
-#                                the flow omnira-browser-mfa (NOT bound), the AMR claim ("pwd", "otp") on the client omnira-web
-#   configure-2fa.sh enforce   binds omnira-browser-mfa as the realm's browser flow (after prepare). From the next sign-in:
+#                                the flow omnira-browser-mfa (NOT bound), the AMR claim ("pwd", "otp") on the client omnira-web and,
+#                                when it exists, on the app client omnira-mobile (OMNIRA checks amr on both)
+#   configure-2fa.sh enforce   records the realm's current browser flow (realm attribute omnira2faPreviousBrowserFlow), then binds
+#                                omnira-browser-mfa as the realm's browser flow (after prepare). From the next sign-in:
 #                                members of omnira-mfa-required: password + code; without an authenticator yet, they register one
 #                                right there (CONFIGURE_TOTP) - nobody is locked out, the password still opens the way to the setup;
 #                                everybody else: password, plus a code only if they chose to register an authenticator
-#   configure-2fa.sh rollback  binds the built-in "browser" flow again (sign-in as before; registered authenticators are kept)
+#   configure-2fa.sh rollback  binds again the browser flow enforce recorded (sign-in as before; registered authenticators are kept).
+#                                STOPS, changing nothing, when that record is missing or names a flow that no longer exists
 #
 # Before prepare/enforce/rollback a partial export of the realm (roles, groups, clients, flows; no users, no secrets in clear text
 # beyond what Keycloak masks) goes to $KEYCLOAK_BACKUP_DIR. Users and credentials are backed up with the Keycloak database (pg_dump),
@@ -19,7 +22,7 @@
 #
 # Environment: KEYCLOAK_CONTAINER (omnira-keycloak), KEYCLOAK_INTERNAL_URL (http://localhost:8888, as seen inside the container),
 # KEYCLOAK_ADMIN_PW_FILE (~/.config/omnira/keycloak-master-admin.pw), KEYCLOAK_ADMIN_USER (default: $KEYCLOAK_ADMIN of the container),
-# KEYCLOAK_REALM (omnira), KEYCLOAK_BACKUP_DIR (./backups/keycloak), OMNIRA_WEB_CLIENT (omnira-web).
+# KEYCLOAK_REALM (omnira), KEYCLOAK_BACKUP_DIR (./backups/keycloak), OMNIRA_WEB_CLIENT (omnira-web), OMNIRA_MOBILE_CLIENT (omnira-mobile).
 set -euo pipefail
 ACTION=${1:-status}
 case "$ACTION" in status|prepare|enforce|rollback) ;; *) echo "usage: $0 status|prepare|enforce|rollback" >&2; exit 2;; esac
@@ -30,6 +33,7 @@ KC_URL=${KEYCLOAK_INTERNAL_URL:-http://localhost:8888}
 REALM=${KEYCLOAK_REALM:-omnira}
 BACKUP_DIR=${KEYCLOAK_BACKUP_DIR:-$ROOT/backups/keycloak}
 WEB_CLIENT=${OMNIRA_WEB_CLIENT:-omnira-web}
+MOBILE_CLIENT=${OMNIRA_MOBILE_CLIENT:-omnira-mobile}
 CFG=/tmp/kc-2fa-$$.cfg
 cleanup() { docker exec "$KC" rm -f "$CFG" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
@@ -46,10 +50,11 @@ if [ "$ACTION" != status ]; then
   echo "realm backup (partial export, no users): $BACKUP"
 fi
 
-python3 - "$KC" "$CFG" "$REALM" "$WEB_CLIENT" "$ACTION" <<'PY'
+python3 - "$KC" "$CFG" "$REALM" "$WEB_CLIENT" "$ACTION" "$MOBILE_CLIENT" <<'PY'
 import json, subprocess, sys
 
-container, cfg, realm, web_client, action = sys.argv[1:6]
+container, cfg, realm, web_client, action, mobile_client = sys.argv[1:7]
+PREVIOUS = "omnira2faPreviousBrowserFlow"  # realm attribute: the browser flow enforce replaced, what rollback binds again
 ROLE = GROUP = "omnira-mfa-required"
 FLOW = "omnira-browser-mfa"
 FORMS, REQUIRED_SUB, OPTIONAL_SUB = "omnira-mfa-forms", "omnira-mfa-admins", "omnira-mfa-optional"
@@ -231,14 +236,18 @@ def ensure_totp():
 
 
 def ensure_amr():
-    clients = get(f"clients?clientId={web_client}")
-    if not clients:
-        stop(f"client {web_client} not found")
-    cid = clients[0]["id"]
-    if not any(m.get("protocolMapper") == "oidc-amr-mapper" for m in get(f"clients/{cid}/protocol-mappers/models") or []):
-        create(f"clients/{cid}/protocol-mappers/models", {"name": "amr", "protocol": "openid-connect", "protocolMapper": "oidc-amr-mapper",
-               "config": {"id.token.claim": "true", "access.token.claim": "true", "introspection.token.claim": "true"}})
-        print(f"client {web_client}: amr claim added")
+    for client, required in ((web_client, True), (mobile_client, False)):
+        clients = get(f"clients?clientId={client}")
+        if not clients:
+            if required:
+                stop(f"client {client} not found")
+            print(f"client {client}: not in the realm (app sign-in not configured) - skipped")
+            continue
+        cid = clients[0]["id"]
+        if not any(m.get("protocolMapper") == "oidc-amr-mapper" for m in get(f"clients/{cid}/protocol-mappers/models") or []):
+            create(f"clients/{cid}/protocol-mappers/models", {"name": "amr", "protocol": "openid-connect", "protocolMapper": "oidc-amr-mapper",
+                   "config": {"id.token.claim": "true", "access.token.claim": "true", "introspection.token.claim": "true"}})
+            print(f"client {client}: amr claim added")
 
 
 def status():
@@ -258,10 +267,26 @@ if action == "status":
     status()
     sys.exit(0)
 
+def previous_flow():
+    return ((get(f"realms/{realm}").get("attributes") or {}).get(PREVIOUS) or "").strip()
+
+
 if action == "rollback":
-    if get(f"realms/{realm}").get("browserFlow") != "browser":
-        update(f"realms/{realm}", {"browserFlow": "browser"})
-    print("browser flow: built-in 'browser' (2FA no longer asked; registered authenticators kept)")
+    current = get(f"realms/{realm}").get("browserFlow")
+    if current != FLOW:
+        print(f"browser flow: {current} - 2FA flow not bound, nothing to roll back")
+        status()
+        sys.exit(0)
+    prev = previous_flow()
+    if not prev or prev == FLOW:
+        stop(f"no record of the browser flow enforce replaced (realm attribute {PREVIOUS}); nothing changed. Check the realm backup "
+             f"taken before enforce (field browserFlow) and bind it by hand: kcadm.sh update realms/{realm} -s browserFlow=<flow>")
+    if not flow_exists(prev):
+        stop(f"the recorded browser flow {prev!r} no longer exists; nothing changed. Bind one by hand: "
+             f"kcadm.sh update realms/{realm} -s browserFlow=<flow>")
+    update(f"realms/{realm}", {"browserFlow": prev})
+    update(f"realms/{realm}", {"attributes": {PREVIOUS: ""}})
+    print(f"browser flow: {prev} again (2FA no longer asked; registered authenticators kept)")
     status()
     sys.exit(0)
 
@@ -282,8 +307,17 @@ if signature() != EXPECTED:
          + json.dumps(signature(), indent=1))
 ensure_amr_configs()
 print(f"flow {FLOW}: structure ok")
-if action == "enforce" and get(f"realms/{realm}").get("browserFlow") != FLOW:
-    update(f"realms/{realm}", {"browserFlow": FLOW})
-    print(f"browser flow: {FLOW} (2FA required for the group {GROUP})")
+if action == "enforce":
+    current = get(f"realms/{realm}").get("browserFlow")
+    if current != FLOW:
+        # recorded FIRST, and read back: without it rollback would not know what to bind again
+        update(f"realms/{realm}", {"attributes": {PREVIOUS: current}})
+        if previous_flow() != current:
+            stop(f"could not record the current browser flow {current!r} in realm attribute {PREVIOUS}; nothing bound")
+        print(f"previous browser flow recorded: {current} (realm attribute {PREVIOUS})")
+        update(f"realms/{realm}", {"browserFlow": FLOW})
+        print(f"browser flow: {FLOW} (2FA required for the group {GROUP})")
+    elif not previous_flow():
+        print(f"WARNING: {FLOW} already bound but no previous browser flow recorded ({PREVIOUS}); rollback will STOP until it is set")
 status()
 PY

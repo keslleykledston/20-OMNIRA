@@ -114,7 +114,8 @@ def kc_sign_in(b, email, password, *, secret=None, new_password=None, kc_action=
     form = urllib.parse.urlencode({"grant_type": "authorization_code", "code": code, "redirect_uri": REDIRECT, "client_id": "omnira-web",
                                    "client_secret": CLIENT_SECRET}).encode()
     with urllib.request.urlopen(f"{ISSUER}/protocol/openid-connect/token", form, timeout=30) as r:
-        return res, kb.jwt_claims(json.load(r)["id_token"])
+        res["id_token"] = json.load(r)["id_token"]
+        return res, kb.jwt_claims(res["id_token"])
 
 
 def configure(action):
@@ -127,10 +128,31 @@ def configure(action):
     return out.returncode, out.stdout + out.stderr
 
 
+def realm():
+    return adm("GET", "")[1]
+
+
+def configure_once(action):
+    out = subprocess.run(args.configure + " " + action, shell=True, capture_output=True, text=True)
+    return out.returncode, out.stdout + out.stderr
+
+
+PREVIOUS_ATTR = "omnira2faPreviousBrowserFlow"
+CUSTOM_FLOW = "lab-browser-custom"
+
+
 def keycloak_scenarios():
     pw = "Lab1" + uuid.uuid4().hex[:10]
+    # the realm runs a browser flow of its own before 2FA: rollback must give THAT one back, not the built-in "browser"
+    if not any(f["alias"] == CUSTOM_FLOW for f in adm("GET", "/authentication/flows")[1]):
+        st, _, _ = adm("POST", "/authentication/flows/browser/copy", {"newName": CUSTOM_FLOW})
+        assert st == 201, st
+    st, _, _ = adm("PUT", "", {"browserFlow": CUSTOM_FLOW})
+    assert st == 204, st
     rc, out = configure("enforce")
     check("configure-2fa.sh enforce", rc == 0 and "browserFlow=omnira-browser-mfa" in out, out.strip().splitlines()[-1] if out.strip() else "")
+    check("enforce recorded the browser flow it replaced", (realm().get("attributes") or {}).get(PREVIOUS_ATTR) == CUSTOM_FLOW,
+          str((realm().get("attributes") or {}).get(PREVIOUS_ATTR)))
 
     agent, agent_id = new_user("agent", pw)
     res, claims = kc_sign_in(kb.Browser(), agent, pw)
@@ -201,7 +223,8 @@ def keycloak_scenarios():
     # rollback: nobody locked out; a group member who never registered signs in with the password alone
     late, late_id = new_user("late-admin", pw, group=True)
     rc, out = configure("rollback")
-    check("configure-2fa.sh rollback", rc == 0 and "browserFlow=browser" in out)
+    check("configure-2fa.sh rollback gives back the recorded flow", rc == 0 and f"browserFlow={CUSTOM_FLOW}" in out
+          and realm().get("browserFlow") == CUSTOM_FLOW, out.strip().splitlines()[-1] if out.strip() else "")
     res, claims = kc_sign_in(kb.Browser(), late, pw)
     check("after rollback: an administrator without an authenticator signs in with the password", res["pages"] == ["login"] and claims,
           str(res["pages"]))
@@ -210,6 +233,17 @@ def keycloak_scenarios():
           str(res["pages"]))
     rc, out = configure("enforce")
     check("configure-2fa.sh enforce again (idempotent)", rc == 0 and "browserFlow=omnira-browser-mfa" in out)
+    # without the record, rollback refuses and changes nothing
+    adm("PUT", "", {"attributes": {PREVIOUS_ATTR: ""}})
+    rc, out = configure_once("rollback")
+    check("rollback without the recorded flow: STOP, nothing changed", rc != 0 and "STOP" in out
+          and realm().get("browserFlow") == "omnira-browser-mfa", out.strip().splitlines()[-1] if out.strip() else "")
+    # a recorded flow that was deleted: same refusal
+    adm("PUT", "", {"attributes": {PREVIOUS_ATTR: "lab-flow-that-was-deleted"}})
+    rc, out = configure_once("rollback")
+    check("rollback to a flow that no longer exists: STOP, nothing changed", rc != 0 and "STOP" in out
+          and realm().get("browserFlow") == "omnira-browser-mfa", out.strip().splitlines()[-1] if out.strip() else "")
+    adm("PUT", "", {"attributes": {PREVIOUS_ATTR: CUSTOM_FLOW}})
 
 
 # ---------------------------------------------------------------- OMNIRA (real API) ----------------------------------------------------------------
@@ -277,6 +311,31 @@ def omnira_scenarios():
     st, _ = omnira_session(b0)
     check("session from before the promotion is still open (known gap, ends at its lifetime or by revocation)", st == 200, str(st))
 
+    # Bearer: a Keycloak ID token (audience omnira-web) presented to the API. The same rule as the callback.
+    def bearer_me(token):
+        req = urllib.request.Request(f"{args.omnira}/api/v1/me", headers={"Authorization": "Bearer " + token})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status, r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    bagent, _ = new_user("o-bearer", pw)
+    omnira_sign_in(kb.Browser(), bagent, pw)
+    membership(bagent, "tenant_agent")
+    res, claims = kc_sign_in(kb.Browser(), bagent, pw)
+    st, body = bearer_me(res["id_token"])
+    check("OMNIRA Bearer: agent token without a code is accepted", st == 200 and claims.get("amr") == ["pwd"], f"{st} amr={claims.get('amr')}")
+    sql(f"""UPDATE memberships SET role_id=(SELECT id FROM roles WHERE key='tenant_admin' AND tenant_id IS NULL)
+            WHERE tenant_id='{tenant}' AND user_id=(SELECT id FROM users WHERE lower(email)=lower('{bagent}'));""")  # promoted, token in hand
+    st, body = bearer_me(res["id_token"])
+    check("OMNIRA Bearer: the same token after a promotion to administrator is refused (403 admin_mfa_required)",
+          st == 403 and "admin_mfa_required" in body, f"{st} {body[:120]}")
+    res, claims = kc_sign_in(kb.Browser(), admin, pw, secret=secret)
+    st, body = bearer_me(res["id_token"])
+    check("OMNIRA Bearer: administrator token with the code is accepted", st == 200 and "otp" in (claims.get("amr") or []),
+          f"{st} amr={claims.get('amr')}")
+
     # new administrator: pending invitation + temporary password (what the invitation prepares at Keycloak)
     newadmin, newadmin_id = new_user("o-newadmin", pw, temporary=True)
     creator = sql(f"SELECT u.id FROM users u WHERE lower(u.email)=lower('{admin}');")
@@ -328,7 +387,60 @@ def omnira_scenarios():
     check("the agent can no longer sign in at Keycloak", res["final"] is None or "login" not in res["pages"][-1:], str(res["pages"]))
 
 
+# ------------------------------------------------- break-glass (docs/ops/KEYCLOAK-2FA.md) -------------------------------------------------
+def master(method, path, body=None):
+    req = urllib.request.Request(f"{KC}/admin/realms/master{path}", method=method, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Authorization": "Bearer " + admin_token(), "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read()
+            return r.status, (json.loads(raw) if raw else None), r.headers
+    except urllib.error.HTTPError as e:
+        return e.code, None, e.headers
+
+
+def master_grant(user, password):
+    form = urllib.parse.urlencode({"grant_type": "password", "client_id": "admin-cli", "username": user, "password": password}).encode()
+    try:
+        with urllib.request.urlopen(f"{KC}/realms/master/protocol/openid-connect/token", form, timeout=30) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def break_glass_scenario():
+    """The emergency account exists DISABLED; enable -> use -> disable + rotate, every step in the master realm's events."""
+    st, _, _ = master("PUT", "", {"eventsEnabled": True, "eventsExpiration": 7776000, "adminEventsEnabled": True,
+                                  "adminEventsDetailsEnabled": True,
+                                  "enabledEventTypes": ["LOGIN", "LOGIN_ERROR", "CODE_TO_TOKEN", "LOGOUT", "UPDATE_TOTP", "REMOVE_TOTP",
+                                                        "UPDATE_PASSWORD", "RESET_PASSWORD"]})
+    check("master realm: login and admin events on", st == 204, str(st))
+    name, pw1, pw2 = "breakglass-lab-" + uuid.uuid4().hex[:6], "Bg1" + uuid.uuid4().hex, "Bg2" + uuid.uuid4().hex
+    st, _, h = master("POST", "/users", {"username": name, "enabled": False, "credentials": [{"type": "password", "value": pw1, "temporary": False}]})
+    assert st == 201, st
+    uid = h["Location"].rsplit("/", 1)[1]
+    _, role, _ = master("GET", "/roles/admin")
+    master("POST", f"/users/{uid}/role-mappings/realm", [role])
+    check("break-glass created disabled: its password opens nothing", master_grant(name, pw1) in (400, 401))
+    master("PUT", f"/users/{uid}", {"enabled": True})
+    check("break-glass enabled: it works", master_grant(name, pw1) == 200)
+    master("PUT", f"/users/{uid}", {"enabled": False})
+    master("PUT", f"/users/{uid}/reset-password", {"type": "password", "value": pw2, "temporary": False})
+    check("break-glass disabled and rotated: neither the old nor the new password opens anything",
+          master_grant(name, pw1) in (400, 401) and master_grant(name, pw2) in (400, 401))
+    _, events, _ = master("GET", f"/events?user={uid}&max=50")
+    types = sorted({e["type"] for e in events or []})
+    check("login events of the break-glass account recorded (LOGIN, LOGIN_ERROR)", {"LOGIN", "LOGIN_ERROR"} <= set(types), str(types))
+    _, admin_events, _ = master("GET", "/admin-events?max=200")
+    mine = [e for e in admin_events or [] if e.get("resourcePath", "").startswith(f"users/{uid}")]
+    ops = sorted({(e["operationType"], e["resourcePath"].replace(uid, "<id>")) for e in mine})
+    check("admin events: creation, enabling/disabling and password reset of the account recorded",
+          ("CREATE", "users/<id>") in ops and ("UPDATE", "users/<id>") in ops and ("ACTION", "users/<id>/reset-password") in ops, str(ops))
+    master("DELETE", f"/users/{uid}")
+
+
 keycloak_scenarios()
+break_glass_scenario()
 if args.omnira:
     omnira_scenarios()
 print(f"\n{'FAILED: ' + ', '.join(FAILS) if FAILS else 'ALL PASS'}")

@@ -3,7 +3,8 @@
 # SAME scripts production runs (scripts/keycloak-provisioner-setup.sh, deploy/keycloak/configure-2fa.sh), then scenarios driven by a
 # minimal HTTP browser with real TOTP codes (scripts/test-keycloak-2fa.py). With E2E=1 (default) it also builds and starts the real OMNIRA
 # API (throwaway Postgres + NATS, production migrator, OMNIRA_AUTH_ADMIN_MFA=enforce) pointed at that Keycloak. Leaves nothing behind.
-# Never touches the development or production services. Usage: scripts/test-keycloak-2fa.sh   (E2E=0: Keycloak scenarios only)
+# Never touches the development or production services. Usage: scripts/test-keycloak-2fa.sh   (E2E=0: Keycloak scenarios only;
+# CONFIGURE_SCRIPT=<path>: run the scenarios against another version of configure-2fa.sh, e.g. to see a new check fail first)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ID=$$
@@ -46,7 +47,7 @@ echo "== realm changes with the production scripts"
 install -m 600 /dev/null "$WORK/env"
 ENV_FILE="$WORK/env" KEYCLOAK_ADMIN_PW_FILE="$WORK/admin.pw" KEYCLOAK_CONTAINER="$KC" KEYCLOAK_INTERNAL_URL="http://localhost:$PORT" \
   KEYCLOAK_BACKUP_DIR="$WORK" scripts/keycloak-provisioner-setup.sh | tail -1
-CONFIGURE="KEYCLOAK_ADMIN_PW_FILE=$WORK/admin.pw KEYCLOAK_CONTAINER=$KC KEYCLOAK_INTERNAL_URL=http://localhost:$PORT KEYCLOAK_BACKUP_DIR=$WORK deploy/keycloak/configure-2fa.sh"
+CONFIGURE="KEYCLOAK_ADMIN_PW_FILE=$WORK/admin.pw KEYCLOAK_CONTAINER=$KC KEYCLOAK_INTERNAL_URL=http://localhost:$PORT KEYCLOAK_BACKUP_DIR=$WORK ${CONFIGURE_SCRIPT:-deploy/keycloak/configure-2fa.sh}"
 eval "$CONFIGURE status" 2>/dev/null
 eval "$CONFIGURE prepare" 2>/dev/null | sed 's/^/  /'
 eval "$CONFIGURE prepare" 2>/dev/null | grep -q '^flow omnira-browser-mfa: structure ok' && echo "prepare run twice: idempotent"
