@@ -174,6 +174,15 @@ func main() {
 		if oidcErr != nil {
 			log.Fatalf("OIDC configuration error: %v", oidcErr)
 		}
+		// Two-step verification for administrators (docs/ops/KEYCLOAK-2FA.md): ONE rule on every door - browser callback, Bearer token,
+		// app login, each use and refresh of an app session. config.Validate guarantees the provisioner (invitationLogins) for sync/enforce.
+		mfaMode, mfaErr := authn.ParseAdminMFAMode(cfg.AuthAdminMFA)
+		if mfaErr != nil {
+			log.Fatalf("OIDC configuration error: %v", mfaErr)
+		}
+		if mfaMode != authn.AdminMFAOff {
+			oidcAuth.WithAdminMFA(mfaMode, resolver)
+		}
 		var apiAuthenticator authn.Authenticator = oidcAuth
 		var mobile *authn.MobileHandler
 		var devices authn.DeviceStore
@@ -186,17 +195,17 @@ func main() {
 			}
 			mobile = authn.NewMobileHandler(mobileAuth, discovery, resolver, devices, cfg.AuthIssuer,
 				authn.MobileConfig{ClientID: cfg.MobileClientID, RedirectURIs: cfg.MobileRedirectURIs})
-			apiAuthenticator = authn.NewDeviceAuthenticator(oidcAuth, devices)
+			deviceAuth := authn.NewDeviceAuthenticator(oidcAuth, devices)
+			if mfaMode != authn.AdminMFAOff {
+				mobile.WithAdminMFA(mfaMode, resolver, invitationLogins)
+				deviceAuth.WithAdminMFA(mfaMode, resolver)
+			}
+			apiAuthenticator = deviceAuth
 			log.Printf("Native app credentials enabled (client %s, %d redirect URI(s))", cfg.MobileClientID, len(cfg.MobileRedirectURIs))
 		}
 		oidcHandler := authn.NewOIDCHandler(oidcAuth, discovery, resolver, sessionStore, cfg.AuthIssuer,
 			cfg.AuthClientID, cfg.AuthClientSecret, cfg.AuthRedirectURL, cfg.AuthPostLoginURL, cfg.AuthCookieSecure).WithSessionLifetime(sessionIdle, sessionMax)
-		mfaMode, mfaErr := authn.ParseAdminMFAMode(cfg.AuthAdminMFA)
-		if mfaErr != nil {
-			log.Fatalf("OIDC configuration error: %v", mfaErr)
-		}
 		if mfaMode != authn.AdminMFAOff {
-			// config.Validate guarantees the provisioner (invitationLogins) for sync/enforce
 			oidcHandler.WithAdminMFA(mfaMode, resolver, invitationLogins)
 			log.Printf("admin two-step verification: %s (Keycloak group omnira-mfa-required)", mfaMode)
 		}

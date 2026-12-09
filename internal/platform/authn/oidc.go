@@ -119,6 +119,7 @@ type OIDCAuthenticator struct {
 	resolver OIDCIdentityResolver
 	mu       sync.RWMutex
 	keys     map[string]*rsa.PublicKey
+	mfa      adminMFAGate // administrator rule on Bearer tokens (WithAdminMFA)
 }
 
 func NewOIDCAuthenticator(ctx context.Context, issuer, audience string, client *http.Client, resolver OIDCIdentityResolver) (*OIDCAuthenticator, OIDCDiscovery, error) {
@@ -201,8 +202,14 @@ func (a *OIDCAuthenticator) refreshKeys(ctx context.Context) error {
 }
 
 func (a *OIDCAuthenticator) Verify(ctx context.Context, tokenString string) (*Principal, error) {
-	principal, _, _, err := a.verify(ctx, tokenString)
-	return principal, err
+	principal, claims, _, err := a.verify(ctx, tokenString)
+	if err != nil {
+		return nil, err
+	}
+	if !a.mfa.passes(ctx, principal.UserID, "", claims.usedSecondFactor()) {
+		return nil, ErrAdminMFARequired
+	}
+	return principal, nil
 }
 
 func (a *OIDCAuthenticator) VerifyIDToken(ctx context.Context, tokenString, expectedNonce string) (*oidcClaims, time.Time, error) {
@@ -306,9 +313,7 @@ type OIDCHandler struct {
 	secureCookie bool
 	sessionTTL   time.Duration
 	sessionMax   time.Duration
-	mfaMode      AdminMFAMode
-	mfaPolicy    AdminMFAPolicy
-	mfaEnroller  MFAEnroller
+	mfa          adminMFAGate
 }
 
 func NewOIDCHandler(auth *OIDCAuthenticator, discovery OIDCDiscovery, resolver OIDCIdentityResolver, sessionStore SessionStore, issuer, clientID, clientSecret, redirectURL, postLoginURL string, secureCookie bool) *OIDCHandler {

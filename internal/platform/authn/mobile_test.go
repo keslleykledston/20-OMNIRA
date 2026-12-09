@@ -37,6 +37,7 @@ type fakeIdP struct {
 	issuer     string
 	callCount  int
 	redirectTo string // when set, the token endpoint answers 307 to this URL
+	amr        []string
 }
 
 func newFakeIdP(t *testing.T) *fakeIdP {
@@ -66,7 +67,7 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 				w.WriteHeader(f.status)
 				return
 			}
-			claims := oidcClaims{Nonce: f.nonce, Azp: f.azp, RegisteredClaims: jwt.RegisteredClaims{
+			claims := oidcClaims{Nonce: f.nonce, Azp: f.azp, AMR: f.amr, RegisteredClaims: jwt.RegisteredClaims{
 				Issuer: f.issuer, Subject: "idp-user-1", Audience: []string{f.aud},
 				ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)), IssuedAt: jwt.NewNumericDate(time.Now()),
 			}}

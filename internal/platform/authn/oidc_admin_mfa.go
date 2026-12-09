@@ -2,8 +2,10 @@ package authn
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
@@ -67,33 +69,82 @@ func (c oidcClaims) usedSecondFactor() bool {
 	return false
 }
 
+// ErrAdminMFARequired: an administrator's credential does not prove a second factor (enforce). Boundaries answer 403 admin_mfa_required.
+var ErrAdminMFARequired = errors.New("admin_mfa_required: administrators must sign in with two-step verification")
+
+// adminMFAGate is THE administrator rule, shared by every door into OMNIRA: the browser callback, an OIDC access token (Bearer), the native
+// app's login, each use of its access token and its refresh. secondFactor is what the credential proves (amr of the token; for a device
+// session, what its login proved). subject is the Keycloak account to put in the group (sync) - only at a sign-in, "" on routine requests.
+type adminMFAGate struct {
+	mode     AdminMFAMode
+	policy   AdminMFAPolicy
+	enroller MFAEnroller
+}
+
+func (g adminMFAGate) passes(ctx context.Context, userID uuid.UUID, subject string, secondFactor bool) bool {
+	if g.mode != AdminMFASync && g.mode != AdminMFAEnforce || g.policy == nil {
+		return true
+	}
+	enforce := g.mode == AdminMFAEnforce
+	// a routine request (no sign-in to sync) only needs the policy when enforce could refuse it
+	if subject == "" && (!enforce || secondFactor) {
+		return true
+	}
+	required, err := g.policy.RequiresAdminMFA(ctx, userID)
+	if err != nil {
+		log.Printf("admin mfa: could not tell whether user %s administers something: %v", userID, err)
+		// enforce fails closed, but a credential that already proves a second factor needs no answer
+		return !enforce || secondFactor
+	}
+	if !required {
+		return true
+	}
+	if subject != "" && g.enroller != nil {
+		if changed, err := g.enroller.RequireMFA(ctx, subject); err != nil {
+			log.Printf("admin mfa: Keycloak account of user %s not put in the two-step group: %v", userID, err)
+		} else if changed {
+			log.Printf("admin mfa: Keycloak account of user %s put in the two-step group (code asked from the next sign-in)", userID)
+		}
+	}
+	return !enforce || secondFactor
+}
+
 // WithAdminMFA turns the check on (see AdminMFAMode). policy and enroller are required for sync and enforce.
 func (h *OIDCHandler) WithAdminMFA(mode AdminMFAMode, policy AdminMFAPolicy, enroller MFAEnroller) *OIDCHandler {
-	h.mfaMode, h.mfaPolicy, h.mfaEnroller = mode, policy, enroller
+	h.mfa = adminMFAGate{mode: mode, policy: policy, enroller: enroller}
 	return h
 }
 
 // adminMFAPasses runs after the identity is provisioned. false: no session; the caller sends the browser through a fresh sign-in (once).
 func (h *OIDCHandler) adminMFAPasses(ctx context.Context, userID uuid.UUID, claims *oidcClaims) bool {
-	if h.mfaMode != AdminMFASync && h.mfaMode != AdminMFAEnforce || h.mfaPolicy == nil {
-		return true
+	return h.mfa.passes(ctx, userID, claims.Subject, claims.usedSecondFactor())
+}
+
+// WithAdminMFA applies the rule to OIDC access tokens presented as Bearer (dev tooling, API clients). No Keycloak call per request: the
+// group is kept by the sign-ins (browser callback, app login).
+func (a *OIDCAuthenticator) WithAdminMFA(mode AdminMFAMode, policy AdminMFAPolicy) *OIDCAuthenticator {
+	a.mfa = adminMFAGate{mode: mode, policy: policy}
+	return a
+}
+
+// WithAdminMFA applies the rule to every use of a device access token: a session opened without a second factor stops working when its
+// person becomes an administrator (the inner OIDC authenticator carries its own WithAdminMFA).
+func (a *DeviceAuthenticator) WithAdminMFA(mode AdminMFAMode, policy AdminMFAPolicy) *DeviceAuthenticator {
+	a.mfa = adminMFAGate{mode: mode, policy: policy}
+	return a
+}
+
+// WithAdminMFA applies the rule to the app's login (with the group sync) and to its refresh.
+func (h *MobileHandler) WithAdminMFA(mode AdminMFAMode, policy AdminMFAPolicy, enroller MFAEnroller) *MobileHandler {
+	h.mfa = adminMFAGate{mode: mode, policy: policy, enroller: enroller}
+	return h
+}
+
+// authFailure writes a boundary's refusal: 403 admin_mfa_required for the administrator rule, 401 otherwise.
+func authFailure(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrAdminMFARequired) {
+		http.Error(w, ErrAdminMFARequired.Error(), http.StatusForbidden)
+		return
 	}
-	enforce := h.mfaMode == AdminMFAEnforce
-	required, err := h.mfaPolicy.RequiresAdminMFA(ctx, userID)
-	if err != nil {
-		log.Printf("oidc admin mfa: could not tell whether user %s administers something: %v", userID, err)
-		// enforce fails closed, but a token that already proves a second factor needs no answer
-		return !enforce || claims.usedSecondFactor()
-	}
-	if !required {
-		return true
-	}
-	if h.mfaEnroller != nil {
-		if changed, err := h.mfaEnroller.RequireMFA(ctx, claims.Subject); err != nil {
-			log.Printf("oidc admin mfa: Keycloak account of user %s not put in the two-step group: %v", userID, err)
-		} else if changed {
-			log.Printf("oidc admin mfa: Keycloak account of user %s put in the two-step group (code asked from the next sign-in)", userID)
-		}
-	}
-	return !enforce || claims.usedSecondFactor()
+	http.Error(w, fmt.Sprintf("authentication failed: %v", err), http.StatusUnauthorized)
 }

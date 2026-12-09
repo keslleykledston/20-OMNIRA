@@ -161,7 +161,7 @@ func Middleware(auth Authenticator) func(http.Handler) http.Handler {
 			}
 			principal, err := auth.Verify(r.Context(), token)
 			if err != nil {
-				http.Error(w, fmt.Sprintf("authentication failed: %v", err), http.StatusUnauthorized)
+				authFailure(w, err)
 				return
 			}
 
@@ -221,7 +221,7 @@ func WebMiddleware(auth Authenticator, store SessionStore) func(http.Handler) ht
 				}
 				principal, err := auth.Verify(r.Context(), parts[1])
 				if err != nil {
-					http.Error(w, fmt.Sprintf("authentication failed: %v", err), http.StatusUnauthorized)
+					authFailure(w, err)
 					return
 				}
 				next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), principal)))
