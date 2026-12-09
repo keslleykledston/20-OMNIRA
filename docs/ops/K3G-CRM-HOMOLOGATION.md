@@ -56,3 +56,14 @@ Registrar para cada passo: horário, quem, id do chamado, resposta HTTP, print. 
 
 J1–J11 executados com evidência, nenhum chamado duplicado no CRM, nenhum token exposto, formato da lista confirmado (ou o adaptador ajustado e o
 FIXTURE atualizado). Só então o estado passa de FIXTURE para VERIFIED LIVE (homologação). Produção continua exigindo a decisão do dono.
+
+## Poller em homologação
+
+`OMNIRA_TICKET_STATUS_POLL_ENABLED` continua `false` em todo padrão (código, `docker-compose.yml`); ligar só no worker do LAB, com tenant de teste. O que foi verificado
+(Postgres real + CRM **FIXTURE** `fakeK3G`; nada foi lido do CRM real) e a prova de cada ponto:
+1. **Isolamento por tenant:** lista em sessão de plataforma só ids; cada tenant é lido em sessão de sistema **dele**. `TestK3GPollerReadsEachOrganizationWithItsOwnCredentialOnly`, `TestK3GPollerATenantWhoseSessionFailsBacksOffAndTheOtherIsRead`, `TestPollerATenantWhoseSessionFailsDoesNotStarveAnother`.
+2. **Autorização:** só `GET /api/support/tickets/{id}` (leitura), com o token **da organização** (conexão `k3g_crm` cifrada); sem credencial = sem leitura e sem fallback global. Provas: o mesmo teste (cada CRM recebe só o `Bearer` do seu tenant; sem `secret_ref` o ticket entra em backoff e o outro tenant é lido), `TestK3GTicketingRuntimeResolverNoGlobalFallback`. Provedor ou id divergente do vínculo é recusado (`ErrProviderMismatch`/`ErrExternalIDMismatch`).
+3. **Carga:** a cada 5 min, lote de 50, só tickets abertos/não resolvidos (códigos 5 e 6 saem), não sincronizados há 5 min. `TestK3GPollerTickIsBoundedByTheBatchAndTheMinimumAge` (defaults + lote + idade mínima). Custo ~1 GET por ticket aberto a cada 5 min.
+4. **Backoff:** 5 min x 2^falhas, teto 6 h, zerado na leitura boa; ticket em backoff não chama o CRM. `TestK3GPollerCRMDownBacksOffOnTheDocumentedScheduleAndRecovers` (5, 10, 20, 40, 80, 160, 320, 360, 360 min medidos no banco), `TestK3GPollerFailuresBackOffAndDoNotStarveTheOthers` (50 falhando não ocupam o lote).
+5. **Falha do CRM:** CRM fora/404/credencial inválida só contam `Failed`, mantêm a projeção como estava e não derrubam o worker nem tocam em mensagens/atendimento (mesmos testes); log só com o código do erro (`TestErrorCodeNeverCarriesTheProvidersText`). `TestK3GGroupJourneyWithAFakeCRM` prova a mudança de status na timeline.
+**Condições para ligar na homologação:** conexão `k3g_crm` de homologação (https público ou `OMNIRA_CRM_PRIVATE_ALLOW` por tenant), tenant de teste, `OMNIRA_CREDENTIALS_KEY` no worker, e acompanhar `ticket status poll: checked/changed/failed` nos logs na jornada J7. **Não provado:** o CRM real (formato real da lista e do ticket, latência, limites de taxa do CRM); produção continua dependendo da decisão do dono.
