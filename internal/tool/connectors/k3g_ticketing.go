@@ -322,6 +322,12 @@ func (c *K3GTicketingConnector) UpdateTicketStatus(ctx context.Context, external
 // structural: there is no loop, no backoff, nothing here that could ever
 // send a second request for a single doOnce call.
 func (c *K3GTicketingConnector) doOnce(ctx context.Context, method, path string, jsonBody any, mutating bool) ([]byte, error) {
+	return c.doOnceMax(ctx, method, path, jsonBody, mutating, 1<<20, false)
+}
+
+// doOnceMax is doOnce with the size of the answer it reads. failOnOverflow: an answer bigger than max is an error (TicketingUnexpectedFormat) instead of
+// being cut silently, for the reads whose meaning would change if cut.
+func (c *K3GTicketingConnector) doOnceMax(ctx context.Context, method, path string, jsonBody any, mutating bool, max int64, failOnOverflow bool) ([]byte, error) {
 	var reader io.Reader
 	if jsonBody != nil {
 		b, err := json.Marshal(jsonBody)
@@ -353,7 +359,11 @@ func (c *K3GTicketingConnector) doOnce(ctx context.Context, method, path string,
 		return nil, &TicketingError{Code: TicketingProviderUnavailable, Message: "transport error", Err: transportCause(err)}
 	}
 	defer res.Body.Close()
-	body, readErr := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	body, readErr := io.ReadAll(io.LimitReader(res.Body, max+1))
+	overflow := int64(len(body)) > max
+	if overflow {
+		body = body[:max]
+	}
 	if readErr != nil {
 		if mutating {
 			return nil, &TicketingError{Code: TicketingWriteOutcomeUnknown, Message: "failed to read response body of a mutating request; write outcome unknown", Err: readErr}
@@ -362,6 +372,9 @@ func (c *K3GTicketingConnector) doOnce(ctx context.Context, method, path string,
 	}
 
 	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		if overflow && failOnOverflow {
+			return nil, &TicketingError{Code: TicketingUnexpectedFormat, Message: "response is bigger than the limit"}
+		}
 		return body, nil
 	}
 	return nil, classifyK3GError(res.StatusCode, body, mutating)
