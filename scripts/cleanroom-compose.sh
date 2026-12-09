@@ -30,6 +30,7 @@ services:
   worker:   { container_name: !reset null }
   web:      { container_name: !reset null, ports: !override ["127.0.0.1:$WEB_PORT:80"] }
   waha:     { container_name: !reset null }
+  valkey:   { container_name: !reset null, ports: !override [] }
 YML
 DC=(docker compose -p $P -f docker-compose.yml -f "$OVR" --profile dev --profile whatsapp-unofficial)
 cleanup() {
