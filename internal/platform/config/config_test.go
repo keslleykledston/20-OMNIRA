@@ -164,3 +164,12 @@ func TestLoadReadsTheCRMNetworkSettings(t *testing.T) {
 		t.Fatalf("CRMAllowHTTP=%v CRMPrivateAllow=%q", c.CRMAllowHTTP, c.CRMPrivateAllow)
 	}
 }
+
+func TestHubLegacyInboxDefaultsOnAndOnlyFalseTurnsItOff(t *testing.T) {
+	for val, want := range map[string]bool{"": true, "true": true, "garbage": true, "false": false} {
+		t.Setenv("OMNIRA_HUB_LEGACY_INBOX_ENABLED", val)
+		if got := Load().HubLegacyInboxEnabled; got != want {
+			t.Errorf("OMNIRA_HUB_LEGACY_INBOX_ENABLED=%q: got %v want %v", val, got, want)
+		}
+	}
+}

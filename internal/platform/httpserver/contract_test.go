@@ -102,7 +102,7 @@ func newRoutedServer(t *testing.T) *Server {
 	s.RegisterAIBudgetOperatorHandlers(nil, aiusageadapters.NewOperatorHandler(nil, nil))
 	s.RegisterIntelligenceHandlers(nil, intelligenceadapters.NewTopicHandler(nil, nil, nil))
 	s.RegisterAIIntegrationHandlers(nil, tenancyadapters.NewAIIntegrationHandler(nil, nil, nil))
-	s.RegisterHubHandlers(nil, true, true, true)
+	s.RegisterHubHandlers(nil, true, true, true, true)
 	s.RegisterWorkspaceHandlers(nil)
 	s.RegisterExternalHandlers(nil, true, ExternalOptions{Sealer: nilSealer{}})
 	s.RegisterPlatformReleaseHandlers(nil, true, updatemgr.New(nil, t.TempDir()+"/ledger.db", "inst-1", "omnira-api", time.Minute))

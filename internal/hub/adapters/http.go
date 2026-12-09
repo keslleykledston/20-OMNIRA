@@ -60,6 +60,8 @@ type HTTPHandler struct {
 	events *eventsConfig
 	// onClaim lets an optional module learn that the agent assumed the conversation (ADR-0049); nil: nobody.
 	onClaim *claimhook.Hook
+	// legacyInboxOff is the inverse of OMNIRA_HUB_LEGACY_INBOX_ENABLED (zero value = on, the behaviour before the switch); see legacy_inbox.go.
+	legacyInboxOff bool
 }
 
 // WithClaimHook installs the hook that runs after an agent claimed a conversation through the Hub's own claim route (the same one the instance's assign route runs).
@@ -506,6 +508,8 @@ type hubDTO struct {
 	CanManageInstances bool `json:"can_manage_instances"`
 	// CanManageGroups: at least one tenant where the contract delegates the 'groups' scope to this person (ADR-0059).
 	CanManageGroups bool `json:"can_manage_groups"`
+	// LegacyInboxEnabled tells the UI whether the old per-item inbox still answers (OMNIRA_HUB_LEGACY_INBOX_ENABLED); false: it shows the notice instead.
+	LegacyInboxEnabled bool `json:"legacy_inbox_enabled"`
 }
 
 // ListMyHubs returns the active hubs the caller is a member of. Membership grants no tenant access by itself; this
@@ -530,7 +534,7 @@ func (h *HTTPHandler) ListMyHubs(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	out := []hubDTO{}
 	for rows.Next() {
-		var d hubDTO
+		d := hubDTO{LegacyInboxEnabled: h.LegacyInboxEnabled()}
 		if err := rows.Scan(&d.ID, &d.Name, &d.Role); err != nil {
 			httpError(w, "internal server error", http.StatusInternalServerError)
 			return
