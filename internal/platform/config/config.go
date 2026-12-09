@@ -394,6 +394,7 @@ func Load() *Config {
 		RetentionExecuteEnabled:  getEnv("OMNIRA_RETENTION_EXECUTE_ENABLED", "false") == "true",
 		CopilotDelegatedEnabled:  getEnv("OMNIRA_COPILOT_DELEGATED_ENABLED", "false") == "true",
 		RetentionMediaFromPolicy: getEnv("OMNIRA_RETENTION_MEDIA_FROM_POLICY", "false") == "true",
+		CopilotMediaEnabled:      getEnv("OMNIRA_COPILOT_MEDIA_ENABLED", "false") == "true",
 		CopilotModel:             strings.TrimSpace(os.Getenv("OMNIRA_AI_MODEL_COPILOT_CHAT")),
 		CopilotTimeoutSeconds:    getEnvInt("OMNIRA_COPILOT_TIMEOUT_SECONDS", 45),
 	}

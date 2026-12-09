@@ -25,7 +25,7 @@ const open = async (browser: Browser, who: Parameters<typeof session>[1]) => { c
 const cls = (n: 1 | 2 | 3 | 5, note = '') => test.info().annotations.push({ type: 'class', description: `${n}${note ? ` ${note}` : ''}` });
 const say = (body: string, extra: Record<string, unknown> = {}) => ctl('/waha/message', { session: s.session, from: CUSTOMER_JID, body, pushName: 'Cliente Jornada', ...extra });
 const ask = (api: Api, conv: string, text: string, extra: Record<string, unknown> = {}, headers: Record<string, string> = {}) =>
-  api.post(`${A}/conversations/${conv}/copilot/messages`, { text, client_request_id: `cj-${env.run}-${Math.random().toString(36).slice(2)}`, ...extra }, headers);
+  api.post(`${A}/conversations/${conv}/copilot/messages`, { text, company_id: s.company, client_request_id: `cj-${env.run}-${Math.random().toString(36).slice(2)}`, ...extra }, headers);
 const answer = (text: string, calls?: { name: string; args: Record<string, unknown> }[]) => (calls ? [{ calls }, { text }] : [{ text }]);
 const msgsOf = async (api: Api, conv: string) => (await api.get(`${A}/inbox/conversations/${conv}/messages?limit=100`)).body?.items ?? [];
 const functionResults = (reqs: any[]) => JSON.stringify(reqs.flatMap((r) => r.body?.contents ?? []).flatMap((c: any) => c.parts ?? []).filter((p: any) => p.functionResponse));
@@ -76,9 +76,13 @@ test('CJ00 preparação: linha WhatsApp (WAHA simulado), conversa do cliente, CR
   const contactId = (await admin.api.get(`${A}/inbox/conversations/${s.conv}`)).body.contact_id;
   const link = await admin.api.post(`${A}/contacts/${contactId}/accounts`, { account_id: acc.id, relationship_type: 'owner', primary: true });
   expect([200, 201, 409], JSON.stringify(link.body)).toContain(link.status);
-  const cur = (await agent.api.get(`${A}/conversations/${s.conv}/crm/tickets`)).body;
-  s.company = cur?.company?.id;
-  expect(s.company, JSON.stringify(cur)).toBeTruthy();
+  // the attendant opens the protocol (service session): with ONE company linked to the contact it is the session's company, which is what the panel sends to the Copilot
+  const ses = await agent.api.post(`${A}/service-sessions`, { conversation_id: s.conv });
+  expect([200, 201], JSON.stringify(ses.body)).toContain(ses.status);
+  s.company = ses.body.customer_id;
+  expect(s.company, 'the session carries the contact\'s only company').toBeTruthy();
+  const cur = (await agent.api.get(`${A}/conversations/${s.conv}/crm/tickets?company_id=${s.company}`)).body;
+  expect(cur.state, JSON.stringify(cur)).toBe('ok');
 });
 
 test('CJ01 atendimento na operação (navegador): o agente abre o painel, a aba Copiloto mostra a assistência privada e o status vem do servidor', async ({ browser }) => {
@@ -163,7 +167,7 @@ test('CJ04 grupo com participantes: o Copiloto lê a conversa do grupo e identif
   await eventually('group message', () => msgsOf(agent.api, s.groupConv!), (m: any[]) => m.some((x) => x.body?.includes('câmera da portaria')));
   const gm = (await msgsOf(agent.api, s.groupConv!)).find((x: any) => x.body?.includes('câmera da portaria'));
   await geminiScript(answer(`No grupo, o participante relata que a câmera da portaria parou. [[ref:message:${gm.id}]]`, [{ name: 'get_recent_messages', args: {} }, { name: 'get_conversation_info', args: {} }]));
-  const r = await ask(agent.api, s.groupConv!, 'Quem falou no grupo e o que pediu?');
+  const r = await ask(agent.api, s.groupConv!, 'Quem falou no grupo e o que pediu?', { company_id: '' });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   const reqs = await geminiRequests();
   const results = functionResults(reqs);
@@ -188,7 +192,7 @@ test('CJ05 seleção de empresa: só empresa que pertence à conversa; empresa e
 test('CJ06 consulta de chamado: o modelo lista os chamados da empresa e abre um, com a fonte citada (CRM simulado)', async ({ browser }) => {
   cls(2);
   const agent = await open(browser, 'AGENT1');
-  await geminiScript(answer(`Há o chamado #${s.ticket} aberto para a empresa. [[ref:ticket:${s.ticket}]]`, [{ name: 'list_company_tickets', args: { scope: 'active' } }, { name: 'get_ticket', args: { external_id: s.ticket } }]));
+  await geminiScript(answer(`Há o chamado #${s.ticket} aberto para a empresa. [[ref:ticket:${s.ticket}]]`, [{ name: 'list_company_tickets', args: { scope: 'active' } }, { name: 'get_ticket', args: { external_ticket_id: s.ticket } }]));
   await enableCopilotPanel(agent.page);
   const panel = await openCopilotTab(agent.page, s.conv!);
   await askInPanel(agent.page, 'Há chamado aberto?');
@@ -205,7 +209,7 @@ test('CJ06 consulta de chamado: o modelo lista os chamados da empresa e abre um,
 test('CJ07 timeline do chamado: o detalhe do chamado traz as últimas atualizações (leitura da timeline no CRM simulado)', async ({ browser }) => {
   cls(2);
   const agent = await open(browser, 'AGENT1');
-  await geminiScript(answer(`O chamado #${s.ticket} só tem o evento de abertura. [[ref:ticket:${s.ticket}]]`, [{ name: 'get_ticket', args: { external_id: s.ticket } }]));
+  await geminiScript(answer(`O chamado #${s.ticket} só tem o evento de abertura. [[ref:ticket:${s.ticket}]]`, [{ name: 'get_ticket', args: { external_ticket_id: s.ticket } }]));
   const r = await ask(agent.api, s.conv!, `O que aconteceu no chamado ${s.ticket}?`);
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   const crmReqs: any[] = await ctl('/crm/requests');
@@ -331,7 +335,7 @@ test('CJ13 CRM indisponível: a pergunta ainda é respondida, com a incerteza di
   await enableCopilotPanel(agent.page);
   await openCopilotTab(agent.page, s.conv!);
   await agent.page.getByRole('tab', { name: 'Chamados' }).click();
-  await expect(agent.page.getByText(/CRM indisponível/).first()).toBeVisible({ timeout: 30_000 });
+  await expect(agent.page.getByText(/CRM indisponível|Não foi possível consultar o CRM/).first()).toBeVisible({ timeout: 30_000 });
   await shot(agent.page, 'cj13-crm-indisponivel');
 });
 
