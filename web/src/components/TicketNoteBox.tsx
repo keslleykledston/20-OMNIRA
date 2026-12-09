@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { addConversationTicketNote } from '../lib/tickets';
 import type { DelegatedTarget } from '../lib/acting';
 import { Button } from './primitives';
+import { TicketFollowupDialog } from './TicketFollowupDialog';
 
 // "Adicionar nota ao chamado": registers a note on the CRM ticket the conversation is linked to (POST .../ticket/note). One request per click, never repeated by
 // this screen. The CRM gives no way to tell whether a note that timed out arrived, so that case is its own state (uncertain) with its own words, and the only
@@ -26,6 +27,7 @@ const ERROR_TEXT: Record<string, string> = {
 
 export function TicketNoteBox({ conversationId, externalTicketId, target }: { conversationId: string; externalTicketId?: string; target?: DelegatedTarget }) {
   const [open, setOpen] = useState(false);
+  const [followupOpen, setFollowupOpen] = useState(false);
   const [text, setText] = useState('');
   const [isPrivate, setIsPrivate] = useState(true); // internal by default: a public note is a deliberate choice
   const [phase, setPhase] = useState<Phase>('idle');
@@ -80,18 +82,28 @@ export function TicketNoteBox({ conversationId, externalTicketId, target }: { co
     void send();
   };
 
+  // "Adicionar ao chamado": a follow-up with selected messages and files (its own dialog; nothing goes to WhatsApp).
+  const followup = (
+    <TicketFollowupDialog open={followupOpen} onClose={() => setFollowupOpen(false)} conversationId={conversationId} externalTicketId={externalTicketId} target={target} />
+  );
+
   if (!open) {
     return (
-      <div className="mt-3 border-t border-border-subtle pt-3">
+      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border-subtle pt-3">
         <button type="button" className="text-xs text-accent-primary hover:underline" onClick={() => setOpen(true)}>
           Adicionar nota ao chamado
         </button>
+        <button type="button" className="text-xs text-accent-primary hover:underline" onClick={() => setFollowupOpen(true)}>
+          Adicionar ao chamado (mensagens e arquivos)
+        </button>
+        {followup}
       </div>
     );
   }
 
   return (
     <div className="mt-3 border-t border-border-subtle pt-3" data-testid="ticket-note-box">
+      {followup}
       <p className="mb-2 text-xs font-bold uppercase text-text-tertiary">Nota no chamado{externalTicketId ? ` ${externalTicketId}` : ''}</p>
       <textarea
         className={FIELD}
@@ -124,6 +136,9 @@ export function TicketNoteBox({ conversationId, externalTicketId, target }: { co
         </Button>
         <Button type="button" size="sm" variant="tertiary" disabled={sending} onClick={() => setOpen(false)}>
           Fechar
+        </Button>
+        <Button type="button" size="sm" variant="tertiary" disabled={sending} onClick={() => setFollowupOpen(true)}>
+          Adicionar ao chamado (mensagens e arquivos)
         </Button>
       </div>
 

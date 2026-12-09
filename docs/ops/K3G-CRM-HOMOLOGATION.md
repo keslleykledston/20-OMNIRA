@@ -111,3 +111,67 @@ se `isPrivate` é obrigatório; se o CRM limita o tamanho do `content` (o OMNIRA
 `followup.eventId` são sempre iguais; se um mesmo texto enviado duas vezes cria duas notas (assumido que sim).
 
 Aceite: N1–N7 com evidência (horário, quem, id do chamado, resposta HTTP, print), nenhuma nota duplicada no CRM, nenhum token exposto.
+
+## 6. Follow-up com anexos ("Adicionar ao chamado") (FIXTURE até executar contra o CRM de homologação)
+
+Estado: **FIXTURE**. Nada desta seção foi executado contra o CRM real, de homologação ou de produção. O conector
+(`internal/tool/connectors/k3g_ticketing_attachments_test.go`), o caso de uso (`internal/tickets/application/add_external_ticket_followup_test.go`) e a
+rota com Postgres real (`internal/hub/adapters/serving_erp_followup_integration_test.go`, `TestFollowupWithFiles...`) foram provados só contra um servidor
+HTTP **falso** que imita o contrato enviado pela equipe do CRM. Não declarar homologado antes de executar o roteiro abaixo no `api-homol`.
+
+O que a ação faz: cria **um** registro no chamado do CRM ligado à conversa (`POST /api/support/tickets/{id}/timeline`, o mesmo da nota) e, em seguida, envia
+os arquivos escolhidos (`POST /api/support/tickets/{id}/attachments`, multipart, com `followupId` **primeiro**, no máximo 10 arquivos por pedido, 25 MiB por
+arquivo, 50 MiB por pedido). **Nada vai ao WhatsApp.** Migration `000232` (`ticket_external_followup_files` + contadores e decisão manual em
+`ticket_external_note_attempts`). Rotas: `POST .../ticket/followup`, `GET .../ticket/followup/{attempt_id}`, `POST .../retry-files`, `POST .../reconcile`
+(`contracts/openapi/omnira-v1.yaml`). Permissão: `ticket.update` (agente do Hub só com a chave na concessão, e `media.read` para os arquivos).
+
+Regras (cada uma tem teste):
+
+- O follow-up é criado **uma vez**; o id fica na tentativa e é reutilizado. Arquivo **confirmado nunca é reenviado**. Só há reenvio por clique explícito
+  em "Tentar de novo estes arquivos", para o **mesmo** `followupId`, e só de arquivo `rejeitado` ou `não associado`.
+- Um arquivo só é **confirmado** se o CRM o listar com `eventId` igual ao `followupId`. `ok:true` sozinho não prova nada: `eventId` nulo ou de outro
+  registro = **NÃO ASSOCIADO**.
+- Resultado **incerto** (timeout, erro de rede, 5xx/429, 2xx ilegível, redirecionamento) **nunca** é repetido sozinho. Vira `INCERTO` e só sai por decisão
+  de uma pessoa ("Conferir no CRM": "está no CRM" / "não está no CRM"), gravada e auditada (quem, quando, o quê; nunca o conteúdo).
+- Se o follow-up em si ficou incerto, **os arquivos não são enviados** (não há id para anexar). Depois de "não está no CRM", um novo envio é uma ação
+  explícita com chave nova. Depois de "está no CRM", os arquivos que faltarem são anexados **à mão** no CRM.
+- O `followupId` nunca atravessa chamados: se a conversa foi religada a outro chamado, o reenvio é recusado **antes** de enviar (`ATTEMPT_OTHER_TICKET`).
+- Só arquivo **limpo** do pipeline de mídia (ADR-0016), de tipo permitido, lido em streaming e com o mesmo hash; quarentena, infectado, não verificado,
+  indisponível ou tipo fora da lista = recusa **antes** de gravar ou enviar qualquer coisa. Nenhuma URL é exposta; o nome enviado é gerado
+  (`imagem-20261209-143200-1.png`), nunca o do remetente nem telefone/JID. As mensagens e os arquivos precisam ser da conversa e da empresa (a seleção é
+  validada no servidor).
+- O texto nunca é gravado nem auditado (a auditoria guarda contagens, tamanhos e hash). A linha da timeline da conversa diz "com N anexos", sem texto nem nome.
+- Padrão **Interna**; "Pública" avisa que o cliente vê no CRM.
+
+**Pendências conhecidas (dependem do CRM de homologação ou de decisão):**
+
+1. **Não existe leitura da timeline do CRM no contrato** (nenhum `GET .../timeline`). Por isso "Conferir no CRM" é uma decisão **manual e auditada**, não uma
+   conferência automática. Se a equipe do CRM expuser essa leitura, ela pode alimentar a mesma tela sem mudar o modelo.
+2. O formato exato de `failures[]` e de `attachments[]` na resposta do upload é inferido do contrato (a casagem é por **nome do arquivo**; nomes gerados e
+   únicos por pedido). Confirmar no `api-homol`, inclusive o que acontece com o mesmo nome em dois pedidos.
+3. Tempo-limite do upload: 3 minutos por pedido (`uploadTimeout`). Confirmar se o CRM aguenta 25 MiB nesse prazo.
+4. O pedido inteiro roda numa transação (como a nota). Se o banco falhar **depois** de o CRM criar o follow-up, o id pode não ser gravado e o registro existir no CRM sem
+   o OMNIRA saber (mesma limitação da nota): se a tela não mostrar um resultado claro, conferir o chamado no CRM antes de enviar de novo.
+5. A tela usa sempre o chamado **vinculado** à conversa; escolher outro chamado não é suportado (o servidor nunca recebe o id do chamado do cliente).
+
+| # | Jornada | Como | Esperado |
+|---|---|---|---|
+| A1 | Follow-up só com texto | painel do chamado, "Adicionar ao chamado (mensagens e arquivos)", citar 1 mensagem, Interna, confirmar | um registro **interno** no chamado de teste; nenhum upload; linha na timeline da conversa sem texto |
+| A2 | Follow-up com 1 imagem | marcar uma imagem limpa, confirmar | registro + imagem; resultado "Enviado"; o upload levou `followupId` e o arquivo veio do pipeline |
+| A3 | Upload ligado ao registro | abrir o chamado no CRM | o arquivo aparece **no registro criado** (não solto no chamado); `eventId` = id do registro |
+| A4 | Vários arquivos | 3 arquivos (imagem, PDF, áudio) | um único registro; 3 anexos nele; "Enviado" em cada um |
+| A5 | Falha parcial | incluir um arquivo que o CRM recuse (tipo ou tamanho) | os outros "Enviado"; o recusado "Rejeitado" com o motivo; **registrar o formato real de `failures[]`** |
+| A6 | Tentar de novo | "Tentar de novo estes arquivos" | só o recusado vai, ao **mesmo** registro; nenhum registro novo; os já enviados não repetem |
+| A7 | Timeout do upload | só se o CRM tiver como simular (ou cortar a rede no meio) | arquivos "INCERTO"; nada reenviado sozinho; "Conferir no CRM" grava a decisão |
+| A8 | Duplicação | duplo clique em Confirmar; mesma chave em outra aba | um único registro e um único upload no CRM |
+| A9 | Atendimento delegado (Hub) | agente do Hub **com** `ticket.update` e `media.read` | funciona, com auditoria do agente; **sem** `ticket.update`: a ação não aparece e `403` se forçada; sem `media.read`: arquivo recusado, nada enviado |
+| A10 | Revogação | revogar a concessão e tentar enviar/reenviar | `403`/`404`; nada chega ao CRM |
+| A11 | CRM indisponível | CRM fora do ar ao confirmar | "Resultado incerto" (nada confirmado), os arquivos não vão; sem repetição automática |
+| A12 | Arquivo bloqueado | arquivo em quarentena ou infectado | a caixa de seleção vem desabilitada; se forçado, `422 ATTACHMENT_REFUSED` e nada gravado |
+
+A confirmar no CRM de homologação (hoje suposições do FIXTURE): se `eventId` volta sempre preenchido para arquivos associados; o código HTTP para
+`followupId` inexistente (assumido 400/404); o limite real de tamanho e de quantidade por pedido; se um mesmo arquivo enviado duas vezes cria dois anexos
+(assumido que sim); quanto tempo o upload leva.
+
+Aceite: A1–A6 e A8–A10 com evidência (horário, quem, id do chamado, resposta HTTP, print do arquivo no registro), nenhum anexo duplicado no CRM, nenhum
+token ou URL exposto. Até lá o estado é FIXTURE.

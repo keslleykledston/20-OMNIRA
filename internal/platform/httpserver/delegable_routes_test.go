@@ -103,6 +103,11 @@ func TestTheDelegableRoutesAndTheirKeysAreExactlyTheReviewedOnes(t *testing.T) {
 		"POST " + tn + "/conversations/{conversation_id}/ticket/status":  "ticket.update", // the company's switch hub_ticket_status (on by default) decides on top of the key
 		// a note on the CRM ticket: the same key as the status, no new key, no company switch (a note changes no status)
 		"POST " + tn + "/conversations/{conversation_id}/ticket/note": "ticket.update",
+		// "Adicionar ao chamado": the follow-up with files; the same key as the note, and the file only through the media domain (media.read) inside the handler
+		"POST " + tn + "/conversations/{conversation_id}/ticket/followup":                          "ticket.update",
+		"GET " + tn + "/conversations/{conversation_id}/ticket/followup/{attempt_id}":              "ticket.update",
+		"POST " + tn + "/conversations/{conversation_id}/ticket/followup/{attempt_id}/retry-files": "ticket.update",
+		"POST " + tn + "/conversations/{conversation_id}/ticket/followup/{attempt_id}/reconcile":   "ticket.update",
 		// phase 05: the realtime streams (admitted in a short transaction, rechecked every 15 s)
 		"GET " + tn + "/inbox/events":                                    "conversation.read",
 		"GET " + tn + "/inbox/conversations/{conversation_id}/events":    "conversation.read",

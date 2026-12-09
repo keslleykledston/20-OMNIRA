@@ -32,6 +32,8 @@ type K3GTicketingConnector struct {
 	baseURL string
 	token   string
 	client  *http.Client
+	// uploadTimeout bounds ONE attachments request (the files are streamed, so it is much longer than a JSON call). Zero = k3gUploadTimeout.
+	uploadTimeout time.Duration
 }
 
 // K3GTicketingConfig mirrors K3GCRMConfig's shape deliberately (same

@@ -173,6 +173,19 @@ func sniff(data []byte) (Result, bool) {
 	return Result{}, false
 }
 
+// AllowedMime says whether mime is one of the real types the pipeline can produce (what sniff returns). Whoever hands a stored file to a third party
+// (the CRM ticket attachments) refuses anything outside this list, whatever the row claims.
+func AllowedMime(mime string) bool {
+	switch mime {
+	case "image/jpeg", "image/png", "image/gif", "image/webp",
+		"audio/wav", "audio/ogg", "audio/mpeg", "audio/amr", "audio/flac", "audio/mp4",
+		"video/webm", "video/mp4", "video/quicktime",
+		"application/pdf", "text/plain":
+		return true
+	}
+	return false
+}
+
 // classifyFtyp separates ISO-BMFF audio (M4A/AAC voice notes) from video by the major brand.
 func classifyFtyp(brand []byte) Result {
 	switch string(brand) {

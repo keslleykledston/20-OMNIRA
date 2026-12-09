@@ -155,6 +155,13 @@ const (
 	// ActionTicketNoteSubmitted: a person (or a Hub agent) sent a note to the CRM ticket of a conversation. Written BEFORE the request leaves (no audit, no send).
 	// Metadata: local_ticket_id, provider, external_ticket_id, content_chars, private; NEVER the text. The outcome lives on the attempt (the resource id).
 	ActionTicketNoteSubmitted AuditAction = "ticket.note_submitted"
+	// ActionTicketFollowupSubmitted: a follow-up WITH FILES was sent to the CRM ticket of a conversation. Written BEFORE the first request leaves. Metadata: ids of the
+	// attempt/ticket/conversation, counts of selected messages and files, size and sha256 of each file, private; NEVER the text nor a file name's content.
+	ActionTicketFollowupSubmitted AuditAction = "ticket.followup_submitted"
+	// ActionTicketFollowupFilesRetried: a person asked to send again files the CRM had refused (same follow-up). Metadata: attempt id, file ids, counts, result per class.
+	ActionTicketFollowupFilesRetried AuditAction = "ticket.followup_files_retried"
+	// ActionTicketFollowupResolved: a person recorded what they found in the CRM about an uncertain follow-up or files (exists / missing). A record, never a send.
+	ActionTicketFollowupResolved AuditAction = "ticket.followup_resolved"
 )
 
 // AuditOutcome — resultado da operação.

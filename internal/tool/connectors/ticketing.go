@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/google/uuid"
 )
@@ -232,6 +233,52 @@ type TicketLister interface {
 // ticket before sending again.
 type TicketNoter interface {
 	AddTicketNote(ctx context.Context, externalTicketID string, content string, private bool) (*TicketNoteResult, error)
+}
+
+// TicketAttachmentUploader is an OPTIONAL capability of a TicketingConnector: attach files to a follow-up that ALREADY exists on the ticket (the id the note
+// call returned). Same rule as TicketNoter: the provider documents no idempotency, so nothing is sent twice by the connector, and what cannot be told
+// (timeout, transport error after sending, 5xx, 429, an unreadable 2xx) comes back as TicketFileUncertain, never as a failure. A returned error means the
+// request was refused BEFORE anything left (bad input); once requests are made, every file has its own result.
+type TicketAttachmentUploader interface {
+	AddTicketAttachments(ctx context.Context, externalTicketID, followupID string, files []TicketFile) (*TicketAttachmentsResult, error)
+}
+
+// TicketFile is one file to attach. Open is called right before it is sent (the bytes are streamed, never held whole in memory) and may be called once.
+// Name must be a plain, unique file name (letters, digits, ". _ -"); Size is the exact length of the bytes Open returns.
+type TicketFile struct {
+	Name string
+	MIME string
+	Size int64
+	Open func() (io.ReadCloser, error)
+}
+
+// TicketFileOutcome is what is known about ONE file after its request.
+type TicketFileOutcome string
+
+const (
+	// TicketFileConfirmed: the provider returned the file attached to the follow-up we asked for (eventId equal to it).
+	TicketFileConfirmed TicketFileOutcome = "confirmed"
+	// TicketFileRejected: the provider refused it (or it was never sent): nothing is stored for it, sending it again is safe.
+	TicketFileRejected TicketFileOutcome = "rejected"
+	// TicketFileNotAssociated: the provider stored the file but did not tie it to the follow-up (eventId null or another one): it is NOT on the timeline.
+	TicketFileNotAssociated TicketFileOutcome = "not_associated"
+	// TicketFileUncertain: it may or may not be on the ticket. Never sent again by itself.
+	TicketFileUncertain TicketFileOutcome = "uncertain"
+)
+
+// TicketFileResult: ExternalAttachmentID only when confirmed; FailureCode is a short stable class, never the provider's own words, a URL or a credential.
+type TicketFileResult struct {
+	Name                 string
+	Outcome              TicketFileOutcome
+	ExternalAttachmentID string
+	FailureCode          string
+}
+
+// TicketAttachmentsResult has one entry per file given, in the same order.
+type TicketAttachmentsResult struct {
+	ExternalTicketID string
+	FollowupID       string
+	Files            []TicketFileResult
 }
 
 // TicketNoteResult is what the provider confirmed: the id of the follow-up it created on the ticket.

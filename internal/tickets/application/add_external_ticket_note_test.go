@@ -54,7 +54,8 @@ func (f *fakeNoteAttempts) Acquire(ctx context.Context, c ports.AcquireNoteAttem
 		return &ticketsdomain.ExternalNoteAttempt{ID: uuid.New(), LocalTicketID: c.LocalTicketID, Provider: c.Provider, ExternalTicketID: c.ExternalTicketID, State: ticketsdomain.AttemptConfirmedSuccess}, f.acquireOut, nil
 	}
 	a := &ticketsdomain.ExternalNoteAttempt{ID: uuid.New(), LocalTicketID: c.LocalTicketID, ConversationID: c.ConversationID, ActorUserID: c.ActorUserID, IdempotencyKey: c.IdempotencyKey,
-		RequestHash: c.RequestHash, ContentChars: c.ContentChars, Private: c.Private, Provider: c.Provider, ExternalTicketID: c.ExternalTicketID, State: ticketsdomain.AttemptInFlight}
+		RequestHash: c.RequestHash, ContentChars: c.ContentChars, Private: c.Private, Provider: c.Provider, ExternalTicketID: c.ExternalTicketID, State: ticketsdomain.AttemptInFlight,
+		MessageCount: c.MessageCount, AttachmentCount: c.AttachmentCount}
 	f.rows[a.ID], f.byKey[c.IdempotencyKey] = a, a
 	return a, ports.AcquireAcquired, nil
 }

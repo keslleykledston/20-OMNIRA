@@ -707,6 +707,21 @@ func main() {
 			ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet),
 			auditadapters.NewPostgresAuditEventRepository(dbPool),
 		))
+
+		// "Adicionar ao chamado": a follow-up with the conversation's selected files (same door as the note). The files are read by the SAME cleared-files-only reader that serves them to
+		// the agent (ADR-0016), so without a media directory the route stays unwired (503), never a second way to reach the bytes.
+		if externalMedia != nil {
+			crmHandler.SetAddTicketFollowupService(ticketsapplication.NewAddExternalTicketFollowupService(
+				channeladapters.NewPostgresPermissionChecker(dbPool),
+				ticketsadapters.NewConversationAuthorizer(dbPool),
+				ticketsadapters.NewNoteAttemptStore(dbPool),
+				ticketsadapters.NewFollowupFileStore(dbPool),
+				ticketsadapters.NewFollowupMedia(dbPool, externalMedia),
+				ticketsadapters.NewLocalTicketStore(dbPool),
+				ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet),
+				auditadapters.NewPostgresAuditEventRepository(dbPool),
+			))
+		}
 	}
 
 	errChan := make(chan error, 1)
