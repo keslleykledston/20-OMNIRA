@@ -86,6 +86,8 @@ type FollowupResult struct {
 	AttachmentCount  int
 	ManualResolution string
 	Files            []FollowupFileView
+	// Read: what reading the CRM concluded (ReconcileFollowupByRead only; nil on every other answer).
+	Read *ReadReport
 }
 
 type AddFollowupCommand struct {

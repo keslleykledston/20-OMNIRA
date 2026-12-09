@@ -38,11 +38,29 @@ type FollowupFileStore interface {
 	ResolveFiles(ctx context.Context, attemptID, actor uuid.UUID, fileIDs []uuid.UUID, decision ticketsdomain.ManualResolution) (int, error)
 	// ResolveFollowup records the decision of a person about a follow-up whose outcome is unknown (outcome_unknown, no id). It only applies once.
 	ResolveFollowup(ctx context.Context, attemptID, actor uuid.UUID, decision ticketsdomain.ManualResolution) (*ticketsdomain.ExternalNoteAttempt, error)
+	// KnownFollowupIDs: the follow-up ids already kept for this external ticket by ANY attempt of the tenant. An id that belongs to another attempt is never adopted.
+	KnownFollowupIDs(ctx context.Context, provider, externalTicketID string) ([]string, error)
+	// AdoptFollowupID records the id of a follow-up the CRM was READ to hold (the answer of the write was lost): only an attempt that is outcome_unknown, has no id
+	// and no manual decision becomes confirmed_success, and only when no other attempt of the ticket already holds that id (ErrFollowupIDNotAdoptable otherwise).
+	AdoptFollowupID(ctx context.Context, attemptID uuid.UUID, followupID string) (*ticketsdomain.ExternalNoteAttempt, error)
+	// ReconcileFiles records what READING the CRM showed about files that are uncertain: confirmed (with the CRM's attachment id) or rejected NOT_FOUND_IN_CRM
+	// (nothing there: sending it again, to the same follow-up and only when asked, is safe). It only moves files that are still uncertain and returns how many.
+	ReconcileFiles(ctx context.Context, attemptID uuid.UUID, updates []FileReadResult) (int, error)
 	// Lock serializes the operations on ONE attempt until the transaction ends (two clicks, two tabs, two agents).
 	Lock(ctx context.Context, attemptID uuid.UUID) error
 }
 
+// FileReadResult is what reading the CRM showed about ONE uncertain file. To is confirmed (ExternalAttachmentID is then required) or rejected.
+type FileReadResult struct {
+	FileID               uuid.UUID
+	To                   ticketsdomain.FileState
+	FailureCode          string
+	ExternalAttachmentID string
+}
+
 var (
+	// ErrFollowupIDNotAdoptable: the attempt is not waiting for an id any more (it has one, was decided, or is not uncertain) or another attempt holds that id.
+	ErrFollowupIDNotAdoptable = errors.New("tickets: the follow-up id cannot be adopted by this attempt")
 	// ErrMessageOutsideConversation: a message is not one of this conversation (or is not visible to the caller, or is an internal note).
 	ErrMessageOutsideConversation = errors.New("tickets: a selected message does not belong to the conversation")
 	// ErrNoMedia: the message carries no file.
