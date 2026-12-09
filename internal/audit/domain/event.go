@@ -139,6 +139,7 @@ const (
 	ActionCopilotAsk             AuditAction = "copilot.ask"
 	ActionCopilotProposalConfirm AuditAction = "copilot.proposal_confirm"
 	ActionCopilotProposalCancel  AuditAction = "copilot.proposal_cancel"
+	ActionCopilotProposalEdit    AuditAction = "copilot.proposal_edit"
 
 	// ADR-0048 (Headless): administration of external applications. Never carries a secret or a token.
 	ActionExternalAppCreated           AuditAction = "external_app.created"

@@ -258,13 +258,13 @@ func buildTools() map[string]tool {
 			}
 			tl := make([]map[string]any, 0, len(d.Timeline))
 			for _, e := range d.Timeline {
-				row := map[string]any{"autor": safeText(e.Author, 60), "tipo": e.Type, "em": e.At.UTC().Format(time.RFC3339), "texto": safeText(e.Text, 400), "anexos": e.Attachments}
+				row := map[string]any{"autor": safeText(e.Author, 60), "tipo": safeText(e.Type, 40), "em": e.At.UTC().Format(time.RFC3339), "texto": safeText(e.Text, 400), "anexos": safeList(e.Attachments, 8, 80)}
 				if e.Private != nil {
 					row["privado"] = *e.Private
 				}
 				tl = append(tl, row)
 			}
-			res := map[string]any{"ref": "ticket:" + d.ID, "titulo": safeText(d.Title, 160), "status": d.StatusLabel, "empresa": safeText(d.Company, 80), "responsavel": safeText(d.Assignee, 60),
+			res := map[string]any{"ref": "ticket:" + d.ID, "titulo": safeText(d.Title, 160), "status": safeText(d.StatusLabel, 40), "empresa": safeText(d.Company, 80), "responsavel": safeText(d.Assignee, 60),
 				"descricao": safeText(d.Description, 1500), "linha_do_tempo": tl}
 			return toolRun{result: res, sources: []domain.Source{{Kind: domain.SourceTicket, Ref: d.ID, Label: "Chamado #" + d.ID, ConsultedAt: acc.now(), Trust: domain.TrustProven}}}, nil
 		}})
@@ -292,7 +292,7 @@ func buildTools() map[string]tool {
 						vis = "public"
 					}
 				}
-				acc.proposals = append(acc.proposals, NewProposal{Kind: kind, CompanyID: env.CompanyID, Summary: clip(summary(m), 280), Payload: raw, Visibility: vis})
+				acc.proposals = append(acc.proposals, NewProposal{Kind: kind, CompanyID: env.CompanyID, Summary: domain.Summarize(kind, raw), Payload: raw, Visibility: vis})
 				return toolRun{result: map[string]any{"proposta_criada": true, "aguarda_confirmacao_do_agente": true}}, nil
 			}})
 	}
@@ -354,4 +354,16 @@ func sortStrings(s []string) {
 			s[j], s[j-1] = s[j-1], s[j]
 		}
 	}
+}
+
+// safeList sanitizes and bounds a list of short strings that came from the CRM (file names).
+func safeList(in []string, maxItems, maxLen int) []string {
+	out := make([]string, 0, len(in))
+	for _, v := range in {
+		if len(out) >= maxItems {
+			break
+		}
+		out = append(out, safeText(v, maxLen))
+	}
+	return out
 }

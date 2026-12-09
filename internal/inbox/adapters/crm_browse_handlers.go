@@ -168,8 +168,8 @@ func (h *CRMHandlers) GetCRMTicket(w http.ResponseWriter, r *http.Request) {
 		}
 		out["timeline"], out["timeline_state"] = tl, timelineState
 		// Writes go through the existing note/follow-up/status services (each re-authorizes); status change is offered only when the CRM vocabulary is the K3G one.
-		// the existing note/follow-up/status services act on the ticket LINKED to this attendance and nothing else: for any other ticket of the company the panel is read-only.
-		out["capabilities"] = map[string]bool{"add_note": res.Linked, "add_followup": res.Linked, "attach": res.Linked, "change_status": res.Linked, "link": false}
+		// the existing note/follow-up/status services act on the conversation's ACTIVE ticket and nothing else (a closed or older linked ticket is read-only too).
+		out["capabilities"] = map[string]bool{"add_note": res.Acts, "add_followup": res.Acts, "attach": res.Acts, "change_status": res.Acts, "link": false}
 	}
 	if !res.FetchedAt.IsZero() {
 		out["fetched_at"] = res.FetchedAt.Format(time.RFC3339)

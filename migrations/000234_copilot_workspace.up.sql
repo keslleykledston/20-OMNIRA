@@ -11,6 +11,7 @@ CREATE TABLE copilot_sessions (
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (tenant_id, id),
+  UNIQUE (tenant_id, id, user_id),
   UNIQUE (tenant_id, user_id, conversation_id),
   FOREIGN KEY (tenant_id, conversation_id) REFERENCES conversations(tenant_id, id) ON DELETE CASCADE
 );
@@ -27,7 +28,7 @@ CREATE TABLE copilot_messages (
   client_request_id TEXT CHECK (client_request_id IS NULL OR char_length(client_request_id) BETWEEN 8 AND 64),
   company_id        TEXT CHECK (company_id IS NULL OR char_length(company_id) <= 128),
   created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
-  FOREIGN KEY (tenant_id, session_id) REFERENCES copilot_sessions(tenant_id, id) ON DELETE CASCADE
+  FOREIGN KEY (tenant_id, session_id, user_id) REFERENCES copilot_sessions(tenant_id, id, user_id) ON DELETE CASCADE
 );
 -- a retry of the same request returns the first answer instead of asking the model (and paying) again
 CREATE UNIQUE INDEX copilot_messages_request_idx ON copilot_messages (tenant_id, session_id, client_request_id, role) WHERE client_request_id IS NOT NULL;
@@ -52,7 +53,7 @@ CREATE TABLE copilot_proposals (
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
   decided_at   TIMESTAMPTZ,
   executed_at  TIMESTAMPTZ,
-  FOREIGN KEY (tenant_id, session_id) REFERENCES copilot_sessions(tenant_id, id) ON DELETE CASCADE
+  FOREIGN KEY (tenant_id, session_id, user_id) REFERENCES copilot_sessions(tenant_id, id, user_id) ON DELETE CASCADE
 );
 CREATE INDEX copilot_proposals_session_idx ON copilot_proposals (tenant_id, session_id, created_at DESC);
 

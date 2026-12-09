@@ -287,3 +287,37 @@ func (k ProposalKind) CRMWrite() bool {
 func SortSources(s []Source) {
 	sort.SliceStable(s, func(i, j int) bool { return s[i].Key() < s[j].Key() })
 }
+
+// Summarize is the one-line TITLE of a proposal, built by the server from its payload (never taken from the model, and rebuilt on every edit), so what a
+// person reads in the card can never differ from what is executed. The body is shown in full by the client next to it.
+func Summarize(kind ProposalKind, payload json.RawMessage) string {
+	var m map[string]any
+	_ = json.Unmarshal(payload, &m)
+	str := func(k string) string { s, _ := m[k].(string); return s }
+	short := func(s string) string {
+		r := []rune(strings.Join(strings.Fields(s), " "))
+		if len(r) > 80 {
+			return string(r[:80]) + "…"
+		}
+		return string(r)
+	}
+	switch kind {
+	case ProposalReplyDraft:
+		return "Rascunho de resposta ao cliente"
+	case ProposalInternalNote:
+		return "Nota interna do OMNIRA"
+	case ProposalNewTicket:
+		return "Novo chamado: " + short(str("subject"))
+	case ProposalTicketFollowup:
+		vis := "público (o cliente pode ver)"
+		if p, _ := m["private"].(bool); p {
+			vis = "privado (interno)"
+		}
+		return "Follow-up " + vis + " no chamado #" + str("external_ticket_id")
+	case ProposalTicketStatus:
+		return "Status do chamado #" + str("external_ticket_id") + " → " + str("status_code")
+	case ProposalLinkTicket:
+		return "Vincular o chamado #" + str("external_ticket_id")
+	}
+	return string(kind)
+}

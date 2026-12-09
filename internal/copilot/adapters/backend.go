@@ -34,6 +34,20 @@ func (b *Backend) as(ctx context.Context, env application.Env, fn func(ctx conte
 	})
 }
 
+// CompanyAllowed asks the browse service (the conversation's own candidates) whether the company belongs to this conversation.
+func (b *Backend) CompanyAllowed(ctx context.Context, env application.Env) error {
+	if env.CompanyID == "" {
+		return nil
+	}
+	err := b.as(ctx, env, func(ctx context.Context, _ platformdb.Querier) error {
+		return b.browse.CheckCompany(ctx, env.TenantID, env.ConversationID, env.CompanyID)
+	})
+	if errors.Is(err, ticketsapplication.ErrCompanyNotAllowed) {
+		return application.ErrContextChanged
+	}
+	return err
+}
+
 func (b *Backend) ConversationInfo(ctx context.Context, env application.Env) (application.ConversationInfo, error) {
 	var out application.ConversationInfo
 	err := b.as(ctx, env, func(ctx context.Context, q platformdb.Querier) error {

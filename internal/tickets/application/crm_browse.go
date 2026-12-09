@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	ticketsdomain "github.com/omnira/omnira/internal/tickets/domain"
 	"log"
 	"strings"
 	"time"
@@ -41,6 +42,15 @@ var (
 	ErrTicketNotInCompany = errors.New("ticket does not belong to the selected company")
 )
 
+// CheckCompany: nil when companyID is one of the conversation's companies. Only the membership is asked (no CRM call); a CRM that is not configured or unreachable is not a refusal.
+func (s *CRMBrowseService) CheckCompany(ctx context.Context, tenantID, conversationID uuid.UUID, companyID string) error {
+	_, _, _, _, err := s.begin(ctx, tenantID, conversationID, companyID)
+	if errors.Is(err, ErrCompanyNotAllowed) {
+		return err
+	}
+	return nil
+}
+
 // BrowseQuery is one list request.
 type BrowseQuery struct {
 	CompanyID string // "" = the conversation's company
@@ -71,9 +81,11 @@ type BrowseResult struct {
 
 // DetailResult is one ticket for display, with the CRM company check already done.
 type DetailResult struct {
-	State     string
-	Detail    *connectors.TicketDetail
-	Linked    bool
+	State  string
+	Detail *connectors.TicketDetail
+	Linked bool
+	// Acts: this is the ticket the note/follow-up/status services act on (the conversation's ACTIVE one), so the panel may offer writes on it.
+	Acts      bool
 	FetchedAt time.Time
 }
 
@@ -261,5 +273,12 @@ func (s *CRMBrowseService) Detail(ctx context.Context, tenantID, conversationID 
 	}
 	out.Detail, out.FetchedAt = d, time.Now().UTC()
 	out.Linked = linkedSet(linked)[d.ExternalID]
+	if f, ok := s.store.(interface {
+		FindActiveByConversation(ctx context.Context, conversationID uuid.UUID) (*ticketsdomain.Ticket, error)
+	}); ok {
+		if active, err := f.FindActiveByConversation(ctx, conversationID); err == nil && active != nil && active.ExternalTicketID != nil {
+			out.Acts = *active.ExternalTicketID == d.ExternalID
+		}
+	}
 	return out, nil
 }

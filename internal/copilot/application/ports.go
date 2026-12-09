@@ -96,6 +96,8 @@ type Backend interface {
 	MediaAnalysis(ctx context.Context, env Env, messageID uuid.UUID) (*MediaView, error)
 	ListTickets(ctx context.Context, env Env, scope string, page int) (*TicketList, error)
 	GetTicket(ctx context.Context, env Env, externalID string) (*TicketDetailView, error)
+	// CompanyAllowed: nil when env.CompanyID is one of the conversation's companies (or empty); ErrContextChanged when it is not. A CRM that cannot be asked is not a refusal.
+	CompanyAllowed(ctx context.Context, env Env) error
 }
 
 // NewProposal is a proposal as the model asked for it, already validated.
@@ -121,6 +123,8 @@ type Store interface {
 	Clear(ctx context.Context, s domain.Session) error
 	GetProposal(ctx context.Context, s domain.Session, id uuid.UUID) (*domain.Proposal, error)
 	// Transition moves a proposal from one state to another atomically (false when it was not in `from`), optionally replacing the payload.
+	// BeginExecution moves a proposal proposed→executing ONLY if its content is still the one whose hash was confirmed (an edit in between makes it false).
+	BeginExecution(ctx context.Context, s domain.Session, id uuid.UUID, payloadHash string) (bool, error)
 	Transition(ctx context.Context, s domain.Session, id uuid.UUID, from, to domain.ProposalState, edit *Edit, result json.RawMessage, errText string) (bool, error)
 }
 
@@ -146,6 +150,11 @@ const (
 	OutcomeUncertain Outcome = "uncertain" // the write may or may not have happened (a timeout on a CRM without idempotency): never retried by itself
 	OutcomeFailed    Outcome = "failed"
 )
+
+// ExecError is a failure whose text is safe to show the agent (a refusal of a rule, never a driver or network error).
+type ExecError struct{ Msg string }
+
+func (e *ExecError) Error() string { return e.Msg }
 
 // Executor runs a CONFIRMED proposal through the existing services (ticket note/follow-up/status/create, notes, demands). It is the only code that writes
 // on behalf of the assistant and it runs only after a person's confirmation bound to the content hash.

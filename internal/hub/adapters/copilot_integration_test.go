@@ -249,8 +249,8 @@ func TestCopilotConfirmedProposalsRunThroughTheTicketServices(t *testing.T) {
 	w.exec(`INSERT INTO messages (tenant_id, conversation_id, direction, body, status) VALUES ($1,$2,'inbound','sem internet desde ontem','received')`, w.tenant["A"], conv)
 	crm.set(func(f *fakeK3G) { f.status["29001"], f.company["29001"] = 2, "co-1" }) // a ticket of the company that is NOT linked to this attendance
 	agent := w.tenantMember("A", "tenant_agent", "active")
-	w.exec(`UPDATE conversations SET assigned_to_user_id = $2, status = 'open' WHERE id = $1`, conv, agent) // a ticket is opened by the person attending
-	w.exec(`INSERT INTO tickets (tenant_id, conversation_id, status, subject) VALUES ($1,$2,'open','')`, w.tenant["A"], conv)     // the placeholder every conversation gets
+	w.exec(`UPDATE conversations SET assigned_to_user_id = $2, status = 'open' WHERE id = $1`, conv, agent)                   // a ticket is opened by the person attending
+	w.exec(`INSERT INTO tickets (tenant_id, conversation_id, status, subject) VALUES ($1,$2,'open','')`, w.tenant["A"], conv) // the placeholder every conversation gets
 
 	perms := channeladapters.NewPostgresPermissionChecker(w.app)
 	authorizer := ticketsadapters.NewConversationAuthorizer(w.app)
@@ -338,6 +338,23 @@ func TestCopilotConfirmedProposalsRunThroughTheTicketServices(t *testing.T) {
 	}
 	if crm.noteCount() != 1 {
 		t.Fatal("nothing may be sent to a ticket that is not linked to the attendance")
+	}
+	// an OLDER ticket of this very conversation (linked, closed) is not the one the services act on: confirming a follow-up "on it" must send nothing,
+	// and must not land on the active one either
+	w.exec(`INSERT INTO tickets (tenant_id, conversation_id, status, subject, topic_scoped, provider, external_ticket_id, external_status, sync_status)
+		VALUES ($1,$2,'closed','antigo',false,'k3g','29002','6','synced')`, w.tenant["A"], conv)
+	crm.set(func(f *fakeK3G) { f.status["29002"], f.company["29002"] = 6, "co-1" })
+	old := propose(tcall("propose_ticket_followup", `{"external_ticket_id":"29002","text":"deveria ir ao chamado antigo","private":false}`))
+	if code, m, b := confirm(old); code != 200 || m["proposal"].(map[string]any)["state"] != "failed" || !strings.Contains(b, "chamado ativo") {
+		t.Fatalf("a closed linked ticket is not the active one: %d %s", code, b)
+	}
+	if crm.noteCount() != 1 {
+		t.Fatal("nothing may be sent when the named ticket is not the conversation's active one")
+	}
+	// a company that is not one of this conversation's is refused before any model call or write
+	chat.replies = nil
+	if code, _, b := do("POST", "/messages", `{"text":"x","company_id":"co-2","client_request_id":"exec-other-co"}`); code != 409 {
+		t.Fatalf("another company of the tenant: %d %s", code, b)
 	}
 	if n := w.n(agent, `SELECT count(*) FROM audit_events WHERE action = 'copilot.proposal_confirm'`); n < 4 {
 		t.Fatalf("every confirmation is audited, got %d", n)

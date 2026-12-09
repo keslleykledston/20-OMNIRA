@@ -24,7 +24,9 @@ var (
 	// ErrTicketNotLinked: the active local ticket exists but has no
 	// external link yet (Linked=false). Refresh is a projection freshness
 	// operation for an EXISTING link — it is never a path to CREATE one.
-	ErrTicketNotLinked = errors.New("tickets: active ticket is not linked to an external ticket, nothing to refresh")
+	// ErrActiveTicketChanged: the command named the external ticket it expected to act on (ExpectedExternalTicketID) and the conversation's active ticket is another one now.
+	ErrActiveTicketChanged = errors.New("tickets: the active ticket of the conversation is not the one expected")
+	ErrTicketNotLinked     = errors.New("tickets: active ticket is not linked to an external ticket, nothing to refresh")
 	// ErrProviderMismatch: the tenant's currently resolved TicketingConnector
 	// is not the same provider that durably owns this ticket's external
 	// link. Never query a different provider than the one that created the

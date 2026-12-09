@@ -107,6 +107,12 @@ func (h *Handler) prep(w http.ResponseWriter, r *http.Request) (reqCtx, bool) {
 		}
 		return reqCtx{}, false
 	}
+	// from here on the request's transaction is not needed: the Store, the Backend and the Executor open short sessions of their own, so no handler holds
+	// a connection while it waits for a second one (or for the model, or for the CRM)
+	if err := platformdb.ReleaseSession(ctx, w); err != nil {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return reqCtx{}, false
+	}
 	return reqCtx{tc: tc, conv: conv}, true
 }
 
@@ -236,10 +242,6 @@ func (h *Handler) Ask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := platformdb.ReleaseSession(r.Context(), w); err != nil {
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
-	}
 	ctx := r.Context() // still carries the tenant context; its database session is gone
 	ans, err := h.svc.Ask(ctx, application.AskInput{Env: rc.env(b.CompanyID), Text: b.Text, RequestID: b.ClientRequestID})
 	if err != nil {
@@ -252,6 +254,10 @@ func (h *Handler) Ask(w http.ResponseWriter, r *http.Request) {
 			writeCode(w, http.StatusServiceUnavailable, "ai_unavailable")
 		case errors.Is(err, application.ErrBadRequest):
 			writeCode(w, http.StatusBadRequest, "bad_request")
+		case errors.Is(err, application.ErrBusy):
+			writeCode(w, http.StatusTooManyRequests, "busy")
+		case errors.Is(err, application.ErrContextChanged):
+			writeCode(w, http.StatusConflict, "context_changed")
 		case errors.Is(err, context.Canceled):
 			// the agent gave up: nothing to answer
 		default:
@@ -318,6 +324,7 @@ func (h *Handler) EditProposal(w http.ResponseWriter, r *http.Request) {
 		writeProposalError(w, err)
 		return
 	}
+	h.auditEvent(r.Context(), rc, auditdomain.ActionCopilotProposalEdit, map[string]any{"proposal_id": id.String(), "kind": string(p.Kind), "payload_hash": p.PayloadHash})
 	writeJSON(w, http.StatusOK, map[string]any{"proposal": p})
 }
 
@@ -359,15 +366,11 @@ func (h *Handler) ConfirmProposal(w http.ResponseWriter, r *http.Request) {
 		writeCode(w, http.StatusBadRequest, "bad_request")
 		return
 	}
-	if err := platformdb.ReleaseSession(r.Context(), w); err != nil { // the executors may call the CRM
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
-	}
 	p, err := h.svc.ConfirmProposal(r.Context(), rc.env(b.CompanyID), id, b.PayloadHash)
 	if err != nil {
 		writeProposalError(w, err)
 		return
 	}
-	h.auditEvent(r.Context(), rc, auditdomain.ActionCopilotProposalConfirm, map[string]any{"proposal_id": id.String(), "kind": string(p.Kind), "state": string(p.State)})
+	h.auditEvent(r.Context(), rc, auditdomain.ActionCopilotProposalConfirm, map[string]any{"proposal_id": id.String(), "kind": string(p.Kind), "state": string(p.State), "payload_hash": p.PayloadHash})
 	writeJSON(w, http.StatusOK, map[string]any{"proposal": p})
 }

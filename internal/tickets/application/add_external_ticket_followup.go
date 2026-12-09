@@ -123,6 +123,8 @@ type AddFollowupCommand struct {
 	// AttachmentIDs: the ids of the messages whose file is attached (a message carries at most one file).
 	AttachmentIDs  []uuid.UUID
 	IdempotencyKey string
+	// ExpectedExternalTicketID (optional): the external ticket the caller means to write to; when set and the conversation's active ticket is another one, nothing is sent (ErrActiveTicketChanged).
+	ExpectedExternalTicketID string
 }
 
 type RetryFollowupFilesCommand struct {
@@ -221,7 +223,7 @@ func (s *AddExternalTicketFollowupService) authorizeActor(ctx context.Context, t
 }
 
 // resolveTarget: the conversation's own active, linked ticket and the tenant's runtime for it; never a ticket the caller names.
-func (s *AddExternalTicketFollowupService) resolveTarget(ctx context.Context, tenantID, conversationID uuid.UUID) (*followupTarget, error) {
+func (s *AddExternalTicketFollowupService) resolveTarget(ctx context.Context, tenantID, conversationID uuid.UUID, expected ...string) (*followupTarget, error) {
 	ticket, err := s.localTickets.FindActiveByConversation(ctx, conversationID)
 	if err != nil {
 		return nil, err
@@ -236,6 +238,9 @@ func (s *AddExternalTicketFollowupService) resolveTarget(ctx context.Context, te
 	}
 	if !hasProvider {
 		return nil, ErrTicketNotLinked
+	}
+	if len(expected) > 0 && expected[0] != "" && expected[0] != *ticket.ExternalTicketID {
+		return nil, ErrActiveTicketChanged
 	}
 	rt, err := s.runtime.Resolve(ctx, tenantID)
 	if err != nil {
@@ -360,7 +365,7 @@ func (s *AddExternalTicketFollowupService) AddExternalTicketFollowup(ctx context
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrNoteInvalid, err)
 	}
-	t, err := s.resolveTarget(ctx, cmd.TenantID, cmd.ConversationID)
+	t, err := s.resolveTarget(ctx, cmd.TenantID, cmd.ConversationID, cmd.ExpectedExternalTicketID)
 	if err != nil {
 		return nil, err
 	}

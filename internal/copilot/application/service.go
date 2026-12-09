@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -35,6 +36,9 @@ type Service struct {
 	maxOut  int
 	now     func() time.Time
 	enabled bool
+
+	mu       sync.Mutex
+	inflight map[uuid.UUID]struct{}
 }
 
 func NewService(store Store, backend Backend, chat aiports.ChatGenerator, enabled bool, maxOutputTokens int) *Service {
@@ -103,6 +107,11 @@ func (s *Service) Ask(ctx context.Context, in AskInput) (*Answer, error) {
 	if err != nil || len(in.RequestID) < 8 || len(in.RequestID) > 64 {
 		return nil, ErrBadRequest
 	}
+	if in.CompanyID != "" {
+		if err := s.backend.CompanyAllowed(ctx, in.Env); err != nil {
+			return nil, err
+		}
+	}
 	sess, err := s.store.EnsureSession(ctx, in.TenantID, in.UserID, in.ConversationID)
 	if err != nil {
 		return nil, err
@@ -112,6 +121,11 @@ func (s *Service) Ask(ctx context.Context, in AskInput) (*Answer, error) {
 	} else if prev != nil {
 		return &Answer{Session: sess, Message: *prev, Proposals: props, Replayed: true}, nil
 	}
+	// one question at a time per person: a second tab or a retry storm cannot pile model calls and connections up
+	if !s.acquire(in.UserID) {
+		return nil, ErrBusy
+	}
+	defer s.release(in.UserID)
 	hist, err := s.store.History(ctx, sess, in.CompanyID, historyTurns)
 	if err != nil {
 		return nil, err
@@ -280,6 +294,11 @@ func (s *Service) loadProposal(ctx context.Context, e Env, id uuid.UUID) (domain
 		_, _ = s.store.Transition(ctx, sess, id, domain.ProposalProposed, domain.ProposalExpired, nil, nil, "")
 		p.State = domain.ProposalExpired
 	}
+	// an execution that never recorded its outcome (the process died) is NOT known to have failed: it becomes uncertain, never retried
+	if p.State == domain.ProposalExecuting && s.now().After(p.ExpiresAt.Add(10*time.Minute)) {
+		_, _ = s.store.Transition(ctx, sess, id, domain.ProposalExecuting, domain.ProposalUncertain, nil, nil, "a execução não registrou o resultado: confira no CRM antes de repetir")
+		p.State = domain.ProposalUncertain
+	}
 	return sess, p, nil
 }
 
@@ -310,7 +329,7 @@ func (s *Service) EditProposal(ctx context.Context, e Env, id uuid.UUID, payload
 			return nil, ErrBadRequest
 		}
 	}
-	ok, err := s.store.Transition(ctx, sess, id, domain.ProposalProposed, domain.ProposalProposed, &Edit{Payload: payload, PayloadHash: hash, Summary: p.Summary, Visibility: vis}, nil, "")
+	ok, err := s.store.Transition(ctx, sess, id, domain.ProposalProposed, domain.ProposalProposed, &Edit{Payload: payload, PayloadHash: hash, Summary: domain.Summarize(p.Kind, payload), Visibility: vis}, nil, "")
 	if err != nil {
 		return nil, err
 	}
@@ -351,14 +370,20 @@ func (s *Service) ConfirmProposal(ctx context.Context, e Env, id uuid.UUID, payl
 	if payloadHash != p.PayloadHash {
 		return nil, ErrHashMismatch
 	}
-	// the context the proposal was prepared for must still be this one
+	// the context the proposal was prepared for must still be this one, and the company must still be one of this conversation's
 	if p.CompanyID != e.CompanyID && !(p.CompanyID == "" && e.CompanyID == "") {
 		return nil, ErrContextChanged
 	}
 	if p.Kind != domain.ProposalReplyDraft && (s.exec == nil || !s.exec.Supports(p.Kind)) {
 		return nil, ErrNotEnabled
 	}
-	ok, err := s.store.Transition(ctx, sess, id, domain.ProposalProposed, domain.ProposalExecuting, nil, nil, "")
+	if p.Kind != domain.ProposalReplyDraft {
+		if err := s.backend.CompanyAllowed(ctx, e); err != nil {
+			return nil, err
+		}
+	}
+	// the transition is bound to the confirmed content: an edit made meanwhile (another tab) makes it fail instead of running the old text
+	ok, err := s.store.BeginExecution(ctx, sess, id, payloadHash)
 	if err != nil {
 		return nil, err
 	}
@@ -369,19 +394,47 @@ func (s *Service) ConfirmProposal(ctx context.Context, e Env, id uuid.UUID, payl
 		_, _ = s.store.Transition(ctx, sess, id, domain.ProposalExecuting, domain.ProposalDone, nil, nil, "")
 		return s.store.GetProposal(ctx, sess, id)
 	}
-	result, outcome, xerr := s.exec.Execute(ctx, ExecEnv{Env: e, Proposal: *p})
+	// the write must not be cut half way by a closed browser tab: the outcome is recorded whatever the client does
+	xctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	result, outcome, xerr := s.exec.Execute(xctx, ExecEnv{Env: e, Proposal: *p})
 	to, msg := domain.ProposalDone, ""
 	switch {
 	case outcome == OutcomeUncertain:
 		to, msg = domain.ProposalUncertain, "resultado externo incerto: confira no CRM antes de repetir"
+	case xerr != nil && (errors.Is(xerr, context.DeadlineExceeded) || errors.Is(xerr, context.Canceled)):
+		to, msg = domain.ProposalUncertain, "o tempo esgotou durante a execução: confira no CRM antes de repetir"
 	case outcome == OutcomeFailed || xerr != nil:
 		to = domain.ProposalFailed
-		if xerr != nil {
-			msg = clip(xerr.Error(), 280)
+		var ee *ExecError
+		if errors.As(xerr, &ee) {
+			msg = clip(ee.Msg, 280)
+		} else if xerr != nil {
+			log.Printf("copilot: proposal %s failed: %v", id, xerr) // the detail stays in the log; the agent gets a plain sentence
+			msg = "não foi possível executar; confira o chamado no CRM antes de repetir"
 		}
 	}
-	if _, terr := s.store.Transition(ctx, sess, id, domain.ProposalExecuting, to, nil, result, msg); terr != nil {
+	if _, terr := s.store.Transition(xctx, sess, id, domain.ProposalExecuting, to, nil, result, msg); terr != nil {
 		log.Printf("copilot: cannot record the outcome of proposal %s: %v", id, terr)
 	}
-	return s.store.GetProposal(ctx, sess, id)
+	return s.store.GetProposal(xctx, sess, id)
+}
+
+func (s *Service) acquire(user uuid.UUID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inflight == nil {
+		s.inflight = map[uuid.UUID]struct{}{}
+	}
+	if _, busy := s.inflight[user]; busy {
+		return false
+	}
+	s.inflight[user] = struct{}{}
+	return true
+}
+
+func (s *Service) release(user uuid.UUID) {
+	s.mu.Lock()
+	delete(s.inflight, user)
+	s.mu.Unlock()
 }

@@ -81,6 +81,15 @@ func (f *fakeStore) GetProposal(_ context.Context, _ domain.Session, id uuid.UUI
 	}
 	return nil, nil
 }
+func (f *fakeStore) BeginExecution(_ context.Context, _ domain.Session, id uuid.UUID, hash string) (bool, error) {
+	for i := range f.props {
+		if f.props[i].ID == id && f.props[i].State == domain.ProposalProposed && f.props[i].PayloadHash == hash {
+			f.props[i].State = domain.ProposalExecuting
+			return true, nil
+		}
+	}
+	return false, nil
+}
 func (f *fakeStore) Transition(_ context.Context, _ domain.Session, id uuid.UUID, from, to domain.ProposalState, e *Edit, res json.RawMessage, errText string) (bool, error) {
 	p := f.props[id]
 	if p == nil || p.State != from {
@@ -89,7 +98,7 @@ func (f *fakeStore) Transition(_ context.Context, _ domain.Session, id uuid.UUID
 	p.State = to
 	p.Error = errText
 	if e != nil {
-		p.Payload, p.PayloadHash, p.Visibility = e.Payload, e.PayloadHash, e.Visibility
+		p.Payload, p.PayloadHash, p.Visibility, p.Summary = e.Payload, e.PayloadHash, e.Visibility, e.Summary
 	}
 	return true, nil
 }
@@ -101,6 +110,7 @@ type fakeBackend struct {
 	envs    []Env
 }
 
+func (b *fakeBackend) CompanyAllowed(context.Context, Env) error { return nil }
 func (b *fakeBackend) ConversationInfo(_ context.Context, e Env) (ConversationInfo, error) {
 	b.envs = append(b.envs, e)
 	return ConversationInfo{Kind: "private", Title: "Cliente X", Status: "open", Open: true}, nil
@@ -431,5 +441,73 @@ func TestToolLoopIsBounded(t *testing.T) {
 	}
 	if last := chat.reqs[len(chat.reqs)-1]; len(last.Tools) != 0 {
 		t.Fatalf("after the rounds are over no tool may be offered")
+	}
+}
+
+func TestEditRebuildsTheTitleFromThePayload(t *testing.T) {
+	st := newFakeStore()
+	e := env()
+	chat := &scriptedChat{replies: []aiports.ChatResponse{
+		{Calls: []aiports.ToolCall{call("propose_ticket_followup", `{"external_ticket_id":"28677","text":"interno","private":true}`)}}, {Text: "ok"},
+	}}
+	s := NewService(st, &fakeBackend{}, chat, true, 0).WithExecutor(&fakeExec{outcome: OutcomeDone})
+	a, _ := ask(t, s, e, "prepare")
+	p := a.Proposals[0]
+	if !strings.Contains(p.Summary, "privado") {
+		t.Fatalf("the title says the visibility: %q", p.Summary)
+	}
+	ed, err := s.EditProposal(context.Background(), e, p.ID, json.RawMessage(`{"external_ticket_id":"28677","text":"agora público","private":false}`))
+	if err != nil || !strings.Contains(ed.Summary, "público") || strings.Contains(ed.Summary, "privado") {
+		t.Fatalf("after the edit the title must follow the payload, not the old text: %v %q", err, ed.Summary)
+	}
+}
+
+func TestAnEditBetweenReadingAndConfirmingNeverRunsTheOldContent(t *testing.T) {
+	st := newFakeStore()
+	e := env()
+	chat := &scriptedChat{replies: []aiports.ChatResponse{
+		{Calls: []aiports.ToolCall{call("propose_ticket_followup", `{"external_ticket_id":"28677","text":"versão 1","private":true}`)}}, {Text: "ok"},
+	}}
+	ex := &fakeExec{outcome: OutcomeDone}
+	s := NewService(st, &fakeBackend{}, chat, true, 0).WithExecutor(ex)
+	a, _ := ask(t, s, e, "prepare")
+	p := a.Proposals[0]
+	// another tab edits right after the confirmation read the proposal: the stored hash is no longer the confirmed one
+	st.props[p.ID].PayloadHash = strings.Repeat("a", 64)
+	if _, err := s.ConfirmProposal(context.Background(), e, p.ID, p.PayloadHash); err == nil || ex.runs != 0 {
+		t.Fatalf("the old content must not run: %v runs=%d", err, ex.runs)
+	}
+}
+
+type blockingChat struct {
+	release chan struct{}
+	started chan struct{}
+}
+
+func (b *blockingChat) Chat(context.Context, aiports.ChatRequest) (aiports.ChatResponse, error) {
+	b.started <- struct{}{}
+	<-b.release
+	return aiports.ChatResponse{Text: "ok"}, nil
+}
+
+func TestOneQuestionAtATimePerPerson(t *testing.T) {
+	bc := &blockingChat{release: make(chan struct{}), started: make(chan struct{}, 1)}
+	s := NewService(newFakeStore(), &fakeBackend{}, bc, true, 0)
+	e := env()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Ask(context.Background(), AskInput{Env: e, Text: "primeira", RequestID: "req-aaaaaaaa"})
+		done <- err
+	}()
+	<-bc.started
+	if _, err := s.Ask(context.Background(), AskInput{Env: e, Text: "segunda", RequestID: "req-bbbbbbbb"}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("a second question while one is being answered: %v", err)
+	}
+	close(bc.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Ask(context.Background(), AskInput{Env: e, Text: "terceira", RequestID: "req-cccccccc"}); err != nil {
+		t.Fatalf("after the first one ends the person can ask again: %v", err)
 	}
 }

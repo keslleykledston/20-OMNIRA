@@ -231,12 +231,26 @@ func (s *Store) Snapshot(ctx context.Context, sess domain.Session, limit int) ([
 
 func (s *Store) Clear(ctx context.Context, sess domain.Session) error {
 	return s.as(ctx, sess.UserID, func(ctx context.Context, q platformdb.Querier) error {
-		if _, err := q.Exec(ctx, `DELETE FROM copilot_proposals WHERE tenant_id=$1 AND session_id=$2`, sess.TenantID, sess.ID); err != nil {
+		if _, err := q.Exec(ctx, `DELETE FROM copilot_proposals WHERE tenant_id=$1 AND session_id=$2 AND state NOT IN ('executing','uncertain')`, sess.TenantID, sess.ID); err != nil {
 			return err
 		}
 		_, err := q.Exec(ctx, `DELETE FROM copilot_messages WHERE tenant_id=$1 AND session_id=$2`, sess.TenantID, sess.ID)
 		return err
 	})
+}
+
+func (s *Store) BeginExecution(ctx context.Context, sess domain.Session, id uuid.UUID, payloadHash string) (bool, error) {
+	var ok bool
+	err := s.as(ctx, sess.UserID, func(ctx context.Context, q platformdb.Querier) error {
+		ct, err := q.Exec(ctx, `UPDATE copilot_proposals SET state='executing', decided_at=now() WHERE tenant_id=$1 AND session_id=$2 AND id=$3 AND state='proposed' AND payload_hash=$4`,
+			sess.TenantID, sess.ID, id, payloadHash)
+		if err != nil {
+			return err
+		}
+		ok = ct.RowsAffected() == 1
+		return nil
+	})
+	return ok, err
 }
 
 func (s *Store) GetProposal(ctx context.Context, sess domain.Session, id uuid.UUID) (*domain.Proposal, error) {
