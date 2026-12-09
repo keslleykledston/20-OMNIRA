@@ -474,7 +474,7 @@ export interface AddTicketNoteResponse {
 
 export type AddTicketNoteResult =
   | { kind: 'ok'; data: AddTicketNoteResponse }
-  | { kind: 'uncertain' } // 409 NOTE_OUTCOME_UNCERTAIN, a 5xx other than 503, or no HTTP answer at all: the request may have reached the CRM
+  | { kind: 'uncertain'; attemptId?: string } // 409 NOTE_OUTCOME_UNCERTAIN, a 5xx other than 503, or no HTTP answer at all: the request may have reached the CRM (attemptId: the record the CRM can be checked against)
   | { kind: 'rejected' } // 422 NOTE_REJECTED: the CRM refused it, nothing was written
   | { kind: 'in_progress' } // 409 NOTE_IN_PROGRESS
   | { kind: 'duplicate' } // 409 NOTE_DUPLICATE: the same text was just sent
@@ -515,7 +515,7 @@ export async function addConversationTicketNote(params: {
       case 404:
         return { kind: 'not_found' };
       case 409:
-        if (code === 'NOTE_OUTCOME_UNCERTAIN') return { kind: 'uncertain' };
+        if (code === 'NOTE_OUTCOME_UNCERTAIN') return { kind: 'uncertain', attemptId: err?.response?.data?.attempt_id };
         if (code === 'NOTE_IN_PROGRESS') return { kind: 'in_progress' };
         if (code === 'NOTE_DUPLICATE') return { kind: 'duplicate' };
         return { kind: 'conflict' };

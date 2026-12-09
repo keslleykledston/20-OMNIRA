@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -169,6 +170,9 @@ const (
 	// TicketingProviderUnavailable for its own transport/5xx failures,
 	// since a failed read has no write-duplication risk.
 	TicketingWriteOutcomeUnknown TicketingErrorCode = "WRITE_OUTCOME_UNKNOWN"
+	// TicketingUnexpectedFormat: a READ answered 2xx with a body this connector does not recognise (not JSON, not a list of items with an id, or bigger than
+	// the limit). Fails closed: never read as "empty", never as "found". Only reads return it, so nothing was written and a retry is safe.
+	TicketingUnexpectedFormat TicketingErrorCode = "UNEXPECTED_FORMAT"
 )
 
 // TicketingError is the error type every TicketingConnector method returns
@@ -241,6 +245,44 @@ type TicketNoter interface {
 // request was refused BEFORE anything left (bad input); once requests are made, every file has its own result.
 type TicketAttachmentUploader interface {
 	AddTicketAttachments(ctx context.Context, externalTicketID, followupID string, files []TicketFile) (*TicketAttachmentsResult, error)
+}
+
+// TicketTimelineReader is an OPTIONAL capability of a TicketingConnector: READ the follow-ups of a ticket (GET .../timeline). Read-only, one request, never
+// retried. It exists so an uncertain write (a follow-up whose answer did not arrive, a file whose upload answer was lost) can be checked without sending again.
+// The shape of the answer is only partly known (FIXTURE until homologated), so an answer that is not recognised is TicketingUnexpectedFormat, never "empty".
+type TicketTimelineReader interface {
+	GetTicketTimeline(ctx context.Context, externalTicketID string) (*TicketTimeline, error)
+}
+
+// TicketTimeline is what one read of the timeline returned. Truncated: the provider signalled there is more than this answer (or the answer was cut): nothing
+// can be concluded from what is MISSING in it, only from what is present.
+type TicketTimeline struct {
+	Items     []TimelineItem
+	Truncated bool
+	// Skipped: entries of the answer that carry neither id nor eventId (they cannot be told apart, so they can never be matched, but they may be the very
+	// follow-up being looked for: an absence is not proven while there are any).
+	Skipped int
+}
+
+// TimelineItem is one entry of the timeline, only the keys registered live (id, eventId, content, isPrivate, attachments) plus the date when it is RFC 3339.
+type TimelineItem struct {
+	ID      string
+	EventID string
+	Content string
+	// HasContent / Private: false / nil when the entry did not carry them (not a bool, absent): a match never assumes either.
+	HasContent bool
+	Private    *bool
+	// Date is zero when the entry has none or it is not RFC 3339.
+	Date time.Time
+	// AttachmentsListed: the entry had an "attachments" array (possibly empty). Without it, the absence of a file in this entry proves nothing.
+	AttachmentsListed bool
+	Attachments       []TimelineAttachment
+}
+
+// TimelineAttachment: the CRM's id and the file name it shows (both keys are the ones of the upload answer; NOT VERIFIED on the timeline).
+type TimelineAttachment struct {
+	ID   string
+	Name string
 }
 
 // TicketFile is one file to attach. Open is called right before it is sent (the bytes are streamed, never held whole in memory) and may be called once.

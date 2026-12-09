@@ -86,6 +86,8 @@ type FollowupResult struct {
 	AttachmentCount  int
 	ManualResolution string
 	Files            []FollowupFileView
+	// Read: what reading the CRM concluded (ReconcileFollowupByRead only; nil on every other answer).
+	Read *ReadReport
 }
 
 type AddFollowupCommand struct {
@@ -586,8 +588,8 @@ func (s *AddExternalTicketFollowupService) RetryFollowupFiles(ctx context.Contex
 	return s.view(ctx, NoteReplaySent, attempt)
 }
 
-// ReconcileFollowup records what a person found in the CRM about something uncertain. The CRM's contract documents no way to read a ticket's timeline
-// back, so OMNIRA cannot check by itself: this is the explicit, audited way out of an uncertain result. It NEVER sends anything.
+// ReconcileFollowup records what a PERSON found in the CRM about something uncertain: the explicit, audited way out when reading the timeline
+// (ReconcileFollowupByRead, which is tried first) could not settle it. It NEVER sends anything.
 //   - scope followup (the follow-up has no id): exists = the person found it (the files were not sent and there is no id to send them to: attach them in the
 //     CRM); missing = it is not there (send again as a new attempt, with a new key);
 //   - scope files (the follow-up has an id, some files are uncertain): exists = confirmed by hand; missing = rejected, may be sent again with the same follow-up.

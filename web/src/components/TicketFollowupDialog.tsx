@@ -13,12 +13,15 @@ import {
   addConversationTicketFollowup,
   attachmentBlock,
   buildFollowupText,
+  checkConversationFollowupInCRM,
   hasAttachment,
   reconcileConversationFollowup,
   retryConversationFollowupFiles,
+  readVerdictText,
   speaker,
   type AddFollowupResult,
   type FollowupFile,
+  type FollowupRead,
   type FollowupResponse,
   type FollowupStateResult,
 } from '../lib/ticketFollowup';
@@ -91,7 +94,8 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
   const [notice, setNotice] = useState<string | null>(null);
   const [result, setResult] = useState<AddFollowupResult | null>(null);
   const [resp, setResp] = useState<FollowupResponse | null>(null);
-  const [checking, setChecking] = useState(false); // the "Conferir no CRM" panel is open
+  const [checking, setChecking] = useState(false); // the "Conferir no CRM" panel is open (opens after the CRM was read)
+  const [readInfo, setReadInfo] = useState<FollowupRead | null>(null); // what the last reading of the CRM concluded
   const [busy, setBusy] = useState(false);
   const keyRef = useRef<string>(crypto.randomUUID());
   const answeredRef = useRef(false);
@@ -227,12 +231,31 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
     applyState(await retryConversationFollowupFiles({ conversationId, attemptId: resp.attempt_id, fileIds: ids, target }));
     setBusy(false);
   };
+  // "Conferir no CRM": the server READS the ticket's timeline first and settles what it can prove (nothing is sent). What it cannot prove stays as it was and
+  // the panel below offers the person's own decision.
+  const checkByRead = async () => {
+    if (!resp || busy) return;
+    setBusy(true);
+    const r = await checkConversationFollowupInCRM({ conversationId, attemptId: resp.attempt_id, target });
+    if (r.kind === 'ok') {
+      setReadInfo(r.data.read ?? null);
+      setResp(r.data);
+      setNotice(null);
+      if (r.data.outcome === 'sent' || r.data.outcome === 'replay_sent') setResult({ kind: 'ok', data: r.data }); // the follow-up was found: it is on the ticket
+    } else {
+      setReadInfo(null);
+      applyState(r);
+    }
+    setBusy(false);
+    setChecking(true);
+  };
   const reconcile = async (scope: 'followup' | 'files', decision: 'exists' | 'missing', fileIds?: string[]) => {
     if (!resp || busy) return;
     setBusy(true);
     applyState(await reconcileConversationFollowup({ conversationId, attemptId: resp.attempt_id, scope, decision, fileIds, target }));
     setBusy(false);
     setChecking(false);
+    setReadInfo(null);
   };
 
   // An explicit new attempt, after the person looked at the ticket: a new key, the form again with the same selection.
@@ -243,11 +266,18 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
     setResp(null);
     setNotice(null);
     setChecking(false);
+    setReadInfo(null);
     setPhase('compose');
   };
 
   const selectedFiles = fileMessages.filter((m) => files.includes(m.id));
   const uncertainFiles = (resp?.files ?? []).filter((f) => f.state === 'uncertain');
+  // the verdict of a reading is written inside the "Conferir" panel while a decision is still open; otherwise it stands alone
+  const verdictInPanel =
+    !!readInfo &&
+    checking &&
+    ((readInfo.scope === 'followup' && result?.kind === 'uncertain' && !!resp && !resp.manual_resolution) || (readInfo.scope === 'files' && uncertainFiles.length > 0));
+  const readByFile = new Map((readInfo?.files ?? []).map((f) => [f.id, f]));
   const retryable = resp?.followup_id ? (resp.files ?? []).filter((f) => f.state === 'rejected' || f.state === 'not_associated') : [];
 
   const footer =
@@ -442,8 +472,8 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
                 {resp?.manual_resolution === 'missing' && <p className="mt-1">Conferido: o registro não está no CRM.</p>}
                 <div className="mt-2 flex flex-wrap gap-2">
                   {resp && !resp.manual_resolution && (
-                    <Button type="button" size="sm" variant="secondary" aria-expanded={checking} onClick={() => setChecking((v) => !v)}>
-                      Conferir no CRM
+                    <Button type="button" size="sm" variant="secondary" isLoading={busy} disabled={busy} onClick={() => void checkByRead()}>
+                      <span>Conferir no CRM</span>
                     </Button>
                   )}
                   {(!resp || resp.manual_resolution === 'missing') && (
@@ -454,7 +484,8 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
                 </div>
                 {checking && resp && (
                   <div className="mt-2" role="group" aria-label="Conferir no CRM">
-                    <p>Abra o {ticketLabel} no CRM. O registro apareceu na linha do tempo?</p>
+                    {readInfo && <p data-testid="read-verdict">{readVerdictText(readInfo)}</p>}
+                    <p className="mt-1">{readInfo ? 'Se quiser decidir por conta própria: abra' : 'Abra'} o {ticketLabel} no CRM. O registro apareceu na linha do tempo?</p>
                     <div className="mt-1 flex flex-wrap gap-2">
                       <Button type="button" size="sm" disabled={busy} onClick={() => void reconcile('followup', 'exists')}>
                         Sim, está no CRM
@@ -477,6 +508,8 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
                       {STATE_LABEL[f.state]}
                       {f.failure_code && f.state !== 'confirmed' ? ` — ${FAILURE_TEXT[f.failure_code] ?? f.failure_code}` : ''}
                       {f.send_count > 1 ? ` (${f.send_count} envios)` : ''}
+                      {readByFile.get(f.id)?.result === 'probable' ? ' (provável: só o nome confere)' : ''}
+                      {readByFile.get(f.id)?.result === 'confirmed' && readByFile.get(f.id)?.match === 'name' && f.state === 'confirmed' ? ' (conferido no CRM pelo nome)' : ''}
                     </span>
                   </li>
                 ))}
@@ -489,16 +522,23 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
               </p>
             )}
 
+            {readInfo && !verdictInPanel && (
+              <p data-testid="read-verdict" className="mt-2 text-text-secondary">
+                {readVerdictText(readInfo)}
+              </p>
+            )}
+
             {uncertainFiles.length > 0 && (
               <div role="alert" className="mt-3 rounded-control border border-status-warning-border bg-status-warning-soft p-2 text-status-warning">
                 <p className="font-semibold">{uncertainFiles.length} arquivo(s) com resultado INCERTO</p>
                 <p className="mt-1">Não foi possível confirmar se chegaram ao CRM. Eles não serão enviados de novo sozinhos. Confira o chamado no CRM.</p>
-                <Button type="button" size="sm" variant="secondary" className="mt-2" aria-expanded={checking} onClick={() => setChecking((v) => !v)}>
-                  Conferir no CRM
+                <Button type="button" size="sm" variant="secondary" className="mt-2" isLoading={busy} disabled={busy} onClick={() => void checkByRead()}>
+                  <span>Conferir no CRM</span>
                 </Button>
                 {checking && (
                   <div className="mt-2" role="group" aria-label="Conferir arquivos no CRM">
-                    <p>Esses arquivos aparecem no registro do {ticketLabel}?</p>
+                    {readInfo && <p data-testid="read-verdict">{readVerdictText(readInfo)}</p>}
+                    <p className="mt-1">{readInfo ? 'Se quiser decidir por conta própria: esses' : 'Esses'} arquivos aparecem no registro do {ticketLabel}?</p>
                     <div className="mt-1 flex flex-wrap gap-2">
                       <Button type="button" size="sm" disabled={busy} onClick={() => void reconcile('files', 'exists', uncertainFiles.map((f) => f.id))}>
                         Estão no CRM

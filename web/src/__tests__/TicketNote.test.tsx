@@ -125,6 +125,50 @@ describe('TicketPanel - nota no chamado do CRM', () => {
     expect((noteCalls()[0][2] as any).headers['Idempotency-Key']).not.toBe((noteCalls()[1][2] as any).headers['Idempotency-Key']);
   });
 
+  // "Conferir no CRM" for a note whose answer was lost: the server READS the ticket; nothing is sent by it. FIXTURE (HTTP mocked).
+  function mockNoteAndRead(read: { status: number; data?: unknown } | 'network_error') {
+    vi.mocked(axios.post).mockImplementation(async (url: string) => {
+      if (url.endsWith('/ticket/note')) return Promise.reject({ response: { status: 409, data: { code: 'NOTE_OUTCOME_UNCERTAIN', attempt_id: 'att-9' } } });
+      if (url.endsWith('/ticket/followup/att-9/reconcile')) {
+        if (read === 'network_error') return Promise.reject({ message: 'Network Error' });
+        if (read.status === 200) return { data: read.data };
+        return Promise.reject({ response: { status: read.status, data: read.data } });
+      }
+      return Promise.reject({ response: { status: 404 } });
+    });
+  }
+  const reconcileCalls = () => vi.mocked(axios.post).mock.calls.filter((c) => String(c[0]).endsWith('/reconcile'));
+
+  it('an uncertain note offers "Conferir no CRM": the CRM is read, a note found once becomes sent and nothing is sent again', async () => {
+    mockNoteAndRead({ status: 200, data: { outcome: 'sent', attempt_id: 'att-9', followup_id: 'fu-5', private: true, replayed: false, files: [], read: { scope: 'followup', result: 'confirmed', truncated: false, candidates: 1, files: [] } } });
+    renderAt(<TicketPanel conversationId={CONV} />);
+    await openAndType();
+    fireEvent.click(screen.getByRole('button', { name: 'Enviar' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Conferir no CRM' }));
+    expect(await screen.findByText(/Conferido: o registro está no chamado. Nada foi enviado de novo./)).toBeInTheDocument();
+    expect(reconcileCalls()).toHaveLength(1);
+    expect((reconcileCalls()[0] as [string, any])[1]).toEqual({ decision: 'auto' });
+    expect(noteCalls()).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Já conferi, enviar de novo' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['not found', { status: 200, data: { outcome: 'outcome_unknown', attempt_id: 'att-9', private: true, replayed: false, files: [], read: { scope: 'followup', result: 'not_found', reason: 'CONTENT_NOT_VERIFIED_VERBATIM', truncated: false, candidates: 0, files: [] } } }, /Não encontrei este registro no chamado do CRM/],
+    ['ambiguous', { status: 200, data: { outcome: 'outcome_unknown', attempt_id: 'att-9', private: true, replayed: false, files: [], read: { scope: 'followup', result: 'ambiguous', reason: 'SEVERAL_CANDIDATES', truncated: false, candidates: 2, files: [] } } }, /há mais de um registro igual no CRM/],
+    ['unreadable', { status: 200, data: { outcome: 'outcome_unknown', attempt_id: 'att-9', private: true, replayed: false, files: [], read: { scope: 'followup', result: 'unreadable', reason: 'UNEXPECTED_FORMAT', truncated: false, candidates: 0, files: [] } } }, /formato que o OMNIRA não reconhece/],
+    ['no HTTP answer', 'network_error' as const, /Não foi possível ler o chamado no CRM agora/],
+  ])('"Conferir no CRM" %s: says so, keeps the note uncertain and never sends it again by itself', async (_n, read, text) => {
+    mockNoteAndRead(read as any);
+    renderAt(<TicketPanel conversationId={CONV} />);
+    await openAndType();
+    fireEvent.click(screen.getByRole('button', { name: 'Enviar' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Conferir no CRM' }));
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.queryByText('Nota enviada ao chamado.')).not.toBeInTheDocument();
+    expect(noteCalls()).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Já conferi, enviar de novo' })).toBeInTheDocument(); // the person's decision is untouched
+  });
+
   it('a CRM refusal (422) is an error that says nothing was written', async () => {
     mockNote({ status: 422, data: { code: 'NOTE_REJECTED' } });
     renderAt(<TicketPanel conversationId={CONV} />);

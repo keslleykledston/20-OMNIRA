@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { addConversationTicketNote } from '../lib/tickets';
+import { checkConversationFollowupInCRM, readVerdictText, type FollowupRead } from '../lib/ticketFollowup';
 import type { DelegatedTarget } from '../lib/acting';
 import { Button } from './primitives';
 import { TicketFollowupDialog } from './TicketFollowupDialog';
@@ -32,6 +33,11 @@ export function TicketNoteBox({ conversationId, externalTicketId, target }: { co
   const [isPrivate, setIsPrivate] = useState(true); // internal by default: a public note is a deliberate choice
   const [phase, setPhase] = useState<Phase>('idle');
   const [errorKey, setErrorKey] = useState<string | null>(null);
+  // the uncertain note's record, so "Conferir no CRM" can READ the ticket for it (nothing is sent by that)
+  const [attemptId, setAttemptId] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [readInfo, setReadInfo] = useState<FollowupRead | null>(null);
+  const [checkFailed, setCheckFailed] = useState(false);
   // One key per note being written: a double click (or a re-click after an uncertain answer) is the SAME attempt, so the server answers instead of sending again.
   const keyRef = useRef<string>(crypto.randomUUID());
   const inFlightRef = useRef(false);
@@ -45,6 +51,9 @@ export function TicketNoteBox({ conversationId, externalTicketId, target }: { co
     inFlightRef.current = true;
     setPhase('sending');
     setErrorKey(null);
+    setAttemptId(null);
+    setReadInfo(null);
+    setCheckFailed(false);
     const result = await addConversationTicketNote({ conversationId, content: text, isPrivate, idempotencyKey: keyRef.current, target });
     inFlightRef.current = false;
     switch (result.kind) {
@@ -54,6 +63,9 @@ export function TicketNoteBox({ conversationId, externalTicketId, target }: { co
         keyRef.current = crypto.randomUUID();
         break;
       case 'uncertain':
+        setAttemptId(result.attemptId ?? null);
+        setPhase('uncertain');
+        break;
       case 'rejected':
       case 'in_progress':
       case 'duplicate':
@@ -74,6 +86,27 @@ export function TicketNoteBox({ conversationId, externalTicketId, target }: { co
       setErrorKey(null);
     }
     setText(value);
+  };
+
+  // "Conferir no CRM": the server READS the ticket's timeline and adopts the note only if it finds it exactly once. Nothing is sent; what it cannot prove stays
+  // uncertain and the person decides (below).
+  const checkInCRM = async () => {
+    if (!attemptId || checking) return;
+    setChecking(true);
+    setCheckFailed(false);
+    const r = await checkConversationFollowupInCRM({ conversationId, attemptId, target });
+    setChecking(false);
+    if (r.kind !== 'ok') {
+      setReadInfo(null);
+      setCheckFailed(true);
+      return;
+    }
+    setReadInfo(r.data.read ?? null);
+    if (r.data.outcome === 'sent' || r.data.outcome === 'replay_sent') {
+      setPhase('sent'); // found in the CRM: it is on the ticket, there is nothing to send again
+      setText('');
+      keyRef.current = crypto.randomUUID();
+    }
   };
 
   // The person checked the ticket in the CRM and wants it sent again: an explicit new attempt.
@@ -144,7 +177,8 @@ export function TicketNoteBox({ conversationId, externalTicketId, target }: { co
 
       <div aria-live="polite">
         {sending && <p className="mt-2 text-xs text-text-secondary">Enviando nota ao CRM…</p>}
-        {phase === 'sent' && <p className="mt-2 text-xs text-status-success">Nota enviada ao chamado.</p>}
+        {phase === 'sent' && !readInfo && <p className="mt-2 text-xs text-status-success">Nota enviada ao chamado.</p>}
+        {phase === 'sent' && readInfo && <p className="mt-2 text-xs text-status-success">{readVerdictText(readInfo)}</p>}
         {phase === 'rejected' && <p className="mt-2 text-xs text-status-danger">O CRM recusou a nota. Nada foi gravado no chamado.</p>}
         {phase === 'in_progress' && <p className="mt-2 text-xs text-status-warning">Esta nota ainda está sendo enviada. Aguarde um instante.</p>}
         {phase === 'duplicate' && <p className="mt-2 text-xs text-status-warning">Esta mesma nota acabou de ser enviada a este chamado. Não foi enviada de novo.</p>}
@@ -153,9 +187,18 @@ export function TicketNoteBox({ conversationId, externalTicketId, target }: { co
           <div className="mt-2 rounded-control border border-status-warning-border bg-status-warning-soft p-2 text-xs text-status-warning" role="alert">
             <p className="font-semibold">Resultado incerto</p>
             <p className="mt-1">Não foi possível confirmar se a nota chegou. Confira o chamado no CRM antes de reenviar.</p>
-            <Button type="button" size="sm" className="mt-2" onClick={sendAgainAfterChecking}>
-              Já conferi, enviar de novo
-            </Button>
+            {readInfo && <p className="mt-1" data-testid="note-read-verdict">{readVerdictText(readInfo)}</p>}
+            {checkFailed && <p className="mt-1">Não foi possível ler o chamado no CRM agora. Confira lá antes de reenviar.</p>}
+            <div className="mt-2 flex flex-wrap gap-2">
+              {attemptId && (
+                <Button type="button" size="sm" variant="secondary" isLoading={checking} disabled={checking} onClick={() => void checkInCRM()}>
+                  <span>Conferir no CRM</span>
+                </Button>
+              )}
+              <Button type="button" size="sm" disabled={checking} onClick={sendAgainAfterChecking}>
+                Já conferi, enviar de novo
+              </Button>
+            </div>
           </div>
         )}
       </div>

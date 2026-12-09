@@ -22,6 +22,7 @@ type externalTicketFollowup interface {
 	AddExternalTicketFollowup(ctx context.Context, cmd ticketsapplication.AddFollowupCommand) (*ticketsapplication.FollowupResult, error)
 	RetryFollowupFiles(ctx context.Context, cmd ticketsapplication.RetryFollowupFilesCommand) (*ticketsapplication.FollowupResult, error)
 	ReconcileFollowup(ctx context.Context, cmd ticketsapplication.ReconcileFollowupCommand) (*ticketsapplication.FollowupResult, error)
+	ReconcileFollowupByRead(ctx context.Context, cmd ticketsapplication.ReconcileByReadCommand) (*ticketsapplication.FollowupResult, error)
 	GetFollowup(ctx context.Context, q ticketsapplication.GetFollowupQuery) (*ticketsapplication.FollowupResult, error)
 }
 
@@ -48,9 +49,25 @@ type retryFollowupFilesRequest struct {
 }
 
 type reconcileFollowupRequest struct {
-	Scope    string      `json:"scope"`    // "followup" | "files"
-	Decision string      `json:"decision"` // "exists" | "missing"
+	Scope    string      `json:"scope"`    // "followup" | "files" (ignored for "auto": the attempt says what is uncertain)
+	Decision string      `json:"decision"` // "auto" (read the CRM) | "exists" | "missing" (the person's own decision)
 	FileIDs  []uuid.UUID `json:"file_ids"`
+}
+
+// readFileResponse / readResponse: what reading the CRM concluded. Ids, classes and counts only; never the text, a file name taken from the CRM or its words.
+type readFileResponse struct {
+	ID     string `json:"id"`
+	Result string `json:"result"` // confirmed | probable | not_found | ambiguous | unknown
+	Match  string `json:"match,omitempty"`
+}
+
+type readResponse struct {
+	Scope      string             `json:"scope"`
+	Result     string             `json:"result"` // confirmed | not_found | partial | ambiguous | unreadable
+	Reason     string             `json:"reason,omitempty"`
+	Truncated  bool               `json:"truncated"`
+	Candidates int                `json:"candidates"`
+	Files      []readFileResponse `json:"files"`
 }
 
 type followupFileResponse struct {
@@ -84,6 +101,8 @@ type followupResponse struct {
 	FailureCode      string                 `json:"failure_code,omitempty"`
 	Replayed         bool                   `json:"replayed"`
 	Files            []followupFileResponse `json:"files"`
+	// Read: only on the answer of the automatic "Conferir no CRM"
+	Read *readResponse `json:"read,omitempty"`
 }
 
 type followupProblem struct {
@@ -110,6 +129,13 @@ func followupBody(res *ticketsapplication.FollowupResult, code string) followupR
 	for _, f := range res.Files {
 		b.Files = append(b.Files, followupFileResponse{ID: f.ID.String(), Position: f.Position, MessageID: f.SourceMessageID.String(), Name: f.Name, MIME: f.MIME, SizeBytes: f.SizeBytes,
 			State: string(f.State), FailureCode: f.FailureCode, ManualResolution: f.ManualResolution, SendCount: f.SendCount})
+	}
+	if res.Read != nil {
+		rd := &readResponse{Scope: string(res.Read.Scope), Result: string(res.Read.Result), Reason: res.Read.Reason, Truncated: res.Read.Truncated, Candidates: res.Read.Candidates, Files: []readFileResponse{}}
+		for _, f := range res.Read.Files {
+			rd.Files = append(rd.Files, readFileResponse{ID: f.FileID.String(), Result: f.Result, Match: f.Match})
+		}
+		b.Read = rd
 	}
 	return b
 }
@@ -274,8 +300,13 @@ func (h *CRMHandlers) RetryTicketFollowupFiles(w http.ResponseWriter, r *http.Re
 	writeFollowupState(w, res)
 }
 
-// ReconcileTicketFollowup — POST .../ticket/followup/{attempt_id}/reconcile, body {"scope": "followup"|"files", "decision": "exists"|"missing", "file_ids": [...]}:
-// records what the person found in the CRM about something uncertain (the CRM has no documented read-back). It NEVER sends anything.
+// ReconcileTicketFollowup — POST .../ticket/followup/{attempt_id}/reconcile, body {"decision": "auto"} or {"scope": "followup"|"files", "decision": "exists"|"missing", "file_ids": [...]}.
+//   - "auto" ("Conferir no CRM"): READS the CRM ticket's timeline and settles what it can prove (adopts the id of a follow-up found exactly once, confirms the files
+//     listed in the follow-up's entry, marks the absent ones not found). What it cannot prove (the read failed, an unknown shape, a cut list, several fits) is
+//     left as it was, and the answer's "read" says so: the person then decides with "exists" / "missing". Same permission as the other routes.
+//   - "exists" / "missing": records what the person found in the CRM about something uncertain.
+//
+// Neither ever sends anything to the CRM.
 func (h *CRMHandlers) ReconcileTicketFollowup(w http.ResponseWriter, r *http.Request) {
 	tid, cid, actor, ok := h.followupPrelude(w, r)
 	if !ok {
@@ -288,6 +319,15 @@ func (h *CRMHandlers) ReconcileTicketFollowup(w http.ResponseWriter, r *http.Req
 	}
 	var req reconcileFollowupRequest
 	if !decodeFollowupBody(w, r, &req) {
+		return
+	}
+	if req.Decision == "auto" {
+		res, err := h.addTicketFollowupService.ReconcileFollowupByRead(r.Context(), ticketsapplication.ReconcileByReadCommand{TenantID: tid, ConversationID: cid, ActorUserID: actor, AttemptID: aid})
+		if err != nil {
+			failFollowup(w, err)
+			return
+		}
+		writeFollowupState(w, res)
 		return
 	}
 	res, err := h.addTicketFollowupService.ReconcileFollowup(r.Context(), ticketsapplication.ReconcileFollowupCommand{

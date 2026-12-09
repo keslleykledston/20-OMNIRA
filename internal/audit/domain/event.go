@@ -162,6 +162,9 @@ const (
 	ActionTicketFollowupFilesRetried AuditAction = "ticket.followup_files_retried"
 	// ActionTicketFollowupResolved: a person recorded what they found in the CRM about an uncertain follow-up or files (exists / missing). A record, never a send.
 	ActionTicketFollowupResolved AuditAction = "ticket.followup_resolved"
+	// ActionTicketFollowupReadChecked: the CRM ticket's timeline was READ to settle an uncertain follow-up or files. Metadata: ids, counts and the result, never the
+	// text, a file name or a URL. Nothing is sent to the CRM.
+	ActionTicketFollowupReadChecked AuditAction = "ticket.followup_read_checked"
 )
 
 // AuditOutcome — resultado da operação.

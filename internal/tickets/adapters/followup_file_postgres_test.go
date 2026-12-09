@@ -178,3 +178,136 @@ func TestFollowupFilesOfAnotherTenantAreNotSeen(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Real PostgreSQL: what READING the CRM may record (adopt the id of a follow-up found there, settle uncertain files). FIXTURE CRM-free: only the store rules.
+func TestFollowupReadReconcileStoreRules(t *testing.T) {
+	f := requireStatusAttemptStack(t)
+	b := newAttemptFixture(t, f.seed, f.app)
+	attempts, files := NewNoteAttemptStore(f.app), NewFollowupFileStore(f.app)
+	m1, m2 := f.message(t), f.message(t)
+	hash := func(c string) string { return strings.Repeat(c, 64) }
+
+	var lost, other, uncertainFiles uuid.UUID
+	var fileIDs []uuid.UUID
+	if err := f.withSystemSession(t, func(ctx context.Context) error {
+		a, _, err := attempts.Acquire(ctx, noteCmd(f, "fu-r-1-"+uuid.NewString(), hash("a")))
+		if err != nil {
+			return err
+		}
+		lost = a.ID
+		// another attempt of the SAME external ticket already holds the id fu-held
+		o, _, err := attempts.Acquire(ctx, noteCmd(f, "fu-r-2-"+uuid.NewString(), hash("b")))
+		if err != nil {
+			return err
+		}
+		other = o.ID
+		if _, err := attempts.MarkConfirmedSuccess(ctx, o.ID, "fu-held"); err != nil {
+			return err
+		}
+		if _, err := attempts.MarkOutcomeUnknown(ctx, lost, "WRITE_OUTCOME_UNKNOWN"); err != nil {
+			return err
+		}
+		// an attempt with two files whose upload answer was lost
+		c := noteCmd(f, "fu-r-3-"+uuid.NewString(), hash("c"))
+		c.AttachmentCount = 2
+		u, _, err := attempts.Acquire(ctx, c)
+		if err != nil {
+			return err
+		}
+		uncertainFiles = u.ID
+		if _, err := attempts.MarkConfirmedSuccess(ctx, u.ID, "fu-files"); err != nil {
+			return err
+		}
+		if err := files.Add(ctx, u.ID, f.conversationID, []ports.NewFollowupFile{newFile(1, m1), newFile(2, m2)}); err != nil {
+			return err
+		}
+		list, _ := files.List(ctx, u.ID)
+		for _, x := range list {
+			fileIDs = append(fileIDs, x.ID)
+		}
+		if _, err := files.BeginSend(ctx, u.ID, fileIDs, []domain.FileState{domain.FilePending}); err != nil {
+			return err
+		}
+		for _, id := range fileIDs {
+			if err := files.Settle(ctx, id, domain.FileUncertain, "TRANSPORT_ERROR", ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.withSystemSession(t, func(ctx context.Context) error {
+		known, err := files.KnownFollowupIDs(ctx, "k3g", "28182")
+		if err != nil || len(known) != 2 {
+			t.Fatalf("known ids = %v %v", known, err)
+		}
+		if got, _ := files.KnownFollowupIDs(ctx, "k3g", "other-ticket"); len(got) != 0 {
+			t.Fatalf("another ticket's ids: %v", got)
+		}
+		// an id held by another attempt of the same ticket is never adopted
+		if _, err := files.AdoptFollowupID(ctx, lost, "fu-held"); err != ports.ErrFollowupIDNotAdoptable {
+			t.Fatalf("adopted an id another attempt holds: %v", err)
+		}
+		// only an uncertain attempt without an id adopts: not the confirmed ones
+		if _, err := files.AdoptFollowupID(ctx, other, "fu-new"); err != ports.ErrFollowupIDNotAdoptable {
+			t.Fatalf("a confirmed attempt adopted an id: %v", err)
+		}
+		a, err := files.AdoptFollowupID(ctx, lost, "fu-found")
+		if err != nil || a.State != domain.AttemptConfirmedSuccess || a.FollowupID == nil || *a.FollowupID != "fu-found" || a.FailureCode == nil || *a.FailureCode != "RECONCILED_BY_READ" {
+			t.Fatalf("adopt: %+v %v", a, err)
+		}
+		if _, err := files.AdoptFollowupID(ctx, lost, "fu-again"); err != ports.ErrFollowupIDNotAdoptable {
+			t.Fatalf("adopted twice: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.withSystemSession(t, func(ctx context.Context) error {
+		// confirmed needs the CRM's own id; a read cannot make a file uncertain/pending/not_associated
+		if _, err := files.ReconcileFiles(ctx, uncertainFiles, []ports.FileReadResult{{FileID: fileIDs[0], To: domain.FileConfirmed}}); err == nil {
+			t.Fatal("a file was confirmed with no attachment id")
+		}
+		if _, err := files.ReconcileFiles(ctx, uncertainFiles, []ports.FileReadResult{{FileID: fileIDs[0], To: domain.FileNotAssociated}}); err == nil {
+			t.Fatal("a read set a state it cannot prove")
+		}
+		n, err := files.ReconcileFiles(ctx, uncertainFiles, []ports.FileReadResult{
+			{FileID: fileIDs[0], To: domain.FileConfirmed, ExternalAttachmentID: "att-9"},
+			{FileID: fileIDs[1], To: domain.FileRejected, FailureCode: "NOT_FOUND_IN_CRM"},
+		})
+		if err != nil || n != 2 {
+			t.Fatalf("reconcile: %d %v", n, err)
+		}
+		list, _ := files.List(ctx, uncertainFiles)
+		if list[0].State != domain.FileConfirmed || list[0].ExternalAttachmentID == nil || *list[0].ExternalAttachmentID != "att-9" || list[0].ManualResolution != nil ||
+			list[1].State != domain.FileRejected || list[1].FailureCode == nil || *list[1].FailureCode != "NOT_FOUND_IN_CRM" {
+			t.Fatalf("files = %+v", list)
+		}
+		// only an uncertain file moves: a second read moves nothing
+		if n, err := files.ReconcileFiles(ctx, uncertainFiles, []ports.FileReadResult{{FileID: fileIDs[0], To: domain.FileRejected, FailureCode: "X"}}); err != nil || n != 0 {
+			t.Fatalf("a settled file moved again: %d %v", n, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// tenant B: sees no ids of A and cannot adopt or settle anything of A's
+	if err := b.withSystemSession(t, func(ctx context.Context) error {
+		if got, _ := files.KnownFollowupIDs(ctx, "k3g", "28182"); len(got) != 0 {
+			t.Fatalf("B sees A's follow-up ids: %v", got)
+		}
+		if _, err := files.AdoptFollowupID(ctx, lost, "fu-b"); err != ports.ErrFollowupIDNotAdoptable {
+			t.Fatalf("B adopted into A's attempt: %v", err)
+		}
+		if n, _ := files.ReconcileFiles(ctx, uncertainFiles, []ports.FileReadResult{{FileID: fileIDs[0], To: domain.FileRejected, FailureCode: "X"}}); n != 0 {
+			t.Fatal("B moved A's files")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

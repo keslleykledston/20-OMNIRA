@@ -200,6 +200,86 @@ func (s *FollowupFileStore) ResolveFollowup(ctx context.Context, attemptID, acto
 	return a, nil
 }
 
+func (s *FollowupFileStore) KnownFollowupIDs(ctx context.Context, provider, externalTicketID string) ([]string, error) {
+	tenantID, err := attemptTenantOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := platformdb.QuerierFromContext(ctx, s.pool).Query(ctx, `
+		SELECT external_followup_id FROM ticket_external_note_attempts
+		WHERE tenant_id = $1 AND provider = $2 AND external_ticket_id = $3 AND external_followup_id IS NOT NULL`, tenantID, provider, externalTicketID)
+	if err != nil {
+		return nil, fmt.Errorf("tickets: list known follow-up ids: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// reconciledByRead marks (in failure_code, which a confirmed attempt otherwise leaves empty) that the id was found by reading the CRM, not returned by the write.
+const reconciledByRead = "RECONCILED_BY_READ"
+
+func (s *FollowupFileStore) AdoptFollowupID(ctx context.Context, attemptID uuid.UUID, followupID string) (*domain.ExternalNoteAttempt, error) {
+	tenantID, err := attemptTenantOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	a, err := scanNoteAttempt(platformdb.QuerierFromContext(ctx, s.pool).QueryRow(ctx, `
+		UPDATE ticket_external_note_attempts a
+		SET state = 'confirmed_success', failure_code = $4, external_followup_id = $3, updated_at = now()
+		WHERE a.tenant_id = $1 AND a.id = $2 AND a.state = 'outcome_unknown' AND a.external_followup_id IS NULL AND a.manual_resolution IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM ticket_external_note_attempts o
+		                  WHERE o.tenant_id = a.tenant_id AND o.provider = a.provider AND o.external_ticket_id = a.external_ticket_id AND o.external_followup_id = $3)
+		RETURNING `+noteAttemptColumns, tenantID, attemptID, followupID, reconciledByRead))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ports.ErrFollowupIDNotAdoptable
+	}
+	if err != nil {
+		return nil, fmt.Errorf("tickets: adopt follow-up id: %w", err)
+	}
+	return a, nil
+}
+
+func (s *FollowupFileStore) ReconcileFiles(ctx context.Context, attemptID uuid.UUID, updates []ports.FileReadResult) (int, error) {
+	tenantID, err := attemptTenantOf(ctx)
+	if err != nil {
+		return 0, err
+	}
+	q := platformdb.QuerierFromContext(ctx, s.pool)
+	n := 0
+	for _, u := range updates {
+		var code, ext *string
+		switch u.To {
+		case domain.FileConfirmed:
+			if u.ExternalAttachmentID == "" {
+				return n, fmt.Errorf("tickets: a file confirmed by reading needs the CRM's attachment id")
+			}
+			ext = &u.ExternalAttachmentID
+		case domain.FileRejected:
+			c := u.FailureCode
+			code = &c
+		default:
+			return n, fmt.Errorf("tickets: a read can only confirm or reject a file, not %q", u.To)
+		}
+		tag, err := q.Exec(ctx, `
+			UPDATE ticket_external_followup_files
+			SET state = $4, failure_code = $5, external_attachment_id = $6, updated_at = now()
+			WHERE tenant_id = $1 AND attempt_id = $2 AND id = $3 AND state = 'uncertain'`, tenantID, attemptID, u.FileID, string(u.To), code, ext)
+		if err != nil {
+			return n, fmt.Errorf("tickets: reconcile follow-up file: %w", err)
+		}
+		n += int(tag.RowsAffected())
+	}
+	return n, nil
+}
+
 func (s *FollowupFileStore) Lock(ctx context.Context, attemptID uuid.UUID) error {
 	tenantID, err := attemptTenantOf(ctx)
 	if err != nil {
