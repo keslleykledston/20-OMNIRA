@@ -85,6 +85,20 @@ flowchart LR
 - **P2 — expansão de integrações:** IXC, SGP, HubSoft, MikWeb e demais. Nunca dependência de P0. O núcleo não depende do K3G CRM: a
   organização pode operar sem CRM, com o K3G CRM, com outro CRM/ERP ou como backend headless; credencial e CRM por organização/operação.
 
+Estado auditado e evidências por funcionalidade: [FEATURE-MATRIX.md](FEATURE-MATRIX.md). Para o piloto K3G, P0 bloqueado é homologação real de WhatsApp/WAHA e K3G CRM, seleção da empresa no atendimento multiempresa e decisão sobre concessões legadas do Hub. Esses itens não alteram a decisão de que o núcleo pode operar sem CRM; definem o caminho de validação do piloto K3G.
+
+| Prioridade | Trabalho remanescente | Estado atual |
+|---|---|---|
+| P0 | Homologar conversa privada e grupos com WAHA/Meta real | NÃO EXECUTADO; J22 recusada pelo provedor externo (`Client outdated (405)`) |
+| P0 | Homologar consulta e abertura de chamado no K3G CRM | Simulador local usado; credencial/dados de teste aguardam o dono |
+| P0 | Selecionar empresa relacionada ao contato dentro do atendimento | J06 parcial; fluxo de UI ausente |
+| P0 | Fechar transição do inbox Hub legado | Equivalência local testada; contagem de grants em produção somente leitura e decisões de teto aguardam o dono |
+| P0 | Gate final Go/Postgres/migrations | Bloqueado nesta retomada por acesso ao Docker socket; ver handoff |
+| P1 | Ligar e limitar nó HTTP, completar decisão de allowlist privada | Implementado atrás de flag; limites/allowlist aguardam o dono |
+| P1 | Definir teto global/preços de IA e validar uso | Código/testes existem; valores aguardam o dono; IA real não executada |
+| P1 | Aplicar 2FA administrativa e restringir console Keycloak | Código/testado em isolamento; produção exige autorização do dono |
+| P2 | Homologar IXC, SGP, HubSoft, MikWeb, MK-Auth, MK Solutions, Voalle, ISPFY e RouterBox | Fora do piloto K3G; connectors não comprovados em uso real |
+
 ## 5. Plano em fatias (cada uma aditiva, com flag e teste em Postgres real)
 
 | # | Fatia | Estado |
@@ -131,7 +145,7 @@ flowchart LR
 
 ## 7. Benchmark — conclusão para o produto
 
-Nenhum dos nove concorrentes documenta atendimento de clientes **dentro de grupos de WhatsApp**, nem várias operações/ISPs num só workspace, nem contato ligado a várias empresas. Os "só oficial" (ChatMix, SZ.chat, Mundiale) não conseguem atender grupos B2B comuns (a Groups API da Meta é por convite, até 8 participantes). O diferencial do OMNIRA é real e depende do núcleo de grupos (G0–G2) e do Workspace único (W1–W5). Table stakes H1/H2 e "onde vencer" estão no benchmark.
+A revisão conservadora e as fontes consultadas estão em [FEATURE-MATRIX.md](FEATURE-MATRIX.md) e [MARKET-BENCHMARK.md](MARKET-BENCHMARK.md). A documentação do Zendesk declara que seu canal WhatsApp não suporta mensagens de grupo; para Chatwoot, Freshdesk Omni, Intercom, Respond.io e Blip não foi possível confirmar suporte ou ausência de suporte a grupos nas páginas consultadas. Não declarar liderança geral, suporte a BPO multiempresa ou equivalência com a Groups API da Meta sem evidência específica. O diferencial de grupos e Workspace do OMNIRA só vira afirmação operacional após homologação K3G real.
 
 ## 8. Jornadas (seção 21 da missão) — execução ponta a ponta
 
