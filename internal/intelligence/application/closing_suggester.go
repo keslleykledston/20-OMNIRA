@@ -173,10 +173,11 @@ func (s *ClosingSuggester) suggest(ctx context.Context, conversationID uuid.UUID
 		callCtx, cancel = context.WithTimeout(ctx, route.Timeout)
 		defer cancel()
 	}
-	resp, err := route.Generator.Generate(callCtx, aiports.GenerateRequest{Instructions: domain.ClosingInstructions, Input: renderClosing(msgs, hex.EncodeToString(nonce)), MaxOutputTokens: route.MaxOutputTokens})
+	resp, err := route.Generator.Generate(callCtx, aiports.GenerateRequest{Instructions: domain.ClosingInstructions, Input: renderClosing(msgs, hex.EncodeToString(nonce)), MaxOutputTokens: route.MaxOutputTokens,
+		TenantID: tc.TenantID, Feature: string(TaskClosingSuggest)})
 	if err != nil {
-		s.account(ctx, tc.TenantID, route, resp, conversationID, false, "provider_error")
-		return nil, ErrClosingUnavailable
+		s.account(ctx, tc.TenantID, route, resp, conversationID, false, failReason(err))
+		return nil, unavailable(ErrClosingUnavailable, err)
 	}
 	sug, err := domain.ParseClosingSuggestion(resp.OutputText)
 	if err != nil {

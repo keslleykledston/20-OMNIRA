@@ -1,0 +1,8 @@
+# IA da plataforma: limite de consumo por organização e global (simp/ai-cost, migration 000228)
+
+- Toda chamada à IA paga pela plataforma (copiloto, resumos, tópicos, rascunho de encerramento, grupos, nós de IA dos fluxos) passa por um único guard que reserva orçamento antes e acerta com os tokens reportados pelo provedor depois. Limites por dia e/ou mês (UTC), em tokens e/ou US$ estimados: global e teto por organização (operador), limite próprio da organização (administrador, nunca acima do teto).
+- Custo = estimativa interna com preço cadastrado pelo operador (nenhum vem pré-carregado), 12 casas e arredondado para cima; preço congelado na reserva. Sem preço: custo desconhecido; com limite em US$ no escopo, o modelo sem preço é recusado. Reserva não acertada (falha do acerto / processo caído) é cobrada pelo valor reservado ao expirar, nunca descartada.
+- No limite: chamada recusada sem tocar o provedor; copiloto, resumo e rascunho de encerramento respondem 429; fluxos seguem pela porta de erro; o resto do atendimento não muda. Alertas em 80% e 100% (evento de auditoria, log, métrica `omnira_ai_budget_threshold_crossed_total`).
+- Telas novas: console `/admin/consumo-ia` (operador: limites, preços, valor faturado do mês para reconciliação) e card "Consumo de IA da plataforma" em Configurações. Rotas: `GET/PUT /api/v1/platform/ai-budget[/limits|/prices|/billed]`, `DELETE .../prices`, `GET /tenants/{t}/integrations/ai/budget`, `PUT .../budget/limits`.
+- O limite é de admissão por estimativa (entrada estimada + saída máxima): chamadas admitidas juntas podem passar um pouco do limite no consumo real; a próxima é bloqueada.
+- Sem limite global nem preços cadastrados o guard só registra. Não implantado.

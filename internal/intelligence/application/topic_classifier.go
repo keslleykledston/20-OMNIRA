@@ -137,11 +137,12 @@ func (c *TopicClassifier) ClassifyShadow(ctx context.Context, ref ports.MessageR
 		defer cancel()
 	}
 	started := c.now()
-	resp, err := route.Generator.Generate(callCtx, aiports.GenerateRequest{Instructions: domain.ClassificationInstructions, Input: input, MaxOutputTokens: route.MaxOutputTokens})
+	resp, err := route.Generator.Generate(callCtx, aiports.GenerateRequest{Instructions: domain.ClassificationInstructions, Input: input, MaxOutputTokens: route.MaxOutputTokens,
+		TenantID: tc.TenantID, Feature: string(TaskTopicClassify)})
 	latency := int(c.now().Sub(started) / time.Millisecond)
 	if err != nil {
-		c.account(ctx, tc.TenantID, route, resp, ref.ID, false, "provider_error")
-		c.metrics.Shadow("provider_error")
+		c.account(ctx, tc.TenantID, route, resp, ref.ID, false, failReason(err))
+		c.metrics.Shadow(failReason(err))
 		log.Printf("intelligence: topic classification skipped (%v)", err)
 		return uuid.Nil, nil
 	}

@@ -178,14 +178,15 @@ func (s *WindowAnalyzerService) Analyze(ctx context.Context, w ports.ContextWind
 		defer cancel()
 	}
 	started := s.now()
-	resp, err := route.Generator.Generate(callCtx, aiports.GenerateRequest{Instructions: contextdelta.Instructions, Input: input, MaxOutputTokens: route.MaxOutputTokens})
+	resp, err := route.Generator.Generate(callCtx, aiports.GenerateRequest{Instructions: contextdelta.Instructions, Input: input, MaxOutputTokens: route.MaxOutputTokens,
+		TenantID: w.TenantID, Feature: string(TaskContextWindowAnalyze)})
 	latency := int(s.now().Sub(started) / time.Millisecond)
 	analyzedIDs := make([]uuid.UUID, len(msgs))
 	for i, m := range msgs {
 		analyzedIDs[i] = msgByAlias[m.Alias]
 	}
 	if err != nil {
-		s.account(ctx, w.TenantID, route, resp, w.ID, false, "provider_error")
+		s.account(ctx, w.TenantID, route, resp, w.ID, false, failReason(err))
 		return err
 	}
 	proposal, err := contextdelta.Parse(resp.OutputText, scope)

@@ -116,6 +116,11 @@ export default function AdminShell() {
               Plataforma
             </NavLink>
           )}
+          {platformOperator.isOperator && (
+            <NavLink to="/consumo-ia" className={tab}>
+              Consumo de IA
+            </NavLink>
+          )}
         </nav>
         <div className="ml-auto flex items-center gap-3">
           <span className="hidden text-sm text-text-secondary sm:inline">{savedUserName()}</span>

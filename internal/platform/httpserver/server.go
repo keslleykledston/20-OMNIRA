@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rsa"
 	"encoding/json"
+	"github.com/omnira/omnira/internal/aiusage/platformai"
 	"log"
 	"net"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 	accountsadapters "github.com/omnira/omnira/internal/accounts/adapters"
 	aiadapters "github.com/omnira/omnira/internal/ai/adapters"
 	aiports "github.com/omnira/omnira/internal/ai/ports"
+	"github.com/omnira/omnira/internal/aiusage"
+	aiusageadapters "github.com/omnira/omnira/internal/aiusage/adapters"
 	attendanceadapters "github.com/omnira/omnira/internal/attendance/adapters"
 	auditadapters "github.com/omnira/omnira/internal/audit/adapters"
 	auditapplication "github.com/omnira/omnira/internal/audit/application"
@@ -94,6 +97,8 @@ type Server struct {
 	valkeyClient   *redis.Client
 	// claimHook tells the optional Service Context module that a person assumed a conversation (ADR-0049); main installs the module's function on it.
 	claimHook claimhook.Hook
+	// aiGuard is the platform AI budget guard (simp/ai-cost); without it the platform AI routes stay off.
+	aiGuard *aiusage.Guard
 	// outboundAttachments / uploadBuffer are set by RegisterInboxHandlers when outbound media is on (ADR-0024); the Hub's routes (registered after) reuse them for a Hub agent's files.
 	outboundAttachments *messagesapplication.Attachments
 	uploadBuffer        func(http.Handler) http.Handler
@@ -148,6 +153,21 @@ func (s *Server) SetupRateLimiting() {
 func (s *Server) SetupHealth(dbPool *pgxpool.Pool, natsConn *nats.Conn) {
 	s.natsConn = natsConn
 	s.health = health.NewHealthCheck(dbPool, natsConn)
+}
+
+// SetAIGuard installs the platform AI budget guard (every platform AI call goes through it) and appends its metrics to /metrics.
+// Call after SetupHealth and before RegisterInboxHandlers.
+func (s *Server) SetAIGuard(g *aiusage.Guard, metrics func() string) {
+	s.aiGuard = g
+	if s.health != nil && metrics != nil {
+		prev := s.health.ExtraMetrics
+		s.health.ExtraMetrics = func() string {
+			if prev != nil {
+				return prev() + metrics()
+			}
+			return metrics()
+		}
+	}
 }
 
 // RegisterHealthHandlers — registra handlers de health/ready check.
@@ -1025,7 +1045,7 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	// else this function registers.
 	var aiGenerator aiports.TextGenerator
 	if cfg.AIReady() {
-		if gen, err := aiadapters.NewTextGenerator(cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second); err == nil {
+		if gen, err := platformai.PlatformGenerator(s.aiGuard, cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second); err == nil {
 			aiGenerator = gen
 		}
 	}
@@ -1153,6 +1173,26 @@ func (s *Server) RegisterAIIntegrationHandlers(dbPool *pgxpool.Pool, h *tenancya
 	s.mux.Handle("DELETE "+base+"/key", wrap(h.DeleteKey))
 	s.mux.Handle("POST "+base+"/test", wrap(h.Test))
 	s.mux.Handle("GET "+base+"/usage", wrap(h.Usage))
+	s.mux.Handle("GET "+base+"/budget", wrap(h.Budget))                // platform AI budget of this organization (simp/ai-cost)
+	s.mux.Handle("PUT "+base+"/budget/limits", wrap(h.PutBudgetLimit)) // the organization's own limit, under the operator's ceiling
+}
+
+// RegisterAIBudgetOperatorHandlers mounts the admin console's platform AI budget page (simp/ai-cost): platform-wide, never
+// tenant-scoped (same shape as RegisterContextIntelligenceV2FeatureFlagHandlers); authority is IsPlatformOperator, checked in
+// the handler and again by the store.
+func (s *Server) RegisterAIBudgetOperatorHandlers(dbPool *pgxpool.Pool, h *aiusageadapters.OperatorHandler) {
+	if s.authenticator == nil {
+		return
+	}
+	authnMiddleware := authn.WebMiddleware(s.authenticator, s.sessionStore)
+	userSession := tenancyadapters.UserSessionMiddleware(dbPool)
+	wrap := func(fn http.HandlerFunc) http.Handler { return authnMiddleware(userSession(fn)) }
+	const base = "/api/v1/platform/ai-budget"
+	s.mux.Handle("GET "+base, wrap(h.Get))
+	s.mux.Handle("PUT "+base+"/limits", wrap(h.PutLimit))
+	s.mux.Handle("PUT "+base+"/prices", wrap(h.PutPrice))
+	s.mux.Handle("DELETE "+base+"/prices", wrap(h.DeletePrice))
+	s.mux.Handle("PUT "+base+"/billed", wrap(h.PutBilled))
 }
 
 // RegisterGroupHandlers exposes the read-only WhatsApp group APIs (ADR-0015) behind authn + tenant

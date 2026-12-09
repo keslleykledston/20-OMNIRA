@@ -2612,6 +2612,75 @@ paths:
         '400': { $ref: '#/components/responses/Text400' }
         '401': { $ref: '#/components/responses/Text401' }
         '404': { $ref: '#/components/responses/Text404' }
+  /platform/ai-budget:
+    get:
+      operationId: getPlatformAIBudget
+      tags: [PlatformRelease]
+      summary: Platform AI budget (platform operator)
+      description: |
+        Limits (platform and per organization), usage of the current UTC day/month, prices per model and billed amounts.
+        Every platform AI call passes one guard that reserves budget before the call. Costs are internal ESTIMATES from
+        operator-typed prices (none seeded; unpriced = unknown), never the provider's invoice. Not an operator -> 404.
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '404': { $ref: '#/components/responses/Text404' }
+  /platform/ai-budget/limits:
+    put:
+      operationId: setPlatformAIBudgetLimit
+      tags: [PlatformRelease]
+      summary: Set or remove (both values null) the platform limit (tenant_id null) or an organization's ceiling
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [period], properties: { tenant_id: { type: string, format: uuid, nullable: true }, period: { type: string, enum: [day, month] }, max_tokens: { type: integer, format: int64, minimum: 0, nullable: true }, max_cost_usd: { type: number, minimum: 0, nullable: true } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '404': { $ref: '#/components/responses/Text404' }
+  /platform/ai-budget/prices:
+    put:
+      operationId: setPlatformAIModelPrice
+      tags: [PlatformRelease]
+      summary: Set the price of a model (US$ per million tokens), used only for internal estimates
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [provider, model, input_usd_per_million_tokens, output_usd_per_million_tokens], properties: { provider: { type: string }, model: { type: string }, input_usd_per_million_tokens: { type: number, minimum: 0 }, output_usd_per_million_tokens: { type: number, minimum: 0 } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '404': { $ref: '#/components/responses/Text404' }
+    delete:
+      operationId: deletePlatformAIModelPrice
+      tags: [PlatformRelease]
+      summary: Remove a model's price (its cost becomes unknown)
+      parameters:
+        - { name: provider, in: query, required: true, schema: { type: string } }
+        - { name: model, in: query, required: true, schema: { type: string } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '404': { $ref: '#/components/responses/Text404' }
+  /platform/ai-budget/billed:
+    put:
+      operationId: setPlatformAIBilledAmount
+      tags: [PlatformRelease]
+      summary: Record what the provider invoiced for a month (reconciliation with the estimate; not billing)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [provider, month, amount_usd], properties: { provider: { type: string }, month: { type: string, pattern: '^[0-9]{4}-[0-9]{2}$' }, amount_usd: { type: number, minimum: 0 }, note: { type: string, maxLength: 300 } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '404': { $ref: '#/components/responses/Text404' }
   /platform/operator-status:
     get:
       operationId: getPlatformOperatorStatus
@@ -3944,6 +4013,39 @@ paths:
         '400': { $ref: '#/components/responses/Text400' }
         '401': { $ref: '#/components/responses/Text401' }
         '403': { $ref: '#/components/responses/Text403' }
+  /tenants/{tenant_id}/integrations/ai/budget:
+    get:
+      operationId: getTenantPlatformAIBudget
+      tags: [Tenants]
+      summary: This organization's platform AI limits and usage (administrators)
+      description: |
+        Limits (the operator's ceiling and the organization's own) and usage of the current UTC day and month of the
+        PLATFORM AI (copilot, summaries, flows, groups). Costs are internal estimates, not the provider's invoice. At the
+        limit, AI features stop until the next period; everything else keeps working.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+  /tenants/{tenant_id}/integrations/ai/budget/limits:
+    put:
+      operationId: setTenantPlatformAIBudgetLimit
+      tags: [Tenants]
+      summary: Set or remove (both values null) the organization's own limit, never above the operator's ceiling
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [period], properties: { period: { type: string, enum: [day, month] }, max_tokens: { type: integer, format: int64, minimum: 0, nullable: true }, max_cost_usd: { type: number, minimum: 0, nullable: true } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '422': { description: Above the ceiling set by the platform operator }
   /tenants/{tenant_id}/integrations/ai/test:
     post:
       operationId: testAIIntegration

@@ -11,6 +11,7 @@ import {
 import { getTenantId } from '../lib/session'
 import { useAccess } from '../lib/useAccess'
 import AIIntegrationCard from '../components/settings/AIIntegrationCard'
+import AIBudgetCard from '../components/settings/AIBudgetCard'
 import ProtocolPrefixCard from '../components/settings/ProtocolPrefixCard'
 import { SettingsTabs } from '../components/settings/SettingsTabs'
 
@@ -198,6 +199,11 @@ export default function SettingsPage() {
         {accessReady && canManage && (
           <div className="mt-6">
             <AIIntegrationCard />
+          </div>
+        )}
+        {accessReady && canManage && (
+          <div className="mt-6">
+            <AIBudgetCard />
           </div>
         )}
       </div>

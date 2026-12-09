@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"github.com/omnira/omnira/internal/aiusage"
 	aiusageadapters "github.com/omnira/omnira/internal/aiusage/adapters"
 	metachannel "github.com/omnira/omnira/internal/channels/meta"
 	ports "github.com/omnira/omnira/internal/channels/ports"
@@ -112,6 +113,11 @@ func main() {
 		flowGate = flowsadapters.NewGate(dbPool, flowsadapters.NewPostgresFlowRepository(dbPool))
 	}
 	srv.SetupHealth(dbPool, nc)
+	// Platform AI budget guard (simp/ai-cost): every call to the platform's AI key reserves budget first; limits and prices are set in
+	// the admin console / Settings. Built here so the summary endpoint, the intelligence routes and the group copilot share it.
+	aiCounters := aiusage.NewCounters()
+	aiGuard := aiusage.NewGuard(aiusageadapters.NewPostgresBudget(dbPool), aiCounters)
+	srv.SetAIGuard(aiGuard, aiCounters.Render)
 
 	// Valkey (presence, IAM4.2-A): optional at boot like NATS above — a
 	// heartbeat fails closed (503) rather than the API refusing to start.
@@ -381,17 +387,17 @@ func main() {
 		routingSvc := intelligenceapp.NewRoutingService(routingRepo, topicRepo, intelligenceFlags, intelligencedomain.DefaultRoutingConfig(), nil)
 		summaryRepo := intelligenceadapters.NewPostgresSummaryRepository(dbPool)
 		summarySvc := intelligenceapp.NewSummaryService(topicRepo, summaryRepo, intelligenceadapters.NewPostgresContextRepository(dbPool), routingRepo,
-			intelligenceadapters.NewTopicSummarizerFromConfig(cfg), intelligenceFlags).WithLedger(aiusageadapters.NewPostgresLedger(dbPool))
+			intelligenceadapters.NewTopicSummarizerFromConfig(cfg, aiGuard), intelligenceFlags).WithLedger(aiusageadapters.NewPostgresLedger(dbPool))
 		ticketPolicySvc := intelligenceapp.NewTopicTicketService(topicRepo, intelligenceadapters.NewPostgresTicketPolicyRepository(dbPool), routingRepo,
 			inboxadapters.TicketStore{PostgresInboundStore: inboxadapters.NewPostgresInboundStore(dbPool)}, intelligenceapp.NewTopicService(topicRepo), intelligenceFlags)
 		contactMemory := intelligenceadapters.NewContactMemory(dbPool, attendanceService)
 		// ADR-0020: the AI closing suggestion (a draft only; runs on the copilot flag and the model router)
 		attendanceService.WithSuggester(intelligenceadapters.NewClosingSuggestAdapter(
-			intelligenceapp.NewClosingSuggester(intelligenceadapters.NewPostgresClosingReader(dbPool), intelligenceadapters.NewModelRouterFromConfig(cfg), intelligenceFlags).
+			intelligenceapp.NewClosingSuggester(intelligenceadapters.NewPostgresClosingReader(dbPool), intelligenceadapters.NewModelRouterFromConfig(cfg, aiGuard), intelligenceFlags).
 				WithLedger(aiusageadapters.NewPostgresLedger(dbPool))))
 		copilotSvc := intelligenceapp.NewCopilotService(intelligenceapp.NewContextBuilder(topicRepo, intelligenceadapters.NewPostgresContextRepository(dbPool), summaryRepo).
 			WithContactMemory(contactMemory, intelligenceFlags.CopilotContactMemoryEnabled),
-			intelligenceadapters.NewPostgresContextRepository(dbPool), intelligenceadapters.NewModelRouterFromConfig(cfg), intelligenceFlags).WithLedger(aiusageadapters.NewPostgresLedger(dbPool))
+			intelligenceadapters.NewPostgresContextRepository(dbPool), intelligenceadapters.NewModelRouterFromConfig(cfg, aiGuard), intelligenceFlags).WithLedger(aiusageadapters.NewPostgresLedger(dbPool))
 		handoffSvc := intelligenceapp.NewHandoffService(intelligenceadapters.NewPostgresHandoffRepository(dbPool), routingRepo, intelligenceFlags, nil)
 		topicSvc := intelligenceapp.NewTopicService(topicRepo).WithRouting(routingRepo)
 		topicHandler := intelligenceadapters.NewTopicHandler(dbPool, topicSvc, topicRepo).
@@ -420,7 +426,8 @@ func main() {
 		srv.RegisterIntelligenceHandlers(dbPool, topicHandler)
 	}
 	if erpCipherErr == nil && erpCipher != nil {
-		srv.RegisterAIIntegrationHandlers(dbPool, tenancyadapters.NewAIIntegrationHandler(dbPool, auditadapters.NewPostgresAuditEventRepository(dbPool), erpCipher).WithUsage(aiusageadapters.NewPostgresLedger(dbPool)))
+		srv.RegisterAIIntegrationHandlers(dbPool, tenancyadapters.NewAIIntegrationHandler(dbPool, auditadapters.NewPostgresAuditEventRepository(dbPool), erpCipher).WithUsage(aiusageadapters.NewPostgresLedger(dbPool)).
+			WithPlatformBudget(aiusageadapters.NewPostgresBudget(dbPool)))
 	} else {
 		log.Printf("AI integration settings disabled: credential cipher unavailable")
 	}
@@ -446,7 +453,7 @@ func main() {
 	})
 	srv.RegisterGroupHandlers(dbPool, groupsHandler)
 	if groupAIFlags.MemoryEnabled {
-		groupAIService.WithModels(intelligenceadapters.NewModelRouterFromConfig(cfg)).WithLedger(aiusageadapters.NewPostgresLedger(dbPool))
+		groupAIService.WithModels(intelligenceadapters.NewModelRouterFromConfig(cfg, aiGuard)).WithLedger(aiusageadapters.NewPostgresLedger(dbPool))
 		if groupAIFlags.ImportEnabled {
 			if c, err := groupaiadapters.NewImportCipher(cfg.CredentialsKey); err != nil {
 				log.Printf("group copilot: imports disabled, no cipher: %v", err)
@@ -465,6 +472,8 @@ func main() {
 	}
 	srv.RegisterSLAAlertFeatureFlagHandlers(dbPool, groupsadapters.NewSLAAlertFeatureFlagHandler(dbPool))
 	srv.RegisterContextIntelligenceV2FeatureFlagHandlers(dbPool, intelligenceadapters.NewContextIntelligenceV2FeatureFlagHandler(dbPool))
+	// simp/ai-cost: the operator's platform AI budget page (limits, prices, billed amounts) in the admin console
+	srv.RegisterAIBudgetOperatorHandlers(dbPool, aiusageadapters.NewOperatorHandler(dbPool, aiusageadapters.NewPostgresBudget(dbPool)))
 	// Platform operator authority (ADR-0038) does not depend on Hub, Update Manager, or any other
 	// feature's own flag — registered unconditionally so the admin console's nav guard never goes
 	// dark just because an unrelated platform feature happens to be disabled on this host.
