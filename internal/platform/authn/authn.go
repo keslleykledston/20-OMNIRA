@@ -22,6 +22,9 @@ type Principal struct {
 	SessionKey  string
 	// DeviceID is set when the caller is a native app installation.
 	DeviceID uuid.UUID
+	// SecondFactor: the credential proves a second factor (amr of a Bearer token; the login of a device session). Streams recheck the
+	// administrator rule with it.
+	SecondFactor bool
 }
 
 const (
@@ -161,7 +164,7 @@ func Middleware(auth Authenticator) func(http.Handler) http.Handler {
 			}
 			principal, err := auth.Verify(r.Context(), token)
 			if err != nil {
-				http.Error(w, fmt.Sprintf("authentication failed: %v", err), http.StatusUnauthorized)
+				authFailure(w, err)
 				return
 			}
 
@@ -221,7 +224,7 @@ func WebMiddleware(auth Authenticator, store SessionStore) func(http.Handler) ht
 				}
 				principal, err := auth.Verify(r.Context(), parts[1])
 				if err != nil {
-					http.Error(w, fmt.Sprintf("authentication failed: %v", err), http.StatusUnauthorized)
+					authFailure(w, err)
 					return
 				}
 				next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), principal)))

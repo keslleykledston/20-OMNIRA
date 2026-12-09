@@ -28,11 +28,19 @@ describe('PasswordChangePage', () => {
     expect(container.querySelector('input[type="password"]')).toBeNull();
   });
 
+  it('offers the two-step verification setup at Keycloak (CONFIGURE_TOTP), optional for everybody', async () => {
+    vi.mocked(authAPI.mode).mockResolvedValue({ data: { mode: 'oidc' } } as never);
+    renderAt(<PasswordChangePage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Configurar verificação em duas etapas' }));
+    expect(assign).toHaveBeenCalledWith('/api/v1/auth/oidc/start?action=totp');
+  });
+
   it('without the identity provider (development), says there is no password to change here', async () => {
     vi.mocked(authAPI.mode).mockResolvedValue({ data: { mode: 'dev', dev_auth: true } } as never);
     const { container } = renderAt(<PasswordChangePage />);
     expect(await screen.findByText(/não há senha para trocar neste ambiente/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Trocar senha' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Configurar verificação em duas etapas' })).toBeNull();
     expect(container.querySelector('input[type="password"]')).toBeNull();
   });
 });

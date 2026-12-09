@@ -149,6 +149,18 @@ func main() {
 	// The browser session ends after OMNIRA_SESSION_IDLE_TIMEOUT without use and never after OMNIRA_SESSION_MAX_LIFETIME from sign-in.
 	sessionIdle, sessionMax := time.Duration(cfg.SessionIdleTimeout)*time.Second, time.Duration(cfg.SessionMaxLifetime)*time.Second
 	sessionStore := authn.NewPostgresSessionStore(dbPool).WithLifetime(sessionIdle, sessionMax)
+	// ADR-0046: with real sign-in, invitations create (or refresh) the invitee's Keycloak account so the e-mailed password works.
+	// The same adapter puts administrators in the two-step group (OMNIRA_AUTH_ADMIN_MFA, docs/ops/KEYCLOAK-2FA.md).
+	var invitationLogins *tenancyadapters.KeycloakLogins
+	// config.Validate already refused to boot an incomplete setup; the realm check is the last guard before the adapter exists.
+	if cfg.InviteProvisionLogin {
+		realm := tenancyadapters.RealmFromIssuer(cfg.AuthIssuer)
+		if realm == "" {
+			log.Fatalf("invitations: OMNIRA_INVITE_PROVISION_LOGIN=true but no realm in OMNIRA_AUTH_ISSUER")
+		}
+		invitationLogins = tenancyadapters.NewKeycloakLogins(cfg.KeycloakAdminURL, realm, cfg.KeycloakProvisionerClientID, cfg.KeycloakProvisionerSecret)
+		log.Printf("invitations: sign-in accounts are prepared at Keycloak realm %s by client %s", realm, cfg.KeycloakProvisionerClientID)
+	}
 	if cfg.AuthMode == "oidc" {
 		resolver := authn.NewPostgresIdentityResolver(dbPool)
 		if cfg.HubAPIEnabled && cfg.HubAccessAPIEnabled {
@@ -173,6 +185,18 @@ func main() {
 		if oidcErr != nil {
 			log.Fatalf("OIDC configuration error: %v", oidcErr)
 		}
+		// Two-step verification for administrators (docs/ops/KEYCLOAK-2FA.md): ONE rule on every door - browser callback, Bearer token,
+		// app login, each use and refresh of an app session. config.Validate guarantees the provisioner (invitationLogins) for sync/enforce.
+		mfaMode, mfaErr := authn.ParseAdminMFAMode(cfg.AuthAdminMFA)
+		if mfaErr != nil {
+			log.Fatalf("OIDC configuration error: %v", mfaErr)
+		}
+		if mfaMode != authn.AdminMFAOff {
+			oidcAuth.WithAdminMFA(mfaMode, resolver)
+		}
+		if warn := authn.ReportAdminMFAMode(cfg.Env, mfaMode); warn != "" {
+			log.Print(warn)
+		}
 		var apiAuthenticator authn.Authenticator = oidcAuth
 		var mobile *authn.MobileHandler
 		var devices authn.DeviceStore
@@ -185,18 +209,31 @@ func main() {
 			}
 			mobile = authn.NewMobileHandler(mobileAuth, discovery, resolver, devices, cfg.AuthIssuer,
 				authn.MobileConfig{ClientID: cfg.MobileClientID, RedirectURIs: cfg.MobileRedirectURIs})
-			apiAuthenticator = authn.NewDeviceAuthenticator(oidcAuth, devices)
+			deviceAuth := authn.NewDeviceAuthenticator(oidcAuth, devices)
+			if mfaMode != authn.AdminMFAOff {
+				mobile.WithAdminMFA(mfaMode, resolver, invitationLogins)
+				deviceAuth.WithAdminMFA(mfaMode, resolver)
+			}
+			apiAuthenticator = deviceAuth
 			log.Printf("Native app credentials enabled (client %s, %d redirect URI(s))", cfg.MobileClientID, len(cfg.MobileRedirectURIs))
 		}
-		srv.RegisterOIDCAuthHandlers(apiAuthenticator, sessionStore, authn.NewOIDCHandler(oidcAuth, discovery, resolver, sessionStore, cfg.AuthIssuer,
-			cfg.AuthClientID, cfg.AuthClientSecret, cfg.AuthRedirectURL, cfg.AuthPostLoginURL, cfg.AuthCookieSecure).WithSessionLifetime(sessionIdle, sessionMax))
-		srv.SetSessionChecker(authn.NewSessionChecker(sessionStore, devices))
+		oidcHandler := authn.NewOIDCHandler(oidcAuth, discovery, resolver, sessionStore, cfg.AuthIssuer,
+			cfg.AuthClientID, cfg.AuthClientSecret, cfg.AuthRedirectURL, cfg.AuthPostLoginURL, cfg.AuthCookieSecure).WithSessionLifetime(sessionIdle, sessionMax)
+		if mfaMode != authn.AdminMFAOff {
+			oidcHandler.WithAdminMFA(mfaMode, resolver, invitationLogins)
+			log.Printf("admin two-step verification: %s (Keycloak group omnira-mfa-required)", mfaMode)
+		}
+		srv.RegisterOIDCAuthHandlers(apiAuthenticator, sessionStore, oidcHandler)
+		srv.SetSessionChecker(authn.NewSessionChecker(sessionStore, devices).WithAdminMFA(mfaMode, resolver))
 		if mobile != nil {
 			srv.RegisterMobileAuthHandlers(mobile)
 		}
 	} else {
 		srv.RegisterAuthHandlers(dbPool, cfg.DevAuthActive(), sessionStore, cfg.SessionIdleTimeout, cfg.AuthCookieSecure)
 		srv.SetSessionChecker(authn.NewSessionChecker(sessionStore, nil))
+		if warn := authn.ReportAdminMFAMode(cfg.Env, authn.AdminMFAOff); warn != "" {
+			log.Print(warn) // production always runs oidc (config.Validate); kept so the metric exists in every mode
+		}
 	}
 	// Convites por e-mail: com OMNIRA_SMTP_HOST há um sender SMTP real; sem ele a capability
 	// de entrega é só o dev auth (o admin copia o link). Ver InvitationsHandler.deliveryAvailable.
@@ -217,17 +254,6 @@ func main() {
 		srv.RegisterDeviceAdminHandlers(dbPool, tenancyadapters.NewDeviceAdminHandler(dbPool, authn.NewPostgresDeviceStore(dbPool), auditadapters.NewPostgresAuditEventRepository(dbPool)))
 	}
 	srv.RegisterPresenceHandlers(dbPool)
-	// ADR-0046: with real sign-in, invitations create (or refresh) the invitee's Keycloak account so the e-mailed password works.
-	var invitationLogins *tenancyadapters.KeycloakLogins
-	// config.Validate already refused to boot an incomplete setup; the realm check is the last guard before the adapter exists.
-	if cfg.InviteProvisionLogin {
-		realm := tenancyadapters.RealmFromIssuer(cfg.AuthIssuer)
-		if realm == "" {
-			log.Fatalf("invitations: OMNIRA_INVITE_PROVISION_LOGIN=true but no realm in OMNIRA_AUTH_ISSUER")
-		}
-		invitationLogins = tenancyadapters.NewKeycloakLogins(cfg.KeycloakAdminURL, realm, cfg.KeycloakProvisionerClientID, cfg.KeycloakProvisionerSecret)
-		log.Printf("invitations: sign-in accounts are prepared at Keycloak realm %s by client %s", realm, cfg.KeycloakProvisionerClientID)
-	}
 	srv.RegisterInvitationHandlers(dbPool, cfg.DevAuthActive(), cfg.WebBaseURL, invitationSender, invitationLogins)
 	// ADR-0038: a platform operator deactivates / reactivates a person on the whole platform (with the Keycloak account when OMNIRA manages it)
 	srv.RegisterPlatformPeopleHandlers(dbPool, invitationLogins)

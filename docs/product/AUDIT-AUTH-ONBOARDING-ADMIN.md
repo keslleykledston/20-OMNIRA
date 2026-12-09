@@ -17,7 +17,7 @@ Somente leitura em `45e2c481`. Testes Postgres citados existem; não foram rodad
 | Desligar da plataforma (users.status, sessões, Keycloak) | não existe | FIX — feito 2026-12-08 (`/platform/people/*`, hubctl `person`) |
 | Pessoas | implantado | KEEP |
 | Papéis fixos; customizados sem rota | `rbac/application/service.go:48` | KEEP / DEFER |
-| 2FA; console Keycloak e realm `master` expostos | não existe | FIX (configuração; exige ordem do dono e backup do realm) |
+| 2FA; console Keycloak e realm `master` expostos | não existe | FIX — implementado e provado em ambiente isolado 2026-12-08, NÃO aplicado (`docs/ops/KEYCLOAK-2FA.md`; aplicar exige ordem do dono e backup do realm) |
 | Criar organização pelo console | `companies/service.go:247-345` | KEEP; bootstrap do operador/hub_admin em script |
 | Primeiro administrador de empresa nova (exige conta existente; autocadastro fechado) | `companies/service.go:303-311` | FIX (maior trava) — feito 2026-12-08 (sempre convite `tenant_admin` `first_admin`, um por empresa, migration 000222) |
 | Fluxo guiado de configuração (8–10 telas soltas) | não existe | SIMPLIFY: checklist calculado (feito, ON1) |

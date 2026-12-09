@@ -177,3 +177,23 @@ func (r *PostgresIdentityResolver) ProvisionIdentity(ctx context.Context, issuer
 	}
 	return userID, err
 }
+
+// RequiresAdminMFA: whether the person administers something in OMNIRA and so signs in with a second factor (oidc_admin_mfa.go): an
+// active platform operator, an active tenant_admin membership, a Hub administrator, or someone with a pending, unexpired tenant_admin
+// invitation to their address (so a new administrator registers the authenticator at their very first access, before accepting).
+// Read in a system session: it is about the person signing in, never chosen by the request.
+func (r *PostgresIdentityResolver) RequiresAdminMFA(ctx context.Context, userID uuid.UUID) (bool, error) {
+	var required bool
+	err := platformdb.WithTenantSession(ctx, r.pool, uuid.Nil, true, func(scoped context.Context) error {
+		return platformdb.QuerierFromContext(scoped, r.pool).QueryRow(scoped, `
+			SELECT EXISTS (SELECT 1 FROM platform_operators WHERE user_id = $1 AND status = 'active')
+			    OR EXISTS (SELECT 1 FROM memberships m JOIN roles r ON r.id = m.role_id
+			               WHERE m.user_id = $1 AND m.status = 'active' AND r.key = 'tenant_admin' AND r.tenant_id IS NULL)
+			    OR EXISTS (SELECT 1 FROM hub_memberships hm JOIN roles r ON r.id = hm.role_id
+			               WHERE hm.user_id = $1 AND r.key = 'hub_admin' AND r.tenant_id IS NULL)
+			    OR EXISTS (SELECT 1 FROM membership_invitations i JOIN roles r ON r.id = i.role_id JOIN users u ON u.id = $1
+			               WHERE i.status = 'pending' AND i.expires_at > now() AND r.key = 'tenant_admin' AND r.tenant_id IS NULL
+			                 AND u.email IS NOT NULL AND lower(i.email) = lower(u.email))`, userID).Scan(&required)
+	})
+	return required, err
+}

@@ -24,6 +24,7 @@ import (
 type DeviceAuthenticator struct {
 	inner   Authenticator
 	devices DeviceStore
+	mfa     adminMFAGate // administrator rule on each use of a device session (WithAdminMFA)
 }
 
 func NewDeviceAuthenticator(inner Authenticator, devices DeviceStore) *DeviceAuthenticator {
@@ -36,7 +37,11 @@ func (a *DeviceAuthenticator) Verify(ctx context.Context, token string) (*Princi
 		if err != nil {
 			return nil, ErrInvalidToken
 		}
-		return &Principal{UserID: cred.UserID, Subject: cred.UserID.String(), SessionKind: SessionKindDevice, SessionKey: cred.TokenKey, DeviceID: cred.DeviceID}, nil
+		if !a.mfa.passes(ctx, cred.UserID, "", cred.SecondFactor) {
+			return nil, ErrAdminMFARequired
+		}
+		return &Principal{UserID: cred.UserID, Subject: cred.UserID.String(), SessionKind: SessionKindDevice, SessionKey: cred.TokenKey, DeviceID: cred.DeviceID,
+			SecondFactor: cred.SecondFactor}, nil
 	}
 	if a.inner == nil {
 		return nil, ErrInvalidToken
@@ -67,16 +72,36 @@ type SessionChecker interface {
 	StillValid(ctx context.Context, p *Principal) error
 }
 
-type credentialChecker struct {
+// CredentialChecker is the SessionChecker of the API: the credential is still valid AND, for a Bearer token or a device session, still
+// meets the administrator two-step rule (WithAdminMFA): a stream of someone promoted without a second factor ends at the next recheck.
+type CredentialChecker struct {
 	sessions SessionStore
 	devices  DeviceStore
+	mfa      adminMFAGate
 }
 
-func NewSessionChecker(sessions SessionStore, devices DeviceStore) SessionChecker {
-	return credentialChecker{sessions: sessions, devices: devices}
+func NewSessionChecker(sessions SessionStore, devices DeviceStore) *CredentialChecker {
+	return &CredentialChecker{sessions: sessions, devices: devices}
 }
 
-func (c credentialChecker) StillValid(ctx context.Context, p *Principal) error {
+// WithAdminMFA applies the administrator rule at every recheck of Bearer and device streams (what the credential proved is in
+// Principal.SecondFactor). Browser cookie sessions keep the documented gap: they carry no record of the second factor.
+func (c *CredentialChecker) WithAdminMFA(mode AdminMFAMode, policy AdminMFAPolicy) *CredentialChecker {
+	c.mfa = adminMFAGate{mode: mode, policy: policy}
+	return c
+}
+
+func (c *CredentialChecker) StillValid(ctx context.Context, p *Principal) error {
+	if err := c.credentialValid(ctx, p); err != nil {
+		return err
+	}
+	if (p.SessionKind == "" || p.SessionKind == SessionKindDevice) && !c.mfa.passes(ctx, p.UserID, "", p.SecondFactor) {
+		return ErrAdminMFARequired
+	}
+	return nil
+}
+
+func (c *CredentialChecker) credentialValid(ctx context.Context, p *Principal) error {
 	switch p.SessionKind {
 	case "":
 		return nil // a Bearer ID token has no server-side session to revoke
@@ -117,6 +142,7 @@ type MobileHandler struct {
 	// keyRL is a second, independent bucket keyed by something the caller names (previous_device_id at login, the refresh token's digest at
 	// refresh). It is never trusted as authority; it only stops one identifier from being hammered from many addresses.
 	keyRL *ipLimiter
+	mfa   adminMFAGate // administrator rule at login (with the group sync) and refresh (WithAdminMFA)
 }
 
 func NewMobileHandler(auth *OIDCAuthenticator, discovery OIDCDiscovery, resolver OIDCIdentityResolver, devices DeviceStore, issuer string, cfg MobileConfig) *MobileHandler {
@@ -233,7 +259,14 @@ func (h *MobileHandler) Token(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
 		return
 	}
-	pair, err := h.devices.IssueForLogin(r.Context(), userID, req.DeviceLabel, req.Platform, previous)
+	// The administrator rule of the web callback (adminMFAGate): the account joins the two-step group, and with enforce an administrator
+	// whose token does not prove a second factor gets no installation (the app signs in again; Keycloak now asks the code).
+	secondFactor := claims.usedSecondFactor()
+	if !h.mfa.passes(r.Context(), userID, claims.Subject, secondFactor) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin_mfa_required"})
+		return
+	}
+	pair, err := h.devices.IssueForLoginMFA(r.Context(), userID, req.DeviceLabel, req.Platform, previous, secondFactor)
 	if err != nil {
 		log.Printf("mobile auth: could not issue a device session: %v", err)
 		http.Error(w, "authentication unavailable", http.StatusServiceUnavailable)
@@ -278,6 +311,21 @@ func (h *MobileHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.RefreshToken != "" && !h.keyRL.allow("refresh:"+digestHex(tokenDigest(req.RefreshToken))) {
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return
+	}
+	// A session opened without a second factor by someone who became an administrator is not renewed (the token is not spent: it works
+	// again if the role goes away). Unknown tokens fall through to Refresh, which answers the generic 401.
+	// An unexpected error reading the owner fails CLOSED (503, nothing rotated): a refresh is never granted without the check.
+	owner, secondFactor, err := h.devices.RefreshOwner(r.Context(), req.RefreshToken)
+	switch {
+	case errors.Is(err, ErrInvalidToken):
+		// unknown token: Refresh below answers the same generic 401
+	case err != nil:
+		log.Printf("mobile auth: refresh owner lookup failed: %v", err)
+		http.Error(w, "authentication unavailable", http.StatusServiceUnavailable)
+		return
+	case !h.mfa.passes(r.Context(), owner, "", secondFactor):
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin_mfa_required"})
 		return
 	}
 	pair, err := h.devices.Refresh(r.Context(), req.RefreshToken)

@@ -75,11 +75,16 @@ type DeviceCredential struct {
 	UserID   uuid.UUID
 	DeviceID uuid.UUID
 	TokenKey string // digest of the access token (hex), the key SSE rechecks with
+	// SecondFactor: the login that opened this installation proved a second factor (auth_families.second_factor_at, 000227)
+	SecondFactor bool
 }
 
 // DeviceStore is the persistence boundary of device sessions.
 type DeviceStore interface {
 	IssueForLogin(ctx context.Context, userID uuid.UUID, label, platform string, previousDeviceID *uuid.UUID) (TokenPair, error)
+	IssueForLoginMFA(ctx context.Context, userID uuid.UUID, label, platform string, previousDeviceID *uuid.UUID, secondFactor bool) (TokenPair, error)
+	// RefreshOwner names the user of a refresh token and whether its installation's login proved a second factor (no rotation, no lock).
+	RefreshOwner(ctx context.Context, refreshToken string) (uuid.UUID, bool, error)
 	Refresh(ctx context.Context, refreshToken string) (TokenPair, error)
 	ResolveAccess(ctx context.Context, accessToken string) (DeviceCredential, error)
 	StillValid(ctx context.Context, tokenKey string) error
@@ -128,6 +133,11 @@ func hasPrefix(token, prefix string) bool {
 // IssueForLogin creates a new installation (device + family) for a user whose identity was already validated, and its first token pair.
 // previousDeviceID (what the app remembers from an earlier login) is revoked ONLY when it belongs to the same user.
 func (s *PostgresDeviceStore) IssueForLogin(ctx context.Context, userID uuid.UUID, label, platform string, previousDeviceID *uuid.UUID) (TokenPair, error) {
+	return s.IssueForLoginMFA(ctx, userID, label, platform, previousDeviceID, false)
+}
+
+// IssueForLoginMFA is IssueForLogin recording whether the login proved a second factor (the administrator rule reads it at each use).
+func (s *PostgresDeviceStore) IssueForLoginMFA(ctx context.Context, userID uuid.UUID, label, platform string, previousDeviceID *uuid.UUID, secondFactor bool) (TokenPair, error) {
 	label = strings.TrimSpace(label)
 	if len(label) > 80 {
 		label = label[:80]
@@ -175,8 +185,12 @@ func (s *PostgresDeviceStore) IssueForLogin(ctx context.Context, userID uuid.UUI
 		userID, label, platform, now).Scan(&deviceID); err != nil {
 		return TokenPair{}, err
 	}
-	if err := tx.QueryRow(ctx, `INSERT INTO auth_families(device_id, user_id, created_at, absolute_expires_at) VALUES ($1,$2,$3,$4) RETURNING id`,
-		deviceID, userID, now, now.Add(FamilyAbsoluteTTL)).Scan(&familyID); err != nil {
+	var secondFactorAt *time.Time
+	if secondFactor {
+		secondFactorAt = &now
+	}
+	if err := tx.QueryRow(ctx, `INSERT INTO auth_families(device_id, user_id, created_at, absolute_expires_at, second_factor_at) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+		deviceID, userID, now, now.Add(FamilyAbsoluteTTL), secondFactorAt).Scan(&familyID); err != nil {
 		return TokenPair{}, err
 	}
 	pair, err := insertPair(ctx, tx, familyID, userID, deviceID, nil, now, now.Add(FamilyAbsoluteTTL))
@@ -307,6 +321,20 @@ func (s *PostgresDeviceStore) Refresh(ctx context.Context, refreshToken string) 
 	return pair, nil
 }
 
+func (s *PostgresDeviceStore) RefreshOwner(ctx context.Context, refreshToken string) (uuid.UUID, bool, error) {
+	if !hasPrefix(refreshToken, RefreshTokenPrefix) {
+		return uuid.Nil, false, ErrInvalidToken
+	}
+	var userID uuid.UUID
+	var secondFactor bool
+	err := s.pool.QueryRow(ctx, `SELECT f.user_id, f.second_factor_at IS NOT NULL FROM auth_refresh_tokens r JOIN auth_families f ON f.id = r.family_id
+		WHERE r.token_hash = $1`, tokenDigest(refreshToken)).Scan(&userID, &secondFactor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, false, ErrInvalidToken
+	}
+	return userID, secondFactor, err
+}
+
 // revokeFamilyLocked revokes the family and its installation. The caller already holds (or takes here) the family row lock.
 func revokeFamilyLocked(ctx context.Context, tx pgx.Tx, familyID, deviceID uuid.UUID, reason string, now time.Time) error {
 	if _, err := tx.Exec(ctx, `UPDATE auth_families SET revoked_at = COALESCE(revoked_at, $2), revoked_reason = COALESCE(revoked_reason, $3) WHERE id = $1`, familyID, now, reason); err != nil {
@@ -377,7 +405,7 @@ func (s *PostgresDeviceStore) RevokeByRefresh(ctx context.Context, refreshToken,
 }
 
 const validAccessSQL = `
-	SELECT a.user_id, f.device_id FROM auth_access_tokens a
+	SELECT a.user_id, f.device_id, f.second_factor_at IS NOT NULL FROM auth_access_tokens a
 	JOIN auth_families f ON f.id = a.family_id
 	JOIN auth_devices d ON d.id = f.device_id
 	WHERE a.token_hash = $1 AND a.expires_at > $2 AND f.revoked_at IS NULL AND f.absolute_expires_at > $2 AND d.revoked_at IS NULL`
@@ -390,7 +418,7 @@ func (s *PostgresDeviceStore) ResolveAccess(ctx context.Context, accessToken str
 	digest := tokenDigest(accessToken)
 	now := s.now()
 	var cred DeviceCredential
-	if err := s.pool.QueryRow(ctx, validAccessSQL, digest, now).Scan(&cred.UserID, &cred.DeviceID); err != nil {
+	if err := s.pool.QueryRow(ctx, validAccessSQL, digest, now).Scan(&cred.UserID, &cred.DeviceID, &cred.SecondFactor); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return DeviceCredential{}, ErrInvalidToken
 		}
@@ -410,7 +438,8 @@ func (s *PostgresDeviceStore) StillValid(ctx context.Context, tokenKey string) e
 		return ErrInvalidToken
 	}
 	var userID, deviceID uuid.UUID
-	if err := s.pool.QueryRow(ctx, validAccessSQL, digest, s.now()).Scan(&userID, &deviceID); err != nil {
+	var secondFactor bool
+	if err := s.pool.QueryRow(ctx, validAccessSQL, digest, s.now()).Scan(&userID, &deviceID, &secondFactor); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrInvalidToken
 		}

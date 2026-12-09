@@ -158,7 +158,10 @@ type Config struct {
 
 	// ADR-0046: with real sign-in (OIDC/Keycloak), invitations prepare the invitee's sign-in account through a client that may only
 	// view and manage users of the realm. Off unless InviteProvisionLogin and a secret are set.
-	InviteProvisionLogin        bool
+	InviteProvisionLogin bool
+	// AuthAdminMFA (OMNIRA_AUTH_ADMIN_MFA): off | sync | enforce - two-step verification of administrators (docs/ops/KEYCLOAK-2FA.md).
+	// sync/enforce need the Keycloak provisioner (InviteProvisionLogin), which puts administrators in the group omnira-mfa-required.
+	AuthAdminMFA                string
 	KeycloakAdminURL            string
 	KeycloakProvisionerClientID string
 	KeycloakProvisionerSecret   string
@@ -304,6 +307,7 @@ func Load() *Config {
 		SMTPReplyTo:                          os.Getenv("OMNIRA_SMTP_REPLY_TO"),
 		SMTPTLS:                              getEnv("OMNIRA_SMTP_TLS", "starttls"),
 		InviteProvisionLogin:                 getEnv("OMNIRA_INVITE_PROVISION_LOGIN", "false") == "true",
+		AuthAdminMFA:                         strings.ToLower(strings.TrimSpace(getEnv("OMNIRA_AUTH_ADMIN_MFA", "off"))),
 		KeycloakAdminURL:                     getEnv("OMNIRA_KEYCLOAK_ADMIN_URL", "http://keycloak:8888"),
 		KeycloakProvisionerClientID:          getEnv("OMNIRA_KEYCLOAK_PROVISIONER_CLIENT_ID", "omnira-provisioner"),
 		KeycloakProvisionerSecret:            os.Getenv("OMNIRA_KEYCLOAK_PROVISIONER_SECRET"),
@@ -416,6 +420,16 @@ func (c *Config) Validate() error {
 	}
 	if c.SessionIdleTimeout > 0 && c.SessionMaxLifetime > 0 && c.SessionMaxLifetime < c.SessionIdleTimeout {
 		return fmt.Errorf("OMNIRA_SESSION_MAX_LIFETIME (%d s) não pode ser menor que OMNIRA_SESSION_IDLE_TIMEOUT (%d s)", c.SessionMaxLifetime, c.SessionIdleTimeout)
+	}
+	// 2FA de administradores (docs/ops/KEYCLOAK-2FA.md): quem entra no grupo omnira-mfa-required é o provisionador do Keycloak.
+	switch c.AuthAdminMFA {
+	case "", "off":
+	case "sync", "enforce":
+		if authMode != "oidc" || !c.InviteProvisionLogin {
+			return fmt.Errorf("OMNIRA_AUTH_ADMIN_MFA=%s exige OMNIRA_AUTH_MODE=oidc e o provisionador do Keycloak (OMNIRA_INVITE_PROVISION_LOGIN=true)", c.AuthAdminMFA)
+		}
+	default:
+		return fmt.Errorf("OMNIRA_AUTH_ADMIN_MFA=%q: use off, sync ou enforce", c.AuthAdminMFA)
 	}
 	// ADR-0046: com a flag ligada, o e-mail do convite promete uma senha que só o Keycloak honra. Configuração incompleta não sobe:
 	// ignorar a flag mandaria de novo senhas que o login não aceita.
