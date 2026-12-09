@@ -179,7 +179,8 @@ func TestAccessPanelModesWriteThePresetsInsideTheCeiling(t *testing.T) {
 		if code := api.set(admin, answered, "A", "reply", nil); code != 204 {
 			t.Fatalf("reply: %d", code)
 		}
-		if k, wh, _, p := w.keysOf(ga); p || len(wh) != 0 || !eq(k, provisioning.ServingPresets["atendimento"]...) {
+		if k, wh, _, p := w.keysOf(ga); p || len(wh) != 0 || !eq(k, append(slices.Clone(provisioning.ServingPresets["atendimento"]), "conversation.transfer")...) {
+			// "reply" never narrows the keys the grant already holds: the backfilled transfer stays
 			t.Errorf("a mode answers the review: keys=%v withheld=%v pending=%v", k, wh, p)
 		}
 	})

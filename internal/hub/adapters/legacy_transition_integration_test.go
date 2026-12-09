@@ -233,8 +233,9 @@ func TestLegacyGrantsMoveToTheWorkspaceWithExactlyTheLegacyCapability(t *testing
 		if len(k) != 0 || bf == nil || !p || !eq(wh, "contact.read", "conversation.claim", "conversation.read", "conversation.reply", "conversation.transfer", "media.read") {
 			t.Errorf("a contract whose ceiling holds nothing: keys=%v backfilled=%v pending=%v withheld=%v (nothing granted, everything marked)", k, bf, p, wh)
 		}
-		if back != 4 || marked != 1 {
-			t.Errorf("counts: backfilled %d (want 4: reader, replier, colleague, replierB), marked %d (want 1: keyed)", back, marked)
+		// the package's database holds other tests' grants too: the counts are at least ours (each of ours is checked above)
+		if back < 4 || marked < 1 {
+			t.Errorf("counts: backfilled %d (want >= 4: reader, replier, colleague, replierB), marked %d (want >= 1: keyed)", back, marked)
 		}
 		w.must(w.owner.QueryRow(w.ctx, `SELECT backfilled, marked FROM hub_backfill_legacy_serving()`).Scan(&back, &marked))
 		if back != 0 || marked != 0 {

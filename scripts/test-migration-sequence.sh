@@ -149,7 +149,7 @@ kept=$(sql -c "SELECT count(*) FROM wa_group_message_suggestions s JOIN wa_group
 [ "$(sql -c "SELECT count(*) FROM group_message_log WHERE group_id='$G_ON' AND source='conversation'")" = 10 ] || fail "the 10 copies are the messages"
 echo "   promotion OK: counts $AFTER_G3B, 10 twins promoted, AI rows moved $moved, 40 rows without a copy untouched, 50 rows in the log"
 got=$(sql -c "SELECT string_agg(tenant_id||':'||permissions::text||':'||serving_review_pending||':'||serving_review_withheld::text, ' | ' ORDER BY tenant_id) FROM effective_access_grants")
-want="$T:{conversation.claim,conversation.read,conversation.reply,conversation.transfer}:t:{contact.read,media.read} | 11111111-1111-1111-1111-111111111112:{}:t:{contact.read,conversation.read,media.read}"
+want="$T:{conversation.claim,conversation.read,conversation.reply,conversation.transfer}:true:{contact.read,media.read} | 11111111-1111-1111-1111-111111111112:{}:true:{contact.read,conversation.read,media.read}"
 [ "$got" = "$want" ] || fail "000226 backfill: $got (want $want)"
 echo "   000226 backfill OK: reply grant got the legacy keys inside the ceiling; read grant on an empty ceiling got nothing; both marked for review"
 
