@@ -157,6 +157,7 @@ SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
   ids UUID[];
+  busy UUID[];
   days INTEGER;
   tenant_hold BOOLEAN;
   held UUID[];
@@ -188,8 +189,15 @@ BEGIN
        AND (cs.updated_at < c_copilot OR NOT EXISTS (SELECT 1 FROM memberships mb WHERE mb.tenant_id = cs.tenant_id AND mb.user_id = cs.user_id AND mb.status = 'active'))
        AND NOT EXISTS (SELECT 1 FROM copilot_proposals p WHERE p.tenant_id = cs.tenant_id AND p.session_id = cs.id AND p.state IN ('confirmed','executing','uncertain'))
      ORDER BY cs.updated_at LIMIT p_batch FOR UPDATE SKIP LOCKED) x;
+  -- Lock the proposals of those sessions too, again without waiting: a session with a proposal row another transaction holds (a confirmation about to take its
+  -- share lock on the session) is left alone, so the erasure never waits on a proposal while holding its session (no lock-order cycle with that transition).
+  SELECT COALESCE(array_agg(session_id), '{}') INTO busy FROM (
+    SELECT sid.session_id FROM (SELECT DISTINCT session_id FROM copilot_proposals WHERE tenant_id = p_tenant AND session_id = ANY(ids)) sid
+     WHERE (SELECT count(*) FROM copilot_proposals q WHERE q.tenant_id = p_tenant AND q.session_id = sid.session_id)
+        <> (SELECT count(*) FROM (SELECT 1 FROM copilot_proposals q2 WHERE q2.tenant_id = p_tenant AND q2.session_id = sid.session_id FOR UPDATE SKIP LOCKED) z)) b;
   SELECT COALESCE(array_agg(i), '{}') INTO ids FROM unnest(ids) AS i
-   WHERE NOT EXISTS (SELECT 1 FROM copilot_proposals p WHERE p.tenant_id = p_tenant AND p.session_id = i AND p.state IN ('confirmed','executing','uncertain'));
+   WHERE NOT (i = ANY(busy))
+     AND NOT EXISTS (SELECT 1 FROM copilot_proposals p WHERE p.tenant_id = p_tenant AND p.session_id = i AND p.state IN ('confirmed','executing','uncertain'));
   SELECT count(*) INTO nm FROM copilot_messages WHERE tenant_id = p_tenant AND session_id = ANY(ids);
   SELECT count(*) INTO np FROM copilot_proposals WHERE tenant_id = p_tenant AND session_id = ANY(ids);
   DELETE FROM copilot_sessions WHERE tenant_id = p_tenant AND id = ANY(ids);

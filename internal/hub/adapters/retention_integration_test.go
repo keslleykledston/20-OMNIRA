@@ -529,3 +529,64 @@ func TestRetentionErasureSkipsASessionWhoseProposalIsStartingToExecute(t *testin
 		t.Fatal("the executing proposal and its session must survive")
 	}
 }
+
+// Codex review round 5: the erasure must never wait on a proposal row while it holds the session (a confirmation holds the proposal and then wants a share lock on the
+// session: a lock-order cycle). A session with a proposal another transaction holds is left alone, and the confirmation then goes through.
+func TestRetentionErasureDoesNotDeadlockWithAConfirmation(t *testing.T) {
+	w := newWorld(t)
+	admin := w.tenantMember("A", "tenant_admin", "active")
+	w.exec(`INSERT INTO tenant_retention_policies (tenant_id, enforcement_enabled) VALUES ($1, true)`, w.tenant["A"])
+	sess := uuid.New()
+	w.exec(`INSERT INTO copilot_sessions (id, tenant_id, user_id, conversation_id, created_at, updated_at) VALUES ($1,$2,$3,$4, now() - interval '200 days', now() - interval '200 days')`,
+		sess, w.tenant["A"], admin, w.conv["A"])
+	prop := uuid.New()
+	w.exec(`INSERT INTO copilot_proposals (id, tenant_id, user_id, session_id, kind, state, payload_hash, expires_at) VALUES ($1,$2,$3,$4,'ticket_followup','proposed',repeat('a',64), now() + interval '1 hour')`,
+		prop, w.tenant["A"], admin, sess)
+
+	holding, proceed, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- platformdb.WithTenantSession(w.ctx, w.app, admin, false, func(c context.Context) error {
+			q := platformdb.QuerierFromContext(c, w.app)
+			var one int
+			if err := q.QueryRow(c, `SELECT 1 FROM copilot_proposals WHERE id = $1 FOR UPDATE`, prop).Scan(&one); err != nil { // the confirmation holds the proposal row...
+				return err
+			}
+			close(holding)
+			<-proceed // ...while the erasure runs, then moves the proposal into a state that needs the session
+			_, err := q.Exec(c, `UPDATE copilot_proposals SET state = 'confirmed' WHERE id = $1`, prop)
+			return err
+		})
+	}()
+	<-holding
+	var once sync.Once
+	proceedNow := func() { once.Do(func() { close(proceed) }) }
+	t.Cleanup(proceedNow)
+
+	purged := make(chan string, 1)
+	go func() {
+		var raw string
+		err := platformdb.WithTenantSession(w.ctx, w.app, admin, false, func(c context.Context) error {
+			q := platformdb.QuerierFromContext(c, w.app)
+			return q.QueryRow(c, `SELECT retention_copilot_purge($1, now() - interval '90 days', 200)::text`, w.tenant["A"]).Scan(&raw)
+		})
+		if err != nil {
+			raw = "error: " + err.Error()
+		}
+		purged <- raw
+	}()
+	select {
+	case r := <-purged:
+		if !strings.Contains(r, `"sessions": 0`) {
+			t.Fatalf("a session whose proposal another transaction holds must be left alone: %s", r)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the erasure waited on a proposal row while holding the session")
+	}
+	proceedNow()
+	if err := <-done; err != nil {
+		t.Fatalf("the confirmation must go through without a deadlock: %v", err)
+	}
+	if w.count(`SELECT count(*) FROM copilot_proposals WHERE id=$1 AND state='confirmed'`, prop) != 1 || w.count(`SELECT count(*) FROM copilot_sessions WHERE id=$1`, sess) != 1 {
+		t.Fatal("the confirmed proposal and its session must survive")
+	}
+}
