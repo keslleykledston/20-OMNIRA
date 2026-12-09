@@ -50,18 +50,18 @@ revisão dos contratos `legacy_all` na gestão existente, preparação WAHA (sem
 agregada em produção só com papel somente leitura (não existe: SQL preparado para o administrador), OS externa → chamados, nó HTTP, retirada
 do roteamento antigo após paridade, Compose de produção, teto de custo de IA, visão agregada no Workspace, 22 jornadas executadas.
 
-## Rodada 2 — estado das fatias (2026-12-08, sessão interrompida por limite de uso)
+## Rodada 2 — estado das fatias (atualizado 2026-12-09)
 
-Mescladas na integradora: `simp/ixc` (P2, 83a87059), `simp/aggregate` (Todas as operações, 3eff1e02; Codex aprovou). Go build + tsc ok.
-Em worktree `/data/cafegpt/tmp/wt-simp-<nome>`, NÃO mescladas (retomar: ler commits do branch, rodar testes, revisão Codex, merge):
-- `access-perms` (Acessos → presets sem ampliar, revisão `legacy_all`, SQL somente leitura `docs/ops/HUB-GRANTS-PROD-COUNT.sql`; mig 000226) — em teste.
-- `k3gcrm` (P0; contrato oficial K3G CRM API 1.61.1 em `https://api.k3gsolutions.com.br/openapi.json`, cópia em scratchpad `k3gapi/openapi.json` sha256 54d767f6…; OS externa → chamados; mig 000230) — em teste.
-- `compose-prod`, `keycloak-2fa`, `journeys`, `routing` (mig 000232 se precisar), `mig-locks` — em andamento.
-- `waha-prep` — Codex rodada 2 BLOQUEOU: preflight deve comparar `system_identifier`/`current_database()` conectando com a URL do serviço; env duplicada; participantes distintos (correção pedida).
-- `ai-cost` (mig 000228) — Codex: 2 HIGH (custo arredondado a 6 casas → arredondar para cima/unidade inteira; Settle falho libera orçamento → reserva expirada conta como consumo) + MEDIUM snapshot de preço (correção pedida).
-- `flow-http` (mig 000229) — Codex: MEDIUM 6to4/Teredo no netpolicy, limite por minuto estrito; + tela de destinos em Configurações > Integrações (pedida).
-Migrations reservadas: 226 access, 227 livre (IXC não usou), 228 ai-cost, 229 flow-http, 230 k3gcrm, 231 aggregate (não usou), 232 routing, 233 mig-locks.
-Dono: limite global + preços de modelos de IA; faixas privadas por empresa e limite 60/min do nó HTTP; homologação K3G CRM (token de teste com escopo mínimo, empresa/chamado de teste); WAHA (pedido único no doc).
+**Mescladas na integradora** (cada uma com Codex até sem bloqueio, ou verificação do orquestrador lendo o diff; `CODEX_PLUGIN_NOT_EXECUTED` só nas rodadas finais pequenas de waha-prep, ai-cost e k3gcrm):
+`ixc` (P2), `aggregate` (Todas as operações), `routing` (motor único, flags `OMNIRA_ROUTING_ENGINE_*` removidas), `mig-locks` (medição 218/219 e janela, só docs/scripts), `flow-http` (mig 229, flag OFF), `waha-prep` (preparação; homologação real NÃO executada), `access-perms` (mig 226), `k3gcrm` (P0; mig 230; poller de status OFF), `ai-cost` (mig 228), `keycloak-2fa` (mig 227; produção NÃO alterada).
+Validado na árvore integrada após cada merge: `go build`, `go vet ./...`, testes unitários dos pacotes tocados, `tsc` e `scripts/test-migration-sequence.sh` 207→230 (PASS).
+
+**Ainda não mescladas:** `compose-prod` (Codex bloqueou: credenciais padrão de infra, chave de sessão previsível, papel do banco antes das migrations, corrida do volume de mídia; correções em andamento) e `journeys` (J00–J21 passaram; J22 depende da atualização da suíte `web/e2e` e do compose).
+Pendente na integradora: retirar o inbox legado do Hub só depois da prova de equivalência e das decisões do dono abaixo; gate final completo (`scripts/test-integration.sh`, Vitest, Playwright mock, `scripts/e2e-journeys.sh`) na árvore final; revisão item 16 (matriz e benchmark).
+
+Migrations da rodada: 226 access, 227 device second factor (2FA), 228 ai-cost, 229 flow-http, 230 k3gcrm. 231–233 não usadas.
+
+**Dono (decisões e autorizações):** limite global e preços de modelos de IA; faixas privadas por empresa (`OMNIRA_FLOWS_HTTP_PRIVATE_ALLOW`, `OMNIRA_CRM_PRIVATE_ALLOW`) e limite do nó HTTP; homologação K3G CRM (token de teste com escopo mínimo, empresa/chamado de teste); pedido único WAHA (doc `GROUP-ATTENDANCE-WAHA-HOMOLOGATION.md`); rodar `docs/ops/HUB-GRANTS-PROD-COUNT.sql` e `scripts/migration-lock-bench/prod-size-readonly.sql` em produção (somente leitura); ensaio de 218/219 com backup real; piloto do roteamento; ligar `OMNIRA_AUTH_ADMIN_MFA=enforce` e restringir o console do Keycloak (só com autorização); contratos do Hub criados sem filas não cobrem nenhuma; destino de `service.request_external` e tabelas 000153 sem uso.
 
 ## Pendências
 
