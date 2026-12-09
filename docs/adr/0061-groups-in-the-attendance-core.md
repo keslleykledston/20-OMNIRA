@@ -336,8 +336,7 @@ do inbox e da aba do Hub que não aparecem o número completo, o `contact_id`, o
 colunas por view fica como opção se o dono quiser.
 
 **Implantação da 000218 (MEDIUM aceito).** O `CREATE INDEX messages_group_sender_idx` roda dentro da transação da migration (o migrador não suporta
-`CONCURRENTLY`) e bloqueia escrita em `messages` durante o build. Antes de implantar: medir o tamanho de `messages`
-(`SELECT pg_size_pretty(pg_total_relation_size('messages')), count(*) FROM messages`); se for grande, aplicar em janela de manutenção.
+`CONCURRENTLY`) e bloqueia escrita em `messages` durante o build. Medido e resolvido por janela: ver "Implantação: locks e janela" abaixo.
 
 Limites: Interno/externo do autor não é exposto na lista de mensagens (nem para membro). Reversão: os downs restauram 000152 e
 removem a política e o índice; tarefas já concluídas por delegado continuam concluídas.
@@ -445,8 +444,38 @@ Fim da gravação dupla. Toda mensagem de grupo é gravada **uma vez**. Nada é 
   vale sem ela) for de outro grupo/conversa ou não tiver linha na captura, ou se alguma linha de IA não puder voltar (ex.: job numa mensagem
   apagada do arquivo). Provado campo a campo em `scripts/test-migration-sequence.sh`.
 - **Locks e janela.** A migration altera `wa_groups`, `wa_group_messages`, `wa_group_message_suggestions` e `group_message_topic_links`
-  (colunas, colunas geradas STORED que reescrevem a tabela, troca de PK/unique, índices sem CONCURRENTLY) e promove em um UPDATE por grupo, tudo
-  numa transação com ACCESS EXCLUSIVE nessas tabelas. Antes de aplicar: medir `pg_total_relation_size` e contagem dessas tabelas e de `messages`
-  de grupo; acima de poucos milhões de linhas, aplicar em janela de manutenção com ingestão de grupos parada. O down tem o mesmo perfil.
+  e segura SHARE ROW EXCLUSIVE em `messages` (FK + trigger) até o fim, incluindo a verificação de contagens. Medido: ver abaixo.
+
+### Implantação: locks e janela (medido 2026-12-08)
+
+Postgres 16.12 descartável, dados sintéticos (5 empresas; 20 mensagens/conversa; `wa_group_messages` = 25% de `messages`; 300 grupos; 20 mil
+participantes; jobs de IA em ~65%). 1 M e 5 M mensagens (649 MB / 3,2 GB em `messages`) cobrem de uma operação pequena a uma média; o tamanho
+real é PENDENTE DO DONO (`scripts/migration-lock-bench/prod-size-readonly.sql`). Host compartilhado com load 40–190 em 24 núcleos: os tempos
+absolutos variam até 10× entre execuções; vale a ordem de grandeza. Método e scripts: `scripts/migration-lock-bench/`.
+
+| | 1 M, sem escritores | 1 M, com escritores | 5 M, sem escritores | 5 M, com escritores |
+|---|---|---|---|---|
+| 000218 (índice; SHARE em `messages`) | 0,7 s | 36 s | 185 s | 73 s |
+| 000219 (0 conversas de grupo = produção hoje) | 1,8 s | 22 s | 676 s | 154 s |
+| lote 000208–000225 inteiro | 7 s | abortou (deadlock) | 1 089 s | — |
+| maior espera de um INSERT em `messages` | — | 59 s | — | 237 s |
+
+- **Com api/worker no ar:** ingestão (INSERT recebido) e envio (INSERT `queued`, `FOR UPDATE` + UPDATE `sent`, recibo de status) esperam o
+  tempo todo da 000218+000219 (nenhum erro, só espera; o app não tem `lock_timeout`); leitura segue (só 000210/000224, ACCESS EXCLUSIVE,
+  bloqueiam leitura). **Deadlock reproduzido** 4/4 na 000209 e 4/4 na 000221 contra a forma da consulta real do worker de envio
+  (`LockOutbound`: `FROM messages m JOIN conversations c … FOR UPDATE OF m`): a migration trava `conversations` e depois pede `messages`; o
+  Postgres derruba uma das duas — se for a migration, o `migrate` para no meio do lote.
+- **Falha no meio (000219, 1 M com 20 mil gêmeos a promover):** `pg_terminate_backend`, `statement_timeout` e `lock_timeout` (3 s, com uma
+  transação de escrita aberta) — nos três o ledger fica em 000218, nenhuma coluna/view/trigger da 000219 fica, contagens idênticas;
+  reexecutar passa. Up → down 219 → down 218 devolve exatamente o estado anterior (ledger, schema, contagens de mensagens, captura, jobs,
+  decisões, sugestões, citações, mídia) e reaplicar funciona. Integridade depois do up: 20 000 promovidas, 0 apontando para mensagem fora do
+  grupo, 0 dependentes deixados na captura, 0 citações órfãs. Promoção de 20 mil gêmeos: 55 s.
+- **Down a 5 M:** 000224 51 s, 000219 6 min (reconstrói a captura e varre `messages`).
+- **Decisão:** janela de manutenção convencional com api e worker parados (sem construir nada: o tempo some com os escritores parados e o
+  deadlock deixa de existir). Procedimento: `docs/operations/RUNBOOK.md`, "Atualização com migrations que travam `messages`". O que decide se a
+  janela cabe na reentrega do WAHA (~4 min com a configuração que o OMNIRA grava) é um ensaio com o backup real no host de destino.
+  Observação para quem mexer na 000219 antes de implantar: com zero conversas de grupo, quase todo o tempo é a verificação final (`count(*)`
+  de `messages` duas vezes e o EXISTS gêmeo sobre toda a captura); não alterado aqui.
+
 - **Mudanças visíveis.** Pessoa sem `group.read` não vê, pelo contexto de tópicos, mensagem de grupo em atendimento (RLS da 000210). Custo da
   view (UNION com ordenação por data) não medido.
