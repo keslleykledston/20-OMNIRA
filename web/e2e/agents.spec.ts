@@ -25,6 +25,13 @@ test('admin manages queue participation, availability and capacity from the pers
     await expect(sheet.getByText(/alteraç(ão|ões) não salva/)).toHaveCount(0)
     await expect(sheet.getByText('Alterações salvas.')).toBeVisible()
   }
+  // what the supervisor test proves absent is present for an admin, in the same tabs
+  await sheet.getByRole('tab', { name: 'Cadastro' }).click()
+  await expect(sheet.getByRole('radio').first()).toBeVisible()
+  await sheet.getByRole('tab', { name: 'Acesso ao sistema' }).click()
+  await expect(sheet.getByRole('button', { name: 'Suspender acesso' })).toBeVisible()
+  // queues, availability and "Recebe conversas" live in the sheet's "Vínculo e remuneração" tab
+  await sheet.getByRole('tab', { name: 'Vínculo e remuneração' }).click()
   const seat = sheet.getByLabel('Participa da fila Default')
   if (!(await seat.isChecked())) {
     await seat.click()
@@ -56,8 +63,15 @@ test('supervisor manages who attends but not functions or access; an agent has n
   await page.goto('/settings/people')
   await page.getByRole('button', { name: `Abrir a ficha de ${AGENT}` }).click()
   const sheet = page.getByRole('dialog', { name: `Ficha de ${AGENT}` })
-  await expect(sheet.getByRole('switch', { name: 'Recebe conversas' })).toBeEnabled()
+  // each check in the tab where the control would be: functions (role radios) in "Cadastro", who attends in
+  // "Vínculo e remuneração", access (suspend) in "Acesso ao sistema"
+  await sheet.getByRole('tab', { name: 'Cadastro' }).click()
+  await expect(sheet.getByRole('tab', { name: 'Cadastro' })).toHaveAttribute('aria-selected', 'true')
   await expect(sheet.getByRole('radio')).toHaveCount(0)
+  await sheet.getByRole('tab', { name: 'Vínculo e remuneração' }).click()
+  await expect(sheet.getByRole('switch', { name: 'Recebe conversas' })).toBeEnabled()
+  await sheet.getByRole('tab', { name: 'Acesso ao sistema' }).click()
+  await expect(sheet.getByRole('tab', { name: 'Acesso ao sistema' })).toHaveAttribute('aria-selected', 'true')
   await expect(sheet.getByRole('button', { name: 'Suspender acesso' })).toHaveCount(0)
 
   await login(page, AGENT)

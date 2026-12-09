@@ -60,13 +60,13 @@ test('/integrations redirects to the canonical /channels page', async ({ page })
 
 // Migrated from the retired legacy spec (DESIGN.5-A): non-admin authorization is
 // a real backend invariant (403 on providers/connections), not legacy-UI-specific
-// — integrationErrorMessage() maps 403 to the same "Somente administradores..."
+// — integrationErrorMessage() maps 403 to the same "Você não tem permissão..."
 // text on both pages, ChannelsPage just renders it inside the generic ErrorState
 // instead of a page-level banner.
 test('a non-admin sees a permission message instead of the connections', async ({ page }) => {
   await login(page, AGENT.email);
   await page.goto('/channels');
-  await expect(page.getByText('Somente administradores do tenant gerenciam integrações.')).toBeVisible();
+  await expect(page.getByText('Você não tem permissão para gerenciar este tipo de integração.')).toBeVisible();
   await expect(page.getByRole('button', { name: /Ações de/ })).toHaveCount(0);
 });
 

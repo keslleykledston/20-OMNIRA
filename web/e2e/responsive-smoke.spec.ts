@@ -1,4 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
+import { chatHeader, conversationRow } from './inbox-rows';
 
 // Minimal responsive smoke for the Inbox workspace — proves layout behavior at
 // the gate viewports, not a full visual regression suite. Reuses the same
@@ -26,26 +27,31 @@ for (const vp of viewports) {
     await login(page, AGENT.email);
     await page.goto('/inbox');
 
-    const row = page.getByRole('heading', { level: 4, name: 'Maria Souza' });
-    const chatHeader = page.getByRole('heading', { level: 3, name: 'Maria Souza' });
-    const isDesktop = vp.width >= 1024; // Tailwind's `lg:` breakpoint
+    const row = conversationRow(page, 'Maria Souza');
+    const header = chatHeader(page, 'Maria Souza');
+    const isMultiPanel = vp.width >= 768; // Tailwind's `md:` breakpoint: InboxWorkspace puts list and chat side by side from md up
 
-    if (isDesktop) {
-      // Desktop/lg+: list + chat (+ context) all visible at once — never compressed to one panel.
+    if (isMultiPanel) {
+      // md+: list + chat (+ context from 1440) visible at once — never compressed to one panel. The conversation that
+      // auto-selects is the newest one, which other specs may change, so open Maria's explicitly.
       await expect(row).toBeVisible();
-      await expect(chatHeader).toBeVisible();
+      await row.click();
+      await expect(header).toBeVisible();
+      await expect(row).toBeVisible();
     } else {
-      // Below lg: single-panel navigation stack. InboxWorkspace auto-selects the
-      // first conversation, so the chat shows immediately and the list column
-      // gets Tailwind's `hidden` (display:none — removed from the a11y tree
-      // entirely, not just visually hidden, hence checking for the row here
-      // would report "not found"). Verify the chat is what actually shows,
-      // then that Back genuinely returns to the list.
-      await expect(chatHeader).toBeVisible();
+      // Below md: single-panel navigation stack. InboxWorkspace auto-selects the newest
+      // conversation, so a chat shows immediately and the list column gets Tailwind's
+      // `hidden` (display:none — removed from the a11y tree entirely, hence checking for
+      // the row here reports "not found"). Back genuinely returns to the list, and opening
+      // Maria's row shows her chat alone again.
+      await expect(page.getByRole('heading', { level: 3 })).toBeVisible();
       await expect(row).toBeHidden();
       await page.getByTitle('Voltar').click();
       await expect(row).toBeVisible();
-      await expect(chatHeader).toBeHidden();
+      await expect(page.getByRole('heading', { level: 3 })).toBeHidden();
+      await row.click();
+      await expect(header).toBeVisible();
+      await expect(row).toBeHidden();
     }
 
     // No horizontal scroll at any breakpoint (viewport width == document scrollWidth).
