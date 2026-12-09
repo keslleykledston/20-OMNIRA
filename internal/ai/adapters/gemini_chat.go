@@ -74,7 +74,13 @@ const (
 	generatedCallIDPrefix = "gemini-call-"
 )
 
-var geminiChatMIMEs = map[string]bool{"image/jpeg": true, "image/png": true, "image/webp": true, "application/pdf": true}
+// geminiChatMIMEs lists the inline media the chat port forwards. Audio and short video are accepted by the provider; the product path for
+// customer audio is still the local transcription, so the Copilot does not send them yet (see the status doc).
+var geminiChatMIMEs = map[string]bool{
+	"image/jpeg": true, "image/png": true, "image/webp": true, "application/pdf": true,
+	"audio/wav": true, "audio/mpeg": true, "audio/ogg": true, "audio/flac": true, "audio/aac": true, "audio/mp4": true,
+	"video/mp4": true, "video/webm": true, "video/quicktime": true,
+}
 
 type geminiInline struct {
 	MIMEType string `json:"mimeType"`
@@ -174,7 +180,7 @@ func buildGeminiChatRequest(req ports.ChatRequest, thinking *geminiThinking, hea
 			for _, m := range t.Media {
 				mime := strings.ToLower(strings.TrimSpace(m.MIME))
 				if !geminiChatMIMEs[mime] {
-					return geminiChatRequest{}, chatInvalid("turn %d: media type %q is not accepted (image/jpeg, image/png, image/webp, application/pdf)", i, truncateForError(mime))
+					return geminiChatRequest{}, chatInvalid("turn %d: media type %q is not accepted (image, PDF, audio or short video)", i, truncateForError(mime))
 				}
 				if len(m.Data) == 0 {
 					return geminiChatRequest{}, chatInvalid("turn %d: empty media", i)

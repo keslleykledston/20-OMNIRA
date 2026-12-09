@@ -220,8 +220,31 @@ func (g *GeminiGenerator) post(ctx context.Context, body []byte) ([]byte, error)
 		return nil, ErrProviderTimeout
 	case res.StatusCode >= 500:
 		return nil, ErrProviderUnavailable
+	case res.StatusCode == http.StatusBadRequest && geminiKeyRejected(respBody):
+		// the Gemini API answers an invalid or revoked key with 400 + API_KEY_INVALID (not 401/403): found by the live homologation
+		return nil, ErrProviderUnauthorized
 	case res.StatusCode != http.StatusOK:
 		return nil, fmt.Errorf("%w: status %d", ErrProviderMalformedResponse, res.StatusCode)
 	}
 	return respBody, nil
+}
+
+// geminiKeyRejected reports whether a 400 body is the provider refusing the API key. Only the machine reason is read; the body is never logged.
+func geminiKeyRejected(body []byte) bool {
+	var e struct {
+		Error struct {
+			Details []struct {
+				Reason string `json:"reason"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &e) != nil {
+		return false
+	}
+	for _, d := range e.Error.Details {
+		if d.Reason == "API_KEY_INVALID" {
+			return true
+		}
+	}
+	return false
 }

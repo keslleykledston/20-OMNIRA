@@ -182,7 +182,7 @@ func TestGeminiChatValidationRefusesBeforeAnyRequest(t *testing.T) {
 	big := make([]byte, 10<<20)
 	cases := map[string]ports.ChatRequest{
 		"tools+schema": {Turns: user(), Tools: []ports.ToolDecl{{Name: "f"}}, JSONSchema: json.RawMessage(`{"type":"object"}`)},
-		"bad mime":     {Turns: user(ports.MediaPart{MIME: "video/mp4", Data: []byte("x")})},
+		"bad mime":     {Turns: user(ports.MediaPart{MIME: "application/x-msdownload", Data: []byte("x")})},
 		"gif":          {Turns: user(ports.MediaPart{MIME: "image/gif", Data: []byte("x")})},
 		"too much":     {Turns: user(ports.MediaPart{MIME: "image/png", Data: big}, ports.MediaPart{MIME: "image/png", Data: big})},
 		"no turns":     {},
@@ -230,5 +230,34 @@ func TestNewChatGeneratorOnlyGemini(t *testing.T) {
 	g, err := NewChatGenerator("Gemini", "k", "gemini-2.5-flash", 0)
 	if err != nil || g == nil {
 		t.Fatalf("gemini: %v", err)
+	}
+}
+
+func TestGeminiInvalidKeyIs400ButMapsToUnauthorized(t *testing.T) {
+	srv, _ := geminiServer(t, 400, `{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com"}]}}`)
+	g, err := NewGeminiGenerator(GeminiConfig{BaseURL: srv.URL, APIKey: "k", Model: "gemini-3.5-flash-lite"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = g.Chat(context.Background(), ports.ChatRequest{Turns: []ports.ChatTurn{{Role: ports.ChatRoleUser, Text: "oi"}}})
+	if !errors.Is(err, ErrProviderUnauthorized) {
+		t.Fatalf("want unauthorized, got %v", err)
+	}
+	// any other 400 stays a client error
+	srv2, _ := geminiServer(t, 400, `{"error":{"code":400,"status":"INVALID_ARGUMENT","details":[{"reason":"SOMETHING_ELSE"}]}}`)
+	g2, _ := NewGeminiGenerator(GeminiConfig{BaseURL: srv2.URL, APIKey: "k", Model: "gemini-3.5-flash-lite"})
+	if _, err = g2.Chat(context.Background(), ports.ChatRequest{Turns: []ports.ChatTurn{{Role: ports.ChatRoleUser, Text: "oi"}}}); errors.Is(err, ErrProviderUnauthorized) || err == nil {
+		t.Fatalf("other 400 must not be unauthorized: %v", err)
+	}
+}
+
+func TestGeminiChatAcceptsAudioAndVideoMedia(t *testing.T) {
+	for _, mime := range []string{"audio/wav", "audio/ogg", "video/mp4"} {
+		if _, err := buildGeminiChatRequest(ports.ChatRequest{Turns: []ports.ChatTurn{{Role: ports.ChatRoleUser, Text: "x", Media: []ports.MediaPart{{MIME: mime, Data: []byte{1}}}}}}, nil, 0); err != nil {
+			t.Fatalf("%s must be accepted: %v", mime, err)
+		}
+	}
+	if _, err := buildGeminiChatRequest(ports.ChatRequest{Turns: []ports.ChatTurn{{Role: ports.ChatRoleUser, Text: "x", Media: []ports.MediaPart{{MIME: "application/zip", Data: []byte{1}}}}}}, nil, 0); err == nil {
+		t.Fatal("zip must be refused")
 	}
 }
