@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import clsx from 'clsx';
 import { API_BASE } from '../lib/config';
@@ -22,6 +22,7 @@ import DelegatedContextPane from '../components/inbox/DelegatedContextPane';
 import type { RealtimeEvent } from '../types/api';
 import { showToast } from '../lib/toast';
 import CopilotPanel from '../components/copilot/CopilotPanel';
+import { copilotAPI } from '../lib/copilot';
 
 // ADR-0057: SLA alerts reuse the realtime_emit() the message/conversation triggers already use (migration
 // 000026) — no new transport. Broadcast to the whole tenant (every agent, not just supervisors — explicit
@@ -213,7 +214,18 @@ export default function InboxWorkspace() {
   // by role/text (getByText('Maria Souza') would match both copies at once).
   const hasSelection = !!selectedConversationId;
   // Attending through a Hub the full context pane (tickets, topics, notes, memory...) is not available yet: a small read-only card takes its place.
-  const copilotEnabled = !isActing() && (localStorage.getItem('omnira.copilot.panel') === '1' || import.meta.env.VITE_COPILOT_PANEL === '1');
+  // CP.03: the SAME assistant for a Hub agent, behind a second flag and only when the server admits it for this conversation (the Copilot status answers 200 only when
+  // the Hub contract, the person's grant and the copilot.use key all allow it and the server switch is on); anything else keeps the delegated context card.
+  const copilotFlag = localStorage.getItem('omnira.copilot.panel') === '1' || import.meta.env.VITE_COPILOT_PANEL === '1';
+  const delegatedCopilotFlag = localStorage.getItem('omnira.copilot.delegated') === '1' || import.meta.env.VITE_COPILOT_DELEGATED === '1';
+  const delegatedCopilot = useQuery({
+    queryKey: ['copilot-delegated-admission', tenantId, getActingHub(), selectedConversationId],
+    queryFn: () => copilotAPI.status(selectedConversationId as string),
+    enabled: isActing() && copilotFlag && delegatedCopilotFlag && !!selectedConversationId,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const copilotEnabled = copilotFlag && (!isActing() || (delegatedCopilotFlag && delegatedCopilot.isSuccess));
   const Context = isActing() ? DelegatedContextPane : ContextPane;
   return (
     <div className="inbox-workspace">

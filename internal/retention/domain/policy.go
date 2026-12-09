@@ -62,6 +62,8 @@ const (
 	ModeReportOnly Mode = "report_only" // counted and reported; nothing is erased by this feature
 	ModeErasable   Mode = "erasable"    // derived data this feature may erase (two switches + an explicit request)
 	ModeExternal   Mode = "external"    // not OMNIRA's to erase: the CRM's own policy applies and nothing is propagated
+	// ModeAutomaticSweep: a sweep that was already running erases these files on its own schedule (no administrator action). Which window it uses is stated in the note.
+	ModeAutomaticSweep Mode = "automatic_sweep"
 )
 
 // Category describes one kind of data for the administrator's screen and the documentation.
@@ -77,7 +79,7 @@ type Category struct {
 func Categories() []Category {
 	return []Category{
 		{"messages", "operational_history", "Mensagens originais", ModeReportOnly, "Histórico operacional do atendimento. Só relatório: apagar histórico depende de aprovação jurídica."},
-		{"media_files", "media", "Mídias originais", ModeReportOnly, "O expurgo de arquivos que já roda (varredura de mídia) mantém a janela própria; esta política só relata."},
+		MediaFilesCategory(false, LegacyMediaDays, Defaults().MediaDays),
 		{"copilot_private", "private_assistant_memory", "Conversas privadas com o Copilot", ModeErasable, "Memória privada do agente (derivada). Pode ser apagada com os dois interruptores ligados; some também quando o acesso do autor é revogado."},
 		{"summaries", "ai_derived", "Resumos operacionais", ModeReportOnly, "Derivados de IA do histórico; só relatório."},
 		{"media_analysis", "ai_derived", "Transcrições e análises de mídia", ModeReportOnly, "Derivados de IA; só relatório."},
@@ -85,4 +87,17 @@ func Categories() []Category {
 		{"audit", "audit", "Auditoria", ModeReportOnly, "Nunca apagada por este recurso: é a evidência do que os demais fizeram."},
 		{"crm_external", "external", "Registros externos no CRM", ModeExternal, "Política do próprio CRM; nada é propagado nem apagado lá."},
 	}
+}
+
+// LegacyMediaDays is the fixed window the media file sweeps used before they could read this policy.
+const LegacyMediaDays = 60
+
+// MediaFilesCategory describes the media files honestly: a sweep that erases them automatically already exists, so this is neither "report only" nor an
+// administrator's erasure. fromPolicy says whether that sweep takes its window from this policy (OMNIRA_RETENTION_MEDIA_FROM_POLICY) or still uses the fixed one.
+func MediaFilesCategory(fromPolicy bool, legacyDays, policyDays int) Category {
+	note := fmt.Sprintf("Uma varredura automática de arquivos de mídia já existe e apaga os arquivos (o texto extraído permanece). Hoje ela usa a janela fixa de %d dias do servidor e AINDA NÃO segue este prazo: o valor de \"Mídias originais\" só alimenta o relatório até o servidor ligar OMNIRA_RETENTION_MEDIA_FROM_POLICY. Retenção legal protege os arquivos nos dois casos.", legacyDays)
+	if fromPolicy {
+		note = fmt.Sprintf("A varredura automática de arquivos de mídia segue este prazo (%d dias neste tenant); o texto extraído permanece. Retenção legal protege os arquivos.", policyDays)
+	}
+	return Category{"media_files", "media", "Mídias originais", ModeAutomaticSweep, note}
 }

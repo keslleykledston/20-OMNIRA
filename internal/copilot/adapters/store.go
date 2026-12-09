@@ -25,7 +25,7 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 var _ application.Store = (*Store)(nil)
 
 func (s *Store) as(ctx context.Context, user uuid.UUID, fn func(ctx context.Context, q platformdb.Querier) error) error {
-	return platformdb.WithTenantSession(ctx, s.pool, user, false, func(ctx context.Context) error {
+	return inSession(ctx, s.pool, user, func(ctx context.Context) error {
 		return fn(ctx, platformdb.QuerierFromContext(ctx, s.pool))
 	})
 }

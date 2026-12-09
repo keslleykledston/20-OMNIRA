@@ -199,7 +199,13 @@ func buildGeminiChatRequest(req ports.ChatRequest, thinking *geminiThinking, hea
 			if len(parts) == 0 {
 				return geminiChatRequest{}, chatInvalid("turn %d: empty user turn", i)
 			}
-			wire.Contents = append(wire.Contents, geminiChatContent{Role: "user", Parts: parts})
+			// media shown right after a tool turn (CP.04) joins that turn's function responses: Gemini wants a function response to answer the call immediately, and a
+			// second "user" content between the call and what follows is not guaranteed to be accepted
+			if n := len(wire.Contents); n > 0 && wire.Contents[n-1].Role == "user" && endsWithFunctionResponse(wire.Contents[n-1].Parts) {
+				wire.Contents[n-1].Parts = append(wire.Contents[n-1].Parts, parts...)
+			} else {
+				wire.Contents = append(wire.Contents, geminiChatContent{Role: "user", Parts: parts})
+			}
 		case ports.ChatRoleModel:
 			if len(t.Media) > 0 || len(t.Results) > 0 {
 				return geminiChatRequest{}, chatInvalid("turn %d: model turn carries media or results", i)
@@ -372,4 +378,8 @@ func parseGeminiChatResponse(body []byte) (ports.ChatResponse, error) {
 		return out, fmt.Errorf("%w: no text or tool call in response (%s)", ErrProviderMalformedResponse, cand.FinishReason)
 	}
 	return out, nil
+}
+
+func endsWithFunctionResponse(parts []geminiChatPart) bool {
+	return len(parts) > 0 && parts[len(parts)-1].FunctionResponse != nil
 }

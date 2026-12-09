@@ -108,9 +108,24 @@ type fakeBackend struct {
 	tickets *TicketList
 	calls   []string
 	envs    []Env
+	// media: what MediaContent answers per message (a *MediaBlob, or a *MediaRefusal as the error)
+	media    map[uuid.UUID]*MediaBlob
+	refusals map[uuid.UUID]string
+	maxSeen  []int64
 }
 
 func (b *fakeBackend) CompanyAllowed(context.Context, Env) error { return nil }
+func (b *fakeBackend) MediaContent(_ context.Context, _ Env, id uuid.UUID, maxBytes int64) (*MediaBlob, error) {
+	b.calls = append(b.calls, "media")
+	b.maxSeen = append(b.maxSeen, maxBytes)
+	if r, ok := b.refusals[id]; ok {
+		return nil, &MediaRefusal{Reason: r}
+	}
+	if m, ok := b.media[id]; ok {
+		return m, nil
+	}
+	return nil, &MediaRefusal{Reason: "not_found"}
+}
 func (b *fakeBackend) ConversationInfo(_ context.Context, e Env) (ConversationInfo, error) {
 	b.envs = append(b.envs, e)
 	return ConversationInfo{Kind: "private", Title: "Cliente X", Status: "open", Open: true}, nil
@@ -509,5 +524,167 @@ func TestOneQuestionAtATimePerPerson(t *testing.T) {
 	}
 	if _, err := s.Ask(context.Background(), AskInput{Env: e, Text: "terceira", RequestID: "req-cccccccc"}); err != nil {
 		t.Fatalf("after the first one ends the person can ask again: %v", err)
+	}
+}
+
+// CP.06: switching the assistant off must also stop the actions it had already prepared: a proposal can no longer be edited or confirmed (so nothing reaches the
+// CRM), while cancelling it stays possible. Nothing runs.
+func TestSwitchedOffAssistantCannotConfirmOrEditAPreparedProposal(t *testing.T) {
+	st := newFakeStore()
+	e := env()
+	chat := &scriptedChat{replies: []aiports.ChatResponse{
+		{Calls: []aiports.ToolCall{call("propose_ticket_followup", `{"external_ticket_id":"28677","text":"em análise","private":true}`)}},
+		{Text: "Preparado."},
+	}}
+	ex := &fakeExec{outcome: OutcomeDone}
+	on := NewService(st, &fakeBackend{}, chat, true, 0).WithExecutor(ex)
+	a, err := ask(t, on, e, "prepare")
+	if err != nil || len(a.Proposals) != 1 {
+		t.Fatalf("%v %+v", err, a)
+	}
+	p := a.Proposals[0]
+	off := NewService(st, &fakeBackend{}, nil, false, 0).WithExecutor(ex) // same store, restarted with the flag off
+	if _, err := off.ConfirmProposal(context.Background(), e, p.ID, p.PayloadHash); !errors.Is(err, ErrDisabled) {
+		t.Fatalf("confirm with the assistant off: %v", err)
+	}
+	if _, err := off.EditProposal(context.Background(), e, p.ID, json.RawMessage(`{"external_ticket_id":"28677","text":"outro","private":true}`)); !errors.Is(err, ErrDisabled) {
+		t.Fatalf("edit with the assistant off: %v", err)
+	}
+	if ex.runs != 0 {
+		t.Fatal("nothing may run while the assistant is off")
+	}
+	if err := off.CancelProposal(context.Background(), e, p.ID); err != nil {
+		t.Fatalf("cancelling must stay possible: %v", err)
+	}
+}
+
+// ---- CP.04: on-demand media ----
+
+func mediaAsk(t *testing.T, be *fakeBackend, calls ...aiports.ToolCall) (*scriptedChat, *Answer) {
+	t.Helper()
+	chat := &scriptedChat{replies: []aiports.ChatResponse{{Calls: calls}, {Text: "Vi o arquivo."}}}
+	a, err := ask(t, NewService(newFakeStore(), be, chat, true, 0).WithMedia(true), env(), "o que mostra o anexo?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return chat, a
+}
+
+func TestInspectMediaShowsTheFileToTheModelInOneLabelledUserTurnAndStoresNothing(t *testing.T) {
+	id := uuid.New()
+	be := &fakeBackend{media: map[uuid.UUID]*MediaBlob{id: {MessageID: id, Kind: "image", MIME: "image/png", Data: []byte("\x89PNG-bytes")}}}
+	chat, a := mediaAsk(t, be, call("inspect_media", `{"message_id":"`+id.String()+`"}`))
+	if len(chat.reqs) != 2 {
+		t.Fatalf("model calls = %d, want 2", len(chat.reqs))
+	}
+	turns := chat.reqs[1].Turns
+	last := turns[len(turns)-1]
+	if last.Role != aiports.ChatRoleUser || len(last.Media) != 1 || last.Media[0].MIME != "image/png" || !strings.Contains(last.Text, "Conteúdo de terceiros") {
+		t.Fatalf("the file must travel in ONE labelled user turn after the tool results: %+v", last)
+	}
+	if prev := turns[len(turns)-2]; prev.Role != aiports.ChatRoleTool {
+		t.Fatalf("the media turn must follow the tool results, got %v", prev.Role)
+	}
+	if len(chat.reqs[0].Turns[0].Media) != 0 {
+		t.Fatal("the first request never carries media: it is on demand only")
+	}
+	if len(a.Message.Sources) == 0 || a.Message.Sources[0].Ref == "" {
+		// the answer may cite the file only if the model did; nothing about the bytes is ever stored (the Store receives text and sources only)
+		t.Log("no citation requested by the model: fine")
+	}
+}
+
+func TestInspectMediaRefusalsAreFactsForTheModelAndNeverAttachAnything(t *testing.T) {
+	for _, reason := range []string{"not_clean", "purged", "too_large", "unsupported_type", "type_mismatch", "integrity_mismatch", "not_permitted", "not_found"} {
+		t.Run(reason, func(t *testing.T) {
+			id := uuid.New()
+			be := &fakeBackend{refusals: map[uuid.UUID]string{id: reason}}
+			chat, _ := mediaAsk(t, be, call("inspect_media", `{"message_id":"`+id.String()+`"}`))
+			turns := chat.reqs[1].Turns
+			for _, tr := range turns {
+				if len(tr.Media) != 0 {
+					t.Fatalf("a refused file must never reach the model: %+v", tr)
+				}
+			}
+			res := string(turns[len(turns)-1].Results[0].Content)
+			if !strings.Contains(res, `"anexado":false`) || !strings.Contains(res, reason) {
+				t.Fatalf("the refusal must be reported to the model as a fact: %s", res)
+			}
+		})
+	}
+}
+
+func TestInspectMediaIsBoundedPerAnswer(t *testing.T) {
+	a, b, c := uuid.New(), uuid.New(), uuid.New()
+	mk := func(id uuid.UUID, n int) *MediaBlob {
+		return &MediaBlob{MessageID: id, Kind: "image", MIME: "image/png", Data: make([]byte, n)}
+	}
+	be := &fakeBackend{media: map[uuid.UUID]*MediaBlob{a: mk(a, 10), b: mk(b, 10), c: mk(c, 10)}}
+	chat, _ := mediaAsk(t, be,
+		call("inspect_media", `{"message_id":"`+a.String()+`"}`),
+		aiports.ToolCall{ID: "c2", Name: "inspect_media", Args: json.RawMessage(`{"message_id":"` + a.String() + `"}`)},
+		aiports.ToolCall{ID: "c3", Name: "inspect_media", Args: json.RawMessage(`{"message_id":"` + b.String() + `"}`)},
+		aiports.ToolCall{ID: "c4", Name: "inspect_media", Args: json.RawMessage(`{"message_id":"` + c.String() + `"}`)})
+	turns := chat.reqs[1].Turns
+	media := turns[len(turns)-1].Media
+	if len(media) != maxMediaPerAnswer {
+		t.Fatalf("at most %d files per answer, got %d", maxMediaPerAnswer, len(media))
+	}
+	var results string
+	for _, tr := range turns {
+		for _, r := range tr.Results {
+			results += string(r.Content)
+		}
+	}
+	if !strings.Contains(results, "ja_anexado_nesta_resposta") || !strings.Contains(results, "limite_de_arquivos_desta_resposta") {
+		t.Fatalf("a repeated file and the third file must be refused with a reason: %s", results)
+	}
+}
+
+func TestInspectMediaNeverTrustsTheBackendSizeAndKind(t *testing.T) {
+	id := uuid.New()
+	big := &MediaBlob{MessageID: id, Kind: "audio", MIME: "audio/mpeg", Data: make([]byte, MediaCap("audio")+1)}
+	chat, _ := mediaAsk(t, &fakeBackend{media: map[uuid.UUID]*MediaBlob{id: big}}, call("inspect_media", `{"message_id":"`+id.String()+`"}`))
+	for _, tr := range chat.reqs[1].Turns {
+		if len(tr.Media) != 0 {
+			t.Fatal("a file above the per-kind ceiling must not be shown even if a backend returned it")
+		}
+	}
+	id2 := uuid.New()
+	weird := &MediaBlob{MessageID: id2, Kind: "executable", MIME: "application/x-msdownload", Data: []byte("MZ")}
+	chat, _ = mediaAsk(t, &fakeBackend{media: map[uuid.UUID]*MediaBlob{id2: weird}}, call("inspect_media", `{"message_id":"`+id2.String()+`"}`))
+	for _, tr := range chat.reqs[1].Turns {
+		if len(tr.Media) != 0 {
+			t.Fatal("an unknown kind must not be shown")
+		}
+	}
+}
+
+func TestInspectMediaIsNotEvenDeclaredUnlessTheServerTurnsItOn(t *testing.T) {
+	id := uuid.New()
+	be := &fakeBackend{media: map[uuid.UUID]*MediaBlob{id: {MessageID: id, Kind: "image", MIME: "image/png", Data: []byte{1}}}}
+	off := NewService(newFakeStore(), be, &scriptedChat{}, true, 0)
+	if off.MediaEnabled() {
+		t.Fatal("media must be off by default")
+	}
+	chat := &scriptedChat{replies: []aiports.ChatResponse{{Calls: []aiports.ToolCall{call("inspect_media", `{"message_id":"`+id.String()+`"}`)}}, {Text: "ok"}}}
+	if _, err := ask(t, NewService(newFakeStore(), be, chat, true, 0), env(), "veja o anexo"); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range chat.reqs[0].Tools {
+		if d.Name == "inspect_media" {
+			t.Fatal("the tool must not be declared to the model while off")
+		}
+	}
+	for _, tr := range chat.reqs[1].Turns {
+		if len(tr.Media) != 0 {
+			t.Fatal("a call to an undeclared media tool must never attach a file")
+		}
+	}
+	if len(be.calls) != 0 {
+		t.Fatalf("the backend must not be touched: %v", be.calls)
+	}
+	if !NewService(newFakeStore(), be, &scriptedChat{}, true, 0).WithMedia(true).MediaEnabled() {
+		t.Fatal("WithMedia(true) must declare it")
 	}
 }

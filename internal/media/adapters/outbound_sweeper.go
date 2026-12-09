@@ -22,6 +22,14 @@ type OutboundSweeper struct {
 	files     *OutboundFiles
 	retention time.Duration
 	orphanAge time.Duration
+	// usePolicy: the sent files follow the tenant's retention policy (media_days) instead of `retention` (OMNIRA_RETENTION_MEDIA_FROM_POLICY). A legal hold protects in both modes.
+	usePolicy bool
+}
+
+// WithRetentionPolicy: see PostgresRepository.WithRetentionPolicy.
+func (s *OutboundSweeper) WithRetentionPolicy(on bool) *OutboundSweeper {
+	s.usePolicy = on
+	return s
 }
 
 func NewOutboundSweeper(pool *pgxpool.Pool, files *OutboundFiles, retention time.Duration) *OutboundSweeper {
@@ -80,10 +88,11 @@ func (s *OutboundSweeper) Once(ctx context.Context) (deleted, purged int, err er
 		  SELECT om.id FROM message_outbound_media om
 		  JOIN messages m ON m.tenant_id = om.tenant_id AND m.id = om.message_id
 		  WHERE om.message_id IS NOT NULL AND om.file_purged_at IS NULL AND m.status <> 'queued'
-		    AND om.created_at < now() - make_interval(secs => $1::float8)
+		    AND om.created_at < retention_media_cutoff(om.tenant_id, now() - make_interval(secs => $1::float8), $2)
+		    AND NOT retention_media_held(om.tenant_id, om.conversation_id)
 		  ORDER BY om.created_at LIMIT 200 FOR UPDATE OF om SKIP LOCKED)
 		UPDATE message_outbound_media o SET file_purged_at = now() FROM d WHERE o.id = d.id
-		RETURNING o.tenant_id, o.id`, s.retention.Seconds())
+		RETURNING o.tenant_id, o.id`, s.retention.Seconds(), s.usePolicy)
 	if err != nil {
 		return deleted, 0, err
 	}

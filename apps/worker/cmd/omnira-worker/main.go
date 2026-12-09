@@ -453,7 +453,7 @@ func main() {
 		if outFiles, ferr := mediaadapters.NewOutboundFiles(cfg.MediaDir); ferr != nil {
 			log.Printf("outbound media sweeper disabled: %v", ferr)
 		} else {
-			go mediaadapters.NewOutboundSweeper(dbPool, outFiles, 60*24*time.Hour).Run(workerCtx, 15*time.Minute)
+			go mediaadapters.NewOutboundSweeper(dbPool, outFiles, 60*24*time.Hour).WithRetentionPolicy(cfg.RetentionMediaFromPolicy).Run(workerCtx, 15*time.Minute)
 		}
 	}
 
@@ -495,7 +495,7 @@ func main() {
 		} else {
 			hc.ExtraMetrics = mediaCounters.Render
 		}
-		mediaProc, err := mediaapp.NewProcessor(mediaadapters.NewPostgresRepository(dbPool), store, fetcher, av, mediaapp.DefaultConfig(), mediaCounters)
+		mediaProc, err := mediaapp.NewProcessor(mediaadapters.NewPostgresRepository(dbPool).WithRetentionPolicy(cfg.RetentionMediaFromPolicy), store, fetcher, av, mediaapp.DefaultConfig(), mediaCounters)
 		if err != nil {
 			log.Fatalf("media processor error: %v", err)
 		}
@@ -538,7 +538,7 @@ func main() {
 		// SAME way 1:1 media already does — the same Fetcher/Scanner/Store, a second Processor against its own
 		// table (wa_group_message_media), never message_media. Runs whenever the inbound media pipeline itself
 		// runs: receiving and clearing a file is not an AI call, so it is not behind the AI opt-in below.
-		groupMediaRepo := groupsadapters.NewGroupMediaRepository(dbPool)
+		groupMediaRepo := groupsadapters.NewGroupMediaRepository(dbPool).WithRetentionPolicy(cfg.RetentionMediaFromPolicy)
 		groupMediaProc, err := mediaapp.NewProcessor(groupMediaRepo, store, fetcher, av, mediaapp.DefaultConfig(), mediaCounters)
 		if err != nil {
 			log.Fatalf("group media processor error: %v", err)

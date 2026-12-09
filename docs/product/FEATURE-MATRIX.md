@@ -7,7 +7,7 @@ Revisão da árvore `refactor/omnira-product-simplification`, HEAD inicial `5c75
 | Área | Estado comprovável nesta árvore | Evidência e limite | Prioridade |
 |---|---|---|---|
 | Conversas privadas | IMPLEMENTED; UNIT; POSTGRES; HTTP. E2E VERIFIED apenas com provedores simulados. | `internal/inbox/adapters/`; `internal/channels/adapters/waha/`; jornadas J01–J02 em `docs/product/PRODUCT-RECOVERY.md` §8 usam WAHA falso. Canal real não executado nesta retomada. | P0 |
-| Conversas de grupo | IMPLEMENTED; POSTGRES; HTTP; E2E VERIFIED com WAHA simulado. | Migrations 208–219; `docs/adr/0062-groups-in-the-attendance-core.md`; J03–J05/J13–J14. J22 bloqueada: imagem WAHA fixada recusada pelo WhatsApp (`Client outdated (405)`), conforme handoff; homologação real pendente. | P0 |
+| Conversas de grupo | IMPLEMENTED; POSTGRES; HTTP; E2E VERIFIED com WAHA simulado. | Migrations 211–222 (e 224); `docs/adr/0062-groups-in-the-attendance-core.md`; J03–J05/J13–J14. J22 bloqueada: imagem WAHA fixada recusada pelo WhatsApp (`Client outdated (405)`), conforme handoff; homologação real pendente. | P0 |
 | WhatsApp Oficial (Meta) / WAHA | IMPLEMENTED; UNIT. HTTP externo simulado. Real: NÃO EXECUTADO. | Adaptadores `internal/channels/meta/` e `internal/channels/adapters/waha/`; testes desses pacotes existem. `docs/ops/GROUP-ATTENDANCE-WAHA-HOMOLOGATION.md` não foi executado. Não alegar equivalência de recursos entre Meta e WAHA. | P0 |
 | Workspace único e operações próprias/delegadas | IMPLEMENTED atrás de flags; UNIT; POSTGRES; HTTP; E2E VERIFIED por Playwright mock. | `web/src/pages/ConversationsEntry.tsx`, `web/src/lib/workspaceAggregate.ts`; `internal/hub/adapters/workspace_aggregate_integration_test.go`, `legacy_transition_integration_test.go`; `web/e2e/workspace-ops.mock.spec.ts`. `docs/product/W5-W6-PARITY.md`: Hub legado ainda atende concessões sem `conversation.read`; contagem em produção NÃO EXECUTADA. | P0 |
 | Empresas, contatos e contexto multiempresa | IMPLEMENTED; POSTGRES; UNIT; E2E parcial. | `internal/accounts/`, `internal/contacts/`; `web/src/pages/Accounts.tsx`, `ContactsPage.tsx`; J06 liga contato a duas empresas, mas seleção da empresa no atendimento ainda falta (classe 3 em `PRODUCT-RECOVERY.md` §8). | P0 |
@@ -25,7 +25,7 @@ Revisão da árvore `refactor/omnira-product-simplification`, HEAD inicial `5c75
 |---|---|---|
 | Go build + vet de todo o código | PASS | execução real |
 | Integração Go/Postgres/NATS (49 pacotes) | PASS | Postgres/NATS reais descartáveis |
-| Migrations 207→230 (upgrade com dados, downs protegidos, instalação limpa) | PASS | Postgres real |
+| Migrations 207→233 na linhagem do Copilot, antes da integração; na árvore integrada 207→241 (ver CP.01 em `docs/AI_HANDOFF.md`) | PASS (207→233 antes; 210→239 integrada) | Postgres real |
 | `tsc` | PASS | execução real |
 | Vitest (137 arquivos, 1.478 testes) | PASS | fixtures/mocks de UI |
 | Playwright mock (61 testes) | PASS | **mocks de UI**, não é integração |

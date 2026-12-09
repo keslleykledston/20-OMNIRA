@@ -1045,9 +1045,10 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	// K3G-CRM-INTEGRATION.md: the customer of the conversation, the company's open CRM tickets and the conversation's own tickets. Read-only; a
 	// Hub agent too, with the same keys that read/open the ticket.
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/context", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.GetCRMContext))), "ticket.read", "ticket.create"))
-	// The company ticket browser of the Copilot panel is NOT delegable (a Hub agent keeps the delegated context pane): direct members only, ticket.read checked by the service.
-	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/tickets", authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.ListCRMTickets))))
-	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/tickets/{external_id}", authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.GetCRMTicket))))
+	// The company ticket browser of the Copilot panel: read-only, ticket.read (or ticket.create) checked by the service. A Hub agent reaches it only while the Copilot is
+	// delegable (copilotadapters.DelegationGate: off by default, 404 for a delegate), with the same keys that already read the ticket in crm/context above.
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/tickets", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(copilotadapters.DelegationGate(crmHandler.ListCRMTickets))), "ticket.read", "ticket.create"))
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/tickets/{external_id}", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(copilotadapters.DelegationGate(crmHandler.GetCRMTicket))), "ticket.read", "ticket.create"))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/crm/companies", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.ListCompanies))), "ticket.create", "contact.classify", "group.manage"))
 
 	// PRODUCT.7C1: AI conversation summary. generator is nil whenever AI is
@@ -1377,7 +1378,8 @@ func (s *Server) RegisterGroupAIHandlers(dbPool *pgxpool.Pool, h *groupaiadapter
 }
 
 // RegisterCopilotHandlers exposes the agent's private assistant (OMNIRA Copilot). Authorization is ai.assist plus a conversation the person can see,
-// checked by the handler on top of the tenant session and RLS; the routes are deliberately NOT delegable.
+// checked by the handler on top of the tenant session and RLS. The routes are delegable under copilot.use, but a Hub agent is admitted only while
+// copilotadapters.EnableDelegation is on (OMNIRA_COPILOT_DELEGATED_ENABLED, default off).
 func (s *Server) RegisterCopilotHandlers(dbPool *pgxpool.Pool, h *copilotadapters.Handler) {
 	if s.authenticator == nil {
 		return

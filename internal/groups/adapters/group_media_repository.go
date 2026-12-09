@@ -17,7 +17,10 @@ import (
 // internal/media/ports.Repository), run a second time against a table of its own, never touching
 // message_media. Every call runs in a system session (is_system_admin): the table's UPDATE/DELETE policies
 // admit only system sessions, same as message_media's.
-type GroupMediaRepository struct{ pool *pgxpool.Pool }
+type GroupMediaRepository struct {
+	pool               *pgxpool.Pool
+	useRetentionPolicy bool
+}
 
 var _ mediaports.Repository = (*GroupMediaRepository)(nil)
 
@@ -147,13 +150,22 @@ func (r *GroupMediaRepository) Retry(ctx context.Context, w mediaports.Work, del
 	})
 }
 
+// WithRetentionPolicy: see media/adapters.PostgresRepository.WithRetentionPolicy (the same switch, the same legal-hold protection).
+func (r *GroupMediaRepository) WithRetentionPolicy(on bool) *GroupMediaRepository {
+	r.useRetentionPolicy = on
+	return r
+}
+
 func (r *GroupMediaRepository) ExpiredFiles(ctx context.Context, olderThan time.Time, limit int) ([]mediaports.Work, error) {
 	var out []mediaports.Work
 	err := r.system(ctx, func(ctx context.Context, db platformdb.Querier) error {
 		rows, err := db.Query(ctx, `
-			SELECT id, tenant_id, group_message_id, status FROM wa_group_message_media
-			WHERE file_purged_at IS NULL AND status IN ('clean','quarantined','failed') AND created_at < $1
-			ORDER BY created_at LIMIT $2`, olderThan, limit)
+			SELECT wm.id, wm.tenant_id, wm.group_message_id, wm.status FROM wa_group_message_media wm
+			LEFT JOIN wa_group_messages gm ON gm.tenant_id = wm.tenant_id AND gm.id = wm.group_message_id
+			WHERE wm.file_purged_at IS NULL AND wm.status IN ('clean','quarantined','failed')
+			  AND wm.created_at < retention_media_cutoff(wm.tenant_id, $1, $3)
+			  AND NOT retention_group_media_held(wm.tenant_id, gm.group_id)
+			ORDER BY wm.created_at LIMIT $2`, olderThan, limit, r.useRetentionPolicy)
 		if err != nil {
 			return err
 		}

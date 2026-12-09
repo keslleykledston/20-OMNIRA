@@ -59,7 +59,7 @@ Validado na árvore integrada após cada merge: `go build`, `go vet ./...`, test
 **Também mescladas:** `journeys` (J00–J21 passaram; J22 = classe 4: imagem WAHA fixada recusada pelo WhatsApp, `Client outdated (405)`) e `compose-prod` (Codex rodada 2; clean room de produção PASS).
 Na integradora, retirada do inbox legado do Hub continua dependente da prova de equivalência e decisões do dono. Estado atualizado dos gates e da revisão item 16 consta em “Retomada — leia primeiro”.
 
-Migrations da rodada: 226 access, 227 device second factor (2FA), 228 ai-cost, 229 flow-http, 230 k3gcrm. 231–233 não usadas.
+Migrations da rodada (numeração ORIGINAL da linhagem do Copilot; na árvore integrada, CP.01, tudo a partir de 208 foi renumerado +3): 226 access, 227 device second factor (2FA), 228 ai-cost, 229 flow-http, 230 k3gcrm — hoje 229, 230, 231, 232, 233.
 
 **Pedidos únicos ao dono**, sem duplicar nas seções seguintes, estão consolidados em “Retomada — leia primeiro”.
 

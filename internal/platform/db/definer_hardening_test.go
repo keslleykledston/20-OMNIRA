@@ -140,3 +140,39 @@ func TestMembershipHelpersAnswerOnlyForTheSessionUser(t *testing.T) {
 		t.Errorf("a member lost access to their own tenant row: %d", seen)
 	}
 }
+
+// CP.06: the retention definers run with the migration owner's rights (they bypass FORCE RLS) and authorize INSIDE the body; so who may call them is part
+// of the hardening. PUBLIC must not execute the two callable ones, the runtime role must, and the helper (not a definer) is plain INVOKER.
+func TestRetentionDefinersAreCallableOnlyByTheRuntimeRole(t *testing.T) {
+	ownerURL, _ := testhelpers.RequireIntegrationDatabase(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	owner, err := pgxpool.New(ctx, ownerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	for _, fn := range []string{
+		"retention_report(uuid, timestamptz, timestamptz, timestamptz, timestamptz, timestamptz, timestamptz)",
+		"retention_copilot_purge(uuid, timestamptz, integer)",
+	} {
+		var public, app, definer bool
+		if err := owner.QueryRow(ctx, `SELECT has_function_privilege('public', $1::regprocedure, 'EXECUTE'),
+		        has_function_privilege('omnira_app', $1::regprocedure, 'EXECUTE'),
+		        (SELECT prosecdef FROM pg_proc WHERE oid = $1::regprocedure)`, fn).Scan(&public, &app, &definer); err != nil {
+			t.Fatalf("%s: %v", fn, err)
+		}
+		if public || !app || !definer {
+			t.Errorf("%s: public=%v omnira_app=%v definer=%v (want false/true/true)", fn, public, app, definer)
+		}
+	}
+	for _, fn := range []string{"retention_media_cutoff(uuid, timestamptz, boolean)", "retention_media_held(uuid, uuid)", "retention_group_media_held(uuid, uuid)"} {
+		var definer bool
+		if err := owner.QueryRow(ctx, `SELECT prosecdef FROM pg_proc WHERE oid = $1::regprocedure`, fn).Scan(&definer); err != nil {
+			t.Fatalf("%s: %v", fn, err)
+		}
+		if definer {
+			t.Errorf("%s must stay SECURITY INVOKER: it reads the policy under the caller's own RLS", fn)
+		}
+	}
+}

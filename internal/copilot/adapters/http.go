@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -45,13 +46,39 @@ func NewHandler(pool *pgxpool.Pool, svc *application.Service, audit auditports.A
 // Routes registers the handlers; wrap adds authentication and the tenant session.
 func (h *Handler) Routes(mux *http.ServeMux, wrap func(http.HandlerFunc) http.Handler) {
 	const base = "/api/v1/tenants/{tenant_id}/conversations/{conversation_id}/copilot"
-	mux.Handle("GET "+base+"/status", wrap(h.Status))
-	mux.Handle("GET "+base+"/session", wrap(h.GetSession))
-	mux.Handle("DELETE "+base+"/session", wrap(h.ClearSession))
-	mux.Handle("POST "+base+"/messages", wrap(h.Ask))
-	mux.Handle("POST "+base+"/proposals/{proposal_id}/edit", wrap(h.EditProposal))
-	mux.Handle("POST "+base+"/proposals/{proposal_id}/confirm", wrap(h.ConfirmProposal))
-	mux.Handle("POST "+base+"/proposals/{proposal_id}/cancel", wrap(h.CancelProposal))
+	// Every route is delegable under ONE key (copilot.use) so that a Hub agent can use the same assistant (CP.03); whether a delegate is actually admitted is the
+	// DelegationGate's call, off by default (OMNIRA_COPILOT_DELEGATED_ENABLED). Members are never affected by it.
+	route := func(method, suffix string, fn http.HandlerFunc) {
+		mux.Handle(method+" "+base+suffix, tenancyadapters.Delegable(PermissionUse, wrap(DelegationGate(fn))))
+	}
+	route("GET", "/status", h.Status)
+	route("GET", "/session", h.GetSession)
+	route("DELETE", "/session", h.ClearSession)
+	route("POST", "/messages", h.Ask)
+	route("POST", "/proposals/{proposal_id}/edit", h.EditProposal)
+	route("POST", "/proposals/{proposal_id}/confirm", h.ConfirmProposal)
+	route("POST", "/proposals/{proposal_id}/cancel", h.CancelProposal)
+}
+
+var delegationEnabled atomic.Bool
+
+// EnableDelegation is the server's own switch for the Copilot to serve a Hub agent acting by delegation (OMNIRA_COPILOT_DELEGATED_ENABLED, default off). It never
+// widens anything by itself: the delegated door (contract, grant, ceiling, copilot.use) and RLS still decide every request.
+func EnableDelegation(on bool) { delegationEnabled.Store(on) }
+
+// DelegationEnabled reports the switch.
+func DelegationEnabled() bool { return delegationEnabled.Load() }
+
+// DelegationGate answers 404 to a request acting for a Hub while the switch is off (the same answer an unmarked route gives), and lets members through untouched.
+// It runs inside the tenant session, so the TenantContext is already resolved.
+func DelegationGate(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if tc, err := tenancydomain.FromContext(r.Context()); err == nil && tc != nil && tc.Source == tenancydomain.AccessSourceHubServe && !delegationEnabled.Load() {
+			http.NotFound(w, r)
+			return
+		}
+		next(w, r)
+	}
 }
 
 type reqCtx struct {
@@ -70,7 +97,7 @@ func writeCode(w http.ResponseWriter, status int, code string) {
 	writeJSON(w, status, map[string]string{"error": code, "code": code})
 }
 
-// prep authenticates, requires a DIRECT member with ai.assist and a conversation this person can see (RLS + the middleware's queue scope), and never
+// prep authenticates, requires a member (or a Hub agent admitted by the delegated door) with copilot.use and a conversation this person can see (RLS + the middleware's queue scope), and never
 // trusts an id from the body. ok=false means the answer was already written.
 func (h *Handler) prep(w http.ResponseWriter, r *http.Request) (reqCtx, bool) {
 	ctx := r.Context()
@@ -79,7 +106,7 @@ func (h *Handler) prep(w http.ResponseWriter, r *http.Request) (reqCtx, bool) {
 		return reqCtx{}, false
 	}
 	tc, err := tenancydomain.FromContext(ctx)
-	if err != nil || tc == nil || tc.TenantID == uuid.Nil || tc.ActorID == uuid.Nil || tc.Source != tenancydomain.AccessSourceDirect {
+	if err != nil || tc == nil || tc.TenantID == uuid.Nil || tc.ActorID == uuid.Nil || (tc.Source != tenancydomain.AccessSourceDirect && !(tc.Source == tenancydomain.AccessSourceHubServe && tc.HubID != nil)) {
 		writeCode(w, http.StatusForbidden, "not_permitted")
 		return reqCtx{}, false
 	}
@@ -97,6 +124,19 @@ func (h *Handler) prep(w http.ResponseWriter, r *http.Request) (reqCtx, bool) {
 	if !can {
 		writeCode(w, http.StatusForbidden, "not_permitted")
 		return reqCtx{}, false
+	}
+	if tc.Source == tenancydomain.AccessSourceHubServe {
+		// authorization to use the AI is not access to the conversation: a delegate must hold the key that reads it, as the AI summary also demands (ai.assist alone
+		// must never send text the person cannot see to the provider). The queue scope and the group/internal-contact guards come from RLS in the query below.
+		read, err := tenancyadapters.ActorHasPermission(ctx, q, tc.TenantID, tc.ActorID, "conversation.read")
+		if err != nil {
+			http.Error(w, "failed to check permission", http.StatusInternalServerError)
+			return reqCtx{}, false
+		}
+		if !read {
+			writeCode(w, http.StatusForbidden, "not_permitted")
+			return reqCtx{}, false
+		}
 	}
 	var one bool
 	if err := q.QueryRow(ctx, `SELECT true FROM conversations WHERE tenant_id=$1 AND id=$2`, tc.TenantID, conv).Scan(&one); err != nil {
@@ -127,7 +167,7 @@ func (h *Handler) auditEvent(ctx context.Context, rc reqCtx, action auditdomain.
 	}
 	ev.Metadata = meta
 	// the request session may be gone (the model call runs without one): the event is stored in its own short session as the agent
-	if err := platformdb.WithTenantSession(ctx, h.pool, rc.tc.ActorID, false, func(ctx context.Context) error { return h.audit.Store(ctx, ev) }); err != nil {
+	if err := inSession(ctx, h.pool, rc.tc.ActorID, func(ctx context.Context) error { return h.audit.Store(ctx, ev) }); err != nil {
 		log.Printf("copilot: audit event not stored: %v", err)
 	}
 }
@@ -298,6 +338,8 @@ func writeProposalError(w http.ResponseWriter, err error) {
 		writeCode(w, http.StatusBadRequest, "bad_request")
 	case errors.Is(err, application.ErrNotEnabled):
 		writeCode(w, http.StatusNotImplemented, "not_enabled")
+	case errors.Is(err, application.ErrDisabled):
+		writeCode(w, http.StatusServiceUnavailable, "disabled")
 	default:
 		log.Printf("copilot: proposal: %v", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)

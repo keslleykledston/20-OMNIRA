@@ -85,6 +85,16 @@ func resolveServeContext(ctx context.Context, pool *pgxpool.Pool, hubID, tenantI
 	return domain.NewHubServeTenantContext(tenantID, actor, hubID, contract, grant, permissions, "")
 }
 
+// EnterServing — makes the CURRENT transaction a delegated one: the same door a request goes through (lock_served_tenant validates the whole chain live and pins
+// the rows; delegated_permissions reads the key set), for code that opens its own short session after the request's transaction was released (the Copilot).
+// ErrServeDenied when any link is gone (revoked grant, suspended instance, expired contract, process switch off); the caller must not continue in that session.
+func EnterServing(ctx context.Context, pool *pgxpool.Pool, hubID, tenantID, actor uuid.UUID) (*domain.TenantContext, error) {
+	if !delegatedServing.Load() {
+		return nil, errServeDenied
+	}
+	return resolveServeContext(ctx, pool, hubID, tenantID, actor)
+}
+
 // delegationMetric counts how requests acting for a Hub ended (closed set: never an id). Refusals and forbidden keys are the signals worth an alert when they jump;
 // the people and instances involved are in the log lines next to them.
 var delegationMetric = opsmetrics.NewCounter("omnira_hub_delegation_requests_total", "Requests with X-Omnira-Acting-As by outcome", "outcome",

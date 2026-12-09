@@ -56,8 +56,30 @@ func TestTheDelegableRoutesAndTheirKeysAreExactlyTheReviewedOnes(t *testing.T) {
 	} else {
 		t.Fatal(err)
 	}
+	// CP.03: the Copilot's own routes (internal/copilot/adapters), all under ONE key; whether a delegate is admitted is a server switch checked per request
+	// (DelegationGate, default off), so the registration here is static.
+	cop, err := os.ReadFile("../../copilot/adapters/http.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`tenancyadapters\.Delegable\(PermissionUse, wrap\(DelegationGate\(fn\)\)\)`).Match(cop) {
+		t.Fatal("the Copilot routes must be registered as Delegable(PermissionUse, wrap(DelegationGate(fn)))")
+	}
+	for _, m := range regexp.MustCompile(`route\("([A-Z]+)", "([^"]+)", h\.`).FindAllStringSubmatch(string(cop), -1) {
+		got[m[1]+" /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/copilot"+m[2]] = "copilot.use"
+	}
 	const tn = "/api/v1/tenants/{tenant_id}"
 	want := map[string]string{
+		// CP.03: the assistant for a delegate (default off; copilot.use is an optional key of the grant, never of a preset)
+		"GET " + tn + "/conversations/{conversation_id}/copilot/status":                           "copilot.use",
+		"GET " + tn + "/conversations/{conversation_id}/copilot/session":                          "copilot.use",
+		"DELETE " + tn + "/conversations/{conversation_id}/copilot/session":                       "copilot.use",
+		"POST " + tn + "/conversations/{conversation_id}/copilot/messages":                        "copilot.use",
+		"POST " + tn + "/conversations/{conversation_id}/copilot/proposals/{proposal_id}/edit":    "copilot.use",
+		"POST " + tn + "/conversations/{conversation_id}/copilot/proposals/{proposal_id}/confirm": "copilot.use",
+		"POST " + tn + "/conversations/{conversation_id}/copilot/proposals/{proposal_id}/cancel":  "copilot.use",
+		"GET " + tn + "/conversations/{conversation_id}/crm/tickets":                              "ticket.create|ticket.read",
+		"GET " + tn + "/conversations/{conversation_id}/crm/tickets/{external_id}":                "ticket.create|ticket.read",
 		// phase 03: attend the conversation
 		"GET " + tn + "/me/access":                             "conversation.read",
 		"GET " + tn + "/inbox/conversations":                   "conversation.read",

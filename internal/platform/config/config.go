@@ -208,8 +208,17 @@ type Config struct {
 	// RetentionExecuteEnabled (OMNIRA_RETENTION_EXECUTE_ENABLED, default false): the server's own switch for ERASING derived data under the retention policy. Even on, a
 	// tenant must enable enforcement and an administrator must confirm each erasure. Never turned on by default or by a tenant.
 	RetentionExecuteEnabled bool
-	CopilotModel            string
-	CopilotTimeoutSeconds   int
+	// RetentionMediaFromPolicy (OMNIRA_RETENTION_MEDIA_FROM_POLICY, default false): the media file sweeps (inbound, group capture, sent outbound) take their window from the
+	// tenant's retention policy (media_days, default 180) instead of the fixed 60 days they always used. Off: they behave exactly as before. A legal hold protects files in both modes.
+	RetentionMediaFromPolicy bool
+	// CopilotDelegatedEnabled (OMNIRA_COPILOT_DELEGATED_ENABLED, default false): a Hub agent acting by delegation may use the Copilot (needs the copilot.use key in the
+	// contract's ceiling and in the agent's grant). Off: a delegate gets 404 from every Copilot route, exactly as before.
+	CopilotDelegatedEnabled bool
+	// CopilotMediaEnabled (OMNIRA_COPILOT_MEDIA_ENABLED, default false): the model may ask, during an answer, to look at ONE of the conversation's images, PDFs, audios or short
+	// videos (at most 2 per answer, small ceilings, cleared files only). It sends the file to the platform's AI provider, so it stays off until the processing policy is approved.
+	CopilotMediaEnabled   bool
+	CopilotModel          string
+	CopilotTimeoutSeconds int
 
 	// PlatformReleaseAPIEnabled mounts the Update Manager API (/api/v1/platform/..., ADR-0054 §2.1,
 	// F6). Off by default; needs migration 173 and a platform operator (ADR-0038, platform_operators).
@@ -375,16 +384,18 @@ func Load() *Config {
 		OperationalCommunitiesEnabled:           getEnv("OMNIRA_OPERATIONAL_COMMUNITIES_ENABLED", "false") == "true",
 		OperationalCommunitiesAIClassifyEnabled: getEnv("OMNIRA_OPERATIONAL_COMMUNITIES_AI_CLASSIFY_ENABLED", "false") == "true",
 
-		AIEnabled:               getEnv("OMNIRA_AI_ENABLED", "false") == "true",
-		AIProvider:              strings.ToLower(strings.TrimSpace(getEnv("OMNIRA_AI_PROVIDER", "openai"))),
-		AIModel:                 os.Getenv("OMNIRA_AI_MODEL"),
-		AIAPIKey:                aiAPIKeyFromEnv(),
-		AITimeoutSeconds:        getEnvInt("OMNIRA_AI_TIMEOUT_SECONDS", 15),
-		AIRequireBudget:         strings.ToLower(strings.TrimSpace(os.Getenv("OMNIRA_AI_REQUIRE_BUDGET"))) != "false",
-		CopilotWorkspaceEnabled: getEnv("OMNIRA_COPILOT_WORKSPACE_ENABLED", "false") == "true",
-		RetentionExecuteEnabled: getEnv("OMNIRA_RETENTION_EXECUTE_ENABLED", "false") == "true",
-		CopilotModel:            strings.TrimSpace(os.Getenv("OMNIRA_AI_MODEL_COPILOT_CHAT")),
-		CopilotTimeoutSeconds:   getEnvInt("OMNIRA_COPILOT_TIMEOUT_SECONDS", 45),
+		AIEnabled:                getEnv("OMNIRA_AI_ENABLED", "false") == "true",
+		AIProvider:               strings.ToLower(strings.TrimSpace(getEnv("OMNIRA_AI_PROVIDER", "openai"))),
+		AIModel:                  os.Getenv("OMNIRA_AI_MODEL"),
+		AIAPIKey:                 aiAPIKeyFromEnv(),
+		AITimeoutSeconds:         getEnvInt("OMNIRA_AI_TIMEOUT_SECONDS", 15),
+		AIRequireBudget:          strings.ToLower(strings.TrimSpace(os.Getenv("OMNIRA_AI_REQUIRE_BUDGET"))) != "false",
+		CopilotWorkspaceEnabled:  getEnv("OMNIRA_COPILOT_WORKSPACE_ENABLED", "false") == "true",
+		RetentionExecuteEnabled:  getEnv("OMNIRA_RETENTION_EXECUTE_ENABLED", "false") == "true",
+		CopilotDelegatedEnabled:  getEnv("OMNIRA_COPILOT_DELEGATED_ENABLED", "false") == "true",
+		RetentionMediaFromPolicy: getEnv("OMNIRA_RETENTION_MEDIA_FROM_POLICY", "false") == "true",
+		CopilotModel:             strings.TrimSpace(os.Getenv("OMNIRA_AI_MODEL_COPILOT_CHAT")),
+		CopilotTimeoutSeconds:    getEnvInt("OMNIRA_COPILOT_TIMEOUT_SECONDS", 45),
 	}
 }
 

@@ -281,3 +281,31 @@ func TestGeminiChatRefusesAnEncodedBodyAboveTheRequestCap(t *testing.T) {
 		t.Fatalf("an oversized encoded body must be refused as invalid: %v", err)
 	}
 }
+
+// CP.04: media the Copilot shows right after a tool turn joins that turn's function responses in ONE "user" content (the call is answered immediately), keeping the
+// order function responses first, files after.
+func TestGeminiChatMediaAfterToolResultsJoinsTheFunctionResponseTurn(t *testing.T) {
+	wire, err := buildGeminiChatRequest(ports.ChatRequest{Turns: []ports.ChatTurn{
+		{Role: ports.ChatRoleUser, Text: "o que mostra o anexo?"},
+		{Role: ports.ChatRoleModel, Calls: []ports.ToolCall{{ID: "c1", Name: "inspect_media", Args: json.RawMessage(`{"message_id":"m"}`)}}},
+		{Role: ports.ChatRoleTool, Results: []ports.ToolResult{{CallID: "c1", Name: "inspect_media", Content: json.RawMessage(`{"anexado":true}`)}}},
+		{Role: ports.ChatRoleUser, Text: "Conteúdo de terceiros", Media: []ports.MediaPart{{MIME: "image/png", Data: []byte{1, 2, 3}}}},
+	}}, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wire.Contents) != 3 {
+		t.Fatalf("user, model, and ONE user content carrying the responses and the file; got %d contents", len(wire.Contents))
+	}
+	parts := wire.Contents[2].Parts
+	if len(parts) != 3 || parts[0].FunctionResponse == nil || parts[1].Text == nil || parts[2].InlineData == nil {
+		t.Fatalf("expected [functionResponse, text, inlineData], got %+v", parts)
+	}
+	// a plain user turn after a MODEL turn is untouched
+	wire, err = buildGeminiChatRequest(ports.ChatRequest{Turns: []ports.ChatTurn{
+		{Role: ports.ChatRoleUser, Text: "a"}, {Role: ports.ChatRoleModel, Text: "b"}, {Role: ports.ChatRoleUser, Text: "c"},
+	}}, nil, 0)
+	if err != nil || len(wire.Contents) != 3 {
+		t.Fatalf("ordinary turns must stay separate: %v %d", err, len(wire.Contents))
+	}
+}

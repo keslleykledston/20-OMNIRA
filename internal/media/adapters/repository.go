@@ -15,7 +15,10 @@ import (
 // PostgresRepository is the worker's view of message_media. Every call runs in a system session (is_system_admin):
 // workers have no human actor, and the table's UPDATE/DELETE policies admit only system sessions, so an operator
 // session can never change a verdict.
-type PostgresRepository struct{ pool *pgxpool.Pool }
+type PostgresRepository struct {
+	pool               *pgxpool.Pool
+	useRetentionPolicy bool
+}
 
 var _ ports.Repository = (*PostgresRepository)(nil)
 
@@ -142,13 +145,23 @@ func (r *PostgresRepository) Retry(ctx context.Context, w ports.Work, delay time
 	})
 }
 
+// WithRetentionPolicy makes the retention sweep ask the tenant's retention policy (media_days, default 180) instead of the fixed window the caller passes
+// (OMNIRA_RETENTION_MEDIA_FROM_POLICY). Off by default: the sweep then behaves exactly as before. A legal hold protects a file in BOTH modes.
+func (r *PostgresRepository) WithRetentionPolicy(on bool) *PostgresRepository {
+	r.useRetentionPolicy = on
+	return r
+}
+
 func (r *PostgresRepository) ExpiredFiles(ctx context.Context, olderThan time.Time, limit int) ([]ports.Work, error) {
 	var out []ports.Work
 	err := r.system(ctx, func(ctx context.Context, db platformdb.Querier) error {
 		rows, err := db.Query(ctx, `
-			SELECT id, tenant_id, message_id, status FROM message_media
-			WHERE file_purged_at IS NULL AND status IN ('clean','quarantined','failed') AND created_at < $1
-			ORDER BY created_at LIMIT $2`, olderThan, limit)
+			SELECT mm.id, mm.tenant_id, mm.message_id, mm.status FROM message_media mm
+			LEFT JOIN messages m ON m.tenant_id = mm.tenant_id AND m.id = mm.message_id
+			WHERE mm.file_purged_at IS NULL AND mm.status IN ('clean','quarantined','failed')
+			  AND mm.created_at < retention_media_cutoff(mm.tenant_id, $1, $3)
+			  AND NOT retention_media_held(mm.tenant_id, m.conversation_id)
+			ORDER BY mm.created_at LIMIT $2`, olderThan, limit, r.useRetentionPolicy)
 		if err != nil {
 			return err
 		}

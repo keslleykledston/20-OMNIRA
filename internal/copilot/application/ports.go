@@ -60,6 +60,21 @@ type MediaView struct {
 	Suspect   bool
 }
 
+// MediaBlob is one authorized file of the CURRENT conversation, ready to be shown to the model: bytes read from the cleared area, type confirmed from the bytes
+// themselves, size and digest verified. It is never stored by the assistant and never leaves the process except inside the one model call that asked for it.
+type MediaBlob struct {
+	MessageID uuid.UUID
+	Kind      string // image | pdf | audio | video
+	MIME      string
+	Data      []byte
+}
+
+// MediaRefusal: why a file was NOT handed to the model. Reason is a closed set (not_found, not_clean, purged, too_large, unsupported_type, type_mismatch, integrity_mismatch, not_available,
+// not_permitted, empty): it reaches the model as a fact to report, never as content.
+type MediaRefusal struct{ Reason string }
+
+func (e *MediaRefusal) Error() string { return "media refused: " + e.Reason }
+
 type TicketRow struct {
 	ID, Title, StatusCode, StatusLabel, Assignee string
 	UpdatedAt                                    time.Time
@@ -94,6 +109,9 @@ type Backend interface {
 	RecentMessages(ctx context.Context, env Env, limit int) ([]MessageView, error)
 	SearchMessages(ctx context.Context, env Env, query string, limit int) ([]MessageView, error)
 	MediaAnalysis(ctx context.Context, env Env, messageID uuid.UUID) (*MediaView, error)
+	// MediaContent returns the file of a message of THIS conversation, or a *MediaRefusal. maxBytes is the ceiling for this file (already the smaller of the per-kind
+	// ceiling and what is left of the answer's budget); the file is refused before it is read when its recorded size is above it, and again after reading.
+	MediaContent(ctx context.Context, env Env, messageID uuid.UUID, maxBytes int64) (*MediaBlob, error)
 	ListTickets(ctx context.Context, env Env, scope string, page int) (*TicketList, error)
 	GetTicket(ctx context.Context, env Env, externalID string) (*TicketDetailView, error)
 	// CompanyAllowed: nil when env.CompanyID is one of the conversation's companies (or empty); ErrContextChanged when it is not. A CRM that cannot be asked is not a refusal.

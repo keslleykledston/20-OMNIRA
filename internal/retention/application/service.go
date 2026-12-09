@@ -62,14 +62,25 @@ type Auditor interface {
 }
 
 type Service struct {
-	store          Store
-	audit          Auditor
-	executeEnabled bool // OMNIRA_RETENTION_EXECUTE_ENABLED: the server's own switch, off by default and never turned on by a tenant
-	now            func() time.Time
+	store           Store
+	audit           Auditor
+	executeEnabled  bool // OMNIRA_RETENTION_EXECUTE_ENABLED: the server's own switch, off by default and never turned on by a tenant
+	mediaFromPolicy bool // OMNIRA_RETENTION_MEDIA_FROM_POLICY: whether the media file sweeps take their window from the policy
+	legacyMediaDays int  // the fixed window those sweeps use otherwise
+	now             func() time.Time
+}
+
+// WithMediaSweep tells the screen which window the existing media file sweeps really use (so it never promises behaviour that does not exist).
+func (s *Service) WithMediaSweep(fromPolicy bool, legacyDays int) *Service {
+	s.mediaFromPolicy = fromPolicy
+	if legacyDays > 0 {
+		s.legacyMediaDays = legacyDays
+	}
+	return s
 }
 
 func NewService(store Store, audit Auditor, executeEnabled bool) *Service {
-	return &Service{store: store, audit: audit, executeEnabled: executeEnabled, now: time.Now}
+	return &Service{store: store, audit: audit, executeEnabled: executeEnabled, legacyMediaDays: domain.LegacyMediaDays, now: time.Now}
 }
 
 // View is what the administrator sees: the effective policy, whether the tenant ever saved one, the categories and the two switches.
@@ -79,7 +90,14 @@ type View struct {
 	Defaults      domain.Policy     `json:"defaults"`
 	Categories    []domain.Category `json:"categories"`
 	ServerErasure bool              `json:"server_erasure_enabled"`
-	Notice        string            `json:"notice"`
+	// MediaSweep: what the existing, automatic media file sweeps really do today (source "policy" = the tenant's media_days; "legacy" = the fixed server window).
+	MediaSweep MediaSweep `json:"media_sweep"`
+	Notice     string     `json:"notice"`
+}
+
+type MediaSweep struct {
+	Source        string `json:"source"`
+	EffectiveDays int    `json:"effective_days"`
 }
 
 const Notice = "Valores iniciais de produto, sujeitos à aprovação da política de privacidade e dos contratos aplicáveis. Esta configuração não declara conformidade com a LGPD."
@@ -89,7 +107,17 @@ func (s *Service) Get(ctx context.Context, tenant uuid.UUID) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	return View{Policy: p, Configured: configured, Defaults: domain.Defaults(), Categories: domain.Categories(), ServerErasure: s.executeEnabled, Notice: Notice}, nil
+	cats := domain.Categories()
+	sweep := MediaSweep{Source: "legacy", EffectiveDays: s.legacyMediaDays}
+	if s.mediaFromPolicy {
+		sweep = MediaSweep{Source: "policy", EffectiveDays: p.MediaDays}
+	}
+	for i := range cats {
+		if cats[i].Key == "media_files" {
+			cats[i] = domain.MediaFilesCategory(s.mediaFromPolicy, s.legacyMediaDays, p.MediaDays)
+		}
+	}
+	return View{Policy: p, Configured: configured, Defaults: domain.Defaults(), Categories: cats, ServerErasure: s.executeEnabled, MediaSweep: sweep, Notice: Notice}, nil
 }
 
 // PolicyPatch: only the fields present change.

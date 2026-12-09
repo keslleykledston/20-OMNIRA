@@ -12,7 +12,6 @@ import (
 
 	"github.com/omnira/omnira/internal/copilot/application"
 	"github.com/omnira/omnira/internal/copilot/domain"
-	platformdb "github.com/omnira/omnira/internal/platform/db"
 	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
 	ticketsdomain "github.com/omnira/omnira/internal/tickets/domain"
 )
@@ -86,7 +85,7 @@ func refused(err error) error {
 // isActive reports whether externalID is the ticket the services will act on: the conversation's ACTIVE ticket (same query they use).
 func (x *Executor) isActive(ctx context.Context, e application.ExecEnv, externalID string) (bool, error) {
 	var ok bool
-	err := platformdb.WithTenantSession(ctx, x.pool, e.UserID, false, func(ctx context.Context) error {
+	err := inSession(ctx, x.pool, e.UserID, func(ctx context.Context) error {
 		t, err := x.tickets.FindActiveByConversation(ctx, e.ConversationID)
 		if err != nil {
 			return err
@@ -111,7 +110,7 @@ func (x *Executor) Execute(ctx context.Context, e application.ExecEnv) (json.Raw
 			err error
 		)
 		// the services read through the request's tenant session, as they do behind their own routes
-		serr := platformdb.WithTenantSession(ctx, x.pool, e.UserID, false, func(ctx context.Context) error {
+		serr := inSession(ctx, x.pool, e.UserID, func(ctx context.Context) error {
 			res, out, err = fn(ctx)
 			return nil
 		})

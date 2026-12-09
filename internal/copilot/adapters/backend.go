@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/omnira/omnira/internal/copilot/application"
+	mediaports "github.com/omnira/omnira/internal/media/ports"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
 )
@@ -20,16 +21,23 @@ import (
 type Backend struct {
 	pool   *pgxpool.Pool
 	browse *ticketsapplication.CRMBrowseService
+	media  mediaports.MediaReader
 }
 
 func NewBackend(pool *pgxpool.Pool, browse *ticketsapplication.CRMBrowseService) *Backend {
 	return &Backend{pool: pool, browse: browse}
 }
 
+// WithMediaReader lets the assistant look at the files of the conversation on demand (CP.04). Without it inspect_media answers "not available".
+func (b *Backend) WithMediaReader(r mediaports.MediaReader) *Backend {
+	b.media = r
+	return b
+}
+
 var _ application.Backend = (*Backend)(nil)
 
 func (b *Backend) as(ctx context.Context, env application.Env, fn func(ctx context.Context, q platformdb.Querier) error) error {
-	return platformdb.WithTenantSession(ctx, b.pool, env.UserID, false, func(ctx context.Context) error {
+	return inSession(ctx, b.pool, env.UserID, func(ctx context.Context) error {
 		return fn(ctx, platformdb.QuerierFromContext(ctx, b.pool))
 	})
 }

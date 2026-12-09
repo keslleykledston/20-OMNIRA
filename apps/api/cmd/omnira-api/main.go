@@ -772,7 +772,15 @@ func main() {
 				ticketsadapters.NewLocalTicketStore(dbPool),
 				ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet),
 			)
-			copilotSvc := copilotapp.NewService(copilotadapters.NewStore(dbPool), copilotadapters.NewBackend(dbPool, browse), chat, cfg.CopilotWorkspaceEnabled, 900)
+			copilotBackend := copilotadapters.NewBackend(dbPool, browse)
+			if cfg.CopilotMediaEnabled && cfg.MediaDir != "" {
+				if mstore, merr := mediaadapters.OpenFileStore(cfg.MediaDir); merr == nil {
+					copilotBackend = copilotBackend.WithMediaReader(mediaadapters.NewReader(dbPool, mstore))
+				} else {
+					log.Printf("copilot media disabled: %v", merr)
+				}
+			}
+			copilotSvc := copilotapp.NewService(copilotadapters.NewStore(dbPool), copilotBackend, chat, cfg.CopilotWorkspaceEnabled, 900).WithMedia(cfg.CopilotMediaEnabled && cfg.MediaDir != "")
 			// Confirmed proposals run through the same services the Workspace buttons use. A nil follow-up service (no media directory) must stay a nil INTERFACE.
 			var followupExec interface {
 				AddExternalTicketFollowup(ctx context.Context, cmd ticketsapplication.AddFollowupCommand) (*ticketsapplication.FollowupResult, error)
@@ -781,12 +789,13 @@ func main() {
 				followupExec = copilotFollowup
 			}
 			copilotSvc = copilotSvc.WithExecutor(copilotadapters.NewExecutor(dbPool, ticketsadapters.NewLocalTicketStore(dbPool), externalTicketService, updateExternalTicketStatusService, followupExec))
+			copilotadapters.EnableDelegation(cfg.CopilotDelegatedEnabled)
 			srv.RegisterCopilotHandlers(dbPool, copilotadapters.NewHandler(dbPool, copilotSvc, auditadapters.NewPostgresAuditEventRepository(dbPool)))
 		}
 		// Retention policy: configuration, simulation, legal holds, and the erasure of the assistant's derived memory (off unless the server switch is on).
 		{
 			auditRepo := auditadapters.NewPostgresAuditEventRepository(dbPool)
-			retentionSvc := retentionapp.NewService(retentionadapters.NewStore(dbPool), retentionadapters.NewAuditor(auditRepo), cfg.RetentionExecuteEnabled)
+			retentionSvc := retentionapp.NewService(retentionadapters.NewStore(dbPool), retentionadapters.NewAuditor(auditRepo), cfg.RetentionExecuteEnabled).WithMediaSweep(cfg.RetentionMediaFromPolicy, 0)
 			srv.RegisterRetentionHandlers(dbPool, retentionadapters.NewHandler(dbPool, retentionSvc, auditRepo))
 		}
 	}
