@@ -33,7 +33,7 @@ func newStack(t *testing.T) *stack {
 	env := flowstest.New(t)
 	s := &stack{t: t, env: env, admin: env.UserA, agent: uuid.New(), observer: uuid.New(), limited: uuid.New()}
 	s.gw = gatewaytest.New()
-	s.svc, s.catalog, s.handler = adapters.Build(env.App, adapters.Options{ExternalOrders: true, Gateways: gatewaytest.Resolver{F: s.gw}})
+	s.svc, s.catalog, s.handler = adapters.Build(env.App, adapters.Options{Gateways: gatewaytest.Resolver{F: s.gw}})
 	ctx := context.Background()
 	var agentRole uuid.UUID
 	if err := env.Seed.QueryRow(ctx, `SELECT id FROM roles WHERE key='tenant_agent' AND tenant_id IS NULL LIMIT 1`).Scan(&agentRole); err != nil {

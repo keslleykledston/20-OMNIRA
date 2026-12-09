@@ -15,10 +15,12 @@ export type TimelineEventKind =
   | 'protocol_opened'
   | 'protocol_closed'
   | 'finalized'
+  | 'ticket_status_changed'
 
 const KNOWN_KINDS: ReadonlySet<string> = new Set<TimelineEventKind>([
   'claimed', 'assigned', 'released', 'transferred', 'sent_to_queue', 'taken_over', 'auto_assigned',
   'external_claimed', 'external_released', 'protocol_opened', 'protocol_closed', 'finalized',
+  'ticket_status_changed',
 ])
 
 export interface TimelineEvent {
@@ -32,6 +34,7 @@ export interface TimelineEvent {
   protocol?: string
   detail?: string
   system?: boolean
+  ticket?: string
 }
 
 const FINALIZE_REASON: Record<string, string> = {
@@ -80,6 +83,8 @@ export function timelineText(ev: TimelineEvent, selfId: string | null): string {
       const tail = [ev.protocol ? `Protocolo ${ev.protocol}` : '', reason].filter(Boolean).join(' · ')
       return `Atendimento finalizado${by}${tail ? ` · ${tail}` : ''}`
     }
+    case 'ticket_status_changed':
+      return `Chamado ${ev.ticket ?? ''} mudou para ${ev.detail || 'outro estado'} no CRM`.replace('  ', ' ')
     default:
       return ''
   }

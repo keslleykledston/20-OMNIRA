@@ -100,18 +100,6 @@ export interface TimelineItem {
   derived?: boolean
 }
 
-export type RequestState = 'in_flight' | 'confirmed_success' | 'confirmed_failure' | 'outcome_unknown'
-export const REQUEST_STATE_LABEL: Record<RequestState, string> = {
-  in_flight: 'Enviando ao ERP', confirmed_success: 'Criada no ERP', confirmed_failure: 'Recusada pelo ERP', outcome_unknown: 'Sem resposta do ERP: confirmar antes de repetir',
-}
-export interface ExternalRequest {
-  id: string
-  title: string
-  state: RequestState
-  operation: string
-  created_at: string
-}
-
 // What the history shows for each stored event (ids and enums only; never message text). An unknown type is shown by its raw name: the module may grow.
 export const EVENT_LABEL: Record<string, string> = {
   'service_session.opened': 'Protocolo aberto',
@@ -184,8 +172,6 @@ export const serviceAPI = {
   timeline: (sessionId: string, target?: DelegatedTarget) =>
     call<{ items: TimelineItem[] }>(() => axios.get(`${base(target)}/service-sessions/${sessionId}/timeline`, { ...h(target), params: { order: 'desc', limit: 50 } })).then((r) => r.items),
   // The requests made to the ERP are the company's own (never delegable): a member asks, a Hub agent does not.
-  externalRequestsOfSession: (sessionId: string) =>
-    call<{ items: ExternalRequest[] }>(() => axios.get(`${base()}/external-requests`, { ...h(), params: { session_id: sessionId, limit: 20 } })).then((r) => r.items),
   // Members only (never delegable): the company's prefix and the next protocol number.
   protocolPrefix: () => call<ProtocolPrefix>(() => axios.get(`${base()}/service-settings/protocol-prefix`, h())),
   setProtocolPrefix: (prefix: string) =>

@@ -48,31 +48,11 @@ func KindOf(err error) (GatewayErrorKind, string) {
 	return GatewayUnknown, "transport"
 }
 
-// CreateOrderRequest is what the ERP is asked to create. CorrelationKey is a stable reference made by OMNIRA: an ERP that can keep it lets the record be found
-// again when the answer was lost.
-type CreateOrderRequest struct {
-	CorrelationKey string
-	Title          string
-	Description    string
-	// CustomerRef is the ERP's own id of the customer when the session has one linked for this integration ("" otherwise).
-	CustomerRef string
-}
-
-// ServiceOrderGateway is the ONLY door to an ERP/CRM for this module. The domain knows no provider: an adapter implements it per provider. It never retries a write.
+// ServiceOrderGateway READS an ERP/CRM record for this module (link an existing record, refresh it). It never writes: creating a record in the CRM is the
+// tickets module's single flow (K3G-CRM-INTEGRATION.md). No adapter is installed today (NOT WIRED).
 type ServiceOrderGateway interface {
 	System() string
 	Get(ctx context.Context, externalType, externalID string) (*domain.Snapshot, error)
-	CreateServiceOrder(ctx context.Context, req CreateOrderRequest) (*domain.Snapshot, error)
-}
-
-// ExternalTxTimeout bounds the WHOLE duration of each independent transaction of an ERP request (pool wait, locks and work): a transaction that is not done by then
-// is cancelled and rolled back. It is what lets reconciliation know when an in-flight request can no longer be answered by its own call.
-const ExternalTxTimeout = 15 * time.Second
-
-// CorrelationLookup is an OPTIONAL capability: finding again a record created with a correlation key. An ERP without it (K3G offers none, ADR-0013) can only be
-// reconciled by hand.
-type CorrelationLookup interface {
-	FindByCorrelation(ctx context.Context, correlationKey string) (*domain.Snapshot, error)
 }
 
 // GatewayResolver returns the gateway of a company's integration, or domain.ErrNotConfigured. It never returns a fake one. The application has already proven that
@@ -103,13 +83,6 @@ type RecordFilter struct {
 	Limit         int
 }
 
-type RequestFilter struct {
-	State     domain.RequestState
-	SessionID *uuid.UUID
-	Cursor    string
-	Limit     int
-}
-
 type ExternalRepository interface {
 	// IntegrationSystem returns the provider of an integration of this company (visible under RLS), "" and false when it is not one.
 	IntegrationSystem(ctx context.Context, integrationID uuid.UUID) (string, bool, error)
@@ -128,14 +101,4 @@ type ExternalRepository interface {
 	GetLink(ctx context.Context, id uuid.UUID) (*domain.ExternalLink, error)
 	ActiveLinks(ctx context.Context, recordID uuid.UUID) ([]domain.ExternalLink, error)
 	Unlink(ctx context.Context, id uuid.UUID, by *uuid.UUID, at time.Time) (bool, error)
-
-	AcquireRequest(ctx context.Context, r *domain.ExternalRequest) (acquired *domain.ExternalRequest, existing *domain.ExternalRequest, blocker *domain.ExternalRequest, err error)
-	GetRequest(ctx context.Context, id uuid.UUID) (*domain.ExternalRequest, error)
-	LockRequest(ctx context.Context, id uuid.UUID) (*domain.ExternalRequest, error)
-	ListRequests(ctx context.Context, f RequestFilter) ([]domain.ExternalRequest, string, error)
-	UpdateRequest(ctx context.Context, r *domain.ExternalRequest, expectedVersion int) error
-
-	// InNewTransaction runs fn in its OWN transaction for the same company and the same actor, committed when fn returns: the durable attempt must not depend on the
-	// request's transaction (a crash or a rollback after the ERP answered must not make the request look as if it never happened).
-	InNewTransaction(ctx context.Context, fn func(ctx context.Context) error) error
 }

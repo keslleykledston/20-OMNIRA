@@ -129,3 +129,30 @@ type AttemptStore interface {
 	MarkOutcomeUnknown(ctx context.Context, attemptID uuid.UUID) (*ticketsdomain.ExternalCreateAttempt, error)
 	MarkProjectionSynced(ctx context.Context, attemptID, localTicketID uuid.UUID) (*ticketsdomain.ExternalCreateAttempt, error)
 }
+
+// ErrCaseNotInConversation: the demand (service case) named by a create request is not linked to a service session of that conversation, or
+// the caller cannot see it. Nothing is created.
+var ErrCaseNotInConversation = errors.New("tickets: the demand does not belong to this conversation")
+
+// CaseTicketStore (optional, K3G-CRM-INTEGRATION.md) gives ONE demand of a conversation its own local ticket, so a group with several demands can
+// carry one external ticket per demand. The ticket is a topic-scoped row of the same `tickets` table (one per case, unique in the database), and it
+// goes through exactly the same create attempt, outcome_unknown and reconciliation as the conversation ticket: there is no second mechanism.
+// AttemptKeyLookup (optional on an AttemptStore): the attempt this tenant already recorded under an Idempotency-Key, or nil. The create flow asks it
+// BEFORE the "already linked" short cut, so the same key with another payload is always a mismatch (Codex review MEDIUM).
+type AttemptKeyLookup interface {
+	FindByKey(ctx context.Context, idempotencyKey string) (*ticketsdomain.ExternalCreateAttempt, error)
+}
+
+type CaseTicketStore interface {
+	// EnsureCaseTicket returns the case's local ticket, creating it (open, topic-scoped) when it does not exist yet. ErrCaseNotInConversation when
+	// the case is not linked to a session of the conversation.
+	EnsureCaseTicket(ctx context.Context, conversationID, caseID uuid.UUID, subject string) (*ticketsdomain.Ticket, error)
+}
+
+// ConversationCompanyScope (optional) says which provider companies a conversation is TIED to on the tenant's connection. Today only a group
+// conversation is tied (wa_groups.account_id and its additional accounts, through account_external_links of that connection): a person in the
+// group is never the source of the company. groupHasAccount is true when the group has an OMNIRA company at all, even one with no link to this
+// connection (the caller then refuses: it cannot prove the selection matches the group).
+type ConversationCompanyScope interface {
+	LinkedCompanies(ctx context.Context, conversationID, connectionID uuid.UUID) (externalIDs []string, groupHasAccount bool, err error)
+}

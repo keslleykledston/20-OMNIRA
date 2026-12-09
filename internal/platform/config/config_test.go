@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/base64"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -130,5 +131,46 @@ func TestValidateOIDCConfig(t *testing.T) {
 				t.Fatal("unsafe OIDC config accepted")
 			}
 		})
+	}
+}
+
+// Codex review round 2 (HIGH): OMNIRA_CRM_ALLOW_HTTP sends a tenant's CRM token over plain http; staging/production refuse to start with it.
+func TestValidateRefusesCRMAllowHTTPOutsideDevelopment(t *testing.T) {
+	base := Config{
+		Env:              "production",
+		DatabaseURL:      "postgres://test",
+		CredentialsKey:   make([]byte, 32),
+		AuthMode:         "oidc",
+		AuthIssuer:       "https://idp.example.com",
+		AuthAudience:     "omnira",
+		AuthClientID:     "client-id",
+		AuthClientSecret: "runtime-secret",
+		AuthRedirectURL:  "https://app.example.com/api/v1/auth/oidc/callback",
+		AuthPostLoginURL: "/login?oidc=complete",
+		AuthCookieSecure: true,
+	}
+	t.Setenv("OMNIRA_CRM_ALLOW_HTTP", "true")
+	for _, env := range []string{"production", "staging"} {
+		c := base
+		c.Env = env
+		c.CRMAllowHTTP = getEnv("OMNIRA_CRM_ALLOW_HTTP", "false") == "true"
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), "OMNIRA_CRM_ALLOW_HTTP") {
+			t.Errorf("%s with OMNIRA_CRM_ALLOW_HTTP=true: err = %v, want a refusal naming the variable", env, err)
+		}
+	}
+	dev := base
+	dev.Env, dev.AuthMode, dev.CRMAllowHTTP = "development", "mock", true
+	if err := dev.Validate(); err != nil {
+		t.Errorf("development with OMNIRA_CRM_ALLOW_HTTP=true must be accepted: %v", err)
+	}
+}
+
+func TestLoadReadsTheCRMNetworkSettings(t *testing.T) {
+	t.Setenv("OMNIRA_CRM_ALLOW_HTTP", "true")
+	t.Setenv("OMNIRA_CRM_PRIVATE_ALLOW", "t1=10.0.0.0/8")
+	c := Load()
+	if !c.CRMAllowHTTP || c.CRMPrivateAllow != "t1=10.0.0.0/8" {
+		t.Fatalf("CRMAllowHTTP=%v CRMPrivateAllow=%q", c.CRMAllowHTTP, c.CRMPrivateAllow)
 	}
 }

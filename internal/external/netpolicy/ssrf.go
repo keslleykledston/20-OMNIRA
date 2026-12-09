@@ -114,6 +114,8 @@ type Options struct {
 	TLSConfig *tls.Config
 	// Ports overrides AllowedPorts (tests use an ephemeral port).
 	Ports map[string]bool
+	// AnyPort accepts every port (tests and development of the CRM connectors; never set in production).
+	AnyPort bool
 }
 
 // NewClient returns the HTTP client every webhook call goes through. Its protections are in the connection itself, not in a check made before it:
@@ -160,7 +162,7 @@ func NewClient(o Options) *http.Client {
 			if err != nil {
 				return nil, ErrBadURL
 			}
-			if !o.Ports[port] {
+			if !o.AnyPort && !o.Ports[port] {
 				return nil, fmt.Errorf("%w: port %s", ErrBadURL, port)
 			}
 			var ips []net.IP

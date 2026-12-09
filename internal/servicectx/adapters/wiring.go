@@ -3,7 +3,6 @@ package adapters
 import (
 	"context"
 	"log"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,21 +16,17 @@ import (
 // Build assembles the module on one pool: the service (sessions), the company's catalogs and the HTTP handler.
 // Options are the deployment choices of the module.
 type Options struct {
-	// ExternalOrders mounts the routes that ask the ERP to do something (OMNIRA_SERVICE_EXTERNAL_ORDERS_ENABLED).
-	ExternalOrders bool
-	// Gateways resolves the adapter of a company's ERP integration. nil = none is configured (every ERP call answers 503 not_configured, never a fake success).
+	// Gateways resolves the adapter that READS a company's ERP records (link/refresh). nil = none is configured (503 not_configured, never a fake success).
+	// Creating something in the ERP/CRM is not this module's: a demand's ticket goes through the tickets module (K3G-CRM-INTEGRATION.md).
 	Gateways ports.GatewayResolver
-	// TxLockTimeout bounds the lock waits of the independent transactions of an ERP request (default 5 s).
-	TxLockTimeout time.Duration
 }
 
 func Build(pool *pgxpool.Pool, opts Options) (*application.Service, *application.Catalog, *Handler) {
 	repo := NewPostgresRepository(pool)
-	repo.SetTxLockTimeout(opts.TxLockTimeout)
 	authz := NewAuthorizer(pool)
 	svc := application.NewService(repo, authz, NewAuditor(pool)).WithEvents(repo).WithTimeline(repo).WithCases(repo).WithTasks(repo).WithContext(repo).WithLinkCounter(repo).WithCatalog(repo).WithMetrics(ServiceMetrics{}).WithExternal(repo, opts.Gateways)
 	catalog := application.NewCatalog(repo, authz, svc)
-	return svc, catalog, NewHandler(svc, catalog).WithExternalOrders(opts.ExternalOrders)
+	return svc, catalog, NewHandler(svc, catalog)
 }
 
 // FinalizeHook is the attendance finalization's way into the module (ADR-0049 §3). It runs inside the finalize transaction under a SAVEPOINT: if the

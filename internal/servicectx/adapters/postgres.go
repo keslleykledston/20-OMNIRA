@@ -22,8 +22,7 @@ import (
 // PostgresRepository runs every statement on the request's tenant-scoped transaction (RLS) and ALSO filters by the tenant of the TenantContext: the
 // second barrier, never the only one.
 type PostgresRepository struct {
-	pool        *pgxpool.Pool
-	lockTimeout time.Duration
+	pool *pgxpool.Pool
 }
 
 var _ ports.Repository = (*PostgresRepository)(nil)

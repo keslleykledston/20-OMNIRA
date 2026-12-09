@@ -170,6 +170,12 @@ func (s *RefreshTicketProjectionService) RefreshTicketProjection(ctx context.Con
 	if err := s.localTickets.EnrichExternalProjection(ctx, ticket.ID, *ticket.Provider, *ticket.ExternalTicketID, snapshot.ExternalStatus, snapshot.ExternalStatusLabel, now); err != nil {
 		return nil, err
 	}
+	// The agent's timeline shows a status the CRM moved to, whoever noticed it (this refresh or the poller).
+	if rec, ok := s.localTickets.(ports.StatusEventRecorder); ok && (ticket.ExternalStatus == nil || *ticket.ExternalStatus != snapshot.ExternalStatus) {
+		if err := rec.RecordExternalStatusChange(ctx, ticket, snapshot.ExternalStatus, snapshot.ExternalStatusLabel, "refresh", now); err != nil {
+			return nil, err
+		}
+	}
 
 	return &TicketReadResult{
 		LocalTicketID:       ticket.ID,

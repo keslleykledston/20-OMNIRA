@@ -176,6 +176,35 @@ SQL
 
 for v in $(echo "$NEWER" | sort -r); do
   case "$v" in
+    000230_*)
+      # Codex review MEDIUM: with real data the path is a forward fix; the down refuses while a ticket belongs to a demand or a CRM status change
+      # was recorded, and runs once neither exists.
+      echo "== down $v must refuse while a CRM status change was recorded"
+      sql <<SQL
+INSERT INTO tickets(id, tenant_id, conversation_id, status, subject, topic_scoped, provider, external_ticket_id)
+  VALUES ('23023023-0000-4000-8000-000000000001','$T','$CONV','open','seq',true,'k3g','seq-1');
+INSERT INTO ticket_external_status_events(tenant_id, ticket_id, conversation_id, provider, external_ticket_id, from_status, to_status, source)
+  VALUES ('$T','23023023-0000-4000-8000-000000000001','$CONV','k3g','seq-1','1','5','poll');
+SQL
+      if mig "$PWD/migrations" down "$v" >"$WORK/refuse230a.log" 2>&1; then fail "$v down dropped recorded CRM status changes"; fi
+      grep -q "000230 down: CRM status changes were recorded" "$WORK/refuse230a.log" || { cat "$WORK/refuse230a.log"; fail "$v refused for another reason (events)"; }
+      echo "   refused OK"
+      echo "== down $v must refuse while a ticket belongs to a demand"
+      sql <<SQL
+DELETE FROM ticket_external_status_events WHERE ticket_id='23023023-0000-4000-8000-000000000001';
+INSERT INTO service_cases(id, tenant_id, case_number, case_sequence, title) VALUES ('23023023-0000-4000-8000-0000000000c1','$T','OC-230',230,'seq');
+INSERT INTO tickets(id, tenant_id, conversation_id, status, subject, topic_scoped, service_case_id)
+  VALUES ('23023023-0000-4000-8000-000000000002','$T','$CONV','open','seq',true,'23023023-0000-4000-8000-0000000000c1');
+SQL
+      if mig "$PWD/migrations" down "$v" >"$WORK/refuse230b.log" 2>&1; then fail "$v down dropped the demand of a ticket"; fi
+      grep -q "000230 down: tickets belong to demands" "$WORK/refuse230b.log" || { cat "$WORK/refuse230b.log"; fail "$v refused for another reason (demand)"; }
+      echo "   refused OK"
+      sql -c "DELETE FROM tickets WHERE id IN ('23023023-0000-4000-8000-000000000001','23023023-0000-4000-8000-000000000002');
+              DELETE FROM service_cases WHERE id='23023023-0000-4000-8000-0000000000c1'"
+      echo "== down $v"
+      mig "$PWD/migrations" down "$v" | tail -1
+      continue
+      ;;
     000219_*)
       echo "== down $v must refuse while a group message of an attendance cannot be rebuilt whole in the capture"
       for bad in "''|'sem id'" "repeat('x', 301)|'id longo'" "'long-body'|repeat('b', 20001)"; do

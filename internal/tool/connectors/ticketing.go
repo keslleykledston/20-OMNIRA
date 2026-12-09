@@ -112,6 +112,9 @@ type ExternalTicket struct {
 	ExternalID          string
 	ExternalStatus      string
 	ExternalStatusLabel string
+	// Title is the ticket's subject when the provider's answer carries it (K3G: "name", the field the create payload sends; read back
+	// only by ListTickets, NOT VERIFIED on a real list answer). Empty when absent: never invented.
+	Title string
 }
 
 // TicketingErrorCode is a provider-neutral error category every future
@@ -214,4 +217,25 @@ type TicketingConnectorResolver interface {
 	// — never a fake/mock connector, never an error for the "not
 	// configured" case (that is the expected, common state today).
 	ResolveTicketingConnector(ctx context.Context, tenantID uuid.UUID) (TicketingConnector, error)
+}
+
+// TicketLister is an OPTIONAL capability of a TicketingConnector (checked with a type assertion; a provider without it simply offers no
+// "tickets of this customer" list). It reads the provider's tickets of ONE customer: a call without a customer is refused before any request,
+// so it can never enumerate every customer of the provider.
+type TicketLister interface {
+	ListTickets(ctx context.Context, filter TicketListFilter) (*TicketPage, error)
+}
+
+// TicketListFilter: CustomerExternalID is the provider's customer id (K3G companyId), already validated by the caller against the company the
+// conversation is linked to. OpenOnly asks for tickets the provider considers open; which codes those are is the adapter's knowledge.
+type TicketListFilter struct {
+	CustomerExternalID string
+	OpenOnly           bool
+}
+
+// TicketPage is one bounded read: Truncated says the provider has more than what came back (the caller shows "and more in the CRM").
+type TicketPage struct {
+	Tickets   []ExternalTicket
+	Total     int
+	Truncated bool
 }

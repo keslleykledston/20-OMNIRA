@@ -17,13 +17,14 @@ import (
 
 // Permissions (migration 000150).
 const (
-	PermRead            = "service.read"
-	PermCreate          = "service.create"
-	PermUpdate          = "service.update"
-	PermClose           = "service.close"
-	PermAssign          = "service.assign"
-	PermLinkExternal    = "service.link_external"
-	PermRequestExternal = "service.request_external"
+	PermRead         = "service.read"
+	PermCreate       = "service.create"
+	PermUpdate       = "service.update"
+	PermClose        = "service.close"
+	PermAssign       = "service.assign"
+	PermLinkExternal = "service.link_external"
+	// service.request_external stays a permission key in the database (roles hold it) but nothing checks it any more: asking the CRM to create
+	// something is ticket.create on the tickets flow (K3G-CRM-INTEGRATION.md).
 )
 
 // Audit actions and resource types (plain strings: the shared audit domain file stays untouched).
@@ -50,7 +51,6 @@ type Service struct {
 	ext          ports.ExternalRepository
 	gateways     ports.GatewayResolver
 	gatewayTO    time.Duration
-	reconcileAge time.Duration
 	reopenWindow time.Duration
 	metrics      Metrics
 	announcer    ports.Announcer // optional: tells the customer the protocol opened / ended
@@ -116,7 +116,7 @@ func (s *Service) announce(ctx context.Context, c caller, sess *domain.Session, 
 }
 
 func NewService(repo ports.Repository, authz ports.Authorizer, audit ports.Auditor) *Service {
-	return &Service{repo: repo, authz: authz, audit: audit, events: ports.NopEvents{}, reopenWindow: domain.DefaultReopenWindow, metrics: noMetrics{}, gateways: ports.NotConfigured{}, gatewayTO: 15 * time.Second, reconcileAge: 10 * time.Minute}
+	return &Service{repo: repo, authz: authz, audit: audit, events: ports.NopEvents{}, reopenWindow: domain.DefaultReopenWindow, metrics: noMetrics{}, gateways: ports.NotConfigured{}, gatewayTO: 15 * time.Second}
 }
 
 func (s *Service) WithEvents(e ports.Events) *Service {

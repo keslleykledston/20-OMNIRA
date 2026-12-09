@@ -66,6 +66,12 @@ func main() {
 	if err := cfg.Validate(); err != nil {
 		log.Fatalf("config error: %v", err)
 	}
+	// Where a tenant's CRM token may be sent (K3G-CRM-INTEGRATION.md §4.5): https to a public address, or a private CIDR the operator released for
+	// that tenant in OMNIRA_CRM_PRIVATE_ALLOW ("<tenant>=<cidr>,..."). OMNIRA_CRM_ALLOW_HTTP=true is for development only (refused in staging/production).
+	crmNet, err := toolconnectors.NewCRMNet(cfg.Env, cfg.CRMAllowHTTP, cfg.CRMPrivateAllow)
+	if err != nil {
+		log.Fatalf("config error: %v", err)
+	}
 
 	// Database
 	dbPool, err := pgxpool.New(context.Background(), cfg.DatabaseURL)
@@ -288,7 +294,7 @@ func main() {
 		descriptor ports.ProviderDescriptor
 		probe      channelapplication.CredentialProbe
 	}{
-		{toolconnectors.K3GCRMDescriptor(true, ""), toolconnectors.K3GCRMProbe{}},
+		{toolconnectors.K3GCRMDescriptor(true, ""), toolconnectors.K3GCRMProbe{Net: crmNet}},
 		// IXC: the connector exists but no action uses it yet (inbox/adapters/crm_handlers.go) and it was never validated against a
 		// real IXC. Listed as unavailable so nobody configures an integration that does nothing; existing connections are untouched.
 		{toolconnectors.IXCDescriptor(false, "Ainda não disponível: a integração com o IXC não foi validada e nenhuma ação a usa."), toolconnectors.IXCProbe{}},
@@ -297,9 +303,13 @@ func main() {
 		if err := providerRegistry.RegisterDescriptor(erp.descriptor, nil); err != nil {
 			log.Fatalf("ERP descriptor error (%s): %v", erp.descriptor.ID, err)
 		}
-		management.Register(erp.descriptor.ID, channelapplication.NewERPConnectionService(
+		svc := channelapplication.NewERPConnectionService(
 			erp.descriptor, erpConnections, erpCredentials, permissions, erpAudit, erp.probe,
-		))
+		)
+		if erp.descriptor.ID == "k3g_crm" { // the K3G CRM token only goes where the network policy allows (K3G-CRM-INTEGRATION.md §4.5)
+			svc.WithBaseURLPolicy(func(tenant uuid.UUID, baseURL string) error { return crmNet.ValidateBaseURL(tenant.String(), baseURL) })
+		}
+		management.Register(erp.descriptor.ID, svc)
 	}
 	wahaReason := ""
 	if !cfg.WahaEnabled {
@@ -394,7 +404,7 @@ func main() {
 			toolExecutors[name] = run
 		}
 		if cfg.ServiceContextEnabled { // ADR-0049: the AI reads the service session and only PROPOSES a task / a classification (a person approves it)
-			bridgeSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{ExternalOrders: cfg.ServiceExternalOrdersEnabled})
+			bridgeSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{})
 			for name, run := range intelligenceapp.NewServiceExecutors(topicRepo, servicectxadapters.NewAIBridge(bridgeSvc)) {
 				toolExecutors[name] = run
 			}
@@ -448,7 +458,7 @@ func main() {
 			}
 		}
 		if groupAIFlags.ProposalsEnabled && cfg.ServiceContextEnabled {
-			proposalSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{ExternalOrders: cfg.ServiceExternalOrdersEnabled})
+			proposalSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{})
 			groupAIService.WithBridge(groupaiadapters.NewServiceBridge(proposalSvc))
 		}
 		srv.RegisterGroupAIHandlers(dbPool, groupaiadapters.NewHandler(dbPool, groupAIService, auditadapters.NewPostgresAuditEventRepository(dbPool)))
@@ -460,7 +470,7 @@ func main() {
 	// dark just because an unrelated platform feature happens to be disabled on this host.
 	srv.RegisterOperatorStatusHandlers(dbPool, hubadapters.NewOperatorStatusHandler(dbPool))
 	if cfg.ServiceContextEnabled {
-		serviceSvc, _, serviceHandler := servicectxadapters.Build(dbPool, servicectxadapters.Options{ExternalOrders: cfg.ServiceExternalOrdersEnabled})
+		serviceSvc, _, serviceHandler := servicectxadapters.Build(dbPool, servicectxadapters.Options{})
 		if cfg.ServiceFinalizeHookEnabled {
 			attendanceService.WithSessionCloser(servicectxadapters.FinalizeHook(dbPool, serviceSvc)) // ADR-0049: finalizing also closes the service session
 		}
@@ -538,7 +548,7 @@ func main() {
 		// resolves through the SAME tenant-scoped K3GTicketingRuntimeResolver
 		// as ticket creation below — REUSE, not a second resolver/credential.
 		// Nothing in crmHandler reads a global K3G client.
-		companyResolver := ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials)
+		companyResolver := ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet)
 		crmHandler.SetCompanyDirectoryResolver(companyResolver)
 		// ADR-0018: the contact classification API validates provider companies in the SAME directory, server-side.
 		if ch := srv.ContactClassification(); ch != nil {
@@ -573,17 +583,23 @@ func main() {
 			ticketsadapters.NewConversationAuthorizer(dbPool),
 			ticketsadapters.NewAttemptStore(dbPool),
 			ticketsadapters.NewLocalTicketStore(dbPool),
-			ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials),
-		)
+			ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet),
+		).WithCompanyScope(ticketsadapters.NewLocalTicketStore(dbPool)) // K3G-CRM-INTEGRATION.md: a group's ticket targets the group's company
 		// ADR-0018: the ticket targets the OMNIRA account of the company the directory validated.
 		if identityFlags.CustomerAccountsEnabled {
 			externalTicketService = externalTicketService.WithAccounts(accountsadapters.NewTicketAccountResolver(dbPool))
 		}
 		crmHandler.SetExternalTicketService(externalTicketService)
+		crmHandler.SetCRMContextService(ticketsapplication.NewCRMContextService(
+			channeladapters.NewPostgresPermissionChecker(dbPool),
+			ticketsadapters.NewConversationAuthorizer(dbPool),
+			ticketsadapters.NewLocalTicketStore(dbPool),
+			ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet),
+		))
 		// ADR-0013 addendum: the reconciliation action of a stuck create attempt names the provider from the SAME tenant-scoped
 		// resolver (and may verify with one GetTicket read). Never CreateTicket.
 		if th := srv.Tickets(); th != nil {
-			th.WithReconciliation(ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials), auditadapters.NewPostgresAuditEventRepository(dbPool))
+			th.WithReconciliation(ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet), auditadapters.NewPostgresAuditEventRepository(dbPool))
 		}
 
 		// PRODUCT.6-O1: ativa o caminho real de leitura de ticket
@@ -607,7 +623,7 @@ func main() {
 			channeladapters.NewPostgresPermissionChecker(dbPool),
 			ticketsadapters.NewConversationAuthorizer(dbPool),
 			ticketsadapters.NewLocalTicketStore(dbPool),
-			ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials),
+			ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet),
 		)
 		crmHandler.SetRefreshTicketService(refreshTicketService)
 
@@ -616,7 +632,7 @@ func main() {
 			ticketsadapters.NewConversationAuthorizer(dbPool),
 			ticketsadapters.NewStatusMutationAttemptStore(dbPool),
 			ticketsadapters.NewLocalTicketStore(dbPool),
-			ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials),
+			ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet),
 		).WithHubGate(func(ctx context.Context, tenant uuid.UUID) error { // the company's own switch (ADR-0038), on by default
 			err := entitlements.NewChecker(dbPool).Gate(ctx, tenant, entitlements.HubTicketStatus)
 			if errors.Is(err, entitlements.ErrDisabled) {

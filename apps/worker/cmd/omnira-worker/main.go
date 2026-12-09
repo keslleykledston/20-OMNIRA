@@ -14,6 +14,8 @@ import (
 	inboxadapters "github.com/omnira/omnira/internal/inbox/adapters"
 	servicectxadapters "github.com/omnira/omnira/internal/servicectx/adapters"
 	ticketsadapters "github.com/omnira/omnira/internal/tickets/adapters"
+	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
+	toolconnectors "github.com/omnira/omnira/internal/tool/connectors"
 	headlessworker "github.com/omnira/omnira/internal/worker/headless"
 	"log"
 	"net/http"
@@ -81,6 +83,12 @@ func main() {
 
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
+		log.Fatalf("config error: %v", err)
+	}
+	// Where a tenant's CRM token may be sent (K3G-CRM-INTEGRATION.md §4.5): https to a public address, or a private CIDR the operator released for
+	// that tenant in OMNIRA_CRM_PRIVATE_ALLOW ("<tenant>=<cidr>,..."). OMNIRA_CRM_ALLOW_HTTP=true is for development only (refused in staging/production).
+	crmNet, err := toolconnectors.NewCRMNet(cfg.Env, cfg.CRMAllowHTTP, cfg.CRMPrivateAllow)
+	if err != nil {
 		log.Fatalf("config error: %v", err)
 	}
 
@@ -410,6 +418,27 @@ func main() {
 		log.Printf("Outbound delivery disabled (OMNIRA_WAHA_ENABLED != true)\n")
 	}
 
+	// K3G-CRM-INTEGRATION.md: the CRM has no webhook, so the status of linked, still-open tickets is read back by polling (read-only, each tenant with
+	// its own credential, in a system session of that tenant). Off unless OMNIRA_TICKET_STATUS_POLL_ENABLED=true.
+	if cfg.TicketStatusPollEnabled {
+		if pollCipher, perr := channelcrypto.NewAESGCM(cfg.CredentialsKey); perr != nil {
+			log.Printf("ticket status poll disabled: %v", perr)
+		} else {
+			store := ticketsadapters.NewLocalTicketStore(dbPool)
+			resolver := ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, channeladapters.NewPostgresChannelConnectionRepository(dbPool),
+				channeladapters.NewPostgresCredentialStore(dbPool, pollCipher)).WithNet(crmNet)
+			poller := ticketsapplication.NewStatusPoller(store, resolver,
+				func(ctx context.Context, fn func(context.Context) error) error {
+					return platformdb.WithTenantSession(ctx, dbPool, uuid.Nil, true, fn)
+				},
+				func(ctx context.Context, tenant uuid.UUID, fn func(context.Context) error) error {
+					return platformdb.WithSystemTenantSession(ctx, dbPool, tenant, fn)
+				})
+			go poller.Run(workerCtx, 5*time.Minute)
+			log.Printf("ticket status poll enabled (every 5 min)")
+		}
+	}
+
 	// Outbound media housekeeping (ADR-0024): independent of which providers deliver, so uploads expire and files are purged either way.
 	if cfg.MediaDir != "" {
 		if outFiles, ferr := mediaadapters.NewOutboundFiles(cfg.MediaDir); ferr != nil {
@@ -733,7 +762,7 @@ func main() {
 			attendanceadapters.NewAuditor(auditadapters.NewPostgresAuditEventRepository(dbPool)))
 		var serviceFlow *servicectxadapters.FlowEffects
 		if cfg.ServiceContextEnabled {
-			serviceSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{ExternalOrders: cfg.ServiceExternalOrdersEnabled})
+			serviceSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{})
 			// ADR-0049 phase 6: the service-session nodes of the Flow Builder (without the module they take their error port)
 			serviceFlow = servicectxadapters.NewFlowEffects(dbPool, serviceSvc)
 			if cfg.ServiceFinalizeHookEnabled {

@@ -85,10 +85,11 @@ func TestTheDelegableRoutesAndTheirKeysAreExactlyTheReviewedOnes(t *testing.T) {
 		// e.g. K3G_Grupos) can also read it while acting for the tenant, to link a group straight to a CRM
 		// company. Read-only (names/CNPJ of the delegated tenant's own active companies), re-scoped to that
 		// tenant by resolveServeContext on every request — reviewed, not a widening of what gets returned.
-		"GET " + tn + "/crm/companies":                             "contact.classify|group.manage|ticket.create",
-		"GET " + tn + "/contacts/{contact_id}/company-suggestions": "account.read",
-		"GET " + tn + "/conversations/{conversation_id}/ticket":    "ticket.create|ticket.read",
-		"POST " + tn + "/conversations/{conversation_id}/ticket":   "ticket.create",
+		"GET " + tn + "/crm/companies":                               "contact.classify|group.manage|ticket.create",
+		"GET " + tn + "/contacts/{contact_id}/company-suggestions":   "account.read",
+		"GET " + tn + "/conversations/{conversation_id}/ticket":      "ticket.create|ticket.read",
+		"GET " + tn + "/conversations/{conversation_id}/crm/context": "ticket.create|ticket.read", // K3G-CRM-INTEGRATION.md
+		"POST " + tn + "/conversations/{conversation_id}/ticket":     "ticket.create",
 		// files for a Hub agent (ADR-0024 x ADR-0040): upload and remove need the reply key; the wrapper sends a delegated request to the Hub's write path, never to the member's handler
 		"POST " + tn + "/inbox/conversations/{conversation_id}/attachments":                   "conversation.reply",
 		"DELETE " + tn + "/inbox/conversations/{conversation_id}/attachments/{attachment_id}": "conversation.reply",

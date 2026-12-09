@@ -201,7 +201,7 @@ func TestK3GUpdateTicketStatusTransportFailureIsWriteOutcomeUnknown(t *testing.T
 		_ = c.Close()
 	}))
 	t.Cleanup(server.Close)
-	conn, err := NewK3GTicketingConnector(K3GTicketingConfig{BaseURL: server.URL, Token: "t"})
+	conn, err := NewK3GTicketingConnector(K3GTicketingConfig{BaseURL: server.URL, Token: "t", Client: testCRMClient})
 	if err != nil {
 		t.Fatalf("NewK3GTicketingConnector: %v", err)
 	}

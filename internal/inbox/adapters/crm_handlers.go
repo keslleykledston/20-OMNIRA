@@ -93,6 +93,7 @@ type CRMHandlers struct {
 	// consulted for authorization; never able to influence the ticket
 	// Result/HTTP response — see CreateTicket's best-effort hook.
 	evidenceStore crmevidenceports.EvidenceStore
+	crmContext    crmContextReader
 }
 
 // NewCRMHandlers — cria novo CRM handler.
@@ -589,6 +590,8 @@ type externalTicketCreateRequest struct {
 	SelectedCustomerExternalID string `json:"selected_customer_external_id"`
 	Subject                    string `json:"subject"`
 	Description                string `json:"description"`
+	// ServiceCaseID (optional) opens the ticket of ONE demand of the conversation (K3G-CRM-INTEGRATION.md): same flow, its own local ticket.
+	ServiceCaseID string `json:"service_case_id,omitempty"`
 }
 
 // externalTicketCreateResponse is the smallest provider-neutral success
@@ -681,12 +684,22 @@ func (h *CRMHandlers) CreateTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var caseID *uuid.UUID
+	if strings.TrimSpace(req.ServiceCaseID) != "" {
+		id, perr := uuid.Parse(strings.TrimSpace(req.ServiceCaseID))
+		if perr != nil {
+			http.Error(w, "invalid service_case_id", http.StatusBadRequest)
+			return
+		}
+		caseID = &id
+	}
 	result, err := h.externalTicketService.CreateExternalTicket(ctx, ticketsapplication.CreateExternalTicketCommand{
 		TenantID: tid, ConversationID: cid, ActorUserID: tc.ActorID,
 		SelectedCustomerExternalID: req.SelectedCustomerExternalID,
 		Subject:                    req.Subject,
 		Description:                req.Description,
 		IdempotencyKey:             r.Header.Get("Idempotency-Key"),
+		ServiceCaseID:              caseID,
 	})
 	if err != nil {
 		failExternalTicketCreate(w, err)
@@ -812,10 +825,22 @@ func failExternalTicketCreate(w http.ResponseWriter, err error) {
 		http.Error(w, "Idempotency-Key was already used with a different request", http.StatusUnprocessableEntity)
 	case errors.Is(err, ticketsapplication.ErrInvalidCommand), errors.Is(err, ticketsapplication.ErrInvalidIdempotencyKey), errors.Is(err, ticketsapplication.ErrInvalidCompany):
 		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, ticketsapplication.ErrCompanyNotLinked):
+		writeProblem(w, http.StatusUnprocessableEntity, "the selected company is not the company this group is linked to", "COMPANY_NOT_LINKED_TO_GROUP")
+	case errors.Is(err, ticketsapplication.ErrCaseNotInConversation):
+		writeProblem(w, http.StatusNotFound, "the demand does not belong to this conversation", "CASE_NOT_IN_CONVERSATION")
+	case errors.Is(err, ticketsapplication.ErrCaseTicketsUnsupported):
+		ticketingUnavailable(w)
 	default:
 		log.Printf("tickets create external: %v", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 	}
+}
+
+func writeProblem(w http.ResponseWriter, status int, msg, code string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(externalTicketProblemResponse{Error: msg, Code: code})
 }
 
 // writeExternalTicketResult maps every non-error Result.Outcome to its HTTP
@@ -1223,4 +1248,117 @@ func (h *CRMHandlers) ListCompanies(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(CompanyListResponse{Items: items})
+}
+
+type crmContextReader interface {
+	GetCRMContext(ctx context.Context, tenantID, conversationID uuid.UUID) (*ticketsapplication.CRMContext, error)
+}
+
+// SetCRMContextService enables GET .../crm/context (K3G-CRM-INTEGRATION.md).
+func (h *CRMHandlers) SetCRMContextService(svc crmContextReader) { h.crmContext = svc }
+
+type crmContextCompanyDTO struct {
+	ExternalID  string `json:"external_id"`
+	Source      string `json:"source"`
+	Primary     bool   `json:"primary"`
+	Name        string `json:"name,omitempty"`
+	CNPJ        string `json:"cnpj,omitempty"`
+	Active      bool   `json:"active"`
+	InDirectory bool   `json:"in_directory"`
+}
+
+type crmContextTicketDTO struct {
+	ExternalTicketID string `json:"external_ticket_id"`
+	Status           string `json:"status"`
+	StatusLabel      string `json:"status_label,omitempty"`
+	Title            string `json:"title,omitempty"`
+}
+
+type crmLocalTicketDTO struct {
+	LocalTicketID    uuid.UUID  `json:"local_ticket_id"`
+	ServiceCaseID    *uuid.UUID `json:"service_case_id,omitempty"`
+	Status           string     `json:"status"`
+	Subject          string     `json:"subject"`
+	Provider         string     `json:"provider,omitempty"`
+	ExternalTicketID string     `json:"external_ticket_id,omitempty"`
+	ExternalStatus   string     `json:"external_status,omitempty"`
+	ExternalLabel    string     `json:"external_status_label,omitempty"`
+	LastSyncedAt     *string    `json:"last_synced_at,omitempty"`
+}
+
+// GetCRMContext — GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/context. The customer of the conversation (by OMNIRA's own
+// links: a group's company, a contact's companies; never a phone), the company's open tickets in the CRM, and the conversation's tickets. A CRM that
+// does not answer yields crm_available=false and the OMNIRA part only: the attendance never depends on it.
+func (h *CRMHandlers) GetCRMContext(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if _, err := authn.FromContext(ctx); err != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if h.crmContext == nil {
+		ticketingUnavailable(w)
+		return
+	}
+	tid, err1 := uuid.Parse(r.PathValue("tenant_id"))
+	cid, err2 := uuid.Parse(r.PathValue("conversation_id"))
+	if err1 != nil || err2 != nil {
+		http.Error(w, "invalid tenant or conversation ID", http.StatusBadRequest)
+		return
+	}
+	cc, err := h.crmContext.GetCRMContext(ctx, tid, cid)
+	switch {
+	case errors.Is(err, ticketsapplication.ErrForbidden):
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	case errors.Is(err, ticketsapplication.ErrConversationNotFound):
+		http.Error(w, "conversation not found", http.StatusNotFound)
+		return
+	case err != nil:
+		log.Printf("crm context: %v", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	toCo := func(c ticketsapplication.CRMContextCompany) crmContextCompanyDTO {
+		return crmContextCompanyDTO{ExternalID: c.ExternalID, Source: c.Source, Primary: c.Primary, Name: c.Name, CNPJ: c.CNPJ, Active: c.Active, InDirectory: c.InDirectory}
+	}
+	out := map[string]any{
+		"crm_configured": cc.CRMConfigured, "crm_available": cc.CRMAvailable, "identification": cc.Identification,
+		"list_supported": cc.ListSupported, "open_total": cc.OpenTotal, "open_truncated": cc.OpenTruncated,
+	}
+	if cc.CRMErrorCode != "" {
+		out["crm_error_code"] = cc.CRMErrorCode
+	}
+	if cc.Company != nil {
+		out["company"] = toCo(*cc.Company)
+	}
+	cands := make([]crmContextCompanyDTO, 0, len(cc.Candidates))
+	for _, c := range cc.Candidates {
+		cands = append(cands, toCo(c))
+	}
+	out["candidates"] = cands
+	open := make([]crmContextTicketDTO, 0, len(cc.OpenTickets))
+	for _, t := range cc.OpenTickets {
+		open = append(open, crmContextTicketDTO{ExternalTicketID: t.ExternalID, Status: t.ExternalStatus, StatusLabel: t.ExternalStatusLabel, Title: t.Title})
+	}
+	out["open_tickets"] = open
+	local := make([]crmLocalTicketDTO, 0, len(cc.LocalTickets))
+	deref := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return *p
+	}
+	for _, l := range cc.LocalTickets {
+		d := crmLocalTicketDTO{LocalTicketID: l.Ticket.ID, ServiceCaseID: l.ServiceCaseID, Status: string(l.Ticket.Status), Subject: l.Ticket.Subject,
+			Provider: deref(l.Ticket.Provider), ExternalTicketID: deref(l.Ticket.ExternalTicketID), ExternalStatus: deref(l.Ticket.ExternalStatus),
+			ExternalLabel: deref(l.Ticket.ExternalStatusLabel)}
+		if l.Ticket.LastSyncedAt != nil {
+			s := l.Ticket.LastSyncedAt.UTC().Format(time.RFC3339)
+			d.LastSyncedAt = &s
+		}
+		local = append(local, d)
+	}
+	out["local_tickets"] = local
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
 }

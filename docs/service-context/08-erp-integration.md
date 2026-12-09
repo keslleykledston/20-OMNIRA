@@ -1,5 +1,7 @@
 # 08 — Integração ERP/CRM
 
+> **Substituído (2026-12-08)** por `docs/architecture/K3G-CRM-INTEGRATION.md`: o pedido de Ordem de Serviço ao ERP (`external-service-orders`, `external-requests`, `OMNIRA_SERVICE_EXTERNAL_ORDERS_ENABLED`) foi removido sem nunca ter sido ligado; registrar no CRM é o fluxo de chamados (com `service_case_id` para a demanda). Mantido como histórico.
+
 ## Princípio (ADR-06)
 
 O **ERP é a fonte de verdade** das ordens de serviço. O OMNIRA guarda **referência, projeção mínima e histórico**; nunca cria OS própria. Nada no núcleo conhece um ERP: a única porta é `ports.ServiceOrderGateway` (+ `CorrelationLookup` opcional), implementada por adaptador por provedor.
