@@ -29,6 +29,17 @@ type SendContext struct {
 	// HeldExternally: an external application holds the conversation (ADR-0048). assigned_to_user_id is NULL for it, which a person's reply would
 	// read as "unassigned"; the reply is refused with its own error instead.
 	HeldExternally bool
+	// Group: this is a WhatsApp group's conversation (ADR-0062). It has no contact, so ToE164 is empty and every path that needs a phone
+	// (bot, notices, external applications, Hub) refuses it as "no channel". GroupChatID is the group's address at the provider
+	// (wa_groups.provider_group_id, "...@g.us").
+	Group       bool
+	GroupChatID string
+	// AllowGroup is set ONLY by the person's composer send (Sender.Compose, Sender.SendMedia) after its own checks: the insert accepts a
+	// group conversation only with it (G2b). Every other writer leaves it false, so the statement keeps refusing a group conversation.
+	AllowGroup bool
+	// ReplyToMessageID, set by the composer when the person quotes a message: it must be a message of the same conversation; the insert
+	// records it in messages.reply_to_message_id and the delivery worker quotes it at the provider.
+	ReplyToMessageID *uuid.UUID
 }
 
 // QueuedMessage is the persisted outbound message returned to the caller.
@@ -59,6 +70,12 @@ type OutboundStore interface {
 	// InsertQueuedTemplate is InsertQueued plus the template record, in the same transaction. body is the rendered text
 	// shown in the inbox; tpl is what the provider receives.
 	InsertQueuedTemplate(ctx context.Context, sender uuid.UUID, in SendContext, body, idempotencyKey, requestHash string, requireAssignee bool, tpl TemplateSend) (msg *QueuedMessage, replayed bool, err error)
+}
+
+// ReplyTargets is implemented by a store that can tell whether a message belongs to a conversation (under the caller's RLS). A store without it
+// cannot record a quote, and a send that quotes is refused (ErrInvalidReply).
+type ReplyTargets interface {
+	MessageInConversation(ctx context.Context, conversationID, messageID uuid.UUID) (bool, error)
 }
 
 // Template is an approved WhatsApp Cloud API template of a connection, as the send use case needs it.

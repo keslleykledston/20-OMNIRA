@@ -5,6 +5,8 @@ import Sidebar from '../components/Sidebar';
 import { waitingAcross } from '../hooks/useHubWaiting';
 import { renderAt, setSession } from './testUtils';
 import { clearActing, setActing } from '../lib/acting';
+import { setSoftSwitch } from '../lib/workspaceContext';
+import { waitingAcrossOperations } from '../lib/workspaceOps';
 
 // The menu item "Conversas" carries the number of conversations waiting for an answer in the instances served through the Hubs (the badge of the approved
 // layout, docs/ux/HUB-LAYOUT-CONTRACT.md). Display only: the number is what the server counted for this person.
@@ -38,7 +40,10 @@ beforeEach(() => {
   companiesByHub = {};
   inboxCalls.length = 0;
 });
-afterEach(() => clearActing());
+afterEach(() => {
+  clearActing();
+  setSoftSwitch(false);
+});
 
 const conversationsLink = () => screen.getAllByRole('link').find((l) => l.getAttribute('href') === '/inbox')!;
 
@@ -96,5 +101,50 @@ describe('Sidebar — the number of conversations waiting, on "Conversas"', () =
     });
     await queryClient.refetchQueries({ queryKey: ['hub-companies-probe'] });
     await waitFor(() => expect(conversationsLink()).not.toHaveAttribute('aria-label'));
+  });
+
+  describe('W5/W6: where the server offers /me/operations, the number is what it counted per operation', () => {
+    const ops = [
+      { key: 'm:a', tenant_id: 'a', tenant_name: 'A', acting: 'member' },
+      { key: 'h:h1:a', tenant_id: 'a', tenant_name: 'A', acting: 'hub:h1', hub_id: 'h1', waiting: 2 },
+      { key: 'h:h2:a', tenant_id: 'a', tenant_name: 'A', acting: 'hub:h2', hub_id: 'h2', waiting: 2 }, // the same instance through a second Hub
+      { key: 'h:h1:b', tenant_id: 'b', tenant_name: 'B', acting: 'hub:h1', hub_id: 'h1', limited: true, waiting: 5 },
+    ];
+    let opsFail = false;
+    const opsCalls: Record<string, unknown>[] = [];
+    const serveOps = () =>
+      vi.mocked(axios.get).mockImplementation(async (url: string, config?: any) => {
+        const u = String(url);
+        if (u.endsWith('/hubs')) return { data: { items: hubsList } };
+        if (u.endsWith('/me/operations')) {
+          opsCalls.push({ ...(config?.params ?? {}) });
+          return opsFail ? Promise.reject({ response: { status: 500 } }) : { data: ops };
+        }
+        if (/\/hubs\/[^/]+\/inbox$/.test(u)) inboxCalls.push({ ...(config?.params ?? {}) });
+        return Promise.reject({ response: { status: 404 } });
+      });
+    beforeEach(() => {
+      opsFail = false;
+      opsCalls.length = 0;
+      setSoftSwitch(true);
+    });
+
+    it('sums the server counts once per instance and never probes the Hubs', async () => {
+      serveOps();
+      renderAt(<Sidebar />);
+      await waitFor(() => expect(conversationsLink()).toHaveAttribute('aria-label', 'Conversas, 7 aguardando resposta'));
+      expect(opsCalls[0]).toMatchObject({ include: 'waiting,limited' });
+      expect(inboxCalls).toHaveLength(0);
+      expect(waitingAcrossOperations(ops)).toBe(7);
+      expect(waitingAcrossOperations(undefined)).toBe(0);
+    });
+
+    it('shows nothing when the read fails (never the last number that was true)', async () => {
+      opsFail = true;
+      serveOps();
+      renderAt(<Sidebar />);
+      await waitFor(() => expect(opsCalls.length).toBeGreaterThan(0));
+      expect(conversationsLink()).not.toHaveAttribute('aria-label');
+    });
   });
 });

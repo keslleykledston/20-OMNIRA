@@ -34,11 +34,12 @@ let pageSize = 100;
 let channelData: Record<string, unknown> | undefined;
 let events: Record<string, unknown>[] = [];
 let timelineDown = false;
+let convExtra: Record<string, unknown> = {};
 function serve() {
   vi.mocked(axios.get).mockImplementation(async (url: string, config?: any) => {
     if (channelData && (url as string).endsWith(`/inbox/conversations/${CONV}/channel`)) return { data: channelData };
     if ((url as string).endsWith(`/inbox/conversations/${CONV}`)) {
-      return { data: { id: CONV, contact_name: 'Maria', contact_phone: '+5511999990000', status: 'active', assigned_to_user_id: assignedTo } };
+      return { data: { id: CONV, contact_name: 'Maria', contact_phone: '+5511999990000', status: 'active', assigned_to_user_id: assignedTo, ...convExtra } };
     }
     if ((url as string).endsWith('/messages')) {
       const newestFirst = [...thread].sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -65,6 +66,7 @@ beforeEach(() => {
   channelData = undefined;
   events = [];
   timelineDown = false;
+  convExtra = {};
   Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 1000 });
   Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 400 });
 });
@@ -378,5 +380,65 @@ describe('ChatPane — the 24 h window says how long is left (UX audit M6)', () 
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('ChatPane — answering a WhatsApp group (ADR-0062 G2b)', () => {
+  const group = { conversation_kind: 'group', group_name: 'Grupo NOC', contact_name: 'Grupo NOC' };
+  const waha = { channel_connection_id: 'l-1', provider: 'waha', can_send_text: true, can_send_media: false, window_required: false, window_open: true, group: true, group_send_supported: true };
+
+  it('offers the ordinary composer, labelled "Responder ao grupo", and quotes the message being answered', async () => {
+    const user = userEvent.setup();
+    convExtra = group;
+    channelData = waha;
+    thread = [msg('q', 10, { author_name: 'Rafael', body: 'o link caiu' })];
+    serve();
+    vi.mocked(axios.post).mockResolvedValue({ data: {} });
+    renderAt(<ChatPane conversationId={CONV} />);
+    await screen.findByText('o link caiu');
+    expect(await screen.findByText(/Responder ao grupo/)).toBeInTheDocument();
+    expect(screen.queryByText(/não envia mensagens a grupos/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Responder a esta mensagem de Rafael' }));
+    expect(screen.getByText(/Respondendo a/)).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText('Escreva uma resposta...'), 'já estamos verificando{Enter}');
+    await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
+    const [url, body, config] = vi.mocked(axios.post).mock.calls[0] as [string, any, any];
+    expect(url).toMatch(/inbox\/conversations\/conv-1\/messages$/);
+    expect(body).toEqual({ text: 'já estamos verificando', reply_to_message_id: 'q' });
+    expect(config.headers['Idempotency-Key']).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText(/Respondendo a/)).not.toBeInTheDocument());
+  });
+
+  it('keeps the notice instead of the composer when the line cannot send to groups (Cloud API)', async () => {
+    convExtra = group;
+    channelData = { ...waha, provider: 'meta_cloud', can_send_text: false, group_send_supported: false };
+    thread = [msg('q', 10, { author_name: 'Rafael', body: 'o link caiu' })];
+    serve();
+    renderAt(<ChatPane conversationId={CONV} />);
+    expect(await screen.findByText(/Esta linha \(WhatsApp Cloud API\) não envia mensagens a grupos/)).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('Escreva uma resposta...')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Responder a esta mensagem/ })).not.toBeInTheDocument();
+  });
+
+  it('says it plainly when the server refuses the group (group_send_unsupported)', async () => {
+    const user = userEvent.setup();
+    convExtra = group;
+    channelData = waha;
+    thread = [msg('q', 10)];
+    serve();
+    vi.mocked(axios.post).mockRejectedValue({ response: { status: 422, data: 'group_send_unsupported: this channel cannot send to WhatsApp groups' } });
+    renderAt(<ChatPane conversationId={CONV} />);
+    await screen.findByText('texto q');
+    await user.type(await screen.findByPlaceholderText('Escreva uma resposta...'), 'oi{Enter}');
+    expect(await screen.findByText(/Esta linha não envia mensagens a grupos/)).toBeInTheDocument();
+  });
+
+  it('a private conversation keeps "Responder ao contato" and no reply action', async () => {
+    channelData = { ...waha, group: false, group_send_supported: false };
+    thread = [msg('a', 10)];
+    serve();
+    renderAt(<ChatPane conversationId={CONV} />);
+    expect(await screen.findByText(/Responder ao contato/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Responder a esta mensagem/ })).not.toBeInTheDocument();
   });
 });

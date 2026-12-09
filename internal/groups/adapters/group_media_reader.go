@@ -14,7 +14,8 @@ import (
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 )
 
-// GroupMediaReader serves a group's cleared image/PDF to a member with group.read. Runs inside the
+// GroupMediaReader serves a group's cleared image/PDF to a member with group.read (ADR-0062 G3/G3b: also when the file was downloaded by the
+// inbox pipeline for a message stored in its conversation). Runs inside the
 // REQUEST'S tenant session (RLS decides which row exists), same shape as internal/media/adapters.Reader for
 // 1:1 — only ever opens the SAME shared clean area, never quarantine, never another tenant's file.
 type GroupMediaReader struct {
@@ -31,9 +32,22 @@ func (r *GroupMediaReader) Open(ctx context.Context, tenantID, groupMessageID uu
 	var status, mime, sha string
 	var size int64
 	var purged bool
+	// ADR-0062 G3/G3b (group_twin.go): groupMessageID is a group_message_log id. A capture row: the group pipeline's file. A conversation
+	// message: the inbox pipeline's file, else (history copied into the conversation) the file of its promoted capture row. At most one exists;
+	// all live in the same clean area, keyed by their own row id.
 	err := platformdb.QuerierFromContext(ctx, r.pool).QueryRow(ctx, `
-		SELECT id, status, mime, size_bytes, sha256, file_purged_at IS NOT NULL
-		FROM wa_group_message_media WHERE tenant_id=$1 AND group_message_id=$2`, tenantID, groupMessageID).
+		SELECT id, status, mime, size_bytes, sha256, purged FROM (
+		  SELECT 1 AS pref, id, status, mime, size_bytes, sha256, file_purged_at IS NOT NULL AS purged
+		  FROM wa_group_message_media WHERE tenant_id=$1 AND group_message_id=$2
+		  UNION ALL
+		  SELECT 2, mm.id, mm.status, mm.mime, mm.size_bytes, mm.sha256, mm.file_purged_at IS NOT NULL
+		  FROM messages m JOIN message_media mm ON mm.tenant_id = m.tenant_id AND mm.message_id = m.id
+		  WHERE m.tenant_id=$1 AND m.id=$2 AND m.in_group_conversation
+		  UNION ALL
+		  SELECT 3, pm.id, pm.status, pm.mime, pm.size_bytes, pm.sha256, pm.file_purged_at IS NOT NULL
+		  FROM wa_group_messages p JOIN wa_group_message_media pm ON pm.tenant_id = p.tenant_id AND pm.group_message_id = p.id
+		  WHERE p.tenant_id=$1 AND p.message_id=$2
+		) media ORDER BY pref LIMIT 1`, tenantID, groupMessageID).
 		Scan(&id, &status, &mime, &size, &sha, &purged)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, mediaports.ErrMediaNotFound

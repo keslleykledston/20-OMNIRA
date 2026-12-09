@@ -1,7 +1,8 @@
 import { test, expect, Page } from '@playwright/test';
-import { startSmtpSink, SmtpSink } from './smtp-sink';
+import { mailpitSink, startSmtpSink, SmtpSink } from './smtp-sink';
 
-// Real stack (scripts/e2e-inbox.sh): the API is configured with SMTP pointing at this spec's sink.
+// Real stack (scripts/e2e-inbox.sh): the API is configured with SMTP pointing at this spec's sink. In the compose clean room
+// (scripts/cleanroom-compose.sh) the API sends to the compose Mailpit instead and E2E_MAILPIT_URL says where to read it.
 const SMTP_PORT = Number(process.env.E2E_SMTP_PORT || 12525);
 const WEB = process.env.E2E_BASE_URL || 'http://127.0.0.1:4173';
 const API = process.env.E2E_API_URL || 'http://127.0.0.1:28961';
@@ -12,7 +13,7 @@ test.describe.configure({ mode: 'serial' });
 
 let sink: SmtpSink;
 test.beforeAll(async () => {
-  sink = await startSmtpSink(SMTP_PORT);
+  sink = process.env.E2E_MAILPIT_URL ? await mailpitSink(process.env.E2E_MAILPIT_URL) : await startSmtpSink(SMTP_PORT);
 });
 test.afterAll(async () => {
   await sink?.close();

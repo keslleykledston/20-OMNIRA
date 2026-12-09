@@ -46,6 +46,9 @@ func (v Visibility) Conversation(alias string, args *Args) string {
 		alias + ".tenant_id = " + t,
 		alias + ".internal_user_id IS NULL",
 		alias + ".conversation_kind <> 'internal'",
+		// GROUPCONV.1: a WhatsApp group's conversation is never shown to an external application (it has no contact either; said explicitly here)
+		alias + ".wa_group_id IS NULL",
+		alias + ".conversation_kind <> 'group'",
 		"EXISTS (SELECT 1 FROM contacts vc WHERE vc.tenant_id = " + alias + ".tenant_id AND vc.id = " + alias + ".contact_id AND vc.kind NOT IN ('internal', 'spam'))",
 	}
 	if len(v.QueueIDs) > 0 {

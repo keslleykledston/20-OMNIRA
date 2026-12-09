@@ -6,7 +6,10 @@
 # release. See docs/operations/PILOT-RUNBOOK.md for rollback and the
 # forward-only migration policy.
 #
-# Usage: scripts/deploy.sh
+# Builds ON THIS HOST. The K3G production host builds elsewhere and loads the images (docker save/load): that procedure is in
+# docs/architecture/DEPLOYMENT-NGINX.md; this script is the single-host variant of the same steps.
+#
+# Usage: scripts/deploy.sh            (SMOKE_APP_URL / SMOKE_ISSUER_URL override the public smoke targets)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -16,9 +19,8 @@ echo "== deploy starting: $SHA ($(date -u +%FT%TZ))"
 echo "== checking working tree is clean"
 # Images are tagged by commit SHA — deploying a dirty tree would tag
 # uncommitted changes as if they were that exact commit, making the tag a
-# lie. docker-compose.override.yml is the one known machine-local exception
-# (never committed, never should be).
-DIRTY=$(git status --porcelain | grep -v '^?? docker-compose\.override\.yml$' || true)
+# lie. Host-specific compose files are listed in COMPOSE_FILE (.env) and versioned (deploy/compose/).
+DIRTY=$(git status --porcelain || true)
 if [ -n "$DIRTY" ]; then
   echo "refusing to deploy: working tree is not clean" >&2
   echo "$DIRTY" >&2
@@ -45,6 +47,10 @@ done
 echo "== validating compose config"
 docker compose config >/dev/null
 
+echo "== preflight: infrastructure passwords, the new api/worker would start with this .env, the database role is not privileged"
+scripts/production-preflight.sh
+scripts/production-preflight.sh --db
+
 echo "== applying migrations (forward only — never migrate down here)"
 docker compose up migrate
 
@@ -66,9 +72,9 @@ for svc in omnira-api omnira-worker omnira-web; do
 done
 
 echo "== public smoke"
-curl -sf -o /dev/null https://omnira.devops.k3gsolutions.com.br/ \
+curl -sf -o /dev/null "${SMOKE_APP_URL:-https://omnira.k3gsolutions.com.br/}" \
   || { echo "public app FAILED" >&2; exit 1; }
-curl -sf -o /dev/null https://auth.devops.k3gsolutions.com.br/realms/omnira/.well-known/openid-configuration \
+curl -sf -o /dev/null "${SMOKE_ISSUER_URL:-https://auth.omnira.k3gsolutions.com.br/realms/omnira}/.well-known/openid-configuration" \
   || { echo "public auth issuer FAILED" >&2; exit 1; }
 
 echo "== deploy OK: $SHA"

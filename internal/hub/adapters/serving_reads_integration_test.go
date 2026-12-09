@@ -141,7 +141,7 @@ func TestDelegatedContactAndMediaInheritTheContractsQueueScope(t *testing.T) {
 		want  seen
 	}{
 		{"no scope: everything", func() {
-			w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}' WHERE id = $1`, w.contract["A"])
+			w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}' WHERE id = $1`, w.contract["A"])
 		}, seen{3, 3, 1, 2, 1, 2}},
 		{"queue 1 only", func() { w.queueScope("A", w.queue1["A"]) }, seen{1, 1, 1, 1, 1, 1}},
 		{"queue 2 only", func() { w.queueScope("A", w.queue2["A"]) }, seen{1, 1, 1, 1, 0, 1}},
@@ -218,7 +218,7 @@ func TestOneHubNeverReadsWhatAnotherHubsAgentsMay(t *testing.T) {
 	hub2 := uuid.New()
 	w.exec(`INSERT INTO service_hubs(id, name) VALUES($1, $2)`, hub2, "Other "+hub2.String()[:8])
 	contract2 := uuid.New()
-	w.exec(`INSERT INTO hub_tenant_service_contracts(id, hub_id, tenant_id, valid_from, delegable_permissions) VALUES($1,$2,$3, now() - interval '1 day', ARRAY['contact.read'])`, contract2, hub2, w.tenant["A"])
+	w.exec(`INSERT INTO hub_tenant_service_contracts(id, hub_id, tenant_id, valid_from, delegable_permissions, service_scope) VALUES($1,$2,$3, now() - interval '1 day', ARRAY['contact.read'], '{"queues":"all"}')`, contract2, hub2, w.tenant["A"])
 	agent2 := w.user("agent2")
 	w.exec(`INSERT INTO hub_memberships(hub_id, user_id, role_id) VALUES($1,$2,$3)`, hub2, agent2, w.roleHubAgent)
 	w.exec(`INSERT INTO effective_access_grants(hub_id, user_id, tenant_id, service_contract_id, valid_from, permissions) VALUES($1,$2,$3,$4, now() - interval '1 day', ARRAY['contact.read','media.read'])`, hub2, agent2, w.tenant["A"], contract2)
@@ -417,7 +417,7 @@ func TestDelegatedPilotRoutesThroughTheRealHandlers(t *testing.T) {
 		if code, _, _ := api.get(agent, base+"/contacts/"+contactA.String(), hub); code != 404 {
 			t.Errorf("empty allow-list, contact: %d, want 404", code)
 		}
-		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}' WHERE id = $1`, w.contract["A"])
+		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}' WHERE id = $1`, w.contract["A"])
 	})
 
 	t.Run("the media path variant (an <img> cannot send the header) is the same door", func(t *testing.T) {

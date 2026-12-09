@@ -4,7 +4,6 @@ package gatewaytest
 
 import (
 	"context"
-	"fmt"
 	"sync"
 	"time"
 
@@ -116,93 +115,11 @@ func (f *Fake) Get(ctx context.Context, t, id string) (*domain.Snapshot, error) 
 	return &r, nil
 }
 
-func (f *Fake) CreateServiceOrder(ctx context.Context, req ports.CreateOrderRequest) (*domain.Snapshot, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, &ports.GatewayError{Kind: ports.GatewayUnknown, Class: "timeout", Err: err}
-	}
-	f.mu.Lock()
-	f.CreateCalls++
-	mode := f.Mode
-	down := f.Down
-	hook := f.OnCall
-	f.mu.Unlock()
-	if hook != nil {
-		hook()
-	}
-	select {
-	case f.Called <- struct{}{}:
-	default:
-	}
-	if down {
-		return nil, &ports.GatewayError{Kind: ports.GatewayUnknown, Class: "timeout"}
-	}
-	switch mode {
-	case Reject:
-		return nil, &ports.GatewayError{Kind: ports.GatewayRejected, Class: "invalid_customer"}
-	case Panic:
-		panic("adapter crashed")
-	case DropRequest:
-		return nil, &ports.GatewayError{Kind: ports.GatewayUnknown, Class: "timeout"}
-	case Hang:
-		select {
-		case <-f.release:
-		case <-ctx.Done():
-			return nil, &ports.GatewayError{Kind: ports.GatewayUnknown, Class: "timeout", Err: ctx.Err()}
-		}
-	}
-	f.mu.Lock()
-	f.next++
-	id := fmt.Sprintf("%d", 1000+f.next)
-	t := f.Clock().UTC()
-	snap := domain.Snapshot{ExternalType: domain.ExternalTypeServiceOrder, ExternalID: id, DisplayRef: "OS " + id, ExternalStatus: "Aberta", StatusClass: domain.StatusOpen, UpdatedAt: &t, CorrelationKey: req.CorrelationKey}
-	f.records[key(snap.ExternalType, id)] = snap
-	f.byCorr[req.CorrelationKey] = key(snap.ExternalType, id)
-	f.mu.Unlock()
-	if mode == LoseAnswer {
-		return nil, &ports.GatewayError{Kind: ports.GatewayUnknown, Class: "timeout"}
-	}
-	if f.WrongAnswer {
-		return &domain.Snapshot{ExternalType: "customer", ExternalID: "wrong-" + id, StatusClass: domain.StatusOpen}, nil
-	}
-	if f.WrongCorrelation {
-		snap.CorrelationKey = "another-request-" + req.CorrelationKey
-	}
-	return &snap, nil
-}
-
-// lookupFake exposes the optional capability only when Lookup is on.
-type lookupFake struct{ *Fake }
-
-func (l lookupFake) FindByCorrelation(ctx context.Context, corr string) (*domain.Snapshot, error) {
-	l.mu.Lock()
-	k, ok := l.byCorr[corr]
-	down := l.Down
-	r := l.records[k]
-	if l.WrongAnswer && ok {
-		r = domain.Snapshot{ExternalType: "customer", ExternalID: "wrong", StatusClass: domain.StatusOpen}
-	}
-	if l.WrongCorrelation && ok {
-		r.CorrelationKey = "another-request-" + corr
-	}
-	l.mu.Unlock()
-	if down {
-		return nil, &ports.GatewayError{Kind: ports.GatewayUnknown, Class: "timeout"}
-	}
-	if !ok {
-		return nil, &ports.GatewayError{Kind: ports.GatewayNotFound, Class: "not_found"}
-	}
-	return &r, nil
-}
-
-// Resolver hands the fake to every integration (the tests seed the integrations of the company).
 type Resolver struct{ F *Fake }
 
 func (r Resolver) Resolve(ctx context.Context, tenantID, integrationID uuid.UUID) (ports.ServiceOrderGateway, error) {
 	r.F.mu.Lock()
 	r.F.ResolvedFor = append(r.F.ResolvedFor, [2]uuid.UUID{tenantID, integrationID})
 	r.F.mu.Unlock()
-	if r.F.Lookup {
-		return lookupFake{r.F}, nil
-	}
 	return r.F, nil
 }

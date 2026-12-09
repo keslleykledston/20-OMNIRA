@@ -46,6 +46,87 @@ type AIIntegrationHandler struct {
 	geminiBase string
 	now        func() time.Time
 	usage      UsageSummarizer
+	budget     PlatformAIBudget
+}
+
+// PlatformAIBudget is the organization's view of the PLATFORM AI budget (simp/ai-cost): its limits and usage, read in the
+// caller's session (RLS), and its own limit, never above the operator's ceiling.
+type PlatformAIBudget interface {
+	TenantOverview(ctx context.Context, tenantID uuid.UUID, now time.Time) (aiusage.TenantOverview, error)
+	SetTenantLimit(ctx context.Context, actor, tenantID uuid.UUID, period aiusage.Period, tokens *int64, costUSD *float64) error
+}
+
+// WithPlatformBudget enables GET .../integrations/ai/budget and PUT .../integrations/ai/budget/limits.
+func (h *AIIntegrationHandler) WithPlatformBudget(b PlatformAIBudget) *AIIntegrationHandler {
+	h.budget = b
+	return h
+}
+
+// aiBudgetNotice: the costs are internal estimates, not the provider's invoice.
+const aiBudgetNotice = "Consumo da IA da plataforma (copiloto, resumos, fluxos, grupos). Custos são estimativas internas da OMNIRA a partir " +
+	"dos tokens informados pelo provedor e dos preços cadastrados pelo operador; não são o valor faturado. Sem preço cadastrado, o custo é desconhecido. " +
+	"Ao atingir o limite, as funções de IA param até o próximo período e o restante do atendimento continua funcionando. Períodos em UTC."
+
+// Budget: GET /tenants/{tenant_id}/integrations/ai/budget
+func (h *AIIntegrationHandler) Budget(w http.ResponseWriter, r *http.Request) {
+	tc, ok := h.authorize(w, r)
+	if !ok {
+		return
+	}
+	if h.budget == nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	ov, err := h.budget.TenantOverview(r.Context(), tc.TenantID, h.now())
+	if err != nil {
+		http.Error(w, "failed to read the AI budget", http.StatusInternalServerError)
+		return
+	}
+	if ov.Limits == nil {
+		ov.Limits = []aiusage.Limit{}
+	}
+	writeAIJSON(w, http.StatusOK, map[string]any{"budget": ov, "notice": aiBudgetNotice})
+}
+
+type aiBudgetLimitRequest struct {
+	Period     string   `json:"period"`
+	MaxTokens  *int64   `json:"max_tokens"`
+	MaxCostUSD *float64 `json:"max_cost_usd"`
+}
+
+// PutBudgetLimit: PUT /tenants/{tenant_id}/integrations/ai/budget/limits — the organization's own limit (both null removes it).
+// The tenant comes from the path resolved by the server's tenant session, never from the body.
+func (h *AIIntegrationHandler) PutBudgetLimit(w http.ResponseWriter, r *http.Request) {
+	tc, ok := h.authorize(w, r)
+	if !ok {
+		return
+	}
+	if h.budget == nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	var req aiBudgetLimitRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	err := h.budget.SetTenantLimit(r.Context(), tc.ActorID, tc.TenantID, aiusage.Period(req.Period), req.MaxTokens, req.MaxCostUSD)
+	switch {
+	case err == nil:
+	case errors.Is(err, aiusage.ErrAboveCeiling):
+		http.Error(w, "the limit is above the ceiling set by the platform operator", http.StatusUnprocessableEntity)
+		return
+	case errors.Is(err, aiusage.ErrInvalidLimit):
+		http.Error(w, "invalid value", http.StatusBadRequest)
+		return
+	case errors.Is(err, aiusage.ErrNotOperator):
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	default:
+		http.Error(w, "failed to save the limit", http.StatusInternalServerError)
+		return
+	}
+	h.Budget(w, r)
 }
 
 // UsageSummarizer reads the month's AI usage of a tenant (ADR-0017 Wave 10) inside the caller's session.

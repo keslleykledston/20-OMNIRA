@@ -74,7 +74,7 @@ func (s *Store) MessagesAfter(ctx context.Context, tenantID, groupID uuid.UUID, 
 	}
 	args = append(args, limit)
 	rows, err := s.q(ctx).Query(ctx, `SELECT id, provider_message_id, author_name, from_me, message_type, body, sent_at, created_at
-		FROM wa_group_messages WHERE `+where+` ORDER BY created_at, id LIMIT $`+fmt.Sprint(len(args)), args...)
+		FROM group_message_log WHERE `+where+` ORDER BY created_at, id LIMIT $`+fmt.Sprint(len(args)), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -95,15 +95,15 @@ func (s *Store) CountMessagesAfter(ctx context.Context, tenantID, groupID uuid.U
 	var oldest *time.Time
 	var err error
 	if afterAt == nil {
-		err = s.q(ctx).QueryRow(ctx, `SELECT count(*), min(created_at) FROM wa_group_messages WHERE tenant_id = $1 AND group_id = $2 AND created_at <= now() - interval '20 seconds'`, tenantID, groupID).Scan(&n, &oldest)
+		err = s.q(ctx).QueryRow(ctx, `SELECT count(*), min(created_at) FROM group_message_log WHERE tenant_id = $1 AND group_id = $2 AND created_at <= now() - interval '20 seconds'`, tenantID, groupID).Scan(&n, &oldest)
 	} else {
-		err = s.q(ctx).QueryRow(ctx, `SELECT count(*), min(created_at) FROM wa_group_messages WHERE tenant_id = $1 AND group_id = $2 AND created_at > $3 AND created_at <= now() - interval '20 seconds'`, tenantID, groupID, *afterAt).Scan(&n, &oldest)
+		err = s.q(ctx).QueryRow(ctx, `SELECT count(*), min(created_at) FROM group_message_log WHERE tenant_id = $1 AND group_id = $2 AND created_at > $3 AND created_at <= now() - interval '20 seconds'`, tenantID, groupID, *afterAt).Scan(&n, &oldest)
 	}
 	return n, oldest, err
 }
 
 func (s *Store) MessageKeys(ctx context.Context, tenantID, groupID uuid.UUID, from, to time.Time) (map[string]bool, error) {
-	rows, err := s.q(ctx).Query(ctx, `SELECT author_name, sent_at, body FROM wa_group_messages WHERE tenant_id = $1 AND group_id = $2 AND sent_at BETWEEN $3 AND $4`, tenantID, groupID, from, to)
+	rows, err := s.q(ctx).Query(ctx, `SELECT author_name, sent_at, body FROM group_message_log WHERE tenant_id = $1 AND group_id = $2 AND sent_at BETWEEN $3 AND $4`, tenantID, groupID, from, to)
 	if err != nil {
 		return nil, err
 	}

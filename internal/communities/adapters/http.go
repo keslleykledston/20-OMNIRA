@@ -36,11 +36,6 @@ var operationalTypes = map[string]bool{
 type Handler struct {
 	pool  *pgxpool.Pool
 	audit auditports.AuditEventRepository
-	// routingEngineEnabled mirrors OMNIRA_ROUTING_ENGINE_ENABLED (ADR-0044): threaded into the same
-	// inboxadapters.PostgresInboundStore.WithEngineRouting the inbound webhook path uses, so a
-	// manually-opened attendance (OpenAttendanceFromGroup) is routed/SLA'd exactly like any other new
-	// conversation — never a second, drifting copy of that decision.
-	routingEngineEnabled bool
 	// classifier is nil unless OMNIRA_OPERATIONAL_COMMUNITIES_AI_CLASSIFY_ENABLED wired one in main.go —
 	// GenerateSuggestions answers 503 while it is nil, never a half-configured attempt to call a model.
 	classifier AIClassifier
@@ -48,11 +43,6 @@ type Handler struct {
 
 func NewHandler(pool *pgxpool.Pool, audit auditports.AuditEventRepository) *Handler {
 	return &Handler{pool: pool, audit: audit}
-}
-
-func (h *Handler) WithRoutingEngine(enabled bool) *Handler {
-	h.routingEngineEnabled = enabled
-	return h
 }
 
 func (h *Handler) WithClassifier(c AIClassifier) *Handler {

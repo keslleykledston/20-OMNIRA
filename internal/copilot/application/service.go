@@ -1,0 +1,440 @@
+// Package application: the Copilot use cases. See ports.go for the boundaries and tools.go for what the assistant may ask for.
+package application
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	aiports "github.com/omnira/omnira/internal/ai/ports"
+	"github.com/omnira/omnira/internal/aiusage"
+	"github.com/omnira/omnira/internal/copilot/domain"
+	"github.com/omnira/omnira/internal/platform/untrusted"
+)
+
+const (
+	maxQuestionRunes = 2000
+	historyTurns     = 10
+	feature          = "copilot_chat"
+	toolTimeout      = 25 * time.Second
+)
+
+// Service answers the agent's private questions and handles the proposals the assistant prepared.
+type Service struct {
+	store   Store
+	backend Backend
+	chat    aiports.ChatGenerator // nil: the assistant is unavailable (disabled, no provider, no budget guard)
+	exec    Executor              // nil: proposals other than a reply draft cannot be confirmed yet
+	tools   map[string]tool
+	maxOut  int
+	now     func() time.Time
+	enabled bool
+
+	mu       sync.Mutex
+	inflight map[uuid.UUID]struct{}
+}
+
+func NewService(store Store, backend Backend, chat aiports.ChatGenerator, enabled bool, maxOutputTokens int) *Service {
+	if maxOutputTokens <= 0 {
+		maxOutputTokens = 900
+	}
+	return &Service{store: store, backend: backend, chat: chat, tools: buildTools(), maxOut: maxOutputTokens, now: time.Now, enabled: enabled}
+}
+
+// WithExecutor enables confirming proposals that write (notes, tickets).
+func (s *Service) WithExecutor(e Executor) *Service { s.exec = e; return s }
+
+// Status is what the panel needs to say whether the assistant can answer.
+type Status string
+
+const (
+	StatusOK          Status = "ok"
+	StatusDisabled    Status = "disabled"
+	StatusUnavailable Status = "unavailable"
+)
+
+func (s *Service) Status() Status {
+	switch {
+	case !s.enabled:
+		return StatusDisabled
+	case s.chat == nil:
+		return StatusUnavailable
+	}
+	return StatusOK
+}
+
+// AskInput is one question. TenantID/UserID/ConversationID come from the authenticated request; the company is validated by the backend against the
+// conversation's own companies (never trusted as given).
+type AskInput struct {
+	Env
+	Text      string
+	RequestID string
+}
+
+type Answer struct {
+	Session   domain.Session
+	Message   domain.Message
+	Proposals []domain.Proposal
+	Replayed  bool
+}
+
+func cleanQuestion(q string) (string, error) {
+	q = untrusted.SanitizeDerivedText(q)
+	q = strings.TrimSpace(q)
+	if q == "" || utf8.RuneCountInString(q) > maxQuestionRunes {
+		return "", ErrBadRequest
+	}
+	return q, nil
+}
+
+// Ask runs one question: history, the bounded tool loop, citation checking, and one transaction storing question, answer and proposals. No database
+// session is open while the model thinks (the Store opens a short one per call).
+func (s *Service) Ask(ctx context.Context, in AskInput) (*Answer, error) {
+	switch s.Status() {
+	case StatusDisabled:
+		return nil, ErrDisabled
+	case StatusUnavailable:
+		return nil, ErrUnavailable
+	}
+	q, err := cleanQuestion(in.Text)
+	if err != nil || len(in.RequestID) < 8 || len(in.RequestID) > 64 {
+		return nil, ErrBadRequest
+	}
+	if in.CompanyID != "" {
+		if err := s.backend.CompanyAllowed(ctx, in.Env); err != nil {
+			return nil, err
+		}
+	}
+	sess, err := s.store.EnsureSession(ctx, in.TenantID, in.UserID, in.ConversationID)
+	if err != nil {
+		return nil, err
+	}
+	if prev, props, err := s.store.Answered(ctx, sess, in.RequestID); err != nil {
+		return nil, err
+	} else if prev != nil {
+		return &Answer{Session: sess, Message: *prev, Proposals: props, Replayed: true}, nil
+	}
+	// one question at a time per person: a second tab or a retry storm cannot pile model calls and connections up
+	if !s.acquire(in.UserID) {
+		return nil, ErrBusy
+	}
+	defer s.release(in.UserID)
+	hist, err := s.store.History(ctx, sess, in.CompanyID, historyTurns)
+	if err != nil {
+		return nil, err
+	}
+
+	acc := &answerState{consulted: map[string]domain.Source{}, now: s.now}
+	turns := make([]aiports.ChatTurn, 0, len(hist)+8)
+	for _, m := range hist {
+		role := aiports.ChatRoleUser
+		if m.Role == domain.RoleAssistant {
+			role = aiports.ChatRoleModel
+		}
+		turns = append(turns, aiports.ChatTurn{Role: role, Text: m.Text})
+	}
+	turns = append(turns, aiports.ChatTurn{Role: aiports.ChatRoleUser, Text: q})
+
+	decls := toolDecls(s.tools)
+	var final string
+	for iter := 0; ; iter++ {
+		req := aiports.ChatRequest{System: systemPrompt, Turns: turns, MaxOutputTokens: s.maxOut, TenantID: in.TenantID, Feature: feature}
+		if iter < maxToolIterations {
+			req.Tools = decls
+		} else {
+			// the budget of rounds is over: ask for the answer with what was gathered
+			turns = append(turns, aiports.ChatTurn{Role: aiports.ChatRoleUser, Text: "Responda agora ao agente com o que já foi consultado, indicando o que não foi possível verificar."})
+			req.Turns = turns
+		}
+		resp, cerr := s.chat.Chat(ctx, req)
+		if cerr != nil {
+			return nil, mapChatError(cerr)
+		}
+		if len(resp.Calls) == 0 || iter >= maxToolIterations {
+			final = resp.Text
+			break
+		}
+		results := s.runCalls(ctx, in.Env, resp.Calls, acc)
+		turns = append(turns, aiports.ChatTurn{Role: aiports.ChatRoleModel, Text: resp.Text, Calls: resp.Calls}, aiports.ChatTurn{Role: aiports.ChatRoleTool, Results: results})
+	}
+
+	clean, cited, invalid := domain.ResolveCitations(final, acc.consulted)
+	if strings.TrimSpace(clean) == "" {
+		return nil, ErrUnavailable
+	}
+	unc := domain.UncertaintyNone
+	switch {
+	case acc.hits == 0:
+		unc = domain.UncertaintyInsufficient
+	case acc.gaps > 0 || invalid > 0:
+		unc = domain.UncertaintyPartial
+	}
+	domain.SortSources(cited)
+	answer := domain.Message{Role: domain.RoleAssistant, Text: clean, Sources: cited, Uncertainty: unc, CompanyID: in.CompanyID}
+	if answer.Sources == nil {
+		answer.Sources = []domain.Source{}
+	}
+	saved, props, err := s.store.SaveExchange(ctx, sess, in.RequestID, in.CompanyID, q, answer, acc.proposals)
+	if err != nil {
+		return nil, err
+	}
+	return &Answer{Session: sess, Message: saved, Proposals: props}, nil
+}
+
+func mapChatError(err error) error {
+	switch {
+	case errors.Is(err, aiusage.ErrBudgetExceeded):
+		return ErrNoBudget
+	case errors.Is(err, aiports.ErrChatUnsupported), errors.Is(err, aiusage.ErrUnattributed):
+		return ErrUnavailable
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	}
+	log.Printf("copilot: model call failed: %v", err)
+	return ErrUnavailable
+}
+
+// runCalls executes the model's tool calls under the agent's own authority and returns the results for the next turn. A call that is not declared, has bad
+// arguments, or exceeds the limits gets an error RESULT (the model may recover); it never executes.
+func (s *Service) runCalls(ctx context.Context, env Env, calls []aiports.ToolCall, acc *answerState) []aiports.ToolResult {
+	results := make([]aiports.ToolResult, 0, len(calls))
+	for i, c := range calls {
+		res := aiports.ToolResult{CallID: c.ID, Name: c.Name}
+		fail := func(msg string) {
+			b, _ := json.Marshal(map[string]any{"erro": msg})
+			res.Content = b
+		}
+		switch {
+		case i >= maxCallsPerTurn || acc.calls >= maxToolCalls:
+			fail("limite de consultas desta resposta atingido")
+		default:
+			t, ok := s.tools[c.Name]
+			if !ok {
+				fail("ferramenta desconhecida")
+				break
+			}
+			acc.calls++
+			tctx, cancel := context.WithTimeout(ctx, toolTimeout)
+			run, err := t.run(tctx, s, env, c.Args, acc)
+			cancel()
+			if err != nil {
+				if errors.Is(err, errToolBadArgs) {
+					fail("argumentos inválidos")
+				} else {
+					log.Printf("copilot: tool %s failed: %v", c.Name, err)
+					acc.gaps++
+					fail("consulta indisponível no momento")
+				}
+				break
+			}
+			for _, src := range run.sources {
+				acc.note(src, run.empty)
+			}
+			if run.gap {
+				acc.gaps++
+			}
+			b, _ := json.Marshal(run.result)
+			if len(b) > maxResultBytes {
+				b, _ = json.Marshal(map[string]any{"erro": "resultado grande demais; refine a consulta"})
+			}
+			res.Content = b
+		}
+		results = append(results, res)
+	}
+	return results
+}
+
+// ---- reading and clearing the session ----
+
+func (s *Service) Session(ctx context.Context, tenantID, userID, conversationID uuid.UUID) (domain.Session, []domain.Message, []domain.Proposal, error) {
+	sess, err := s.store.EnsureSession(ctx, tenantID, userID, conversationID)
+	if err != nil {
+		return sess, nil, nil, err
+	}
+	msgs, props, err := s.store.Snapshot(ctx, sess, 60)
+	return sess, msgs, props, err
+}
+
+// SessionID returns (creating when needed) the id of this agent's session for the conversation, so a caller can refuse a stale client before paying for an answer.
+func (s *Service) SessionID(ctx context.Context, tenantID, userID, conversationID uuid.UUID) (uuid.UUID, error) {
+	sess, err := s.store.EnsureSession(ctx, tenantID, userID, conversationID)
+	return sess.ID, err
+}
+
+func (s *Service) Clear(ctx context.Context, tenantID, userID, conversationID uuid.UUID) error {
+	sess, err := s.store.EnsureSession(ctx, tenantID, userID, conversationID)
+	if err != nil {
+		return err
+	}
+	return s.store.Clear(ctx, sess)
+}
+
+// ---- proposals ----
+
+func (s *Service) loadProposal(ctx context.Context, e Env, id uuid.UUID) (domain.Session, *domain.Proposal, error) {
+	sess, err := s.store.EnsureSession(ctx, e.TenantID, e.UserID, e.ConversationID)
+	if err != nil {
+		return sess, nil, err
+	}
+	p, err := s.store.GetProposal(ctx, sess, id)
+	if err != nil {
+		return sess, nil, err
+	}
+	if p == nil {
+		return sess, nil, ErrNotFound
+	}
+	if p.State == domain.ProposalProposed && s.now().After(p.ExpiresAt) {
+		_, _ = s.store.Transition(ctx, sess, id, domain.ProposalProposed, domain.ProposalExpired, nil, nil, "")
+		p.State = domain.ProposalExpired
+	}
+	// an execution that never recorded its outcome (the process died) is NOT known to have failed: it becomes uncertain, never retried
+	if p.State == domain.ProposalExecuting && s.now().After(p.ExpiresAt.Add(10*time.Minute)) {
+		_, _ = s.store.Transition(ctx, sess, id, domain.ProposalExecuting, domain.ProposalUncertain, nil, nil, "a execução não registrou o resultado: confira no CRM antes de repetir")
+		p.State = domain.ProposalUncertain
+	}
+	return sess, p, nil
+}
+
+// EditProposal replaces the content of a proposal still waiting for a decision; the hash is recomputed, so a confirmation of the old content is void.
+func (s *Service) EditProposal(ctx context.Context, e Env, id uuid.UUID, payload json.RawMessage) (*domain.Proposal, error) {
+	sess, p, err := s.loadProposal(ctx, e, id)
+	if err != nil {
+		return nil, err
+	}
+	if p.State != domain.ProposalProposed {
+		return nil, ErrProposalState
+	}
+	if err := domain.ValidatePayload(p.Kind, payload); err != nil {
+		return nil, ErrBadRequest
+	}
+	hash, err := domain.Hash(p.Kind, p.CompanyID, p.Visibility, payload)
+	if err != nil {
+		return nil, ErrBadRequest
+	}
+	vis := p.Visibility
+	if p.Kind == domain.ProposalTicketFollowup {
+		var m struct {
+			Private bool `json:"private"`
+		}
+		_ = json.Unmarshal(payload, &m)
+		vis = map[bool]string{true: "private", false: "public"}[m.Private]
+		if hash, err = domain.Hash(p.Kind, p.CompanyID, vis, payload); err != nil {
+			return nil, ErrBadRequest
+		}
+	}
+	ok, err := s.store.Transition(ctx, sess, id, domain.ProposalProposed, domain.ProposalProposed, &Edit{Payload: payload, PayloadHash: hash, Summary: domain.Summarize(p.Kind, payload), Visibility: vis}, nil, "")
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrProposalState
+	}
+	return s.store.GetProposal(ctx, sess, id)
+}
+
+func (s *Service) CancelProposal(ctx context.Context, e Env, id uuid.UUID) error {
+	sess, p, err := s.loadProposal(ctx, e, id)
+	if err != nil {
+		return err
+	}
+	if p.State != domain.ProposalProposed {
+		return ErrProposalState
+	}
+	ok, err := s.store.Transition(ctx, sess, id, domain.ProposalProposed, domain.ProposalCancelled, nil, nil, "")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrProposalState
+	}
+	return nil
+}
+
+// ConfirmProposal runs a proposal after a person confirmed exactly this content (payloadHash). A reply draft executes nothing on the server (the client
+// copies it to the composer). Writes go through the Executor, which re-authorizes; a write whose outcome is unknown is stored as uncertain and never retried.
+func (s *Service) ConfirmProposal(ctx context.Context, e Env, id uuid.UUID, payloadHash string) (*domain.Proposal, error) {
+	sess, p, err := s.loadProposal(ctx, e, id)
+	if err != nil {
+		return nil, err
+	}
+	if p.State != domain.ProposalProposed {
+		return nil, ErrProposalState
+	}
+	if payloadHash != p.PayloadHash {
+		return nil, ErrHashMismatch
+	}
+	// the context the proposal was prepared for must still be this one, and the company must still be one of this conversation's
+	if p.CompanyID != e.CompanyID && !(p.CompanyID == "" && e.CompanyID == "") {
+		return nil, ErrContextChanged
+	}
+	if p.Kind != domain.ProposalReplyDraft && (s.exec == nil || !s.exec.Supports(p.Kind)) {
+		return nil, ErrNotEnabled
+	}
+	if p.Kind != domain.ProposalReplyDraft {
+		if err := s.backend.CompanyAllowed(ctx, e); err != nil {
+			return nil, err
+		}
+	}
+	// the transition is bound to the confirmed content: an edit made meanwhile (another tab) makes it fail instead of running the old text
+	ok, err := s.store.BeginExecution(ctx, sess, id, payloadHash)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrProposalState
+	}
+	if p.Kind == domain.ProposalReplyDraft {
+		_, _ = s.store.Transition(ctx, sess, id, domain.ProposalExecuting, domain.ProposalDone, nil, nil, "")
+		return s.store.GetProposal(ctx, sess, id)
+	}
+	// the write must not be cut half way by a closed browser tab: the outcome is recorded whatever the client does
+	xctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	result, outcome, xerr := s.exec.Execute(xctx, ExecEnv{Env: e, Proposal: *p})
+	to, msg := domain.ProposalDone, ""
+	switch {
+	case outcome == OutcomeUncertain:
+		to, msg = domain.ProposalUncertain, "resultado externo incerto: confira no CRM antes de repetir"
+	case xerr != nil && (errors.Is(xerr, context.DeadlineExceeded) || errors.Is(xerr, context.Canceled)):
+		to, msg = domain.ProposalUncertain, "o tempo esgotou durante a execução: confira no CRM antes de repetir"
+	case outcome == OutcomeFailed || xerr != nil:
+		to = domain.ProposalFailed
+		var ee *ExecError
+		if errors.As(xerr, &ee) {
+			msg = clip(ee.Msg, 280)
+		} else if xerr != nil {
+			log.Printf("copilot: proposal %s failed: %v", id, xerr) // the detail stays in the log; the agent gets a plain sentence
+			msg = "não foi possível executar; confira o chamado no CRM antes de repetir"
+		}
+	}
+	if _, terr := s.store.Transition(xctx, sess, id, domain.ProposalExecuting, to, nil, result, msg); terr != nil {
+		log.Printf("copilot: cannot record the outcome of proposal %s: %v", id, terr)
+	}
+	return s.store.GetProposal(xctx, sess, id)
+}
+
+func (s *Service) acquire(user uuid.UUID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inflight == nil {
+		s.inflight = map[uuid.UUID]struct{}{}
+	}
+	if _, busy := s.inflight[user]; busy {
+		return false
+	}
+	s.inflight[user] = struct{}{}
+	return true
+}
+
+func (s *Service) release(user uuid.UUID) {
+	s.mu.Lock()
+	delete(s.inflight, user)
+	s.mu.Unlock()
+}

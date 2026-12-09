@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,7 +13,12 @@ import (
 	"github.com/omnira/omnira/internal/outbox/domain"
 	"github.com/omnira/omnira/internal/outbox/ports"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
+	"github.com/omnira/omnira/internal/platform/opsmetrics"
 )
+
+// quarantinedTotal makes a quarantine visible: a quarantined event is never published, so whatever it carried
+// (a message delivery, a notification) silently never happens. Alert on any increase (docs/ops/HUB-ALERTS.md).
+var quarantinedTotal = opsmetrics.NewCounter("omnira_outbox_quarantined_total", "Outbox events quarantined as permanently unpublishable", "", "")
 
 // PostgresOutboxRepository — implementação PostgreSQL do OutboxEventRepository.
 type PostgresOutboxRepository struct {
@@ -129,10 +135,14 @@ func (r *PostgresOutboxRepository) FindUnpublished(ctx context.Context, limit in
 		// block the valid events already collected above from publishing.
 		// The row remains in the next batch's WHERE scan and gets retried
 		// (harmless — the same isolation logic applies again).
-		_, _ = platformdb.QuerierFromContext(ctx, r.pool).Exec(ctx,
+		tag, err := platformdb.QuerierFromContext(ctx, r.pool).Exec(ctx,
 			`UPDATE outbox_events SET quarantined_at = now(), quarantine_reason = $2
 			 WHERE id = $1 AND quarantined_at IS NULL`,
 			q.id, q.reason)
+		if err == nil && tag.RowsAffected() == 1 {
+			quarantinedTotal.Inc("")
+			slog.Warn("outbox event quarantined; it will never be published", "outbox_event_id", q.id, "reason", q.reason)
+		}
 	}
 
 	return events, nil

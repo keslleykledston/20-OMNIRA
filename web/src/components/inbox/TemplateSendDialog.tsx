@@ -49,21 +49,26 @@ export function TemplateSendDialog({ open, conversationId, connectionId, contact
   const invalid = picked ? values.some((v) => paramError(v)) : true
 
   const send = useMutation({
-    mutationFn: () => {
+    mutationFn: async (tenantId: string) => {
+      if (getTenantId() !== tenantId) throw new Error('Contexto alterado')
       const sig = `${picked!.id}\n${values.join('\u001f')}`
       if (attempt.current?.sig !== sig) attempt.current = { sig, key: crypto.randomUUID() }
-      return sendTemplate(conversationId, picked!.id, values.map((v) => v.trim()), attempt.current.key)
+      await sendTemplate(conversationId, picked!.id, values.map((v) => v.trim()), attempt.current.key)
+      return tenantId
     },
-    onSuccess: () => {
+    onSuccess: (tenantId) => {
       attempt.current = null
-      const tenantId = getTenantId()
       void queryClient.invalidateQueries({ queryKey: ['inbox-messages', tenantId, conversationId] })
       void queryClient.invalidateQueries({ queryKey: ['conversation-channel', tenantId, conversationId] })
       void queryClient.invalidateQueries({ queryKey: ['inbox-conversations', tenantId] })
-      pick(undefined)
-      onClose()
+      if (getTenantId() === tenantId) {
+        pick(undefined)
+        onClose()
+      }
     },
-    onError: (e) => setError(templateErrorMessage(e)),
+    onError: (e, tenantId) => {
+      if (getTenantId() === tenantId) setError(templateErrorMessage(e))
+    },
   })
 
   return (
@@ -82,7 +87,7 @@ export function TemplateSendDialog({ open, conversationId, connectionId, contact
             disabled={!picked || invalid || send.isPending}
             onClick={() => {
               setTouched(true)
-              if (!invalid) send.mutate()
+              if (!invalid) send.mutate(getTenantId())
             }}
           >
             {send.isPending ? 'Enviando…' : 'Enviar template'}

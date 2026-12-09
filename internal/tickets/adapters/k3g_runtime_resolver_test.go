@@ -14,6 +14,7 @@ import (
 	channelports "github.com/omnira/omnira/internal/channels/ports"
 	"github.com/omnira/omnira/internal/testhelpers"
 	"github.com/omnira/omnira/internal/tickets/ports"
+	"github.com/omnira/omnira/internal/tool/connectors"
 )
 
 // envDBURLs skips the test if the real-Postgres env vars are absent, and
@@ -266,4 +267,43 @@ func TestK3GTicketingRuntimeResolverNoGlobalFallback(t *testing.T) {
 	if !errors.As(err, &resErr) || resErr.Code != ports.ResolutionNoConfiguration {
 		t.Fatalf("err = %v, want ResolutionNoConfiguration (no fallback to another tenant's real connection)", err)
 	}
+}
+
+// Codex review HIGH: a stored base_url that points at the platform's own network (metadata, loopback, private) or plain http never yields a
+// runtime, so no connector ever holds the token for it; a private address works only for the tenant the operator released it for.
+func TestK3GTicketingRuntimeResolverRefusesAnUnsafeBaseURL(t *testing.T) {
+	for _, base := range []string{"https://169.254.169.254", "https://127.0.0.1", "https://10.1.2.3", "http://api.k3gsolutions.com.br"} {
+		t.Run(base, func(t *testing.T) {
+			f, _ := requireAttemptStack(t)
+			resolver, connRepo, credStore := newRuntimeResolverStack(t, f)
+			seedK3GConnection(t, f, connRepo, credStore, map[string]string{"base_url": base, "token": "t"})
+			var resErr *ports.ResolutionError
+			err := f.withSystemSession(t, func(ctx context.Context) error {
+				_, err := resolver.Resolve(ctx, f.tenantID)
+				return err
+			})
+			if !errors.As(err, &resErr) || resErr.Code != ports.ResolutionCredentialInvalid {
+				t.Fatalf("err = %v, want ResolutionCredentialInvalid", err)
+			}
+		})
+	}
+	t.Run("released for this tenant only", func(t *testing.T) {
+		f, _ := requireAttemptStack(t)
+		resolver, connRepo, credStore := newRuntimeResolverStack(t, f)
+		seedK3GConnection(t, f, connRepo, credStore, map[string]string{"base_url": "https://10.1.2.3", "token": "t"})
+		resolver.WithNet(connectors.CRMNet{Private: map[string][]string{f.tenantID.String(): {"10.1.0.0/16"}}})
+		if err := f.withSystemSession(t, func(ctx context.Context) error {
+			_, err := resolver.Resolve(ctx, f.tenantID)
+			return err
+		}); err != nil {
+			t.Fatalf("released: %v", err)
+		}
+		resolver.WithNet(connectors.CRMNet{Private: map[string][]string{uuid.NewString(): {"10.1.0.0/16"}}})
+		if err := f.withSystemSession(t, func(ctx context.Context) error {
+			_, err := resolver.Resolve(ctx, f.tenantID)
+			return err
+		}); err == nil {
+			t.Fatal("a release for another tenant was used")
+		}
+	})
 }

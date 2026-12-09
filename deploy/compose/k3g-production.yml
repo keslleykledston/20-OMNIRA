@@ -1,0 +1,42 @@
+# Host file of the K3G production installation (it was docker-compose.override.yml, auto-loaded by every `docker compose` in the
+# repository, development included). It is now loaded ONLY where the .env says so:
+#   COMPOSE_FILE=docker-compose.yml:deploy/compose/k3g-production.yml
+# Holds only what is specific to that host: name resolution of the public Keycloak through the NPM, the media directory on the host,
+# the time zone and the loopback port of WAHA. Secrets never go here (they live in the .env). See docs/architecture/DEPLOYMENT-NGINX.md.
+services:
+  api:
+    # auth.devops.k3gsolutions.com.br não existe no DNS interno do Docker; sem
+    # isso o container cai no DNS público, mas o hairpin NAT (container ->
+    # bridge -> host -> firewall de borda -> nginx) não volta, e a troca de
+    # token falha com "identity provider unavailable". Apontar direto para o
+    # nginx local (gateway da bridge) e liberar essa sub-rede na allowlist do
+    # vhost (ver /etc/nginx/sites-available/omnira) resolve sem abrir a
+    # allowlist para a internet.
+    extra_hosts:
+    - auth.devops.k3gsolutions.com.br:172.18.0.1
+    # auth.omnira.k3gsolutions.com.br é hoje o hostname oficial do Keycloak
+    # (PILOT.1C), mas resolve pro IP público deste mesmo host — mesmo hairpin
+    # NAT do item acima. Como o nginx local só tem certificado do
+    # auth.devops.*, apontar pro NPM via LAN (172.30.0.107) em vez da bridge
+    # local: ele detém o certificado Let's Encrypt correto para este nome.
+    - auth.omnira.k3gsolutions.com.br:172.30.0.107
+    ports: null
+    environment:
+      TZ: America/Manaus
+    volumes:
+    - /opt/omnira-media:/var/lib/omnira/media:ro
+  worker:
+    extra_hosts:
+    - auth.omnira.k3gsolutions.com.br:172.30.0.107
+    environment:
+      TZ: America/Manaus
+    volumes:
+    - /opt/omnira-media:/var/lib/omnira/media
+  waha:
+    environment:
+      WAHA_API_KEY: ${OMNIRA_WAHA_API_KEY-}
+    ports:
+    - 127.0.0.1:33000:3000
+  web:
+    environment:
+      TZ: America/Manaus

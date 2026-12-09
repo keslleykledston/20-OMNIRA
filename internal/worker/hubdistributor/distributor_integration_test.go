@@ -49,7 +49,7 @@ func TestRunOnce_DistributesOnlyWhatARoundRobinPoolMayTake(t *testing.T) {
 		id, contract := uuid.New(), uuid.New()
 		tenant[k] = id
 		exec(`INSERT INTO tenants (id, legal_name, status) VALUES ($1, $2, 'active')`, id, "T "+k+" "+id.String()[:8])
-		exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from) VALUES ($1, $2, $3, now() - interval '1 day')`, contract, hub, id)
+		exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from, service_scope) VALUES ($1, $2, $3, now() - interval '1 day', '{"queues":"all"}')`, contract, hub, id)
 		exec(`INSERT INTO effective_access_grants (hub_id, user_id, tenant_id, service_contract_id, can_reply, valid_from) VALUES ($1, $2, $3, $4, true, now() - interval '1 day')`, hub, agent, id, contract)
 		mode := "round_robin"
 		if k == "manual" {

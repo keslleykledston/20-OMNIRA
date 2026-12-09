@@ -213,7 +213,7 @@ A: Yes. DELETE `/agents/{id}` only removes the operational profile. User members
 A: Existing assignments stay. Agent can't receive new assignments. Admin can manually reassign to another agent via Inbox.
 
 **Q: How do I force password reset?**
-A: Go to Team → Find user → (No UI yet, use API): POST `/tenants/{id}/password-reset-request` with email, user gets reset link.
+A: In Keycloak (realm `omnira` > Users > the person > Credentials, or `execute-actions-email` with `UPDATE_PASSWORD`). OMNIRA has no local password routes since 2026-12-08 (docs/ops/KEYCLOAK-RECUPERACAO-DE-SENHA.md).
 
 ---
 

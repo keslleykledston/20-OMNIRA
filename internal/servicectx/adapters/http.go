@@ -35,12 +35,6 @@ type Registrar interface {
 	Handle(pattern string, handler http.Handler)
 }
 
-// WithExternalOrders turns on the routes that ask the ERP to do something (service orders, reconciliation). Off, they do not exist (404).
-func (h *Handler) WithExternalOrders(on bool) *Handler {
-	h.ext.orders = on
-	return h
-}
-
 // Routes mounts the API. wrap adds authn and the tenant session (see httpserver.RegisterServiceContextHandlers); delegable, when set, wraps a route for a Hub
 // agent acting for the instance with the permission key that opens it (ADR-0040). A nil delegable keeps every route members-only.
 func (h *Handler) Routes(mux Registrar, wrap func(http.HandlerFunc) http.Handler, delegable func(key string, next http.Handler) http.Handler) {
@@ -337,9 +331,10 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 }
 
 type patchBody struct {
-	CustomerID *uuid.UUID `json:"customer_id"`
-	QueueID    *uuid.UUID `json:"queue_id"`
-	CategoryID *uuid.UUID `json:"category_id"`
+	CustomerID    *uuid.UUID `json:"customer_id"`
+	ClearCustomer bool       `json:"clear_customer"`
+	QueueID       *uuid.UUID `json:"queue_id"`
+	CategoryID    *uuid.UUID `json:"category_id"`
 }
 
 func (h *Handler) patch(w http.ResponseWriter, r *http.Request) {
@@ -354,7 +349,7 @@ func (h *Handler) patch(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	s, err := h.svc.Patch(r.Context(), id, domain.PatchInput{CustomerID: b.CustomerID, QueueID: b.QueueID, CategoryID: b.CategoryID}, ifMatch(r))
+	s, err := h.svc.Patch(r.Context(), id, domain.PatchInput{CustomerID: b.CustomerID, ClearCustomer: b.ClearCustomer, QueueID: b.QueueID, CategoryID: b.CategoryID}, ifMatch(r))
 	if err != nil {
 		fail(w, err)
 		return

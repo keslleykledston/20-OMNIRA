@@ -67,10 +67,10 @@ INSERT INTO hub_inbox_items (hub_id, tenant_id, conversation_id, queue_id)
 SQL
 done
 own <<SQL
-INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from, delegable_permissions)
+INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from, delegable_permissions, service_scope)
   VALUES ('00000000-0000-0000-0002-00000000000a', '00000000-0000-0000-0000-0000000000b0', '00000000-0000-0000-0000-00000000000a', now() - interval '1 day',
-          ARRAY['conversation.read','conversation.claim','conversation.reply','media.read','contact.read','contact.classify','account.read','ticket.read','ticket.create','conversation.transfer','contact.note']),
-         ('00000000-0000-0000-0002-00000000000b', '00000000-0000-0000-0000-0000000000b0', '00000000-0000-0000-0000-00000000000b', now() - interval '1 day', '{}');
+          ARRAY['conversation.read','conversation.claim','conversation.reply','media.read','contact.read','contact.classify','account.read','ticket.read','ticket.create','conversation.transfer','contact.note'], '{"queues":"all"}'),
+         ('00000000-0000-0000-0002-00000000000b', '00000000-0000-0000-0000-0000000000b0', '00000000-0000-0000-0000-00000000000b', now() - interval '1 day', '{}', '{"queues":"all"}');
 INSERT INTO effective_access_grants (hub_id, user_id, tenant_id, service_contract_id, valid_from, can_reply, permissions)
   VALUES ('00000000-0000-0000-0000-0000000000b0', '00000000-0000-0000-0000-0000000000a2', '00000000-0000-0000-0000-00000000000a', '00000000-0000-0000-0002-00000000000a', now() - interval '1 day', true,
           ARRAY['conversation.read','conversation.claim','conversation.reply','media.read','contact.read','contact.classify','account.read','ticket.read','ticket.create','conversation.transfer','contact.note']);
@@ -121,7 +121,7 @@ print("%.2f %d" % runs[len(runs)//2])
 }
 set_scope() { # set_scope narrow|none
   if [ "$1" = narrow ]; then own -c "UPDATE hub_tenant_service_contracts SET service_scope = '{\"queue_ids\":[\"00000000-0000-0000-0001-0000000000a1\",\"00000000-0000-0000-0001-0000000000a2\"]}'::jsonb WHERE id = '00000000-0000-0000-0002-00000000000a'" >/dev/null
-  else own -c "UPDATE hub_tenant_service_contracts SET service_scope = '{}'::jsonb WHERE id = '00000000-0000-0000-0002-00000000000a'" >/dev/null; fi
+  else own -c "UPDATE hub_tenant_service_contracts SET service_scope = '{\"queues\":\"all\"}'::jsonb WHERE id = '00000000-0000-0000-0002-00000000000a'" >/dev/null; fi
 }
 echo "== sanity: what each session sees (conversations of A / of B)"
 for mode in "member $MEMBER 0" "delegate $DELEGATE 1"; do

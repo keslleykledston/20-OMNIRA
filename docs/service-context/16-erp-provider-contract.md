@@ -1,5 +1,7 @@
 # 16 — O que o OMNIRA precisa de um ERP para criar Ordens de Serviço (contrato do provedor)
 
+> **Substituído (2026-12-08)** por `docs/architecture/K3G-CRM-INTEGRATION.md`: o pedido de Ordem de Serviço ao ERP (`external-service-orders`, `external-requests`, `OMNIRA_SERVICE_EXTERNAL_ORDERS_ENABLED`) foi removido sem nunca ter sido ligado; registrar no CRM é o fluxo de chamados (com `service_case_id` para a demanda). Mantido como histórico.
+
 Estado: **especificação para o fornecedor do ERP (K3G) e checklist de aceite do adaptador.** Nenhum adaptador real existe (ver `08`): sem contrato validado do provedor, `OMNIRA_SERVICE_EXTERNAL_ORDERS_ENABLED` fica **desligada** e pedir uma OS responde `503 not_configured` antes de qualquer estado durável.
 
 Regra do dono (2026-10-16): **o ERP só recebe registro quando há tarefa/ocorrência ou Ordem de Serviço.** O protocolo sozinho nunca cria nada no ERP.

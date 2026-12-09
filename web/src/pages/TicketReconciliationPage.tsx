@@ -1,11 +1,13 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import {
+  Button,
   EmptyState,
   ErrorState,
   FilterBar,
   Icon,
+  Modal,
   PageHeader,
   Pagination,
   PermissionState,
@@ -20,9 +22,14 @@ import {
   type TabItem,
 } from '../components/primitives'
 import {
+  isStuckCreateAttempt,
+  newReconcileKey,
   reconciliationAPI,
   reconciliationErrorMessage,
+  resolveCreateAttempt,
+  resolveErrorMessage,
   type AttemptState,
+  type CreateResolution,
   type CreateAttemptItem,
   type ReconciliationFilters,
   type StatusAttemptItem,
@@ -99,6 +106,111 @@ function OpenConversationAction({ conversationId }: { conversationId: string }) 
     >
       Abrir conversa
     </Link>
+  )
+}
+
+// ADR-0013 addendum: the two reconciliation actions of a STUCK create attempt (outcome_unknown, or in_flight past the backend's
+// threshold). The person checked the ERP and records what they found; nothing is ever re-sent to the ERP. The dialog is the
+// confirmation, and its Idempotency-Key lives as long as the dialog, so a retry after a network failure is the same action.
+// Same rule as the backend (minNoteChars): the note is the evidence of the check in the ERP.
+const MIN_NOTE_CHARS = 10
+
+function ResolveDialog({ attempt, mode, onClose, onDone }: { attempt: CreateAttemptItem; mode: CreateResolution; onClose: () => void; onDone: () => void }) {
+  const [key] = useState(newReconcileKey)
+  const [externalId, setExternalId] = useState('')
+  const [note, setNote] = useState('')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const exists = mode === 'external_exists'
+  const trimmedId = externalId.trim()
+  const trimmedNote = note.trim()
+  const noteOk = trimmedNote.length >= MIN_NOTE_CHARS
+
+  const submit = async () => {
+    setPending(true)
+    setError(null)
+    try {
+      await resolveCreateAttempt(
+        attempt.id,
+        exists
+          ? { resolution: 'external_exists', external_ticket_id: trimmedId, note: trimmedNote }
+          : { resolution: 'not_created', note: trimmedNote },
+        key,
+      )
+      onDone()
+    } catch (err) {
+      setError(resolveErrorMessage(err))
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <Modal
+      open
+      size="sm"
+      title={exists ? 'O chamado existe no ERP' : 'O chamado não foi criado no ERP'}
+      description={
+        exists
+          ? 'Informe o número do chamado que você encontrou no ERP e como confirmou que é deste atendimento. O OMNIRA consulta o ERP antes de gravar e recusa um número que o ERP não conheça; depois o chamado é ligado a este atendimento. Nada é reenviado ao ERP.'
+          : 'Confirme apenas se você conferiu no ERP que nenhum chamado foi aberto. A tentativa será encerrada como falha e um novo chamado poderá ser aberto pela conversa. Nada é reenviado ao ERP.'
+      }
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" size="sm" onClick={onClose} disabled={pending}>Cancelar</Button>
+          <Button
+            variant={exists ? 'primary' : 'danger'}
+            size="sm"
+            onClick={() => void submit()}
+            isLoading={pending}
+            disabled={!noteOk || (exists && trimmedId === '')}
+          >
+            {exists ? 'Confirmar que existe' : 'Confirmar que não foi criado'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <p className="text-sm text-text-secondary">Chamado local: {attempt.local_ticket_subject ?? '(sem assunto)'}</p>
+        {exists && (
+          <>
+            <label className="block text-sm">
+              <span className="text-text-primary">ID do chamado no ERP</span>
+              <input
+                value={externalId}
+                maxLength={128}
+                onChange={(e) => setExternalId(e.target.value)}
+                className="mt-1 w-full rounded-control border border-border-subtle bg-surface px-3 py-2 text-sm"
+              />
+            </label>
+          </>
+        )}
+        <label className="block text-sm">
+          <span className="text-text-primary">Como você conferiu no ERP</span>
+          <textarea
+            value={note}
+            maxLength={500}
+            rows={2}
+            placeholder={exists ? 'Ex.: achei pelo CNPJ do cliente, aberto às 10:42' : 'Ex.: busquei pelo CNPJ e pelo horário, nenhum chamado'}
+            onChange={(e) => setNote(e.target.value)}
+            className="mt-1 w-full rounded-control border border-border-subtle bg-surface px-3 py-2 text-sm"
+          />
+        </label>
+        {error && <p role="alert" className="text-sm text-status-danger">{error}</p>}
+      </div>
+    </Modal>
+  )
+}
+
+function ResolveActions({ item, onPick }: { item: CreateAttemptItem; onPick: (item: CreateAttemptItem, mode: CreateResolution) => void }) {
+  if (!isStuckCreateAttempt(item)) return null
+  const cls = 'inline-flex items-center rounded-control px-2 py-1 text-xs font-medium hover:bg-surface-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary'
+  return (
+    <>
+      <button type="button" className={`${cls} text-text-primary`} onClick={() => onPick(item, 'external_exists')}>Chamado existe no ERP</button>
+      <button type="button" className={`${cls} text-status-danger`} onClick={() => onPick(item, 'not_created')}>Não foi criado</button>
+    </>
   )
 }
 
@@ -202,6 +314,10 @@ export default function TicketReconciliationPage() {
     setStatusFilters((prev) => ({ ...prev, ...patch }))
   }
 
+  const queryClient = useQueryClient()
+  const [resolving, setResolving] = useState<{ item: CreateAttemptItem; mode: CreateResolution } | null>(null)
+  const pickResolve = (item: CreateAttemptItem, mode: CreateResolution) => setResolving({ item, mode })
+
   const createItems = createQuery.data?.items ?? []
   const statusItems = statusQuery.data?.items ?? []
 
@@ -209,7 +325,7 @@ export default function TicketReconciliationPage() {
     <div className="space-y-6">
       <PageHeader
         title="Reconciliação de chamados"
-        description="Visibilidade somente leitura das tentativas de integração de chamados externos — nenhuma ação de mutação é executada aqui."
+        description="Tentativas de integração de chamados externos. Uma tentativa presa (resultado incerto) só é resolvida por uma pessoa que conferiu o ERP — nada é reenviado automaticamente."
       />
 
       {!access.isLoading && !canView && (
@@ -280,7 +396,12 @@ export default function TicketReconciliationPage() {
                               <TableCell><ActorCell actor={item.actor} /></TableCell>
                               <TableCell className="text-text-secondary">{formatDate(item.created_at)}</TableCell>
                               <TableCell className="font-mono text-text-tertiary text-xs">{item.idempotency_key_redacted}</TableCell>
-                              <TableCell><OpenConversationAction conversationId={item.conversation_id} /></TableCell>
+                              <TableCell>
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <OpenConversationAction conversationId={item.conversation_id} />
+                                  <ResolveActions item={item} onPick={pickResolve} />
+                                </div>
+                              </TableCell>
                             </TableRow>
                           )
                         })}
@@ -299,6 +420,9 @@ export default function TicketReconciliationPage() {
                           <div className="mt-2 flex items-center justify-between">
                             <ActorCell actor={item.actor} />
                             <OpenConversationAction conversationId={item.conversation_id} />
+                          </div>
+                          <div className="mt-2 flex flex-wrap gap-1">
+                            <ResolveActions item={item} onPick={pickResolve} />
                           </div>
                         </div>
                       )
@@ -421,6 +545,19 @@ export default function TicketReconciliationPage() {
             </div>
           )}
         </>
+      )}
+
+      {resolving && (
+        <ResolveDialog
+          key={resolving.item.id + resolving.mode}
+          attempt={resolving.item}
+          mode={resolving.mode}
+          onClose={() => setResolving(null)}
+          onDone={() => {
+            setResolving(null)
+            void queryClient.invalidateQueries({ queryKey: ['ticket-reconciliation-create'] })
+          }}
+        />
       )}
     </div>
   )

@@ -731,7 +731,7 @@ func TestHubManagerCannotUseAnotherHubsPath(t *testing.T) {
 	w.exec(`INSERT INTO hub_memberships (hub_id, user_id, role_id) VALUES ($1, $2, $3)`, otherHub, otherAdmin, w.roleHubAdmin)
 	// the other hub has its OWN contract with company B, which delegates channels; none with A
 	otherContract := uuid.New()
-	w.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from, management_scopes) VALUES ($1, $2, $3, now() - interval '1 day', ARRAY['channels'])`,
+	w.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from, management_scopes, service_scope) VALUES ($1, $2, $3, now() - interval '1 day', ARRAY['channels'], '{"queues":"all"}')`,
 		otherContract, otherHub, w.tenant["B"])
 
 	path := func(hub uuid.UUID, tenant string) string {

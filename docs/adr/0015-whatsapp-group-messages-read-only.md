@@ -296,3 +296,13 @@ contextual no participante evita inventar uma hierarquia nova entre contas.
 - UI: badge "· Cliente" ao lado do nome da empresa, tanto no chat (`GroupThread.tsx`) quanto no modal de
   edição (`ParticipantProfileModal.tsx`).
 
+
+## Correção de confiabilidade — 2026-12-07
+
+Para grupo habilitado, excesso do limite de armazenamento deixa de confirmar descarte:
+intake retorna erro e webhook responde 503, permitindo retry do provedor sem gravar deduplicação.
+Grupos não habilitados continuam excluídos antes de persistência, inclusive com armazenamento cheio.
+Classificação e associação empresarial não são condições adicionais para ingestão autorizada.
+Retries não são retenção ilimitada: falha prolongada exige recuperação e verificação operacional.
+A premissa original de grupos sem atendimento está em revisão diante do requisito comercial de
+múltiplas demandas por grupo; esta correção não migra nem apaga histórico.

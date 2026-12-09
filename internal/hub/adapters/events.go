@@ -2,6 +2,7 @@ package adapters
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -124,6 +125,7 @@ type reach struct {
 	tenant       uuid.UUID
 	unrestricted bool     // the contract names no queue list: every event of the company may be signalled
 	queues       []string // otherwise, the queues the contract lists (canonical text)
+	groups       bool     // ADR-0062 G4: group.read through THIS Hub (grant AND contract ceiling): events of the company's group conversations may be signalled
 }
 
 // reachOf asks, in a short transaction under the person's own session, whether they are a live member of the Hub and which companies they serve through it.
@@ -133,14 +135,15 @@ func (h *HTTPHandler) reachOf(ctx context.Context, actor, hubID uuid.UUID) ([]re
 		if err := h.authz.AuthorizeHubMember(c, actor, hubID); err != nil {
 			return err
 		}
-		rows, err := platformdb.QuerierFromContext(c, h.pool).Query(c, `SELECT tenant_id, unrestricted, queue_texts FROM hub_reach() WHERE hub_id = $1 ORDER BY tenant_id`, hubID)
+		rows, err := platformdb.QuerierFromContext(c, h.pool).Query(c, `SELECT tenant_id, unrestricted, queue_texts, COALESCE('group.read' = ANY (delegated_permissions(tenant_id, $2, $1)) AND group_conversation_hub_reach(tenant_id, NULL, false), false)
+			FROM hub_reach() WHERE hub_id = $1 ORDER BY tenant_id`, hubID, actor)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var r reach
-			if err := rows.Scan(&r.tenant, &r.unrestricted, &r.queues); err != nil {
+			if err := rows.Scan(&r.tenant, &r.unrestricted, &r.queues, &r.groups); err != nil {
 				return err
 			}
 			out = append(out, r)
@@ -184,6 +187,7 @@ func sameKeys(a, b map[string]bool) bool {
 type company struct {
 	unrestricted bool
 	queues       map[string]bool
+	groups       bool
 }
 
 type queueAnswer struct {
@@ -256,7 +260,10 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// One subscription per company (bounded); callbacks only note that something arrived (a full channel already means "pending").
-	type arrival struct{ tenant, conversation uuid.UUID }
+	type arrival struct {
+		tenant, conversation uuid.UUID
+		group                bool // the bridge marked it as an event of a WhatsApp group's conversation (from the database)
+	}
 	arrivals := make(chan arrival, 128)
 	var mu sync.Mutex // guards companies, subs and cache
 	companies := map[uuid.UUID]company{}
@@ -283,7 +290,7 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			companies[c.tenant] = company{unrestricted: c.unrestricted, queues: q}
+			companies[c.tenant] = company{unrestricted: c.unrestricted, queues: q, groups: c.groups}
 			if subs[c.tenant] != nil {
 				continue
 			}
@@ -298,8 +305,16 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 				if err != nil {
 					return
 				}
+				// GROUPCONV.2 (ADR-0062): the bridge marks the events of a WhatsApp group's conversation from the database; since G4 they are signalled
+				// only when this Hub delegates group.read to the person (decided in visible, against the company's current answer)
+				var kind struct {
+					Group bool `json:"group"`
+				}
+				if json.Unmarshal(m.Data, &kind) != nil {
+					return
+				}
 				select {
-				case arrivals <- arrival{tenant: tenant, conversation: conv}:
+				case arrivals <- arrival{tenant: tenant, conversation: conv, group: kind.Group}:
 				default: // the loop is behind: it will signal once for the whole burst
 				}
 			})
@@ -393,6 +408,9 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 		mu.Unlock()
 		if !ok {
 			return false // a company that left, or an event that was already queued when it left
+		}
+		if a.group && !c.groups {
+			return false // ADR-0062 G4: no group.read through this Hub, no signal of a group conversation
 		}
 		if c.unrestricted {
 			return true

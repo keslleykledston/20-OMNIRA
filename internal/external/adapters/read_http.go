@@ -153,7 +153,7 @@ func attachLastMessagePreviews(ctx context.Context, db platformdb.Querier, tenan
 		ids[i] = it.ID
 	}
 	rows, err := db.Query(ctx, `
-		SELECT DISTINCT ON (m.conversation_id) m.conversation_id, m.id, m.direction, m.message_type, m.body, m.created_at
+		SELECT DISTINCT ON (m.conversation_id) m.conversation_id, m.id, m.direction, `+externalMessageType+`, m.body, m.private, m.created_at
 		  FROM messages m
 		 WHERE m.tenant_id = $1 AND m.conversation_id = ANY($2::uuid[])
 		 ORDER BY m.conversation_id, m.created_at DESC, m.id DESC`, tenantID, ids)
@@ -165,7 +165,7 @@ func attachLastMessagePreviews(ctx context.Context, db platformdb.Querier, tenan
 	for rows.Next() {
 		var convID uuid.UUID
 		var lm LastMessagePreviewDTO
-		if err := rows.Scan(&convID, &lm.ID, &lm.Direction, &lm.Type, &lm.Body, &lm.CreatedAt); err != nil {
+		if err := rows.Scan(&convID, &lm.ID, &lm.Direction, &lm.Type, &lm.Body, &lm.Private, &lm.CreatedAt); err != nil {
 			return err
 		}
 		byConv[convID] = lm
@@ -364,7 +364,7 @@ func (h *ReadHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 			where2 += " AND (m.created_at, m.id) " + cmp + " (" + args2.Add(cur.Timestamp.UTC()) + ", " + args2.Add(cid) + ")"
 		}
 		rows, err := db.Query(ctx, `
-			SELECT m.id, m.direction, m.message_type, COALESCE(m.body, ''), m.status, m.private, m.sent_by_user_id IS NOT NULL, m.sent_by_installation_id, m.created_at,
+			SELECT m.id, m.direction, `+externalMessageType+`, COALESCE(m.body, ''), m.status, m.private, m.sent_by_user_id IS NOT NULL, m.sent_by_installation_id, m.created_at,
 			       COALESCE(mm.id, om.id), COALESCE(mm.kind, om.kind, ''), COALESCE(mm.mime, om.mime, ''), COALESCE(mm.size_bytes, om.size_bytes, 0),
 			       CASE WHEN mm.id IS NOT NULL THEN mm.status WHEN om.id IS NOT NULL THEN CASE WHEN om.file_purged_at IS NULL THEN 'clean' ELSE 'source_gone' END END
 			  FROM messages m
@@ -628,7 +628,7 @@ func attachGroupLastMessagePreviews(ctx context.Context, db platformdb.Querier, 
 	}
 	rows, err := db.Query(ctx, `
 		SELECT DISTINCT ON (gm.group_id) gm.group_id, COALESCE(NULLIF(ct.alias, ''), gm.author_name), gm.from_me, gm.message_type, gm.body, gm.sent_at
-		  FROM wa_group_messages gm
+		  FROM group_message_log gm
 		  LEFT JOIN channel_participants cp ON cp.tenant_id = gm.tenant_id AND cp.id = gm.sender_channel_participant_id
 		  LEFT JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
 		 WHERE gm.tenant_id = $1 AND gm.group_id = ANY($2::uuid[])
@@ -721,7 +721,8 @@ func (h *ReadHandler) ListGroupMessages(w http.ResponseWriter, r *http.Request) 
 	}
 	var out PageDTO[GroupMessageDTO]
 	err := h.scoped(r, p, func(ctx context.Context, db platformdb.Querier, v Visibility) error {
-		// the group must be visible (enabled, tenant, channel allow-list): the whole page is a 404 otherwise, same as conversation messages
+		// the group must be visible (enabled, tenant, channel allow-list): the whole page is a 404 otherwise, same as conversation messages.
+		// ADR-0062 G3b: ids, order and cursor use external_id, so a message promoted into an attendance keeps the id it was first listed with.
 		var args Args
 		vis := v.Group("g", &args)
 		var exists bool
@@ -736,15 +737,15 @@ func (h *ReadHandler) ListGroupMessages(w http.ResponseWriter, r *http.Request) 
 		where2 := vis2 + " AND gm.tenant_id = g.tenant_id AND gm.group_id = g.id AND g.id = " + args2.Add(id)
 		if cur != nil {
 			cid, _ := uuid.Parse(cur.ID)
-			where2 += " AND (gm.sent_at, gm.id) " + cmp + " (" + args2.Add(cur.Timestamp.UTC()) + ", " + args2.Add(cid) + ")"
+			where2 += " AND (gm.sent_at, gm.external_id) " + cmp + " (" + args2.Add(cur.Timestamp.UTC()) + ", " + args2.Add(cid) + ")"
 		}
 		rows, err := db.Query(ctx, `
-			SELECT gm.id, COALESCE(NULLIF(ct.alias, ''), gm.author_name), gm.from_me, gm.message_type, gm.body, gm.sent_at
-			  FROM wa_group_messages gm
+			SELECT gm.external_id, COALESCE(NULLIF(ct.alias, ''), gm.author_name), gm.from_me, gm.message_type, gm.body, gm.sent_at
+			  FROM group_message_log gm
 			  JOIN wa_groups g ON g.tenant_id = gm.tenant_id AND g.id = gm.group_id
 			  LEFT JOIN channel_participants cp ON cp.tenant_id = gm.tenant_id AND cp.id = gm.sender_channel_participant_id
 			  LEFT JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
-			 WHERE `+where2+` ORDER BY gm.sent_at `+order+`, gm.id `+order+` LIMIT `+args2.Add(limit+1), args2.Values()...)
+			 WHERE `+where2+` ORDER BY gm.sent_at `+order+`, gm.external_id `+order+` LIMIT `+args2.Add(limit+1), args2.Values()...)
 		if err != nil {
 			return err
 		}
@@ -797,7 +798,7 @@ func (h *ReadHandler) ListGroupParticipants(w http.ResponseWriter, r *http.Reque
 		}
 		rows, err := db.Query(ctx, `
 			SELECT DISTINCT cp.id, COALESCE(NULLIF(ct.alias, ''), cp.display_name, '') AS name
-			  FROM wa_group_messages gm
+			  FROM group_message_log gm
 			  JOIN channel_participants cp ON cp.tenant_id = gm.tenant_id AND cp.id = gm.sender_channel_participant_id
 			  LEFT JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
 			 WHERE gm.tenant_id = $1 AND gm.group_id = $2
@@ -860,3 +861,8 @@ func (h *ReadHandler) ListTemplates(w http.ResponseWriter, r *http.Request) {
 	externalMetric.Inc("served")
 	WriteJSON(w, r, http.StatusOK, map[string]any{"items": items})
 }
+
+// externalMessageType keeps the v1 contract's closed set of message types (text, image, video, audio, document, sticker): a
+// location, shared contact, poll or the "unsupported" placeholder (migration 000227) is served as "text", its body being the
+// readable representation (the map link, the contact's phones, the poll options, "veja no celular").
+const externalMessageType = `CASE WHEN m.message_type IN ('location','contact','poll','unsupported') THEN 'text' ELSE m.message_type END`

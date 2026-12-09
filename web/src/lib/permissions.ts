@@ -31,7 +31,6 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       { key: 'service.close', label: 'Encerrar atendimentos, resolver ocorrências e concluir tarefas' },
       { key: 'service.assign', label: 'Atribuir ocorrências e tarefas a outras pessoas ou equipes' },
       { key: 'service.link_external', label: 'Vincular registros do ERP/CRM ao atendimento' },
-      { key: 'service.request_external', label: 'Pedir ao ERP a criação de uma ordem de serviço' },
     ],
   },
   { title: 'Canais', items: [{ key: 'channel.manage', label: 'Gerenciar canais' }] },

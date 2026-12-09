@@ -97,7 +97,7 @@ Só em empresa de teste primeiro (a flag é global; combinar quem usa o sistema 
 | a | `OMNIRA_SERVICE_CONTEXT_ENABLED=true` | api **e** worker recriados; conceder `service.*` a papéis personalizados (decisão do dono) |
 | b | `OMNIRA_SERVICE_FINALIZE_HOOK_ENABLED=true` | etapa a |
 | b2 | `OMNIRA_SERVICE_AUTO_OPEN_ON_CLAIM_ENABLED=true` | etapa a; só api importa. Esta variável **não** chegava ao container antes do commit que acompanha este documento (faltava no `docker-compose.yml`) |
-| c | `OMNIRA_SERVICE_EXTERNAL_ORDERS_ENABLED` | **não ligar**: não há adaptador real de ERP (responderia 503) |
+| c | `OMNIRA_SERVICE_EXTERNAL_ORDERS_ENABLED` | **(removida em 2026-12-08, K3G-CRM-INTEGRATION.md §6)** **não ligar**: não há adaptador real de ERP (responderia 503) |
 
 Antes da etapa b2, o administrador pode escolher o prefixo (`PUT /service-settings/protocol-prefix`, ainda sem tela); senão sai da derivação do nome da empresa e fica congelado no primeiro protocolo. Conferir antes: `GET /service-settings/protocol-prefix` da empresa.
 

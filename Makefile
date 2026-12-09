@@ -43,10 +43,10 @@ vet:
 	@go vet ./...
 
 run-api: docker-up
-	@OMNIRA_ENV=development OMNIRA_HTTP_ADDR=:8080 OMNIRA_DATABASE_URL="postgres://omnira:omnira@localhost:55434/omnira_dev" OMNIRA_NATS_URL=nats://localhost:4222 OMNIRA_OTEL_ENDPOINT=http://localhost:4317 go run ./apps/api/cmd/omnira-api
+	@OMNIRA_ENV=development OMNIRA_AUTH_MODE=mock OMNIRA_DEV_AUTH_ENABLED=true OMNIRA_HTTP_ADDR=:8080 OMNIRA_DATABASE_URL="postgres://omnira:omnira@localhost:55434/omnira_dev" OMNIRA_NATS_URL=nats://localhost:4222 OMNIRA_OTEL_ENDPOINT=http://localhost:4317 go run ./apps/api/cmd/omnira-api
 
 run-worker: docker-up
-	@OMNIRA_ENV=development OMNIRA_DATABASE_URL="postgres://omnira:omnira@localhost:55434/omnira_dev" OMNIRA_NATS_URL=nats://localhost:4222 OMNIRA_OTEL_ENDPOINT=http://localhost:4317 go run ./apps/worker/cmd/omnira-worker
+	@OMNIRA_ENV=development OMNIRA_AUTH_MODE=mock OMNIRA_DATABASE_URL="postgres://omnira:omnira@localhost:55434/omnira_dev" OMNIRA_NATS_URL=nats://localhost:4222 OMNIRA_OTEL_ENDPOINT=http://localhost:4317 go run ./apps/worker/cmd/omnira-worker
 
 docker-up:
 	@docker compose -f docker-compose.yml up -d

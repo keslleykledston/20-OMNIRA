@@ -1,6 +1,7 @@
 import { test, expect, Page, Route } from '@playwright/test';
 
-// Hub (inbox agregada; leitura, e assumir/responder só com permissão) em um navegador real, com a API mockada. O backend do Hub é coberto por testes Go
+// Hub (visão de texto de UMA instância alcançada pelo Hub sem o contexto completo; leitura, e assumir/responder só com permissão; W5/W6 aposentou
+// a caixa agregada "Todas") em um navegador real, com a API mockada. O backend do Hub é coberto por testes Go
 // contra PostgreSQL real (RLS, HTTP, projetor); aqui se confere a tela: entrada no menu, lista com o nome da instância, abertura
 // somente leitura, ausência de composer e de pedidos de mídia, e o comportamento no celular.
 
@@ -104,28 +105,32 @@ async function install(page: Page, opts: { hubs?: unknown; canReply?: boolean; w
   return seen;
 }
 
-test('Conversas junta todas as instâncias liberadas (não há item "Hub" no menu), somente leitura', async ({ page }, info) => {
+test('Conversas: uma aba por instância, sem "Todas" nem item "Hub" no menu; a instância só do Hub abre a visão de texto dela, somente leitura', async ({ page }, info) => {
   const seen = await install(page);
   await page.goto('/');
   await expect(page.getByRole('link', { name: 'Hub', exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: 'Conversas' }).first().click();
   await expect(page).toHaveURL(/\/inbox$/);
-  await expect(page.getByRole('button', { name: 'Filtrar por instância' })).toContainText('Todas as instâncias');
+  const bar = page.getByRole('tablist', { name: 'Instâncias' });
+  await expect(bar.getByRole('tab')).toHaveText(['K3G', 'ISP Roraima', 'NorteNet']);
+  await expect(page.getByRole('button', { name: 'Filtrar por instância' })).toHaveCount(0);
 
+  await bar.getByRole('tab', { name: 'ISP Roraima' }).click();
   const list = page.getByRole('list', { name: 'Conversas do Hub' });
   await expect(list.getByText('José Carlos')).toBeVisible();
-  await expect(list.getByText('NorteNet')).toBeVisible();
-  await expect(list.getByText('ISP Roraima').first()).toBeVisible();
-  await expect(list.getByText('Alta')).toBeVisible();
   await expect(list.getByText('Finalizado')).toBeVisible();
+  await expect(list.getByText('Maria Souza')).toHaveCount(0); // a NorteNet não está nesta aba
   await expect(list.getByRole('img', { name: 'WhatsApp' }).first()).toBeVisible();
+
+  await bar.getByRole('tab', { name: 'NorteNet' }).click();
+  await expect(list.getByText('Alta')).toBeVisible();
 
   await list.getByText('Maria Souza').click();
   const header = page.getByRole('heading', { name: 'Maria Souza' }).locator('xpath=ancestor::header');
   await expect(header).toContainText('NorteNet');
   await expect(page.getByText('Estou sem internet desde ontem à noite')).toBeVisible();
   await expect(page.getByText('Imagem (não exibido no Hub)')).toBeVisible();
-  await expect(page.getByRole('note')).toContainText('Somente leitura');
+  await expect(page.getByRole('note').filter({ hasText: 'Somente leitura' })).toBeVisible();
   await expect(page.getByRole('textbox')).toHaveCount(0);
   await page.screenshot({ path: info.outputPath('hub-desktop.png'), fullPage: false });
 
@@ -145,7 +150,7 @@ test('sem Hub no servidor (404) o endereço antigo /hub leva a Conversas, que co
 test('no celular: lista, depois só a conversa, com voltar', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await install(page);
-  await page.goto('/inbox');
+  await page.goto('/inbox?instancia=tenant-a');
   const list = page.getByRole('list', { name: 'Conversas do Hub' });
   await expect(list.getByText('Ana Lima')).toBeVisible();
   await page.screenshot({ path: info.outputPath('hub-mobile-list.png') });
@@ -161,7 +166,7 @@ test('no celular: lista, depois só a conversa, com voltar', async ({ page }, in
 test('com permissão de resposta: assumir, ver "Respondendo como" e enviar com a instância da conversa', async ({ page }, info) => {
   const writes: { path: string; body: any; key?: string }[] = [];
   await install(page, { canReply: true, writes });
-  await page.goto('/inbox');
+  await page.goto('/inbox?instancia=tenant-b');
   const list = page.getByRole('list', { name: 'Conversas do Hub' });
   await list.getByText('Maria Souza').click();
   await expect(page.getByText('Assuma a conversa para responder como NorteNet.')).toBeVisible();
@@ -184,28 +189,28 @@ test('com permissão de resposta: assumir, ver "Respondendo como" e enviar com a
 test('somente leitura: nenhum botão de assumir nem caixa de texto', async ({ page }) => {
   const writes: { path: string; body: any }[] = [];
   await install(page, { canReply: false, writes });
-  await page.goto('/inbox');
+  await page.goto('/inbox?instancia=tenant-b');
   await page.getByRole('list', { name: 'Conversas do Hub' }).getByText('Maria Souza').click();
-  await expect(page.getByRole('note')).toContainText('Somente leitura');
+  await expect(page.getByRole('note').filter({ hasText: 'Somente leitura' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Assumir' })).toHaveCount(0);
   await expect(page.getByRole('textbox')).toHaveCount(0);
   expect(writes).toEqual([]);
 });
 
-test('abas por instância: Todas, uma aba por instância, e a perda de acesso com a tela aberta borra a aba e some da barra', async ({ page }, info) => {
+test('abas por instância: uma aba por instância (sem "Todas"), e a perda de acesso com a tela aberta borra a aba e some da barra', async ({ page }, info) => {
   const opts = { revoked: { tenant: '' } };
   await page.clock.install();
   await install(page, opts);
   await page.goto('/inbox');
   const bar = page.getByRole('tablist', { name: 'Instâncias' });
-  await expect(bar.getByRole('tab')).toHaveText(['Todas', 'K3G', 'ISP Roraima', 'NorteNet']);
-  await expect(bar.getByRole('tab', { name: 'Todas' })).toHaveAttribute('aria-selected', 'true');
+  await expect(bar.getByRole('tab')).toHaveText(['K3G', 'ISP Roraima', 'NorteNet']);
+  await expect(bar.getByRole('tab', { name: 'K3G' })).toHaveAttribute('aria-selected', 'true');
 
   // a instância que a pessoa só alcança pelo Hub abre a visão de texto dela, com o aviso, sem o filtro de empresas
   await bar.getByRole('tab', { name: 'NorteNet' }).click();
   await expect(page).toHaveURL(/instancia=tenant-b/);
   await expect(bar.getByRole('tab', { name: 'NorteNet' })).toHaveAttribute('aria-selected', 'true');
-  await expect(bar.getByRole('tab', { name: 'Todas' })).toHaveAttribute('aria-selected', 'false');
+  await expect(bar.getByRole('tab', { name: 'K3G' })).toHaveAttribute('aria-selected', 'false');
   await expect(page.getByRole('note').first()).toContainText('Mídia, dados do cliente e chamado no ERP chegam na próxima etapa');
   const list = page.getByRole('list', { name: 'Conversas do Hub' });
   await expect(list.getByText('Maria Souza')).toBeVisible();
@@ -252,7 +257,11 @@ test('NorteNet com contexto completo: a MESMA caixa da instância, agindo como a
   const card = page.getByRole('complementary', { name: 'Detalhes do atendimento' });
   await expect(card).toContainText('Maria Souza');
   await expect(card).toContainText('Cliente');
-  await expect(card).toContainText('chegam na próxima etapa');
+  // O aviso "… chegam na próxima etapa" saiu em aafaa958 (ADR-0040 fase 04a), quando classificar/editar o contato, chamado, notas e
+  // histórico passaram a existir no contexto delegado. O equivalente atual: o cartão diz por qual Hub se atende e declara o que NÃO
+  // está liberado para este acesso (sem attendance.history no grant deste mock).
+  await expect(card).toContainText('Atendendo NorteNet pelo Hub');
+  await expect(card.getByRole('note')).toHaveText('O histórico dos atendimentos anteriores não está liberado para você nesta empresa.');
   await expect(page.getByText('Respondendo como')).toHaveCount(0); // não é a visão de texto do Hub
 
   // o menu lateral só tem as conversas e nomeia a instância; nenhum seletor de instância

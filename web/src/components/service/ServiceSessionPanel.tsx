@@ -15,6 +15,7 @@ import type { DelegatedTarget } from '../../lib/attendance'
 import { getTenantId } from '../../lib/session'
 import { serviceSessionKey } from './ProtocolTag'
 import SessionExtras from './SessionExtras'
+import SessionCompany from './SessionCompany'
 
 const active = (s: ServiceSession) => s.status === 'open' || s.status === 'in_progress' || s.status === 'waiting'
 const when = (iso: string) => new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
@@ -29,11 +30,15 @@ interface Props {
   delegated?: boolean
   // The conversation itself is closed: a session cannot be opened for it.
   conversationClosed?: boolean
+  // A WhatsApp group's conversation (ADR-0062): its several demands are the session's tasks; only the wording changes.
+  group?: boolean
+  // The name of the group's company (the group's own link), shown as the attendance's company when the session is a group's.
+  groupCompanyName?: string | null
 }
 
 // Atendimento com protocolo (ADR-0049). Mostra o protocolo AT-n, o estado, o resultado do encerramento e as tarefas do atendimento.
 // O protocolo encerra JUNTO com o atendimento, em "Finalizar" (uma ação só, decisão do dono em 2026-10-17): este painel não tem botão de encerrar. Se o módulo está desligado (404/501), o painel some.
-export default function ServiceSessionPanel({ conversationId, can, hub, delegated = false, conversationClosed = false }: Props) {
+export default function ServiceSessionPanel({ conversationId, can, hub, delegated = false, conversationClosed = false, group = false, groupCompanyName }: Props) {
   const tenantId = hub?.tenantId ?? getTenantId()
   const qc = useQueryClient()
   const sessionKey = [...serviceSessionKey(conversationId, hub, delegated)]
@@ -43,7 +48,9 @@ export default function ServiceSessionPanel({ conversationId, can, hub, delegate
   const [adding, setAdding] = useState(false) // the task field is opened on demand, not always on screen
   const openKey = useRef(newKey()) // one key per mount: a double click or a retry returns the same session
 
-  const q = useQuery({ queryKey: sessionKey, queryFn: () => serviceAPI.ofConversation(conversationId, hub), enabled: !!tenantId && !!conversationId, retry: false })
+  const q = useQuery({ queryKey: sessionKey, queryFn: () => serviceAPI.ofConversation(conversationId, hub), enabled: !!tenantId && !!conversationId, retry: false,
+    // another person (or a flow) may change the company or the state from another screen: a slow poll while the attendance is live, plus the realtime invalidation of the chat
+    refetchInterval: (query) => { const d = query.state.data as ServiceSession | undefined; return d && active(d) ? 20000 : false } })
   const session = q.data
   const tasksKey = ['service-tasks', kind, tenantId, session?.id]
   const tasks = useQuery({ queryKey: tasksKey, queryFn: () => serviceAPI.tasksOfSession(session!.id, hub), enabled: !!session?.id, retry: false })
@@ -73,7 +80,9 @@ export default function ServiceSessionPanel({ conversationId, can, hub, delegate
     return (
       <section aria-label="Atendimento com protocolo" className="px-4 pb-3 text-sm">
         <div className="flex items-center justify-between gap-2">
-          <p className="m-0 text-xs text-text-secondary">Esta conversa ainda não tem um atendimento com protocolo.</p>
+          <p className="m-0 text-xs text-text-secondary">
+            {group ? 'Abra o atendimento com protocolo para registrar as demandas do grupo, uma tarefa para cada.' : 'Esta conversa ainda não tem um atendimento com protocolo.'}
+          </p>
           <ActionIcon icon="plus" label="Abrir atendimento com protocolo" disabled={busy} onClick={() => open.mutate()} />
         </div>
         {error && <p role="alert" className="rounded-control bg-status-danger-soft p-2 text-xs text-status-danger">{error}</p>}
@@ -116,7 +125,7 @@ export default function ServiceSessionPanel({ conversationId, can, hub, delegate
       {isActive && <p className="m-0 text-xs text-text-tertiary">O protocolo encerra junto com o atendimento, em “Finalizar”.</p>}
 
       <div>
-        <h4 className="mb-1 text-xs font-semibold uppercase text-text-tertiary">Tarefas{(tasks.data ?? []).length > 0 ? ` · ${pending.length} pendente${pending.length === 1 ? '' : 's'}` : ''}</h4>
+        <h4 className="mb-1 text-xs font-semibold uppercase text-text-tertiary">{group ? 'Demandas do grupo' : 'Tarefas'}{(tasks.data ?? []).length > 0 ? ` · ${pending.length} pendente${pending.length === 1 ? '' : 's'}` : ''}</h4>
         {(tasks.data ?? []).length === 0 && <p className="m-0 text-xs text-text-tertiary">Nenhuma tarefa.</p>}
         <ul className="m-0 list-none space-y-1 p-0">
           {pending.map((t) => (
@@ -142,7 +151,8 @@ export default function ServiceSessionPanel({ conversationId, can, hub, delegate
           </Button>
         ))}
       </div>
-      <SessionExtras session={session} can={can} hub={hub} scope={`${kind}:${tenantId}`} />
+      <SessionCompany session={session} can={can} hub={hub} scope={`${kind}:${tenantId}`} sessionKey={sessionKey} group={group} groupCompanyName={groupCompanyName} />
+      <SessionExtras session={session} can={can} hub={hub} scope={`${kind}:${tenantId}`} group={group} groupCompanyName={groupCompanyName} />
       {error && <p role="alert" className="rounded-control bg-status-danger-soft p-2 text-xs text-status-danger">{error}</p>}
     </section>
   )

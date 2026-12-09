@@ -7,6 +7,9 @@ import type { FlowDefinition, FlowDetail, Issue, NodeTypeInfo } from '../lib/flo
 import { act } from '@testing-library/react'
 import { renderAt, renderInDataRouter, setSession } from './testUtils'
 
+// These tests wait up to 6 s for the debounced live validation (waitFor timeout 6000); the runner's default 5 s per test
+// would end them BEFORE their own wait on a loaded machine. The per-test limit is aligned with the waits they declare.
+vi.setConfig({ testTimeout: 15_000 })
 vi.mock('axios')
 
 const FLOW_ID = 'f-1'

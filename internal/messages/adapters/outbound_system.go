@@ -33,6 +33,7 @@ func (s *PostgresOutboundStore) InsertQueuedSystem(ctx context.Context, in ports
 		  WHERE c.tenant_id = $2 AND c.id = $3
 		    AND c.channel_connection_id IS NOT DISTINCT FROM $4::uuid
 		    AND c.assigned_to_user_id IS NULL AND c.control_kind IS NULL      -- the bot never talks over an operator
+		    AND c.wa_group_id IS NULL -- GROUPCONV.1: nothing is ever sent to a WhatsApp group's conversation in this slice
 		  FOR SHARE OF c
 		), ins AS (
 		  INSERT INTO messages

@@ -225,6 +225,28 @@ func (h *AccessHandler) SetManage(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// POST /api/v1/hubs/{hub_id}/access/agents/{user_id}/instances/{tenant_id}/review/keep — keep a grant marked by migration 000229 as it is.
+// (Choosing the mode again with PUT .../instances/{tenant_id} is the other answer: the mode's preset.)
+func (h *AccessHandler) KeepReviewed(w http.ResponseWriter, r *http.Request) {
+	actor, hub, ok := h.scope(w, r)
+	if !ok {
+		return
+	}
+	user, ok := pathUUID(w, r, "user_id")
+	if !ok {
+		return
+	}
+	tenant, ok := pathUUID(w, r, "tenant_id")
+	if !ok {
+		return
+	}
+	if err := h.svc.KeepReviewed(r.Context(), actor, hub, user, tenant); err != nil {
+		writeAccessPanelError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // POST /api/v1/hubs/{hub_id}/access/instances/{tenant_id}/admins
 func (h *AccessHandler) AddInstanceAdmin(w http.ResponseWriter, r *http.Request) {
 	actor, hub, ok := h.scope(w, r)

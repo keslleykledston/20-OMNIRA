@@ -3,6 +3,7 @@ package adapters
 import (
 	"encoding/json"
 	"errors"
+	"github.com/omnira/omnira/internal/aiusage"
 	"log"
 	"net/http"
 	"strings"
@@ -135,7 +136,7 @@ func (h *SummaryHandler) Summarize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := h.service.Summarize(r.Context(), messages)
+	result, err := h.service.Summarize(r.Context(), tc.TenantID, messages)
 
 	outcome := auditdomain.OutcomeSuccess
 	category := "success"
@@ -144,6 +145,9 @@ func (h *SummaryHandler) Summarize(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		// success
+	case errors.Is(err, aiusage.ErrBudgetExceeded):
+		// the platform AI budget is exhausted: nothing was sent to the provider; the rest of the platform keeps working
+		outcome, category, status, responseErr = auditdomain.OutcomeFailure, "ai_budget_exceeded", http.StatusTooManyRequests, "ai budget limit reached for this period"
 	case errors.Is(err, application.ErrEmptyTranscript):
 		outcome, category, status, responseErr = auditdomain.OutcomeFailure, "empty_transcript", http.StatusUnprocessableEntity, "no summarizable content in this conversation"
 	case errors.Is(err, ErrProviderUnauthorized):

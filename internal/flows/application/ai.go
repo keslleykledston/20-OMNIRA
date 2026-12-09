@@ -69,7 +69,7 @@ func (s *AIService) call(ctx context.Context, conversationID uuid.UUID, task, in
 	if err != nil || tc.TenantID == uuid.Nil {
 		return "", errors.New("flows: tenant context required")
 	}
-	resp, genErr := s.gen.Generate(ctx, aiports.GenerateRequest{Instructions: instructions, Input: input, MaxOutputTokens: maxTokens})
+	resp, genErr := s.gen.Generate(ctx, aiports.GenerateRequest{Instructions: instructions, Input: input, MaxOutputTokens: maxTokens, TenantID: tc.TenantID, Feature: task})
 	if s.ledger != nil {
 		rec := aiusage.Record{TenantID: tc.TenantID, Provider: s.provider, Model: s.model, Task: task, InputTokens: resp.InputTokens, OutputTokens: resp.OutputTokens,
 			NoCost: true, Success: genErr == nil, Ref: conversationID}

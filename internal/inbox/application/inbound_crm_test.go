@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -19,6 +20,8 @@ type mockCRMConnector struct {
 	findPhoneErr    error
 	findPhoneResult map[string]string // phone -> contactID
 	createResult    map[string]string // phone -> contactID
+	createErr       error             // the creation call fails with this...
+	writtenOnErr    bool              // ...after the CRM already wrote the contact (a timeout on the response)
 }
 
 func (m *mockCRMConnector) FindCustomerByPhone(ctx context.Context, phone, companyID string) (string, error) {
@@ -31,6 +34,15 @@ func (m *mockCRMConnector) FindCustomerByPhone(ctx context.Context, phone, compa
 
 func (m *mockCRMConnector) CreateContact(ctx context.Context, name, phone, companyID string) (string, error) {
 	m.createCalls = append(m.createCalls, struct{ name, phone, companyID string }{name, phone, companyID})
+	if m.createErr != nil {
+		if m.writtenOnErr {
+			if m.findPhoneResult == nil {
+				m.findPhoneResult = map[string]string{}
+			}
+			m.findPhoneResult[phone] = m.createResult[phone]
+		}
+		return "", m.createErr
+	}
 	return m.createResult[phone], nil
 }
 
@@ -329,5 +341,28 @@ func TestInboundOtherCRMErrorsStillFail(t *testing.T) {
 	conn := domain.ChannelConnection{ID: uuid.New(), TenantID: tenantID, Provider: "meta_cloud"}
 	if _, err := svc.Ingest(ctx, conn, domain.InboundMessage{ConnectionID: conn.ID.String(), ProviderMessageID: "m", FromE164: "+5592991740090", Text: "x"}); err == nil {
 		t.Fatal("a real CRM failure must still surface (the webhook retries)")
+	}
+}
+
+// A creation whose response timed out may have happened: the contact is looked up once and bound, never created twice.
+func TestInboundCRMCreateTimeoutIsReconciledByLookupNotRetried(t *testing.T) {
+	id := uuid.NewString()
+	crm := &mockCRMConnector{findPhoneResult: map[string]string{}, createResult: map[string]string{"+5592991740090": id}, createErr: context.DeadlineExceeded, writtenOnErr: true}
+	res := ingestWithCRM(t, crm, true)
+	if len(crm.createCalls) != 1 {
+		t.Fatalf("creation attempted %d times, want exactly 1", len(crm.createCalls))
+	}
+	if res.Conversation.CRMContactID == nil || res.Conversation.CRMContactID.String() != id {
+		t.Fatalf("bound to %v, want the contact the CRM wrote (%s)", res.Conversation.CRMContactID, id)
+	}
+}
+
+// A creation that failed and left nothing behind does not fail the message (a redelivery would create again): the
+// conversation goes on unbound and the next one looks the contact up again.
+func TestInboundCRMCreateFailureKeepsTheMessageUnbound(t *testing.T) {
+	crm := &mockCRMConnector{findPhoneResult: map[string]string{}, createErr: errors.New("crm rejected")}
+	res := ingestWithCRM(t, crm, true)
+	if res == nil || res.Conversation == nil || res.Conversation.CRMContactID != nil || len(crm.createCalls) != 1 {
+		t.Fatalf("unbound conversation with one creation attempt: %+v creates=%d", res, len(crm.createCalls))
 	}
 }

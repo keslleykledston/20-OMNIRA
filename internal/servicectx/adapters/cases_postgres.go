@@ -57,6 +57,16 @@ func (r *PostgresRepository) GetCase(ctx context.Context, id uuid.UUID) (*domain
 	return c, mapErr(err)
 }
 
+func (r *PostgresRepository) CaseIsGroup(ctx context.Context, id uuid.UUID) (bool, error) {
+	tenant, err := tenantOf(ctx)
+	if err != nil {
+		return false, err
+	}
+	var group bool
+	err = r.q(ctx).QueryRow(ctx, `SELECT public.service_case_is_group($1, $2)`, tenant, id).Scan(&group)
+	return group, err
+}
+
 func (r *PostgresRepository) InsertCase(ctx context.Context, c *domain.Case) error {
 	if tenant, err := tenantOf(ctx); err != nil {
 		return err
@@ -442,15 +452,16 @@ func (r *PostgresRepository) PendingTasksForContext(ctx context.Context, contact
 
 var _ ports.LinkCounter = (*PostgresRepository)(nil)
 
-// CountLinks says how many operational links a session gathered: it refines the result of a plain finalization (service order > case > task).
+// CountLinks says how many operational links a session gathered: it refines the result of a plain finalization (CRM ticket > case > task).
 func (r *PostgresRepository) CountLinks(ctx context.Context, sessionID uuid.UUID) (externalOrders, cases, tasks int, err error) {
 	tenant, err := tenantOf(ctx)
 	if err != nil {
 		return 0, 0, 0, err
 	}
 	err = r.q(ctx).QueryRow(ctx, `SELECT
-		(SELECT count(*) FROM service_external_links l JOIN external_records x ON x.tenant_id = l.tenant_id AND x.id = l.external_record_id
-		   WHERE l.tenant_id = $1 AND l.session_id = $2 AND l.unlinked_at IS NULL AND x.external_type = 'service_order'),
+		-- the CRM tickets the session's work produced: a ticket of one of its demands (000233) that the CRM confirmed (K3G-CRM-INTEGRATION.md)
+		(SELECT count(*) FROM tickets t JOIN service_case_sessions cs ON cs.tenant_id = t.tenant_id AND cs.case_id = t.service_case_id
+		   WHERE t.tenant_id = $1 AND cs.session_id = $2 AND t.external_ticket_id IS NOT NULL),
 		(SELECT count(*) FROM service_case_sessions WHERE tenant_id = $1 AND session_id = $2),
 		(SELECT count(*) FROM service_tasks WHERE tenant_id = $1 AND session_id = $2)`, tenant, sessionID).Scan(&externalOrders, &cases, &tasks)
 	return externalOrders, cases, tasks, err

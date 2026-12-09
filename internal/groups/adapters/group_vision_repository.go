@@ -107,6 +107,9 @@ func (r *GroupMediaRepository) EnqueueVision(ctx context.Context, newerThan time
 			FROM wa_group_message_media mm
 			JOIN tenant_ai_integrations ti ON ti.tenant_id = mm.tenant_id AND ti.provider = 'gemini' AND ti.enabled AND ti.group_media_enabled
 			JOIN tenants tn ON tn.id = mm.tenant_id AND tn.status = 'active'
+			-- AI only reads groups an administrator enabled: a pending (captured, unclassified) group's media is stored, never analysed
+			JOIN wa_group_messages gm ON gm.tenant_id = mm.tenant_id AND gm.id = mm.group_message_id
+			JOIN wa_groups wg ON wg.tenant_id = gm.tenant_id AND wg.id = gm.group_id AND wg.reading_state = 'enabled'
 			WHERE mm.status = 'clean' AND mm.file_purged_at IS NULL AND mm.created_at >= $1
 			  AND mm.mime IN ('image/jpeg','image/png','image/webp','application/pdf')
 			  AND NOT EXISTS (SELECT 1 FROM wa_group_message_analysis a WHERE a.tenant_id = mm.tenant_id AND a.group_message_id = mm.group_message_id

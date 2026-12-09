@@ -29,9 +29,24 @@ info:
     chosen by the request. A request carrying `tenant_id` (query), `X-Tenant-ID` or `X-Omnira-Acting-As` is refused with `400 tenant_not_accepted`.
 
     **Errors.** `application/problem+json` (RFC 9457) with the extension members `code` (stable) and `request_id`. Every response carries
-    `X-Request-ID` (the caller's own, 8-64 characters of `[A-Za-z0-9._:-]`, or generated) and `Cache-Control: no-store`.
-    `401 unauthenticated` is the only answer to a bad, unknown, expired, revoked or suspended credential (the cause is never revealed);
-    `403 forbidden_scope` means the installation lacks the scope; `404` is uniform for anything invisible; `429 rate_limited` carries `Retry-After`.
+    `X-Request-ID` (the caller's own, 8-64 characters of `[A-Za-z0-9._:-]`, or generated) and `Cache-Control: no-store`. The text of `detail` is fixed:
+    it never carries SQL, a driver message or the id of another company. One status means one thing:
+
+    | Status | Meaning |
+    |---|---|
+    | `401 unauthenticated` | the only answer to a missing, malformed, unknown, expired, revoked or suspended credential (the cause is never revealed) |
+    | `403 forbidden_scope` | the installation lacks the scope the route needs (`x-required-scopes`). Judged right after the credential, before the id, the body or the visibility are looked at: the same answer for an id that exists and one that does not. `403 queue_not_allowed`, `channel_not_allowed` and `capability_disabled` are refusals of what the administrator configured |
+    | `404 not_found` | the resource does not exist OR is outside what this installation may see: one document, indistinguishable (same code, body and headers) for a missing id, another company's id, a conversation with staff, a contact classified internal or spam, a queue or line outside its list, a disabled group |
+    | `409` | a conflict of title or state: `held_by_other`, `not_holder`, `conversation_closed`, `conversation_changed`, `outside_hours`, `request_in_progress`... Never used for a stale version |
+    | `412 stale_control_version` | `If-Match` is not the current control version (the `ETag` of the answer is). `428 if_match_required` when it is missing; `400 invalid_request` when it is malformed |
+    | `422` | the body or a business rule is invalid (`window_closed`, `invalid_*`), or `idempotency_key_reused` |
+    | `429` | a limit was exceeded: `rate_limited`, `upload_rate`. Always with `Retry-After` (seconds) |
+    | `503 unavailable` | a temporary failure (database, pool, antivirus, any unexpected error): always with `Retry-After`, no cause in the body. Retry commands with the SAME `Idempotency-Key` |
+
+    **`Idempotency-Key`** (every command): 8-128 characters of `[A-Za-z0-9._:-]`, one per intention, reused on every retry. Same key and same body: the same answer (`Idempotent-Replay: true`,
+    the same `message_id`), even if the conversation has since left the installation's view. Same key and another body (or another conversation): `422 idempotency_key_reused`. Missing or malformed: `400`.
+    **`If-Match: "control-N"`**: the `ETag` of `GET /external/conversations/{id}` or of the last command answer. Required by send, note, release, heartbeat, transfer and finalize; optional on claim.
+    Real responses, copied from test output, are in the examples of `components/responses/Problem` and in `docs/ops/crm-handoff/EXEMPLOS-API-EXTERNA.md`.
 servers:
   - url: /api/v1
     description: Same host as the OMNIRA API
@@ -49,6 +64,7 @@ paths:
   /external/me:
     get:
       operationId: getExternalMe
+      x-required-scopes: []
       tags: [Identity]
       summary: The installation behind the credential, its scopes, limits, allow-lists and the features this build serves
       description: Needs no scope. Reads nothing about conversations.
@@ -65,6 +81,7 @@ paths:
   /external/conversations:
     get:
       operationId: listExternalConversations
+      x-required-scopes: [conversation.read]
       tags: [Conversations]
       summary: Conversations the installation may see
       description: Needs the scope `conversation.read`.
@@ -82,8 +99,10 @@ paths:
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
     post:
       operationId: startExternalConversation
+      x-required-scopes: [contact.write, conversation.open]
       tags: [Commands]
       summary: Create-or-reuse an outbound conversation by phone (ADR-0050)
       description: |
@@ -94,7 +113,9 @@ paths:
         allowed lines when it is not given), one is created and **auto-claimed by this installation** — there was no prior holder to take
         from. When one already exists: reusing it **never** changes who holds it. Already held by this SAME installation: reused as-is,
         `message` (if sent) goes through normally. Free (nobody holds it): reused, but `message` fails `409 not_holder` — claim it first.
-        Held by anyone else: `409 held_by_other`, nothing is created or changed.
+        Held by anyone else: `409 held_by_other`, nothing is created or changed. The same answer, WITHOUT the conversation id, the contact id or an `ETag`, when the
+        open conversation of that phone is outside what this installation may see (a queue or line outside its list, a contact classified internal or spam) and it
+        does not hold it itself: the existing conversation cannot be reused and another cannot be created (one open conversation per contact and line), and nothing about it is said.
 
         **The message, if given, is subject to the same rules as `POST .../messages`**: outside the 24h customer-service window, only an
         approved template may be sent (`422 window_closed` otherwise) — exactly the one-call "create + template" ADR-0050 asks for.
@@ -118,9 +139,11 @@ paths:
         '415': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/templates:
     get:
       operationId: listExternalTemplates
+      x-required-scopes: [template.read]
       tags: [Conversations]
       summary: Approved, sendable WhatsApp templates (ADR-0052)
       description: |
@@ -139,12 +162,15 @@ paths:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/Template' }
+        '400': { $ref: '#/components/responses/Problem' }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/groups:
     get:
       operationId: listExternalGroups
+      x-required-scopes: [group.read.external]
       tags: [Groups]
       summary: Enabled WhatsApp groups the installation may see (ADR-0051)
       description: |
@@ -161,12 +187,15 @@ paths:
                 required: [items]
                 properties:
                   items: { type: array, items: { $ref: '#/components/schemas/Group' } }
+        '400': { $ref: '#/components/responses/Problem' }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/groups/{id}/messages:
     get:
       operationId: listExternalGroupMessages
+      x-required-scopes: [group.read.external]
       tags: [Groups]
       summary: A group's message history (ADR-0051)
       description: |
@@ -185,9 +214,11 @@ paths:
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/groups/{id}/participants:
     get:
       operationId: listExternalGroupParticipants
+      x-required-scopes: [group.read.external]
       tags: [Groups]
       summary: Distinct participants seen in a group's stored history (ADR-0051 §5)
       description: |
@@ -205,13 +236,16 @@ paths:
                 required: [items]
                 properties:
                   items: { type: array, items: { $ref: '#/components/schemas/GroupParticipant' } }
+        '400': { $ref: '#/components/responses/Problem' }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/queues:
     get:
       operationId: listExternalQueues
+      x-required-scopes: [conversation.read]
       tags: [Conversations]
       summary: The queues (sectors) the installation may transfer to
       description: |
@@ -234,12 +268,15 @@ paths:
                       properties:
                         id: { type: string, format: uuid }
                         name: { type: string }
+        '400': { $ref: '#/components/responses/Problem' }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/conversations/{id}:
     get:
       operationId: getExternalConversation
+      x-required-scopes: [conversation.read]
       tags: [Conversations]
       summary: One conversation, with its typed control and an ETag "control-N"
       description: Needs the scope `conversation.read`. `can` is informational (it drives a button); every command checks again inside its own transaction.
@@ -251,12 +288,16 @@ paths:
           headers:
             ETag: { schema: { type: string, example: '"control-42"' } }
           content: { application/json: { schema: { $ref: '#/components/schemas/Conversation' } } }
+        '400': { $ref: '#/components/responses/Problem' }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/conversations/{id}/messages:
     get:
       operationId: listExternalMessages
+      x-required-scopes: [message.read]
       tags: [Conversations]
       summary: The messages of a conversation, with their delivery state
       description: Needs the scope `message.read`. `status` is the delivery state; `queued` never means delivered.
@@ -271,8 +312,11 @@ paths:
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
     post:
       operationId: sendExternalMessage
+      x-required-scopes: [message.send]
       tags: [Commands]
       summary: Queue a message for the customer
       description: |
@@ -300,9 +344,11 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '428': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/conversations/{id}/notes:
     post:
       operationId: addExternalNote
+      x-required-scopes: [message.note]
       tags: [Commands]
       summary: Record an internal note, never sent to the contact (ADR-0053)
       description: |
@@ -329,9 +375,11 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '428': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/conversations/{id}/claim:
     post:
       operationId: claimExternalConversation
+      x-required-scopes: [conversation.claim]
       tags: [Commands]
       summary: Take a free conversation
       description: |
@@ -357,9 +405,11 @@ paths:
         '412': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/conversations/{id}/release:
     post:
       operationId: releaseExternalConversation
+      x-required-scopes: [conversation.claim]
       tags: [Commands]
       summary: Give a held conversation back to the company
       description: Needs the scope `conversation.claim` and `If-Match`. The conversation becomes free and the router looks at it as it does for a new one.
@@ -383,9 +433,11 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '428': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/conversations/{id}/transfer:
     post:
       operationId: transferExternalConversation
+      x-required-scopes: [conversation.transfer]
       tags: [Commands]
       summary: Hand a held conversation to a queue (or to one eligible person of it)
       description: |
@@ -412,16 +464,20 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '428': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/conversations/{id}/attachments:
     post:
       operationId: uploadExternalAttachment
+      x-required-scopes: [message.send]
       tags: [Commands]
       summary: Upload a file to send to the customer
       description: |
         Needs the scope `message.send`. `multipart/form-data` with one `file` part (up to 16 MiB). The installation must see the conversation and HOLD it now. The file
         goes through the same pipeline as an operator's: kind and size by the real bytes, metadata removed, structure checked, antivirus, per-installation quotas (5
-        pending files per conversation, 64 MiB pending, 30 uploads a minute) and the company's `outbound_attachments` switch. An upload that is not sent expires in 24 h.
+        pending files per conversation, 64 MiB pending, 20 uploads a minute per installation, answered `429 upload_rate` with `Retry-After`) and the company's `outbound_attachments` switch. An upload that is not sent expires in 24 h.
         Then send it with `POST /messages` and `attachment_id` (text becomes the caption).
+        Every refusal is a problem document, including those of the upload buffer: `501 media_not_enabled` (this deployment does not deliver files), `400` (no `file` part),
+        `413` (above 16 MiB), `429 upload_rate` and `503` (busy, or the antivirus is down), the last two with `Retry-After`.
       requestBody:
         required: true
         content:
@@ -457,10 +513,12 @@ paths:
         '413': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+        '501': { $ref: '#/components/responses/Problem' }
         '503': { $ref: '#/components/responses/Problem' }
   /external/conversations/{id}/heartbeat:
     post:
       operationId: heartbeatExternalConversation
+      x-required-scopes: [conversation.claim]
       tags: [Commands]
       summary: Renew the lease of a conversation this installation holds
       description: |
@@ -485,11 +543,14 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         '412': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
         '428': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/conversations/{id}/finalize:
     post:
       operationId: finalizeExternalConversation
+      x-required-scopes: [conversation.finalize]
       tags: [Commands]
       summary: End the attendance
       description: |
@@ -517,9 +578,11 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '428': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/contacts:
     get:
       operationId: searchExternalContacts
+      x-required-scopes: [contact.read]
       tags: [Contacts]
       summary: Find a contact by phone number
       description: |
@@ -538,9 +601,12 @@ paths:
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/contacts/{id}:
     get:
       operationId: getExternalContact
+      x-required-scopes: [contact.read]
       tags: [Contacts]
       summary: A contact the installation can reach through a conversation it may see
       description: Needs the scope `contact.read`. A contact classified internal or spam is a 404.
@@ -548,12 +614,16 @@ paths:
         - { $ref: '#/components/parameters/Id' }
       responses:
         '200': { description: The contact, content: { application/json: { schema: { $ref: '#/components/schemas/Contact' } } } }
+        '400': { $ref: '#/components/responses/Problem' }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/media/{id}:
     get:
       operationId: getExternalMedia
+      x-required-scopes: [media.read]
       tags: [Media]
       summary: The file of a message (only a file that passed the antivirus pipeline)
       description: |
@@ -564,15 +634,19 @@ paths:
         - { $ref: '#/components/parameters/Id' }
       responses:
         '200': { description: The bytes (supports Range), content: { '*/*': { schema: { type: string, format: binary } } } }
+        '400': { $ref: '#/components/responses/Problem' }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         '410': { $ref: '#/components/responses/Problem' }
         '413': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/sync/checkpoint:
     get:
       operationId: getExternalCheckpoint
+      x-required-scopes: [events.read]
       tags: [Journal]
       summary: Where the journal is now (read it FIRST, then the snapshot, then the events after it)
       description: |
@@ -581,12 +655,15 @@ paths:
         replayed (harmless: events are references); a change after the snapshot is replayed; none falls in between.
       responses:
         '200': { description: The checkpoint, content: { application/json: { schema: { $ref: '#/components/schemas/Checkpoint' } } } }
+        '400': { $ref: '#/components/responses/Problem' }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /external/events:
     get:
       operationId: listExternalEvents
+      x-required-scopes: [events.read]
       tags: [Journal]
       summary: The facts after a sequence number (at least once; replayable for the retention period)
       description: |
@@ -606,6 +683,7 @@ paths:
         '403': { $ref: '#/components/responses/Problem' }
         '410': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
 components:
   securitySchemes:
     integrationToken:
@@ -632,6 +710,19 @@ components:
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
+          examples:
+            unauthenticated: { summary: "401 — credential missing, malformed, unknown, revoked, suspended or expired", value: {"type": "urn:omnira:problem:unauthenticated", "title": "Authentication required", "status": 401, "detail": "Send Authorization: Bearer <integration token>.", "code": "unauthenticated", "request_id": "00000000-0000-4000-8000-000000000043"} }
+            forbidden_scope: { summary: "403 — the installation lacks the scope", value: {"type": "urn:omnira:problem:forbidden_scope", "title": "Scope not granted", "status": 403, "detail": "This installation does not hold the scope message.send.", "code": "forbidden_scope", "request_id": "00000000-0000-4000-8000-000000000044"} }
+            not_found: { summary: "404 — does not exist, or is outside the installation's view (one document)", value: {"type": "urn:omnira:problem:not_found", "title": "Not found", "status": 404, "detail": "The resource does not exist or is not visible to this installation.", "code": "not_found", "request_id": "00000000-0000-4000-8000-000000000046"} }
+            held_by_other: { summary: "409 — another holder has the conversation", value: {"type": "urn:omnira:problem:held_by_other", "title": "Held by someone else", "status": 409, "detail": "Another holder has the conversation.", "code": "held_by_other", "request_id": "00000000-0000-4000-8000-000000000052"} }
+            not_holder: { summary: "409 — this installation does not hold the conversation", value: {"type": "urn:omnira:problem:not_holder", "title": "Not the holder", "status": 409, "detail": "This installation does not hold the conversation: claim it first.", "code": "not_holder", "request_id": "00000000-0000-4000-8000-000000000054"} }
+            stale_control_version: { summary: "412 — If-Match is not the current version (ETag of the answer is)", value: {"type": "urn:omnira:problem:stale_control_version", "title": "The conversation changed", "status": 412, "detail": "The control version is not the current one; read the conversation again.", "code": "stale_control_version", "request_id": "00000000-0000-4000-8000-000000000056"} }
+            if_match_required: { summary: "428 — If-Match missing", value: {"type": "urn:omnira:problem:if_match_required", "title": "If-Match is required", "status": 428, "detail": "Send If-Match: \"control-N\" with the control version you read.", "code": "if_match_required", "request_id": "00000000-0000-4000-8000-000000000057"} }
+            idempotency_key_reused: { summary: "422 — the same Idempotency-Key with another body", value: {"type": "urn:omnira:problem:idempotency_key_reused", "title": "Idempotency-Key reused", "status": 422, "detail": "The key was already used with a different request.", "code": "idempotency_key_reused", "request_id": "00000000-0000-4000-8000-000000000058"} }
+            window_closed: { summary: "422 — free text outside the 24 h window", value: {"type": "urn:omnira:problem:window_closed", "title": "Customer-service window closed", "status": 422, "detail": "More than 24 hours passed since the contact wrote: send an approved template.", "code": "window_closed", "request_id": "00000000-0000-4000-8000-000000000024"} }
+            invalid_request: { summary: "400 — Idempotency-Key missing", value: {"type": "urn:omnira:problem:invalid_request", "title": "Invalid request", "status": 400, "detail": "Idempotency-Key is required: 8 to 128 characters of A-Z a-z 0-9 . _ : -", "code": "invalid_request", "request_id": "00000000-0000-4000-8000-000000000059"} }
+            rate_limited: { summary: "429 — rate limit (Retry-After in seconds)", value: {"type": "urn:omnira:problem:rate_limited", "title": "Too many requests", "status": 429, "detail": "Slow down and retry after the indicated time.", "code": "rate_limited", "request_id": "00000000-0000-4000-8000-000000000060"} }
+            unavailable: { summary: "503 — temporary failure (Retry-After in seconds)", value: {"type": "urn:omnira:problem:unavailable", "title": "Temporarily unavailable", "status": 503, "detail": "Try again shortly.", "code": "unavailable", "request_id": "00000000-0000-4000-8000-000000000061"} }
   schemas:
     ExternalAgentID:
       type: string
@@ -823,6 +914,7 @@ components:
         direction: { type: string, enum: [inbound, outbound] }
         type: { type: string }
         body: { type: string }
+        private: { type: boolean, description: "true when the newest item of the feed is an internal note (ADR-0053): it was never sent to the contact. Absent otherwise." }
         created_at: { type: string, format: date-time }
     ConversationPage:
       type: object
@@ -846,7 +938,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         direction: { type: string, enum: [inbound, outbound] }
-        type: { type: string, enum: [text, image, video, audio, document, sticker] }
+        type: { type: string, enum: [text, image, video, audio, document, sticker], description: 'A location, shared contact, poll or unsupported-content placeholder is served as text; the body is its readable form' }
         body: { type: string }
         status: { type: string, enum: [received, queued, sent, delivered, read, failed, uncertain, noted] }
         private: { type: boolean, description: "ADR-0053: true for an internal note. A private message is never sent to the contact; status is always noted." }

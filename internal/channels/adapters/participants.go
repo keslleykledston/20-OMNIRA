@@ -65,3 +65,35 @@ func truncateRunes(s string, n int) string {
 	}
 	return s
 }
+
+// Who wrote a message of a WhatsApp group (ADR-0062), as every message list computes it, so the inbox (members and Hub agents acting for the
+// company) and the Hub's own tab show the same author under the same rule. Expects `messages m`; GroupAuthorJoins adds cp (the participant the
+// message names) and pc (the contact bound to it). Both joins run under the caller's row-level rules: a participant is readable by whoever reads a
+// group message it wrote (migration 000221); the contact only by who may read it (a Hub agent normally may not), so the name falls back to the
+// participant's own. A message outside a group yields NULL / empty.
+//
+// Columns: author participant id, author name (contact's name -> participant's push name -> empty), author phone (contact's phone -> the number of a
+// phone-shaped channel id -> empty; never an opaque @lid).
+const GroupAuthorColumns = `CASE WHEN m.in_group_conversation THEN m.sender_channel_participant_id END,
+		       CASE WHEN m.in_group_conversation THEN COALESCE(NULLIF(btrim(pc.display_name),''), NULLIF(btrim(cp.display_name),''), '') ELSE '' END,
+		       CASE WHEN m.in_group_conversation THEN COALESCE(NULLIF(pc.phone_e164,''),
+		            CASE WHEN cp.external_participant_id ~ '^[0-9]{8,15}@(c\.us|s\.whatsapp\.net)$' THEN '+' || split_part(cp.external_participant_id,'@',1) END, '')
+		            ELSE '' END`
+
+const GroupAuthorJoins = `LEFT JOIN channel_participants cp ON m.in_group_conversation AND cp.tenant_id=m.tenant_id AND cp.id=m.sender_channel_participant_id
+		LEFT JOIN contacts pc ON pc.tenant_id=cp.tenant_id AND pc.id=cp.contact_id`
+
+// MaskPhone keeps a phone recognisable without disclosing it: "+5511987654321" -> "+55 ••••• 4321". What a Hub agent (a third party attending the
+// company) gets for the author of a group message; members of the company see the number. Too short to mask: "".
+func MaskPhone(p string) string {
+	digits := strings.TrimPrefix(strings.TrimSpace(p), "+")
+	if len(digits) < 8 {
+		return ""
+	}
+	for _, r := range digits {
+		if r < '0' || r > '9' {
+			return ""
+		}
+	}
+	return "+" + digits[:2] + " ••••• " + digits[len(digits)-4:]
+}

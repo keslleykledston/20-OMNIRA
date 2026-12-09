@@ -98,6 +98,24 @@ func (e *env) member(tenant uuid.UUID, role, status string) uuid.UUID {
 	return u
 }
 
+// memberWithoutGroups (ADR-0062 "Agentes"): the system tenant_agent holds group.read since migration 000214, so "a member who may not read
+// groups" is a tenant custom role with the plain agent's keys minus every group.* key.
+func (e *env) memberWithoutGroups(tenant uuid.UUID) uuid.UUID {
+	e.t.Helper()
+	role := uuid.New()
+	e.exec(`INSERT INTO roles(id,tenant_id,key,name) VALUES($1,$2,$3,'Agente sem grupos')`, role, tenant, "agent-no-groups-"+role.String())
+	e.exec(`INSERT INTO role_permissions(role_id,permission_key) SELECT $1, rp.permission_key FROM role_permissions rp JOIN roles r ON r.id=rp.role_id
+		WHERE r.tenant_id IS NULL AND r.key='tenant_agent' AND rp.permission_key NOT LIKE 'group.%'`, role)
+	u := uuid.New()
+	e.exec(`INSERT INTO users(id,external_subject,email,status) VALUES($1,$2,$3,'active')`, u, u, u.String()+"@invalid")
+	e.t.Cleanup(func() {
+		_, _ = e.seed.Exec(context.Background(), `DELETE FROM users WHERE id=$1`, u)
+		_, _ = e.seed.Exec(context.Background(), `DELETE FROM roles WHERE id=$1`, role)
+	})
+	e.exec(`INSERT INTO memberships(tenant_id,user_id,role_id,status) VALUES($1,$2,$3,'active')`, tenant, u, role)
+	return u
+}
+
 func (e *env) group(tenant uuid.UUID, conn channeldomain.ChannelConnection, jid, name string, enabled bool) uuid.UUID {
 	id := uuid.New()
 	e.exec(`INSERT INTO wa_groups(id,tenant_id,channel_connection_id,provider_group_id,name,enabled) VALUES($1,$2,$3,$4,$5,$6)`, id, tenant, conn.ID, jid, name, enabled)
@@ -275,7 +293,8 @@ func TestGroupAPIPermissionsEnableDisableCursorAndDeleteAreTenantScoped(t *testi
 	tenantB, connB := e.tenant()
 	admin := e.member(tenantA, "tenant_admin", "active")
 	supervisor := e.member(tenantA, "tenant_supervisor", "active")
-	agent := e.member(tenantA, "tenant_agent", "active")
+	agent := e.member(tenantA, "tenant_agent", "active") // group.read (000214), never group.manage
+	noGroups := e.memberWithoutGroups(tenantA)
 	revoked := e.member(tenantA, "tenant_admin", "revoked")
 	adminB := e.member(tenantB, "tenant_admin", "active")
 
@@ -296,15 +315,20 @@ func TestGroupAPIPermissionsEnableDisableCursorAndDeleteAreTenantScoped(t *testi
 		return e.count(`SELECT count(*) FROM audit_events WHERE tenant_id=$1 AND action=$2`, tenantA, action)
 	}
 
-	// Permissions: the plain agent has neither; a revoked admin has nothing; supervisor and admin have both.
-	for name, u := range map[string]uuid.UUID{"agent": agent, "revoked": revoked} {
+	// Permissions: a member without group keys and a revoked admin have nothing; the plain agent reads (group.read, 000214) but never
+	// manages; supervisor and admin have both.
+	for name, u := range map[string]uuid.UUID{"no group keys": noGroups, "revoked": revoked, "agent": agent} {
 		for label, rec := range map[string]*httptest.ResponseRecorder{
 			"list":      as(tenantA, u, http.MethodGet, "/", "", nil, h.List),
 			"available": as(tenantA, u, http.MethodGet, "/", "", nil, h.Available),
 			"enable":    as(tenantA, u, http.MethodPost, "/", `{"provider_group_id":"`+jid1+`"}`, nil, h.Enable),
 		} {
-			if rec.Code != http.StatusForbidden {
-				t.Errorf("%s/%s = %d, want 403", name, label, rec.Code)
+			want := http.StatusForbidden
+			if u == agent && label == "list" {
+				want = http.StatusOK
+			}
+			if rec.Code != want {
+				t.Errorf("%s/%s = %d, want %d", name, label, rec.Code, want)
 			}
 		}
 	}
@@ -803,7 +827,7 @@ func TestGroupMessageSuggestionIncludesSuggestedAction(t *testing.T) {
 		byID[m.ID] = m
 	}
 	got := byID[withSuggestion].Suggestion
-	if got == nil || got.Category != "request" || got.Summary != "Pedido de ajuda" || got.SuggestedAction != "verificar o que o cliente precisa" || got.Confidence != 0.75 {
+	if got == nil || got.Category != "request" || got.Summary != "Pedido de ajuda" || got.SuggestedAction != "verificar o que o cliente precisa" || got.Confidence == nil || *got.Confidence != 0.75 {
 		t.Fatalf("suggestion = %+v", got)
 	}
 	if byID[withoutSuggestion].Suggestion != nil {
@@ -1209,37 +1233,52 @@ func TestIntakePausesAtTheSizeCapAndResumes(t *testing.T) {
 	e := newEnv(t)
 	tenantA, connA := e.tenant()
 	e.group(tenantA, connA, jid1, "Oficial", true)
+	e.group(tenantA, connA, jid2, "Não habilitado", false)
 	events := channeladapters.NewPostgresWebhookEventStore(e.app)
 	clock := time.Now()
 	intake := NewIntake(e.app, events).WithMaxBytes(1) // everything is over a 1-byte cap
 	intake.now = func() time.Time { return clock }
-	send := func(key, id string) (bool, bool) {
+	send := func(key, id string) (bool, bool, error) {
 		t.Helper()
 		ing, dup, err := intake.ProcessGroupMessage(e.ctx, connA, key, "message.any", "d-"+key, groupMsg(connA, jid1, id, "oi", time.Now()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return ing, dup
+		return ing, dup, err
 	}
 
-	if ing, dup := send("k1", "m1"); ing || dup {
-		t.Fatalf("over the cap the message must be dropped, got ingested=%v duplicate=%v", ing, dup)
+	if ing, dup, err := send("k1", "m1"); ing || dup || err == nil {
+		t.Fatalf("capacity must reject for retry: ingested=%v duplicate=%v err=%v", ing, dup, err)
 	}
 	if e.count(`SELECT count(*) FROM wa_group_messages WHERE tenant_id=$1`, tenantA) != 0 || e.count(`SELECT count(*) FROM channel_webhook_events WHERE provider_event_id='k1'`) != 0 {
 		t.Fatal("a paused message must leave no trace (not even a dedup record), so WAHA's redelivery can still be stored later")
 	}
+	if ing, _, err := intake.ProcessGroupMessage(e.ctx, connA, "excluded", "message.any", "d-excluded", groupMsg(connA, jid2, "excluded", "oi", time.Now())); ing || err != nil {
+		t.Fatalf("excluded group should be ignored even at the cap: ingested=%v err=%v", ing, err)
+	}
 
 	// The cap is lifted, but the last answer is reused for a minute (one size query per minute at most).
 	intake.maxBytes = 1 << 40
-	if ing, _ := send("k2", "m2"); ing {
+	if ing, _, err := send("k2", "m2"); ing || err == nil {
 		t.Fatal("within the minute the cached 'over' answer must still apply")
 	}
 	clock = clock.Add(2 * time.Minute)
-	if ing, _ := send("k3", "m3"); !ing {
+	if ing, _, err := send("k3", "m3"); !ing || err != nil {
 		t.Fatal("after the cap is no longer exceeded, storage must resume")
 	}
 	if e.count(`SELECT count(*) FROM wa_group_messages WHERE tenant_id=$1`, tenantA) != 1 {
 		t.Fatal("exactly the resumed message must be stored")
+	}
+	if ing, dup, err := send("k1", "m1"); !ing || dup || err != nil {
+		t.Fatalf("redelivery after recovery must be stored: ingested=%v duplicate=%v err=%v", ing, dup, err)
+	}
+	if ing, dup, err := send("k1", "m1"); ing || !dup || err != nil {
+		t.Fatalf("replayed redelivery must be deduplicated: ingested=%v duplicate=%v err=%v", ing, dup, err)
+	}
+	if n := e.count(`SELECT count(*) FROM wa_group_messages WHERE tenant_id=$1 AND provider_message_id='m1'`, tenantA); n != 1 {
+		t.Fatalf("redelivery must create exactly one message, got %d", n)
+	}
+	intake.maxBytes = 1
+	clock = clock.Add(2 * time.Minute)
+	if ing, dup, err := send("k1", "m1"); ing || !dup || err != nil {
+		t.Fatalf("stored replay must succeed even at capacity: ingested=%v duplicate=%v err=%v", ing, dup, err)
 	}
 	// Disabled cap.
 	off := NewIntake(e.app, events).WithMaxBytes(0)

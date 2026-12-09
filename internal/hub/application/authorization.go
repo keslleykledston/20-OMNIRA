@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/omnira/omnira/internal/hub/domain"
 	"github.com/omnira/omnira/internal/hub/ports"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 )
@@ -138,30 +139,10 @@ func (s *HubAuthorizationService) ResolveHubAccess(ctx context.Context, req HubA
 	return tc, nil
 }
 
-// queueAllowed mirrors has_active_hub_access() in SQL exactly: no queue_ids key = every queue; a present
-// key is an allowlist (empty = none); a resource without a queue is not covered by a restricted contract;
-// a malformed value denies.
+// queueAllowed mirrors the database (migration 000219: hub_scope_all_queues + the queue_ids allowlist of has_active_hub_access): all and legacy_all
+// cover every queue (and a resource without one); listed covers only its queues; none, a missing or malformed list, and a nil scope deny.
 func queueAllowed(scope map[string]interface{}, queue *uuid.UUID) bool {
-	if scope == nil { // JSON null, or a row that was not loaded: never read as "unrestricted"
-		return false
-	}
-	raw, present := scope["queue_ids"]
-	if !present {
-		return true
-	}
-	list, ok := raw.([]interface{}) // JSON null, string, number and object all land here and deny
-	if !ok {
-		return false
-	}
-	if queue == nil {
-		return false
-	}
-	for _, v := range list {
-		if s, ok := v.(string); ok && s == queue.String() {
-			return true
-		}
-	}
-	return false
+	return domain.ParseQueueScope(scope).Allows(queue)
 }
 
 // AuthorizeHubMember checks only that the actor belongs to an active hub (enough to LIST a hub-level

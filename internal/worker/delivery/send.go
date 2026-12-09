@@ -58,6 +58,12 @@ type OutboundJob struct {
 	// Interactive is set when the bot's menu goes out as buttons/list; Text is then the numbered-text version of the SAME
 	// menu, used as the fallback on a provider without buttons.
 	Interactive *InteractiveJob
+	// Group: the message goes to a WhatsApp group (ADR-0062 G2b); ProviderChatID is then the group's "...@g.us" and ToE164 is empty.
+	// Provider is the line's provider (a group is only sent through one that supports it).
+	Group    bool
+	Provider string
+	// ReplyToProviderMessageID is the quoted message's provider id, when the person quoted one ("" otherwise).
+	ReplyToProviderMessageID string
 }
 
 // MediaJob is the record of the file to deliver; the bytes are read from the outbound file store and must match Size and SHA256.
@@ -305,6 +311,11 @@ func (h *Handler) Handle(ctx context.Context, raw []byte, attempt int) error {
 			h.count(scoped, "channel_inactive")
 			return h.store.MarkFailed(scoped, messageID, "channel_not_active")
 		}
+		if out.Group && !domain.GroupSendSupported(out.Provider) {
+			// the API refuses this up front; the line may have changed provider since (nothing was sent)
+			h.count(scoped, "failed")
+			return h.store.MarkFailed(scoped, messageID, "group_send_unsupported")
+		}
 		var result *domain.SendResult
 		var sendErr error
 		if out.Media != nil {
@@ -322,6 +333,7 @@ func (h *Handler) Handle(ctx context.Context, raw []byte, attempt int) error {
 			sendPlain := func() (*domain.SendResult, error) {
 				return h.sender.SendText(scoped, out.ConnectionID, domain.OutboundTextMessage{
 					ToE164: out.ToE164, ProviderChatID: out.ProviderChatID, Text: out.Text, IdempotencyKey: reservedID,
+					ReplyToProviderMessageID: out.ReplyToProviderMessageID,
 				})
 			}
 			if out.Interactive != nil {
@@ -393,6 +405,7 @@ func (h *Handler) sendMedia(ctx context.Context, out *OutboundJob, correlationID
 	return h.sender.SendMedia(ctx, out.ConnectionID, domain.OutboundMediaMessage{
 		ToE164: out.ToE164, ProviderChatID: out.ProviderChatID, Kind: domain.MediaKind(out.Media.Kind),
 		Mime: out.Media.Mime, FileName: out.Media.FileName, Data: data, Caption: out.Text, IdempotencyKey: correlationID,
+		ReplyToProviderMessageID: out.ReplyToProviderMessageID,
 	})
 }
 
@@ -455,6 +468,8 @@ func Classify(err error) string {
 		return "configuration"
 	case errors.Is(err, ports.ErrSessionWindowClosed):
 		return "window_closed"
+	case errors.Is(err, ports.ErrRecipientNotAllowed):
+		return "recipient_not_allowlisted" // homologation guard refused it before the provider
 	case errors.Is(err, ports.ErrTransient):
 		return "transient"
 	case errors.Is(err, ports.ErrPermanent):

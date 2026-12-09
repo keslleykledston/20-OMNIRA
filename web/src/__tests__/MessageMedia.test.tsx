@@ -84,12 +84,20 @@ describe('MessageMedia — transcript of an audio', () => {
   })
 
   it('says what is going on while pending, empty or failed', () => {
-    const { rerender } = render(<MessageMedia message={audio({ media_text_status: 'pending' })} tenantId={T} />)
+    const { rerender } = render(<MessageMedia message={audio({ media_text_status: 'pending', created_at: new Date().toISOString() })} tenantId={T} />)
     expect(screen.getByRole('status').textContent).toMatch(/Transcrevendo/)
     rerender(<MessageMedia message={audio({ media_text_status: 'empty' })} tenantId={T} />)
     expect(screen.getByText(/Sem fala identificada/)).toBeInTheDocument()
     rerender(<MessageMedia message={audio({ media_text_status: 'failed' })} tenantId={T} />)
     expect(screen.getByText(/Não foi possível transcrever/)).toBeInTheDocument()
+  })
+
+  it('after a few minutes pending says it is slow and retried by itself, still not failed', () => {
+    render(<MessageMedia message={audio({ media_text_status: 'pending', created_at: new Date(Date.now() - 10 * 60_000).toISOString() })} tenantId={T} />)
+    const note = screen.getByRole('status').textContent ?? ''
+    expect(note).toMatch(/demorando/)
+    expect(note).toMatch(/tenta de novo sozinho/)
+    expect(note).not.toMatch(/Não foi possível/)
   })
 
   it('warns when the text looks addressed to an AI', () => {

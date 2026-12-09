@@ -113,7 +113,7 @@ func (h *Handler) OpenAttendanceFromGroup(w http.ResponseWriter, r *http.Request
 		contactID = contact.ID
 	}
 
-	store := inboxadapters.NewPostgresInboundStore(h.pool).WithEngineRouting(h.routingEngineEnabled)
+	store := inboxadapters.NewPostgresInboundStore(h.pool)
 
 	conv, err := store.FindOpen(ctx, contactID, connectionID)
 	if err != nil {

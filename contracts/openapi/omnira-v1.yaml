@@ -34,6 +34,7 @@ tags:
   - { name: Accounts, description: "Customer accounts (organizations) the tenant serves (ADR-0018)" }
   - { name: Auth, description: Mock login (development only) }
   - { name: Inbox, description: Conversations of the tenant }
+  - { name: Tickets, description: "ERP ticket projection and the reconciliation of external create attempts (ADR-0013)" }
   - { name: Groups, description: "Read-only WhatsApp groups an administrator enabled (ADR-0015)" }
   - { name: Assignment, description: "Claim, assign, release with atomic claim and audit" }
   - { name: Messages, description: Message history and idempotent outbound text }
@@ -211,6 +212,48 @@ paths:
         '400': { $ref: '#/components/responses/Text400' }
         '401': { $ref: '#/components/responses/Text401' }
         '429': { description: "Too many attempts from this address", content: { text/plain: { schema: { type: string } } } }
+  /me/operations:
+    get:
+      operationId: listMyOperations
+      tags: [Workspace]
+      summary: Operations the caller can work in from the single Workspace (OMNIRA_WORKSPACE_OPS_ENABLED)
+      description: |
+        One entry per (tenant, acting) pair: own active memberships (`acting=member`) and delegated service through a hub
+        where the live chain hub membership, contract, grant and scope gives `conversation.read` (`acting=hub:<id>`).
+        Member and delegate of the same tenant are two entries, never merged. Descriptive only: each
+        `/tenants/{tenant_id}/...` request is authorized again with `X-Omnira-Acting-As: <acting>`.
+        `include=limited` adds the instances reached through a hub WITHOUT the full context (`limited=true`: only the Hub's text
+        view opens them; not offered when the caller is a member of that instance). `include=waiting` adds, to every delegated or
+        limited entry, how many open conversations wait for an answer (hub projection, caller's RLS, contract queue scope); member
+        entries carry no count.
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: include
+          in: query
+          required: false
+          schema: { type: string, description: "comma-separated: waiting, limited" }
+      responses:
+        '200':
+          description: Operations, own first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [key, tenant_id, tenant_name, acting]
+                  properties:
+                    key: { type: string, description: "m:<tenant> or h:<hub>:<tenant>" }
+                    tenant_id: { type: string, format: uuid }
+                    tenant_name: { type: string }
+                    acting: { type: string, description: "member or hub:<hub_id>; value of X-Omnira-Acting-As" }
+                    hub_id: { type: string, format: uuid }
+                    hub_name: { type: string }
+                    limited: { type: boolean, description: "include=limited: reached through the hub without the full context" }
+                    waiting: { type: integer, description: "include=waiting: open conversations waiting for an answer (delegated/limited only)" }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
   /me/devices:
     get:
       operationId: listMyDevices
@@ -570,6 +613,330 @@ paths:
         '400': { $ref: '#/components/responses/Text400' }
         '401': { $ref: '#/components/responses/Text401' }
         '404': { $ref: '#/components/responses/Text404' }
+  /tenants/{tenant_id}/conversations/{conversation_id}/ticket:
+    post:
+      operationId: createExternalTicket
+      tags: [Tickets]
+      summary: Open the CRM/ERP ticket of the conversation, or of one of its demands (ADR-0013; K3G-CRM-INTEGRATION.md)
+      description: |
+        The ONE implementation of "register in the ERP/CRM". Exactly one provider call per Idempotency-Key; a timeout or 5xx is
+        `TICKET_RECONCILIATION_REQUIRED` (outcome unknown, never retried). With `service_case_id` the ticket belongs to that demand of the
+        conversation (its own local ticket, one per demand); a group conversation tied to a company only accepts that company. Hub delegates
+        need `ticket.create`.
+      parameters:
+        - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: conversation_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, pattern: '^[A-Za-z0-9._:-]{8,128}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [selected_customer_external_id, subject]
+              properties:
+                selected_customer_external_id: { type: string, description: The provider's company id; validated server-side against the CRM directory }
+                subject: { type: string }
+                description: { type: string }
+                service_case_id: { type: string, format: uuid, description: Optional; the demand this ticket is for }
+      responses:
+        '201': { description: Created in the CRM, content: { application/json: { schema: { type: object } } } }
+        '200': { description: Replay of the same intent (Idempotent-Replayed true), content: { application/json: { schema: { type: object } } } }
+        '400': { description: Invalid command, key or company, content: { text/plain: { schema: { type: string } } } }
+        '403': { description: No ticket.create, or the conversation is another agent's, content: { text/plain: { schema: { type: string } } } }
+        '404': { description: 'Conversation/local ticket not found, or CASE_NOT_IN_CONVERSATION', content: { application/json: { schema: { type: object } } } }
+        '409': { description: 'TICKET_RECONCILIATION_REQUIRED or TICKET_ALREADY_LINKED; or the conversation is unassigned', content: { application/json: { schema: { type: object } } } }
+        '422': { description: 'TICKET_DEFINITIVE_FAILURE, COMPANY_NOT_LINKED_TO_GROUP, or the key was used with another body', content: { application/json: { schema: { type: object } } } }
+        '503': { description: No CRM/ERP configured for the tenant, content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/conversations/{conversation_id}/ticket/note:
+    post:
+      operationId: addExternalTicketNote
+      tags: [Tickets]
+      summary: Add a note to the CRM ticket the conversation is linked to (K3G-CRM-INTEGRATION.md; docs/ops/K3G-CRM-HOMOLOGATION.md)
+      description: |
+        Writes a follow-up on the CRM ticket's timeline (CRM contract `POST /api/support/tickets/{id}/timeline`, FIXTURE until homologated). The ticket is
+        the conversation's own linked ticket, never named by the caller. Same door as the status change: `ticket.update` (a Hub delegate needs it in the
+        grant), the assignee of the conversation or `conversation.manage`. The CRM documents NO idempotency, so one attempt is recorded before the request
+        leaves and exactly one request is made, never repeated: a timeout, a transport error after sending, a 5xx/429, an unreadable 2xx or a redirect is
+        `NOTE_OUTCOME_UNCERTAIN` (409): the person checks the ticket in the CRM before sending again, with a NEW Idempotency-Key. The same key replays the
+        recorded answer and never sends. The same text to the same ticket under another key within seconds is `NOTE_DUPLICATE`. `private` is required
+        (true: only the team; false: public). The text is at most 8000 characters and is never stored by OMNIRA or written to the audit (ids, size and
+        visibility only). Attachments are not part of this operation.
+      parameters:
+        - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: conversation_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, pattern: '^[A-Za-z0-9._:-]{8,128}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [content, private]
+              properties:
+                content: { type: string, minLength: 1, maxLength: 8000 }
+                private: { type: boolean, description: 'true: internal (only the team); false: public' }
+      responses:
+        '200':
+          description: Sent and confirmed by the CRM (`outcome` sent), or the replay of the same key (`replay_sent`, Idempotent-Replayed true)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  outcome: { type: string, enum: [sent, replay_sent] }
+                  attempt_id: { type: string, format: uuid }
+                  local_ticket_id: { type: string, format: uuid }
+                  provider: { type: string }
+                  external_ticket_id: { type: string }
+                  followup_id: { type: string }
+                  private: { type: boolean }
+                  content_chars: { type: integer }
+                  replayed: { type: boolean }
+        '400': { description: 'Missing Idempotency-Key, `private` missing, unknown field, or NOTE_INVALID (empty, too long, control characters)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '403': { description: No ticket.update, or the conversation is another agent's, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '404': { description: Conversation not found or no active ticket, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '409': { description: 'NOTE_OUTCOME_UNCERTAIN (check the CRM before sending again), NOTE_IN_PROGRESS, NOTE_DUPLICATE, TICKET_NOT_LINKED, UNASSIGNED, RECONCILIATION_REQUIRED, NOTE_NOT_SUPPORTED', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '422': { description: 'NOTE_REJECTED (the CRM refused it; nothing written) or IDEMPOTENCY_KEY_REUSED (the key was used for another note)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '503': { description: No CRM/ERP configured for the tenant, content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/conversations/{conversation_id}/ticket/followup:
+    post:
+      operationId: addExternalTicketFollowup
+      tags: [Tickets]
+      summary: Add a follow-up with selected messages and files to the CRM ticket the conversation is linked to ("Adicionar ao chamado"; docs/ops/K3G-CRM-HOMOLOGATION.md §6)
+      description: |
+        Two steps at the CRM, FIXTURE until homologated: `POST /api/support/tickets/{id}/timeline` creates the follow-up ONCE; then the files go in
+        `POST /api/support/tickets/{id}/attachments` (multipart, `followupId` first) in batches of at most 10. NOTHING is sent to WhatsApp. The ticket is the
+        conversation's own linked ticket, never named by the caller. Same door as the note: `ticket.update` (a Hub delegate needs it in the grant, and
+        `media.read` for the files), the assignee of the conversation or `conversation.manage`. `attachment_ids` are ids of MESSAGES of this conversation
+        that carry a file (at most 10); only clean files of an allowed type are sent, read through the media pipeline (never a URL). `message_ids` are the
+        messages the text was built from (checked, counted, audited); the text is the person's reviewed text and is never stored or audited.
+        A file is `confirmed` only when the CRM lists it with `eventId` equal to the follow-up id; `ok:true` alone is not proof (`not_associated`). The CRM
+        documents NO idempotency, so each request is made once and never repeated by OMNIRA: an answer that may have reached the CRM leaves the follow-up
+        (409 `NOTE_OUTCOME_UNCERTAIN`) or the file (`uncertain`, shown as "pendente de reconciliação") UNCERTAIN until a person decides (`reconcile`). The same Idempotency-Key replays the recorded
+        answer and sends nothing. A follow-up id is never used for another ticket.
+      parameters:
+        - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: conversation_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, pattern: '^[A-Za-z0-9._:-]{8,128}$' }, description: May also travel as `idempotency_key` in the body; when both are sent they must be equal }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [content, private]
+              properties:
+                content: { type: string, minLength: 1, maxLength: 8000 }
+                private: { type: boolean, description: 'true: internal (only the team); false: public' }
+                message_ids: { type: array, maxItems: 100, items: { type: string, format: uuid } }
+                attachment_ids: { type: array, maxItems: 10, items: { type: string, format: uuid }, description: Ids of messages of this conversation that carry a file }
+                idempotency_key: { type: string }
+      responses:
+        '200': { description: 'The follow-up is on the ticket (`sent`) or the replay of the same key (`replay_sent`); read the own state of each file', content: { application/json: { schema: { $ref: '#/components/schemas/FollowupState' } } } }
+        '400': { description: 'Missing key or `private`, unknown field, NOTE_INVALID, TOO_MANY_ATTACHMENTS (more than 10), INVALID_REQUEST (for example the same file twice)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '403': { description: No ticket.update, or the conversation is another agent's, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '404': { description: 'NO_ACTIVE_TICKET, or SELECTION_NOT_FOUND (a message or file is not of this conversation and company)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '409': { description: 'NOTE_OUTCOME_UNCERTAIN (body = FollowupState: the follow-up may be in the CRM; files were not sent), NOTE_IN_PROGRESS, NOTE_DUPLICATE, TICKET_NOT_LINKED, UNASSIGNED, RECONCILIATION_REQUIRED, ATTACHMENTS_NOT_SUPPORTED', content: { application/json: { schema: { $ref: '#/components/schemas/FollowupState' } } } }
+        '422': { description: 'NOTE_REJECTED (the CRM refused the follow-up; body = FollowupState), ATTACHMENT_REFUSED (a selected file cannot be sent: `message_id` and `reason` no_file, being_checked, blocked, unavailable, type_not_allowed, too_large; nothing was recorded or sent) or IDEMPOTENCY_KEY_REUSED', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '503': { description: No CRM/ERP configured for the tenant, content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/conversations/{conversation_id}/ticket/followup/{attempt_id}:
+    get:
+      operationId: getExternalTicketFollowup
+      tags: [Tickets]
+      summary: The follow-up and each file as recorded now
+      description: Same door as the write (`ticket.update`). Never carries the text, a URL, the CRM address or a credential.
+      parameters:
+        - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: conversation_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: attempt_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: The state, content: { application/json: { schema: { $ref: '#/components/schemas/FollowupState' } } } }
+        '403': { description: Missing key or not the assignee, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '404': { description: ATTEMPT_NOT_FOUND (also for an attempt of another conversation), content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+  /tenants/{tenant_id}/conversations/{conversation_id}/ticket/followup/{attempt_id}/retry-files:
+    post:
+      operationId: retryExternalTicketFollowupFiles
+      tags: [Tickets]
+      summary: Send again ONLY the given files, to the follow-up that already exists
+      description: |
+        Only files in `rejected` or `not_associated` are accepted; a `confirmed` file is never sent again and an `uncertain` one only after a decision
+        (`reconcile`). The follow-up must have been confirmed (it has `followup_id`) and the conversation must still be linked to the same CRM ticket
+        (`ATTEMPT_OTHER_TICKET` otherwise, refused before anything is sent). The file is read again through the media pipeline (clean, same content hash).
+        No second follow-up is created and the text is not sent again. Audited (counts only).
+      parameters:
+        - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: conversation_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: attempt_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file_ids]
+              properties:
+                file_ids: { type: array, minItems: 1, maxItems: 10, items: { type: string, format: uuid } }
+      responses:
+        '200': { description: The state after the attempt, content: { application/json: { schema: { $ref: '#/components/schemas/FollowupState' } } } }
+        '403': { description: Missing key or not the assignee, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '404': { description: ATTEMPT_NOT_FOUND, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '409': { description: 'FILE_NOT_RETRYABLE, FOLLOWUP_NOT_CONFIRMED, ATTEMPT_OTHER_TICKET', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '422': { description: 'ATTACHMENT_REFUSED (the file is no longer clean, changed, or not allowed)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+  /tenants/{tenant_id}/conversations/{conversation_id}/ticket/followup/{attempt_id}/reconcile:
+    post:
+      operationId: reconcileExternalTicketFollowup
+      tags: [Tickets]
+      summary: '"Conferir no CRM": read the CRM timeline for a VERDICT on an uncertain follow-up or files (decision auto), or record what a person decided (exists / missing / candidate)'
+      description: |
+        NOTHING is sent to the CRM in any mode; the decision or the reading is audited (ids, counts and the verdict; never the content).
+
+        `decision: auto` READS the CRM ticket's timeline (`GET /api/support/tickets/{id}/timeline`, one attempt) and answers a VERDICT; `scope` and `file_ids`
+        are ignored (the attempt says what is uncertain). **It never confirms by resemblance** (name, size, time or text): only a verdict `proven` changes a
+        state, and only when an external identifier OMNIRA already holds reappears (a file's attachment id from the upload answer, listed again under the
+        follow-up and not tied to another `eventId`). The answer's `read` says what happened:
+        * follow-up without an id (`outcome_unknown`): the attempt's fingerprint is recomputed from each entry's `content` and `isPrivate`; EXACTLY one fit
+          (and a list that is not cut) is `probable_match` with the candidate (`read.candidate`: id, date, size of the text), NOT adopted: the attempt stays
+          uncertain ("pendente de reconciliação", `pending_reconciliation` in the state) and no id is kept; none is `not_found` (only a hint); two or more is
+          `ambiguous`;
+        * follow-up with an id and `uncertain` files: the entry with that id is read; a file found by the generated name is `probable_match`
+          (`match: name`, `candidate_id` = the CRM's attachment id, if it lists one), still `uncertain`; a file absent is `not_found` and STAYS `uncertain`
+          (it is no longer rejected by the read); `proven` only for a file whose held attachment id is listed;
+        * a failed read, an answer in an unknown shape, a cut list or an entry that cannot be compared is `unreadable`; a repeated name or a fit in a cut list is
+          `ambiguous`. Nothing changes.
+        The shape of the real GET answer is NOT VERIFIED (FIXTURE).
+
+        `decision: exists | missing` records what a person found. `scope: followup` resolves a follow-up in `outcome_unknown` (`exists`: it is in the CRM,
+        but OMNIRA has no id to attach files to, so files are attached by hand in the CRM; `missing`: a new attempt with a new Idempotency-Key is allowed).
+        `scope: files` resolves the `uncertain` files given (or all of them when `file_ids` is omitted): `exists` marks them confirmed by a person;
+        `missing` marks them rejected (`MANUAL_NOT_FOUND`) so they may be retried.
+
+        `decision: candidate` is the person's EXPLICIT confirmation of the probable match they were shown ("Confirmo que é este"): `scope: followup` with
+        `candidate_id` (the follow-up becomes `sent` with that id, `manual_resolution: exists`, `failure_code: MANUAL_CANDIDATE`; files still go only by
+        `retry-files`), or `scope: files` with `file_candidates` (file id to the CRM attachment id shown; each file becomes `confirmed` with that id). Each
+        id must be the candidate recorded by the last reading, still undecided: `409 CANDIDATE_NOT_CURRENT` otherwise (nothing recorded). Who and when are
+        recorded and audited (`by_candidate`, ids only). Nothing is sent in any mode.
+      parameters:
+        - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: conversation_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: attempt_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision]
+              description: '`scope` is required for `exists` / `missing` / `candidate`; for `auto` it is ignored. `candidate_id` goes with `candidate` + `followup`, `file_candidates` with `candidate` + `files`'
+              properties:
+                scope: { type: string, enum: [followup, files] }
+                decision: { type: string, enum: [auto, exists, missing, candidate] }
+                file_ids: { type: array, maxItems: 10, items: { type: string, format: uuid } }
+                candidate_id: { type: string, maxLength: 128, description: 'The CRM follow-up id shown as the probable match (scope followup)' }
+                file_candidates:
+                  type: object
+                  maxProperties: 10
+                  description: 'File id -> the CRM attachment id shown as the probable match (scope files)'
+                  additionalProperties: { type: string, maxLength: 128 }
+      responses:
+        '200': { description: 'The state after the decision or the reading (with `read` for auto)', content: { application/json: { schema: { $ref: '#/components/schemas/FollowupState' } } } }
+        '403': { description: Missing key or not the assignee, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '404': { description: ATTEMPT_NOT_FOUND, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '409': { description: 'NOTHING_TO_RESOLVE (nothing is waiting for a decision, or it was already decided) or CANDIDATE_NOT_CURRENT (decision candidate: the id is not the candidate of the last reading, or it was decided, or another attempt holds it)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+  /tenants/{tenant_id}/conversations/{conversation_id}/crm/context:
+    get:
+      operationId: getConversationCRMContext
+      tags: [Tickets]
+      summary: The customer of the conversation, its open CRM tickets and the conversation's own tickets (K3G-CRM-INTEGRATION.md)
+      description: |
+        Identification comes from OMNIRA's own links (a group's company and additional companies; a contact's active company links), never from
+        a phone number: `identified`, `ambiguous` (several, none primary) or `not_linked`. `crm_available=false` means the CRM did not answer;
+        the OMNIRA part (`local_tickets`) is still returned. `ticket.read` or `ticket.create`; Hub delegates too.
+      parameters:
+        - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: conversation_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: The context
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  crm_configured: { type: boolean }
+                  crm_available: { type: boolean }
+                  crm_error_code: { type: string }
+                  identification: { type: string, enum: [identified, ambiguous, not_linked] }
+                  company: { type: object }
+                  candidates: { type: array, items: { type: object } }
+                  list_supported: { type: boolean }
+                  open_tickets: { type: array, items: { type: object, properties: { external_ticket_id: { type: string }, status: { type: string }, status_label: { type: string }, title: { type: string } } } }
+                  open_total: { type: integer }
+                  open_truncated: { type: boolean }
+                  local_tickets: { type: array, items: { type: object } }
+        '403': { description: Missing key, content: { text/plain: { schema: { type: string } } } }
+        '404': { description: Conversation not found or not visible, content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/ticket-reconciliation/create/{attempt_id}/resolve:
+    post:
+      operationId: resolveTicketCreateAttempt
+      tags: [Tickets]
+      summary: Record what a stuck external ticket create attempt really became (ADR-0013 addendum)
+      description: |
+        For an attempt in `outcome_unknown`, or `in_flight` for more than 10 minutes (the provider call can no longer be running), a person
+        with `ticket.reconcile` records what they checked in the ERP, with a required note (who checked and how): `external_exists` (the
+        ERP is ALWAYS read once (GetTicket) and an id it does not confirm is refused; then the attempt becomes `confirmed_success` and the
+        local ticket is linked as after a normal success) or `not_created` (`confirmed_failure`, which frees the local ticket for a new
+        create). The provider is never asked to create anything. Members only: a Hub-delegated context is refused. Audited in the same
+        transaction (the audit says a note exists, never its text). `Idempotency-Key` is required: the same key and the same canonical
+        body (resolution, id, note) returns the recorded outcome with `replayed: true`; another key, or another body under the same key,
+        is a `409`.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { name: attempt_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 8, maxLength: 128, pattern: '^[A-Za-z0-9._:-]{8,128}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [resolution, note]
+              properties:
+                resolution: { type: string, enum: [external_exists, not_created] }
+                external_ticket_id: { type: string, minLength: 1, maxLength: 128, description: Required for external_exists; refused for not_created }
+                note: { type: string, minLength: 10, maxLength: 500, description: "Evidence of the check in the ERP (who, how). Kept on the attempt; never copied into the audit metadata" }
+      responses:
+        '200':
+          description: The recorded outcome
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [attempt_id, resolution, state, from_state, verified, reconciled_at, replayed]
+                properties:
+                  attempt_id: { type: string, format: uuid }
+                  resolution: { type: string, enum: [external_exists, not_created] }
+                  state: { type: string, enum: [confirmed_success, confirmed_failure] }
+                  from_state: { type: string, enum: [in_flight, outcome_unknown] }
+                  provider: { type: string, nullable: true }
+                  external_ticket_id: { type: string, nullable: true }
+                  local_ticket_id: { type: string, format: uuid, nullable: true }
+                  verified: { type: boolean }
+                  reconciled_at: { type: string, format: date-time }
+                  replayed: { type: boolean }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'Not stuck (attempt_not_stuck, attempt_in_flight_recent), already reconciled, key in use, external id linked to another ticket, or no ERP connection', content: { text/plain: { schema: { type: string } } } }
+        '422': { description: 'external_exists: the ERP does not know the id (or answered about another ticket); nothing changed', content: { text/plain: { schema: { type: string } } } }
+        '502': { description: 'external_exists: the ERP could not be read; nothing changed', content: { text/plain: { schema: { type: string } } } }
+        '503': { description: Reconciliation is not wired in this process, content: { text/plain: { schema: { type: string } } } }
   /tenants/{tenant_id}/contacts/{contact_id}/tickets:
     get:
       operationId: listContactTickets
@@ -653,7 +1020,8 @@ paths:
       tags: [Groups]
       summary: Groups an administrator enabled, most recently active first
       description: |
-        Requires `group.read` (tenant admin and supervisor by default). Only enabled groups are listed (at most 500).
+        Requires `group.read` (tenant admin, supervisor and, since migration 000214, agent by default). Only enabled groups are listed (at most 500),
+        narrowed by the archive scope (ADR-0062 "Agentes"): without `group.manage`, when the company's sector scope restricts the caller, only the groups whose attendance conversation (the open one, else the latest) the caller may see in the Inbox (`conversation.read_all_queues` and `group.manage` see all).
         Each carries a preview of its last message. Groups are a separate area from conversations: no assignee, queue,
         waiting time or ticket (ADR-0015). `account_id` narrows to one client's groups (`none` finds the ones nobody
         has linked to a client yet). `connection_id` narrows to one WhatsApp instance, for a tenant running more
@@ -729,7 +1097,7 @@ paths:
       tags: [Groups]
       summary: Every active CRM client with how many of the tenant's enabled groups concern it
       description: |
-        Requires `group.read`. One row per active `customer_accounts` row (ADR-0018), counting a group whether it
+        Requires `group.read`. Counts follow the archive scope of `GET .../groups` (ADR-0062 "Agentes"). One row per active `customer_accounts` row (ADR-0018), counting a group whether it
         is linked as the PRIMARY client (`account_id`) or as one of its OTHER clients (`additional_accounts`,
         ADR-0059 addendum 8) — never double-counted when both happen to name the same account (the server already
         refuses that combination). A disabled group never counts, matching `GET .../groups`'s own filter. A client
@@ -764,8 +1132,9 @@ paths:
       tags: [Groups]
       summary: Turn reading on or off and/or set the manual purpose tag of a known group
       description: |
-        Requires `group.manage`. `enabled: false` stops storing new messages; the history stays until it is deleted
-        explicitly. `purpose` sets the manual work-purpose tag (never guessed); either field alone, or both together.
+        Requires `group.manage`. `enabled: false` stops storing new messages and marks the group `excluded`
+        (`reading_state`); the history stays until it is deleted explicitly. Setting `purpose` without `enabled`
+        enables only a `pending` group — an `excluded` group stays excluded. `purpose` sets the manual work-purpose tag (never guessed); either field alone, or both together.
         Idempotent; audited as `group.enabled` / `group.disabled` / `group.purpose_set` only for the field(s) that
         actually changed. A group of another tenant and an unknown id are indistinguishable (`404`).
       parameters:
@@ -789,7 +1158,10 @@ paths:
       summary: A group's stored messages (cursor pagination, newest first)
       description: |
         Requires `group.read`. Read-only: there is no way to send to a group in this phase. A disabled group's history
-        stays readable until deleted. `sort` accepts only `sent_at:desc`.
+        stays readable until deleted. The history a `pending` group captured (`reading_state`, migration 000211) is
+        served only to `group.manage` (who can classify it); `group.read` alone gets `404` until the group is enabled.
+        A group outside the archive scope (ADR-0062 "Agentes"): without `group.manage`, when the company's sector scope restricts the caller, only the groups whose attendance conversation (the open one, else the latest) the caller may see in the Inbox also answers `404`.
+        `sort` accepts only `sent_at:desc`.
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
         - { $ref: '#/components/parameters/GroupId' }
@@ -834,11 +1206,14 @@ paths:
       tags: [Groups]
       summary: A group message's cleared image/PDF (ADR-0015 addendum 2)
       description: |
-        Requires `group.read`. Only ever serves the cleared (antivirus-passed) file — never quarantine. Same
+        Requires `group.read`. The message must belong to the path's group, a `pending` group's media is served only to `group.manage`, and a
+        group outside the archive scope (see `GET .../groups`, ADR-0062 "Agentes") answers `404`. Only ever serves the cleared (antivirus-passed) file — never quarantine. Same
         security posture as the 1:1 media route (`GET /messages/{message_id}/media`): sandboxed CSP, an
         `X-Media-Status` header reporting the lifecycle (`pending`/`quarantined`/`infected`/`rejected`/
         `failed`/`source_gone`/`purged` answer with a status code and no body; only `clean` serves the file).
         A raster image or PDF is served inline; the response is otherwise identical in shape.
+        ADR-0062 G3: for a message in a group attendance the file is the one the inbox pipeline downloaded for the conversation's copy (one
+        copy, same lifecycle statuses); the shape is unchanged.
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
         - { $ref: '#/components/parameters/GroupId' }
@@ -967,7 +1342,7 @@ paths:
       tags: [Groups]
       summary: Who has ever written in this group (ADR-0015 addendum)
       description: |
-        Requires `group.read`. One row per `channel_participants` ever seen as the author of one of this
+        Requires `group.read`; `404` for a pending group without `group.manage` or a group outside the archive scope (see `GET .../groups`). One row per `channel_participants` ever seen as the author of one of this
         group's messages, newest-seen first. Identity here is NEVER a phone: `author_jid` is often an opaque
         `@lid` (WhatsApp's own privacy masking), so this is deliberately NOT the same identity as `contacts` —
         the external_participant_id (the provider's raw JID) is never served, same rule as the rest of this
@@ -1230,6 +1605,88 @@ paths:
         '400': { $ref: '#/components/responses/Text400' }
         '409': { description: "Name already in use, or the state forbids it", content: { text/plain: { schema: { type: string } } } }
         '422': { description: "The supervisor is not an active member of this company", content: { text/plain: { schema: { type: string } } } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+  /tenants/{tenant_id}/quick-replies:
+    get:
+      operationId: listQuickReplies
+      tags: [Inbox]
+      summary: List the company's quick replies (respostas rápidas)
+      description: |
+        Migration 000228. Readable by every active member (with the company's sector scope on, a person without `conversation.read_all_queues` or
+        `tenant.manage` reads only the replies of the queues they are an active member of, plus the company-wide ones) and by a Hub agent attending the
+        company with `conversation.reply` (delegable, read-only): the delegate sees only the ACTIVE replies of the instance it acts for, a queue's reply
+        only for a queue inside its contract's scope, and the company-wide ones only when the contract reaches some queue (none for `queues: none`). Nothing is
+        sent: the composer inserts the body into the reply box. `queue_id=<uuid>` returns the company's replies plus that queue's; `queue_id=none` the
+        company's only; absent, every reply the caller may read. `q` searches shortcut, title and body (case-insensitive, literal). `include_inactive=true`
+        adds the deactivated ones (management). At most 500 items, ordered by shortcut.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { name: queue_id, in: query, required: false, schema: { type: string } }
+        - { name: q, in: query, required: false, schema: { type: string, maxLength: 100 } }
+        - { name: include_inactive, in: query, required: false, schema: { type: boolean } }
+      responses:
+        '200':
+          description: "OK"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/QuickReply' } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+    post:
+      operationId: createQuickReply
+      tags: [Inbox]
+      summary: Create a quick reply
+      description: |
+        Requires `tenant.manage` (never delegable). Body `{shortcut, title, body, queue_id?}`. `shortcut` is normalized (leading `/` removed, lower case)
+        and must match `^[a-z0-9][a-z0-9_-]{0,31}$`; title 1-80, body 1-4000 characters. `queue_id` absent or null = the whole company. The shortcut is
+        unique per company and scope (`409`); the same shortcut may exist for the company and for a queue. A retry with the same shortcut, scope, title
+        and body answers `200` with the existing reply. Audited (`quick_reply.created`) in the same transaction: if the audit cannot be written nothing is
+        created (`500`). A queue that still has quick replies cannot be deleted (`409`).
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QuickReplyWrite' }
+      responses:
+        '200': { description: "Retry of an identical create: the existing reply", content: { application/json: { schema: { $ref: '#/components/schemas/QuickReply' } } } }
+        '201': { description: "Created", content: { application/json: { schema: { $ref: '#/components/schemas/QuickReply' } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '409': { description: "Shortcut already in use in this scope", content: { text/plain: { schema: { type: string } } } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+  /tenants/{tenant_id}/quick-replies/{quick_reply_id}:
+    patch:
+      operationId: updateQuickReply
+      tags: [Inbox]
+      summary: Edit, move or (de)activate a quick reply
+      description: |
+        Requires `tenant.manage`. Fields `shortcut`, `title`, `body`, `queue_id` (null = the whole company) and `active`; absent fields stay. Nothing is
+        ever deleted: deactivate instead. Audited (`quick_reply.updated`).
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { name: quick_reply_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: '#/components/schemas/QuickReplyWrite' }
+                - { type: object, properties: { active: { type: boolean } } }
+      responses:
+        '200': { description: "OK", content: { application/json: { schema: { $ref: '#/components/schemas/QuickReply' } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '409': { description: "Shortcut already in use in this scope", content: { text/plain: { schema: { type: string } } } }
         '401': { $ref: '#/components/responses/Text401' }
         '403': { $ref: '#/components/responses/Text403' }
         '404': { $ref: '#/components/responses/Text404' }
@@ -1523,7 +1980,7 @@ paths:
       tags: [Agents]
       summary: Who could receive an automatic assignment, and why not for the rest
       description: |
-        Requires `agent.read`. Evaluates sector calendar, the agent's own shift, presence and capacity as four independent rules and lists every failing reason. Read-only. For an instant that is not now the answer is `calendar_only` (presence and workload are real-time facts). `wired_to_router` is false until the routing engine adopts this rule (ADR-0044 phase 4).
+        Requires `agent.read`. Evaluates sector calendar, the agent's own shift, presence and capacity as four independent rules and lists every failing reason. Read-only. For an instant that is not now the answer is `calendar_only` (presence and workload are real-time facts). `wired_to_router` is always true: the central routing engine, the only automatic distributor, applies this rule (ADR-0044).
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
         - { $ref: '#/components/parameters/QueueId' }
@@ -1887,6 +2344,10 @@ paths:
         active member of an active hub. Which tenants and queues appear is decided by the server from the
         caller's live grants and service contracts (enforced again by PostgreSQL RLS); no tenant is ever
         chosen by the client, and a `tenant_id` query parameter is rejected with 400.
+        A WhatsApp group's conversation (ADR-0062 G4) is listed only when the hub's contract with that tenant AND the
+        caller's grant both hold `group.read`, and the contract's queue scope covers the conversation's queue.
+        Legacy inbox switch: with `OMNIRA_HUB_LEGACY_INBOX_ENABLED=false` this route answers 410 Gone, except the Workspace's
+        instance probe (`limit=1` with no filter, or `include=company_counts`).
       parameters:
         - name: hub_id
           in: path
@@ -2132,6 +2593,14 @@ paths:
                 status: { type: string, enum: [active, suspended] }
                 capabilities: { type: object, additionalProperties: { type: boolean } }
                 management_scopes: { type: array, items: { type: string, enum: [channels, integrations, groups] }, description: 'Replaces the delegated management scopes; [] withdraws them all; absent = unchanged' }
+                queue_scope:
+                  type: object
+                  additionalProperties: false
+                  required: [mode]
+                  description: 'Replaces the queues the hub serves (migration 000219); absent = unchanged. all = every queue and conversations without one; listed = only queue_ids (at least one, of this company); none = no queue. legacy_all is never accepted.'
+                  properties:
+                    mode: { type: string, enum: [all, listed, none] }
+                    queue_ids: { type: array, items: { type: string, format: uuid } }
       responses:
         '200':
           description: The company after the change
@@ -2341,6 +2810,75 @@ paths:
             schema: { type: object, additionalProperties: false, required: [enabled], properties: { enabled: { type: boolean } } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ContextIntelligenceV2FeatureFlag' } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '404': { $ref: '#/components/responses/Text404' }
+  /platform/ai-budget:
+    get:
+      operationId: getPlatformAIBudget
+      tags: [PlatformRelease]
+      summary: Platform AI budget (platform operator)
+      description: |
+        Limits (platform and per organization), usage of the current UTC day/month, prices per model and billed amounts.
+        Every platform AI call passes one guard that reserves budget before the call. Costs are internal ESTIMATES from
+        operator-typed prices (none seeded; unpriced = unknown), never the provider's invoice. Not an operator -> 404.
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '404': { $ref: '#/components/responses/Text404' }
+  /platform/ai-budget/limits:
+    put:
+      operationId: setPlatformAIBudgetLimit
+      tags: [PlatformRelease]
+      summary: Set or remove (both values null) the platform limit (tenant_id null) or an organization's ceiling
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [period], properties: { tenant_id: { type: string, format: uuid, nullable: true }, period: { type: string, enum: [day, month] }, max_tokens: { type: integer, format: int64, minimum: 0, nullable: true }, max_cost_usd: { type: number, minimum: 0, nullable: true } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '404': { $ref: '#/components/responses/Text404' }
+  /platform/ai-budget/prices:
+    put:
+      operationId: setPlatformAIModelPrice
+      tags: [PlatformRelease]
+      summary: Set the price of a model (US$ per million tokens), used only for internal estimates
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [provider, model, input_usd_per_million_tokens, output_usd_per_million_tokens], properties: { provider: { type: string }, model: { type: string }, input_usd_per_million_tokens: { type: number, minimum: 0 }, output_usd_per_million_tokens: { type: number, minimum: 0 } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '404': { $ref: '#/components/responses/Text404' }
+    delete:
+      operationId: deletePlatformAIModelPrice
+      tags: [PlatformRelease]
+      summary: Remove a model's price (its cost becomes unknown)
+      parameters:
+        - { name: provider, in: query, required: true, schema: { type: string } }
+        - { name: model, in: query, required: true, schema: { type: string } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '404': { $ref: '#/components/responses/Text404' }
+  /platform/ai-budget/billed:
+    put:
+      operationId: setPlatformAIBilledAmount
+      tags: [PlatformRelease]
+      summary: Record what the provider invoiced for a month (reconciliation with the estimate; not billing)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [provider, month, amount_usd], properties: { provider: { type: string }, month: { type: string, pattern: '^[0-9]{4}-[0-9]{2}$' }, amount_usd: { type: number, minimum: 0 }, note: { type: string, maxLength: 300 } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
         '400': { $ref: '#/components/responses/Text400' }
         '401': { $ref: '#/components/responses/Text401' }
         '404': { $ref: '#/components/responses/Text404' }
@@ -3443,6 +3981,10 @@ paths:
       operationId: setHubAgentAccess
       tags: [Hub]
       summary: Set what an agent may do in one instance - none, read, or read and reply (audited, effective at once)
+      description: |
+        read writes the keys of preset leitura (conversations, their files, the contact card) and reply those of atendimento plus conversation.transfer (also take,
+        answer and hand over to a hub colleague, as the Hub inbox allowed), always inside the contract's ceiling and its queues; keys chosen before by hubctl are kept by reply and cut to their reading
+        part by read. Choosing a mode also answers a review left by migration 000229.
       parameters:
         - { name: hub_id, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: user_id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -3464,6 +4006,21 @@ paths:
         '401': { $ref: '#/components/responses/Text401' }
         '404': { $ref: '#/components/responses/Text404' }
         '422': { description: Unknown mode, validity in the past, the person is not an agent of the hub, or the instance is not active }
+  /hubs/{hub_id}/access/agents/{user_id}/instances/{tenant_id}/review/keep:
+    post:
+      operationId: keepHubGrantReviewed
+      tags: [Hub]
+      summary: Keep a grant marked by migration 000229 exactly as it is (hub admin, audited)
+      description: Clears the review mark; the keys stay what the Hub inbox already gave. Choosing the mode again (PUT .../instances/{tenant_id}) is the other answer.
+      parameters:
+        - { name: hub_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: user_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Kept (also when there was nothing to review) }
+        '401': { $ref: '#/components/responses/Text401' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '422': { description: The grant is not live }
   /hubs/{hub_id}/access/instances/{tenant_id}/admins:
     post:
       operationId: addInstanceAdmin
@@ -3526,8 +4083,8 @@ paths:
           schema: { type: string, maxLength: 100 }
         - name: assigned
           in: query
-          description: Only conversations assigned to the caller
-          schema: { type: string, enum: [me] }
+          description: 'View filter (never authorization): `me` = assigned to the caller; `none` = nobody holds it; a user uuid = held by that person (a user of another tenant finds nothing); anything else is `400`.'
+          schema: { type: string }
         - name: queue
           in: query
           description: |
@@ -3545,8 +4102,8 @@ paths:
           schema: { type: string, enum: [unclassified, customer, internal, other, spam] }
         - name: conversation_kind
           in: query
-          description: 'ADR-0018. Omitted = every kind except `internal` (conversations with staff are kept but are not attendance); ask for `internal` explicitly. `internal` also returns the conversations of contacts declared internal (team on a personal number, partners, suppliers), which otherwise stay in the default list.'
-          schema: { type: string, enum: [internal, customer_service, external_other, unclassified] }
+          description: 'ADR-0018. Omitted = every kind except `internal` (conversations with staff are kept but are not attendance); ask for `internal` explicitly. `private` = every kind except `internal` and `group` (the default list without the groups). `internal` also returns the conversations of contacts declared internal (team on a personal number, partners, suppliers), which otherwise stay in the default list. `group` (ADR-0062, only while OMNIRA_GROUP_CONVERSATIONS_ENABLED is on; 400 otherwise): the WhatsApp groups'' conversations, which are also in the default list then. Only a person whose role holds `group.read` ever sees them (RLS).'
+          schema: { type: string, enum: [internal, customer_service, external_other, unclassified, group, private] }
       responses:
         '200':
           description: A page of conversations
@@ -3657,6 +4214,39 @@ paths:
         '400': { $ref: '#/components/responses/Text400' }
         '401': { $ref: '#/components/responses/Text401' }
         '403': { $ref: '#/components/responses/Text403' }
+  /tenants/{tenant_id}/integrations/ai/budget:
+    get:
+      operationId: getTenantPlatformAIBudget
+      tags: [Tenants]
+      summary: This organization's platform AI limits and usage (administrators)
+      description: |
+        Limits (the operator's ceiling and the organization's own) and usage of the current UTC day and month of the
+        PLATFORM AI (copilot, summaries, flows, groups). Costs are internal estimates, not the provider's invoice. At the
+        limit, AI features stop until the next period; everything else keeps working.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+  /tenants/{tenant_id}/integrations/ai/budget/limits:
+    put:
+      operationId: setTenantPlatformAIBudgetLimit
+      tags: [Tenants]
+      summary: Set or remove (both values null) the organization's own limit, never above the operator's ceiling
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [period], properties: { period: { type: string, enum: [day, month] }, max_tokens: { type: integer, format: int64, minimum: 0, nullable: true }, max_cost_usd: { type: number, minimum: 0, nullable: true } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '422': { description: Above the ceiling set by the platform operator }
   /tenants/{tenant_id}/integrations/ai/test:
     post:
       operationId: testAIIntegration
@@ -5067,6 +5657,12 @@ paths:
         (or `conversation.manage`). Idempotent per (tenant, sender, `Idempotency-Key`): a retry with the same key
         and body returns the original message (`200` + `Idempotent-Replayed: true`); the same key with a different
         body is `422`.
+
+        ADR-0062 G2b: this is also how a person answers a WhatsApp group's conversation (`conversation_kind = group`): same claim/assignment
+        rules, and the person's role must hold `group.read` (otherwise the conversation does not exist for them, `404`). Only a line whose
+        provider can send to groups (the WhatsApp line connected by QR code) delivers there; on any other the answer is `422` with a body
+        starting `group_send_unsupported`. Automatic messages (bot, flows, notices, farewell), external applications and Hub sessions never
+        send to a group.
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
         - { $ref: '#/components/parameters/ConversationId' }
@@ -5098,7 +5694,7 @@ paths:
         '403': { description: "Missing permission or conversation assigned to another agent", content: { text/plain: { schema: { type: string } } } }
         '404': { $ref: '#/components/responses/Text404' }
         '409': { description: "Conversation is unassigned, or has no active text channel", content: { text/plain: { schema: { type: string } } } }
-        '422': { description: "Blank/too long text (max 4096 characters), a caption over 1024 characters, an attachment that is not available (expired, already sent or not yours) or key reused with a different request", content: { text/plain: { schema: { type: string } } } }
+        '422': { description: "Blank/too long text (max 4096 characters), a caption over 1024 characters, an attachment that is not available (expired, already sent or not yours), key reused with a different request, a reply_to_message_id that is not a message of this conversation, or `group_send_unsupported` (a WhatsApp group on a line that cannot send to groups, ADR-0062 G2b)", content: { text/plain: { schema: { type: string } } } }
         '501': { description: "attachment_id sent while outbound media is not enabled", content: { text/plain: { schema: { type: string } } } }
   /tenants/{tenant_id}/inbox/conversations/{conversation_id}/attachments:
     post:
@@ -5630,6 +6226,8 @@ paths:
                   window_open: { type: boolean }
                   last_inbound_at: { type: string, format: date-time }
                   window_expires_at: { type: string, format: date-time }
+                  group: { type: boolean, description: "ADR-0062 G2b: the conversation is a WhatsApp group's. A group has no 24 h window." }
+                  group_send_supported: { type: boolean, description: "For a group: whether its line can send to groups at all (only the WhatsApp line connected by QR code). When false, can_send_text and can_send_media are false." }
         '401': { $ref: '#/components/responses/Text401' }
         '404': { $ref: '#/components/responses/Text404' }
   /tenants/{tenant_id}/inbox/conversations/open:
@@ -6461,6 +7059,104 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ChannelConnection' }
   schemas:
+    NoteProblem:
+      type: object
+      properties:
+        error: { type: string, description: Never carries the note, the CRM's own words or a credential }
+        code: { type: string }
+        attempt_id: { type: string, format: uuid }
+        failure_code: { type: string }
+    FollowupFile:
+      type: object
+      description: One file of a follow-up. The name is generated (kind, time, position), never the sender's file name, phone or address.
+      properties:
+        id: { type: string, format: uuid }
+        position: { type: integer, minimum: 1, maximum: 10 }
+        message_id: { type: string, format: uuid }
+        name: { type: string }
+        mime: { type: string }
+        size_bytes: { type: integer }
+        state: { type: string, enum: [pending, confirmed, rejected, not_associated, uncertain] }
+        failure_code: { type: string, description: 'For example REQUEST_REFUSED, ATTACHMENT_FAILED, TOO_LARGE, UNAUTHORIZED, TICKET_NOT_FOUND, NOT_SENT, EVENT_ID_NULL, EVENT_ID_MISMATCH, TRANSPORT_ERROR, MANUAL_NOT_FOUND' }
+        manual_resolution: { type: string, enum: [exists, missing] }
+        send_count: { type: integer, description: How many times this file was sent to the CRM (only an explicit retry makes it more than 1) }
+        read_verdict: { type: string, enum: [proven, probable_match, not_found, ambiguous, unreadable], description: 'Only for an `uncertain` file ("pendente de reconciliação"): the verdict of the last reading. A probable match is NOT confirmed' }
+        read_reason: { type: string }
+        candidate_id: { type: string, description: 'The CRM attachment id of the probable match, when the CRM lists one; the person confirms it with decision `candidate`' }
+    FollowupState:
+      type: object
+      description: The ONE body of every answer about a follow-up (success or not). Never the text, a URL, the CRM address or a credential.
+      properties:
+        outcome: { type: string, enum: [sent, replay_sent, rejected, outcome_unknown, in_progress, duplicate] }
+        code: { type: string }
+        attempt_id: { type: string, format: uuid }
+        local_ticket_id: { type: string, format: uuid }
+        provider: { type: string }
+        external_ticket_id: { type: string }
+        followup_id: { type: string, description: Absent when the CRM did not confirm the follow-up }
+        private: { type: boolean }
+        content_chars: { type: integer }
+        message_count: { type: integer }
+        attachment_count: { type: integer }
+        manual_resolution: { type: string, enum: [exists, missing] }
+        failure_code: { type: string }
+        replayed: { type: boolean }
+        files: { type: array, items: { $ref: '#/components/schemas/FollowupFile' } }
+        pending_reconciliation:
+          type: object
+          description: 'Present while the follow-up itself is uncertain (no id, no decision): "Pendente de reconciliação". What the last reading concluded and the probable candidate (ids, a date and a size; never the text). Nothing here is confirmed.'
+          properties:
+            verdict: { type: string, enum: [proven, probable_match, not_found, ambiguous, unreadable], description: Absent until the CRM was read }
+            reason: { type: string }
+            candidate_id: { type: string, description: The CRM follow-up id that looks like this one (probable_match only) }
+            candidate_at: { type: string, format: date-time }
+            candidate_chars: { type: integer, description: Size of the candidate's text }
+            checked_at: { type: string, format: date-time }
+        read:
+          type: object
+          description: 'Only on the answer of `reconcile` with `decision: auto`. A VERDICT; ids, classes and counts; never the text or what the CRM answered.'
+          properties:
+            scope: { type: string, enum: [followup, files] }
+            result: { type: string, enum: [proven, probable_match, not_found, ambiguous, unreadable], description: 'Only `proven` (an identifier OMNIRA already holds reappeared) changes a state' }
+            reason: { type: string, description: 'A stable code: NOT_SUPPORTED, PROVIDER_UNAVAILABLE, UNAUTHORIZED, NOT_FOUND, UNEXPECTED_FORMAT, TRUNCATED, INCONCLUSIVE, FOLLOWUP_NOT_IN_TIMELINE, ATTACHMENTS_NOT_LISTED, SEVERAL_CANDIDATES, CONTENT_NOT_VERIFIED_VERBATIM, CONTENT_FINGERPRINT_MATCH, NAME_MATCH, NAME_MATCH_NO_ID, HELD_ATTACHMENT_ID_NOT_LISTED, HELD_ID_LISTED' }
+            truncated: { type: boolean, description: The CRM said there is more than what was read }
+            candidates: { type: integer }
+            candidate:
+              type: object
+              description: 'The CRM item that looks like the uncertain follow-up (probable_match, scope followup): NOT adopted, waits for a person'
+              properties:
+                id: { type: string }
+                at: { type: string, format: date-time }
+                chars: { type: integer }
+            files:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { type: string, format: uuid }
+                  result: { type: string, enum: [proven, probable_match, not_found, ambiguous, unreadable] }
+                  reason: { type: string }
+                  match: { type: string, enum: [name], description: The only evidence was the generated file name (an inference, never a proof) }
+                  candidate_id: { type: string, description: The CRM attachment id of the probable match }
+    QuickReply:
+      type: object
+      required: [id, shortcut, title, body, queue_id, active, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        shortcut: { type: string }
+        title: { type: string }
+        body: { type: string, description: "May contain {nome_cliente} and {nome_agente}; the client replaces them with data it already has, never the server." }
+        queue_id: { type: string, format: uuid, nullable: true }
+        queue_name: { type: string, description: "Absent when the caller cannot read the queue (a Hub agent)." }
+        active: { type: boolean }
+        updated_at: { type: string, format: date-time }
+    QuickReplyWrite:
+      type: object
+      properties:
+        shortcut: { type: string, maxLength: 33 }
+        title: { type: string, maxLength: 80 }
+        body: { type: string, maxLength: 4000 }
+        queue_id: { type: string, format: uuid, nullable: true }
     TimelineEvent:
       type: object
       required: [id, kind, at]
@@ -6634,6 +7330,9 @@ components:
               can_manage_groups:
                 type: boolean
                 description: At least one tenant where the contract delegates the 'groups' scope specifically (ADR-0059); unlike can_manage_instances, this does NOT light up for a contract that only delegates channels/integrations. The server decides every request again.
+              legacy_inbox_enabled:
+                type: boolean
+                description: "`OMNIRA_HUB_LEGACY_INBOX_ENABLED`. false = the per-item routes under `/hubs/{hub_id}/inbox/{item_id}` and `/hubs/{hub_id}/events` answer 410 Gone (JSON `{error: legacy_inbox_disabled, message, workspace_path}`) and the UI shows a notice instead of the legacy list. The instance probe (`GET /hubs/{hub_id}/inbox` with `limit=1` or `include=company_counts`) keeps answering."
     HubAccessPerson:
       type: object
       required: [user_id, email, name]
@@ -6680,6 +7379,21 @@ components:
               direct_agents: { type: integer, description: Active members of the company who are not administrators }
               hub_agents: { type: integer, description: People with a live grant through this hub }
               management_scopes: { type: array, items: { type: string, enum: [channels, integrations, groups] }, description: What the contract delegates the hub to MANAGE here (empty = nothing) }
+              queue_scope:
+                type: object
+                description: Which queues of the company the contract lets the hub serve (migration 000219); what "read"/"reply" reach.
+                properties:
+                  mode: { type: string, enum: [all, listed, none, legacy_all] }
+                  queue_ids: { type: array, items: { type: string, format: uuid } }
+                  needs_review: { type: boolean }
+              queues:
+                type: array
+                description: Names of the queues a listed scope names
+                items: { type: object, properties: { id: { type: string, format: uuid }, name: { type: string } } }
+              ceiling_missing:
+                type: array
+                items: { type: string }
+                description: Keys of the panel's modes (leitura / atendimento + conversation.transfer) that the contract's ceiling does not delegate; a mode is written only inside the ceiling (raising it is hubctl's)
         agents:
           type: array
           items:
@@ -6699,6 +7413,9 @@ components:
                         mode: { type: string, enum: [read, reply] }
                         can_manage: { type: boolean, description: May manage the scopes the contract delegates (never implied by the mode) }
                         valid_until: { type: string, format: date-time }
+                        keys: { type: array, items: { type: string }, description: The grant's permission keys (always cut again by the contract's ceiling) }
+                        review_pending: { type: boolean, description: 'Migration 000229 gave this old grant only what the Hub inbox already let it do; an administrator decides (keep, or choose the mode again)' }
+                        review_withheld: { type: array, items: { type: string }, description: Keys of the mode NOT given by the migration (new resources or outside the ceiling) }
                   direct_instances: { type: array, items: { type: string, format: uuid }, description: Companies where the person is an active member in their own right }
                   instances: { type: integer, description: Distinct companies the person works in (grants plus direct memberships) }
     HubGroupDiscoveredItem:
@@ -6997,6 +7714,17 @@ components:
         open_conversations: { type: integer }
         agents: { type: integer }
         management_scopes: { type: array, items: { type: string, enum: [channels, integrations, groups] }, description: What the contract delegates the hub to MANAGE here (empty = nothing) }
+        queue_scope:
+          type: object
+          description: 'Which queues the hub serves (migration 000219). A new company starts with none; legacy_all (needs_review) = a contract that predates the explicit choice and still covers every queue.'
+          properties:
+            mode: { type: string, enum: [all, listed, none, legacy_all] }
+            queue_ids: { type: array, items: { type: string, format: uuid } }
+            needs_review: { type: boolean }
+        queues:
+          type: array
+          description: Every queue of the company (to choose specific queues and to name the listed ones)
+          items: { type: object, properties: { id: { type: string, format: uuid }, name: { type: string } } }
         created_at: { type: string, format: date-time }
     HubInboxItem:
       type: object
@@ -7577,13 +8305,22 @@ components:
         from_me: { type: boolean }
         message_type: { type: string, enum: [text, image, video, audio, document, sticker, location, other] }
         preview: { type: string, description: First 160 characters of the body }
+    GroupReadingState:
+      type: string
+      description: |
+        Migration 000211. `pending`: nobody decided about the group yet — its messages are dropped, unless the company
+        has the `group_pending_capture` entitlement, which stores them (text only, no media) without any automation
+        reading them. `enabled`: read and stored. `excluded`: an administrator turned it off — always dropped, never
+        re-enabled by classifying or linking it. `enabled` (boolean) is always `reading_state == 'enabled'`.
+      enum: [pending, enabled, excluded]
     GroupItem:
       type: object
-      required: [id, name, enabled, purpose, account_id, account_name, additional_accounts, connection_id, connection_account, ai_observer_enabled, is_alert_channel, last_message_at, last_message]
+      required: [id, name, enabled, reading_state, purpose, account_id, account_name, additional_accounts, connection_id, connection_account, ai_observer_enabled, is_alert_channel, last_message_at, last_message, attendance_available, open_conversation_id]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         enabled: { type: boolean }
+        reading_state: { $ref: '#/components/schemas/GroupReadingState' }
         purpose: { $ref: '#/components/schemas/GroupPurpose' }
         account_id: { type: string, format: uuid, nullable: true, description: 'The "cliente final" this group belongs to (customer_accounts, ADR-0018); null until an administrator links it.' }
         account_name: { type: string, nullable: true, description: 'The linked account''s own name, for display; null when account_id is null.' }
@@ -7602,6 +8339,8 @@ components:
         is_alert_channel: { type: boolean, description: 'ADR-0058: at most one group per tenant may be this. The ONE exception to "nothing is sent to a group" — a real WhatsApp message is sent here when a conversation''s SLA breaches. Can only be true while `enabled` is also true, never while the group is linked to a customer account (account_id), and never unless `purpose` is `internal_management` or `internal_team`.' }
         last_message_at: { type: string, format: date-time, nullable: true }
         last_message: { type: object, nullable: true, allOf: [{ $ref: '#/components/schemas/GroupLastMessage' }] }
+        attendance_available: { type: boolean, description: 'ADR-0062: attendances can be opened for groups here (OMNIRA_GROUP_CONVERSATIONS_ENABLED).' }
+        open_conversation_id: { type: string, format: uuid, nullable: true, description: 'ADR-0062: the group open conversation, if any.' }
     GroupPurpose:
       type: string
       description: |
@@ -7617,12 +8356,13 @@ components:
         count: { type: integer, minimum: 0 }
     AvailableGroup:
       type: object
-      required: [provider_group_id, name, participant_count, enabled, group_id]
+      required: [provider_group_id, name, participant_count, enabled, reading_state, group_id]
       properties:
         provider_group_id: { type: string, description: 'WhatsApp group id (<digits>@g.us)' }
         name: { type: string }
         participant_count: { type: integer, minimum: 0 }
         enabled: { type: boolean }
+        reading_state: { type: string, enum: [pending, enabled, excluded], nullable: true, description: 'See GroupReadingState; null while the group is not known to OMNIRA (group_id null).' }
         group_id: { type: string, format: uuid, nullable: true, description: 'Set once the group is known to OMNIRA' }
     AvailableGroupList:
       type: object
@@ -7680,7 +8420,7 @@ components:
         company_name: { type: string, nullable: true, description: 'The author''s linked company (channel_participants.company_account_id), when set.' }
         company_role: { type: string, nullable: true, enum: [employee, owner, technical_contact, billing_contact, administrative_contact, representative, contractor, other] }
         is_downstream_client: { type: boolean, nullable: true, description: 'ADR-0015 addendum 3: the linked company is itself a client of the Client the group represents (ex.: Uplink, cliente da 4WNET), not the Client''s own staff. Null exactly when company_name is null.' }
-        image_caption: { type: string, nullable: true, description: 'ADR-0015 addendum 2: the vision step''s already-done description of this message''s own image/PDF (the tenant''s own Gemini key/budget, ADR-0016). Null while pending, on a text message, or when analysis never completed — never guessed.' }
+        image_caption: { type: string, nullable: true, description: 'ADR-0015 addendum 2: the vision step''s already-done description of this message''s own image/PDF (the tenant''s own Gemini key/budget, ADR-0016). Null while pending, on a text message, or when analysis never completed — never guessed. ADR-0062 G3: for a message in a group attendance, the analysis of the conversation''s copy (one analysis).' }
     GroupParticipant:
       type: object
       description: 'ADR-0015 addendum. Identified WITHOUT a phone: author_jid is often an opaque @lid. The external_participant_id (the provider''s raw JID) is never served.'
@@ -7764,7 +8504,7 @@ components:
       required: [direction, message_type, body_preview, created_at]
       properties:
         direction: { type: string, enum: [inbound, outbound] }
-        message_type: { type: string, enum: [text, image, video, audio, document, sticker] }
+        message_type: { type: string, enum: [text, image, video, audio, document, sticker, location, contact, poll, unsupported], description: 'location/contact/poll: a customer message without text or media, body is its readable form (map link, phones, options); unsupported: placeholder for content OMNIRA cannot show (migration 000227)' }
         body_preview: { type: string, description: 'Body truncated to 140 characters plus an ellipsis; empty for media without caption' }
         created_at: { type: string, format: date-time }
     ContactConversationItem:
@@ -7827,7 +8567,11 @@ components:
         id: { type: string, format: uuid }
         contact_id: { type: string, format: uuid, description: 'Absent for an internal conversation: staff are never contacts (ADR-0018)' }
         internal_user_id: { type: string, format: uuid, description: 'The verified staff member of an internal conversation' }
-        conversation_kind: { type: string, enum: [internal, customer_service, external_other, unclassified], description: 'Derived from who takes part (ADR-0018). There is no "mixed" kind.' }
+        conversation_kind: { type: string, enum: [internal, customer_service, external_other, unclassified, group], description: 'Derived from who takes part (ADR-0018). There is no "mixed" kind. `group`: a WhatsApp group''s conversation (ADR-0062): no contact, contact_name is the group''s name.' }
+        wa_group_id: { type: string, format: uuid, description: 'Group conversations only (ADR-0062): the WhatsApp group (wa_groups.id)' }
+        group_name: { type: string, description: 'Group conversations only (ADR-0062 G2): the group''s name' }
+        group_account_id: { type: string, format: uuid, description: 'Group conversations only (ADR-0062 G2): the company (customer account) the group belongs to (wa_groups.account_id); absent when none is linked' }
+        group_account_name: { type: string, description: 'Group conversations only (ADR-0062 G2): that company''s name' }
         has_unclassified_participants: { type: boolean, description: 'At least one participant is not classified yet (or an identity conflict is open)' }
         channel_connection_id: { type: string, format: uuid }
         status: { type: string, example: open }
@@ -7843,6 +8587,8 @@ components:
             version: { type: integer, format: int64 }
             since: { type: string, format: date-time }
         queue_id: { type: string, format: uuid }
+        queue_name: { type: string, description: 'The queue''s name; absent when it has none or it cannot be read' }
+        assigned_to_name: { type: string, description: 'Display name of who holds it (list rows and single read); absent when it cannot be read' }
         contact_name: { type: string, description: "The principal name: the team's alias, else the name declared on WhatsApp" }
         contact_whatsapp_name: { type: string, description: 'What the person declared on WhatsApp; shown smaller below contact_name when it differs' }
         contact_phone: { type: string, description: E.164 }
@@ -8034,7 +8780,7 @@ components:
         conversation_id: { type: string, format: uuid }
         channel_connection_id: { type: string, format: uuid }
         direction: { type: string, enum: [inbound, outbound] }
-        message_type: { type: string, enum: [text, image, video, audio, document, sticker] }
+        message_type: { type: string, enum: [text, image, video, audio, document, sticker, location, contact, poll, unsupported], description: 'location/contact/poll: a customer message without text or media, body is its readable form (map link, phones, options); unsupported: placeholder for content OMNIRA cannot show (migration 000227)' }
         body: { type: string }
         media_ref: { type: string }
         mime_type: { type: string }
@@ -8056,6 +8802,10 @@ components:
         media_text_suspicious:
           type: boolean
           description: The text looks like it is giving instructions to an AI model.
+        author_participant_id: { type: string, format: uuid, description: 'Messages of a group conversation only (ADR-0062 G2): the channel participant who wrote it in the group' }
+        author_name: { type: string, description: 'Group messages only: the bound contact''s name, else the name the author declared on WhatsApp (untrusted label)' }
+        author_phone: { type: string, description: 'Group messages only: E.164 of the bound contact, else the number of the author''s WhatsApp address when it carries one; absent for an opaque address (@lid)' }
+        reply_to_message_id: { type: string, format: uuid, description: 'Group messages only: the quoted message, when it is in the same conversation' }
     MessagePage:
       type: object
       required: [items, has_more, count, limit]
@@ -8075,6 +8825,10 @@ components:
       properties:
         text: { type: string, maxLength: 4096 }
         attachment_id: { type: string, format: uuid }
+        reply_to_message_id:
+          type: string
+          format: uuid
+          description: Quotes a message of the same conversation (part of the idempotent request). WAHA receives it as reply_to (the quoted message's provider id); a provider without quotes sends the message without one.
     QueuedMessage:
       type: object
       required: [id, conversation_id, direction, body, status, created_at]
@@ -8139,6 +8893,7 @@ components:
           type: object
           description: 'References only. message_received {message_id, direction, status}; message_status {message_id, status}; conversation_updated {reason, assigned_to_user_id, status, control_kind, control_version}.'
           additionalProperties: true
+        group: { type: boolean, description: 'ADR-0062 G2: true on an event of a WhatsApp group''s conversation (set by the server from the database). Such events reach only a person whose role holds `group.read`; never a Hub agent.' }
     CreateConnectionRequest:
       type: object
       required: [risk_acknowledged]

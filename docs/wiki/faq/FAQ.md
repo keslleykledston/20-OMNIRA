@@ -163,7 +163,7 @@ Padrão de **600 por minuto** por aplicação. Passou: `429` com `Retry-After`; 
 
 ### Posso abrir uma conversa nova por telefone?
 
-**Ainda não.** A API responde a conversas que já existem. Abrir conversa ativa (alertas, por exemplo) exige template aprovado e consentimento, e ainda está em planejamento.
+**Sim.** `POST /external/conversations` abre ou reaproveita a conversa a partir de um telefone E.164 (escopos `contact.write` e `conversation.open`, `Idempotency-Key` obrigatório). Fora da janela de 24 h do WhatsApp o pedido precisa de um template aprovado; sem ele a resposta é `422 window_closed`. Conversa já em posse de outra parte dá `409 held_by_other`.
 
 ### Posso mandar template?
 
@@ -191,7 +191,7 @@ Não. A API só devolve conversas com contatos.
 
 ### O que o CRM não consegue fazer hoje?
 
-Abrir conversa por telefone, buscar ou criar contato, nota interna, lido/não lido (o CRM calcula pelo diário), listar templates e etiquetas livres (setor é fila). O guia da API tem a tabela.
+Escrever em grupos de WhatsApp (a API externa só lê grupos), buscar contato por nome, lido/não lido (o CRM calcula pelo diário) e etiquetas livres (setor é fila). O guia da API, seção 10, tem a tabela.
 
 ## Segurança e privacidade
 

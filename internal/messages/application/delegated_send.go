@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	channeldomain "github.com/omnira/omnira/internal/channels/domain"
 	"github.com/omnira/omnira/internal/messages/ports"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 )
@@ -75,8 +76,8 @@ func (d *DelegatedSender) Send(ctx context.Context, actor, conversationID uuid.U
 	case *sc.AssignedTo != actor:
 		return SendResult{}, ErrNotAssignedToYou
 	}
-	if sc.ConnectionID == nil || !sc.ConnectionReady || sc.ToE164 == "" {
-		return SendResult{}, ErrChannelUnavailable
+	if err := delegatedChannel(sc); err != nil {
+		return SendResult{}, err
 	}
 	if _, open := SessionWindow(sc.Provider, sc.LastInboundAt, d.clock()); !open {
 		return SendResult{}, ErrWindowClosed
@@ -94,6 +95,27 @@ func (d *DelegatedSender) Send(ctx context.Context, actor, conversationID uuid.U
 		log.Printf("messages: accepted message_id=%s tenant_id=%s conversation_id=%s outcome=queued via=hub", msg.ID, tc.TenantID, conversationID)
 	}
 	return SendResult{Message: msg, Replayed: replayed}, nil
+}
+
+// delegatedChannel is the line check of a Hub agent's send. A private conversation needs the contact's phone. A WhatsApp group's conversation
+// (ADR-0062 G4) gets the composer's group rules (Sender.authorizeConversation): only a provider that sends to groups, a live line and the group's
+// address; the store then accepts the row only with AllowGroup. That the agent may answer this group at all (group.read through the hub, the
+// contract's queue scope, the reply grant) was proven by the caller and again by guard, inside this transaction, before this runs.
+func delegatedChannel(sc *ports.SendContext) error {
+	if sc.Group {
+		switch {
+		case sc.ConnectionID != nil && !channeldomain.GroupSendSupported(sc.Provider):
+			return ErrGroupSendUnsupported
+		case sc.ConnectionID == nil || !sc.ConnectionReady || !channeldomain.IsGroupChatID(sc.GroupChatID):
+			return ErrChannelUnavailable
+		}
+		sc.AllowGroup = true
+		return nil
+	}
+	if sc.ConnectionID == nil || !sc.ConnectionReady || sc.ToE164 == "" {
+		return ErrChannelUnavailable
+	}
+	return nil
 }
 
 func (d *DelegatedSender) clock() time.Time {

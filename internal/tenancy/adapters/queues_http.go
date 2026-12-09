@@ -35,11 +35,6 @@ func NewQueuesHandler(p *pgxpool.Pool, a auditports.AuditEventRepository) *Queue
 	return &QueuesHandler{pool: p, audit: a}
 }
 
-// LeastLoadedEnabled says whether the least_loaded strategy can be configured. It is only honoured by the central routing engine, so the
-// API process sets it from OMNIRA_ROUTING_ENGINE_ENABLED (the same value the worker reads); with the engine off a queue could be
-// configured with a mode that is silently ignored, so the API refuses instead.
-var LeastLoadedEnabled = false
-
 const (
 	queueModeManual      = "manual"
 	queueModeRoundRobin  = "round_robin"
@@ -237,10 +232,6 @@ func (h *QueuesHandler) Create(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "mode must be manual, round_robin or least_loaded", http.StatusBadRequest)
 		return
 	}
-	if mode == queueModeLeastLoaded && !LeastLoadedEnabled {
-		http.Error(w, "least_loaded needs the central routing engine, which is not enabled", http.StatusConflict)
-		return
-	}
 
 	q := platformdb.QuerierFromContext(r.Context(), h.pool)
 	if taken, err := nameTaken(r, q, tc.TenantID, name, uuid.Nil); err != nil {
@@ -314,10 +305,6 @@ func (h *QueuesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Mode != nil && *req.Mode != queueModeManual && *req.Mode != queueModeRoundRobin && *req.Mode != queueModeLeastLoaded {
 		http.Error(w, "mode must be manual, round_robin or least_loaded", http.StatusBadRequest)
-		return
-	}
-	if req.Mode != nil && *req.Mode == queueModeLeastLoaded && !LeastLoadedEnabled {
-		http.Error(w, "least_loaded needs the central routing engine, which is not enabled", http.StatusConflict)
 		return
 	}
 
@@ -426,6 +413,17 @@ func (h *QueuesHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	if lines > 0 {
 		http.Error(w, "a channel line still sends new conversations to this queue; move the line first", http.StatusConflict)
+		return
+	}
+	// quick replies of the queue (migration 000228, FK RESTRICT): never lost, never widened to the whole company by a delete. The count runs under the
+	// caller's RLS; a reply it cannot see still blocks the DELETE below through the foreign key (same 409).
+	var replies int
+	if err := q.QueryRow(r.Context(), `SELECT count(*) FROM quick_replies WHERE tenant_id = $1 AND queue_id = $2`, tc.TenantID, id).Scan(&replies); err != nil {
+		http.Error(w, "failed to read queue", http.StatusInternalServerError)
+		return
+	}
+	if replies > 0 {
+		http.Error(w, "the queue still has quick replies; move them to another queue first", http.StatusConflict)
 		return
 	}
 	if _, err := q.Exec(r.Context(), `DELETE FROM queues WHERE tenant_id = $1 AND id = $2`, tc.TenantID, id); err != nil {

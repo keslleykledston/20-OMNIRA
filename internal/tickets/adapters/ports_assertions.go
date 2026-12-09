@@ -11,4 +11,7 @@ var (
 	_ ports.CompanyDirectory           = (*K3GCompanyDirectory)(nil)
 	_ ports.TicketingRuntimeResolver   = (*K3GTicketingRuntimeResolver)(nil)
 	_ ports.StatusMutationAttemptStore = (*StatusMutationAttemptStore)(nil)
+	_ ports.NoteAttemptStore           = (*NoteAttemptStore)(nil)
+	_ ports.FollowupFileStore          = (*FollowupFileStore)(nil)
+	_ ports.FollowupMedia              = (*FollowupMedia)(nil)
 )

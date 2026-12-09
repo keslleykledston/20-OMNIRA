@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -65,7 +65,9 @@ type AuditEventResponse struct {
 	CreatedAt     string                 `json:"created_at"`
 }
 
-// ListTenantAuditEvents — GET /api/v1/tenants/{tenant_id}/audit/events.
+// ListTenantAuditEvents — GET /api/v1/tenants/{tenant_id}/audit: the company's audit screen, gated by audit.read on an active membership.
+// Query: from, to (RFC3339), action (full name or a group ending in "."), actor (user id), before (cursor of the previous page), limit
+// (1..100, default 50). Returns {items, next}; each item is a whitelist of facts (see tenant_list.go), never the raw metadata.
 func (h *AuditAPIHandler) ListTenantAuditEvents(w http.ResponseWriter, r *http.Request) {
 	tc, err := h.authorize(r, permissionAuditRead)
 	if err != nil {
@@ -76,40 +78,20 @@ func (h *AuditAPIHandler) ListTenantAuditEvents(w http.ResponseWriter, r *http.R
 		}
 		return
 	}
-
-	ctx := r.Context()
-
-	// Parse query params
-	limit := 20
-	if l := r.URL.Query().Get("limit"); l != "" {
-		if parsed, err := strconv.Atoi(l); err == nil && parsed > 0 && parsed <= 100 {
-			limit = parsed
-		}
-	}
-
-	offset := 0
-	if o := r.URL.Query().Get("offset"); o != "" {
-		if parsed, err := strconv.Atoi(o); err == nil && parsed >= 0 {
-			offset = parsed
-		}
-	}
-
-	// Listar eventos
-	events, err := h.auditSvc.ListTenantEvents(ctx, tc.TenantID, limit, offset)
+	filter, err := parseTenantAuditFilter(r.URL.Query())
 	if err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	page, err := h.listTenantAudit(r.Context(), tc.TenantID, filter)
+	if err != nil {
+		log.Printf("tenant audit: %v", err)
 		http.Error(w, "failed to fetch audit events", http.StatusInternalServerError)
 		return
 	}
-
-	// Responder
-	responses := make([]AuditEventResponse, len(events))
-	for i, e := range events {
-		responses[i] = toAuditEventResponse(e)
-	}
-
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(responses)
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(page)
 }
 
 // Helper

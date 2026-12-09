@@ -31,6 +31,8 @@ type KeycloakLogins struct {
 	mu         sync.Mutex
 	token      string
 	tokenUntil time.Time
+	// mfaGroupIDCache: id of the group omnira-mfa-required (keycloak_mfa.go), looked up once.
+	mfaGroupIDCache string
 }
 
 const (
@@ -38,6 +40,8 @@ const (
 	invitationAttribute  = "omnira_invitation"
 	expiresAttribute     = "omnira_invitation_expires"
 	disabledAttribute    = "omnira_disabled"
+	// deactivatedAttribute marks an account the platform operator turned off with the person (SetAccountEnabled); only reactivation turns it back on.
+	deactivatedAttribute = "omnira_deactivated"
 )
 
 // LoginInvitation is what the sign-in account is prepared for: the e-mail, the temporary password the e-mail carries, and the invitation.
@@ -54,6 +58,8 @@ var (
 	errLoginMarkerDropped = errors.New("keycloak: the realm dropped the omnira attributes; set the user profile's unmanaged attribute policy to ADMIN_EDIT")
 	errLoginDisabledByAdm = errors.New("keycloak: the account was disabled by an administrator; it is not turned back on by an invitation")
 	errLoginChanged       = errors.New("keycloak: the account changed while it was being prepared; try again")
+	// errAccountOffAtKeycloak: reactivation found the account turned off at Keycloak itself (not by OMNIRA); that is left to whoever did it.
+	errAccountOffAtKeycloak = errors.New("keycloak: the account was turned off at Keycloak, not by OMNIRA; turn it on there")
 )
 
 func NewKeycloakLogins(baseURL, realm, clientID, secret string) *KeycloakLogins {
@@ -223,6 +229,39 @@ func (k *KeycloakLogins) Disable(ctx context.Context, email, invitationID string
 		return false, err
 	}
 	return true, nil
+}
+
+// SetAccountEnabled turns the sign-in account of email off (the platform operator deactivated the person, ADR-0038) or back on (reactivated).
+// Turning off works on any account and marks it (omnira_deactivated), dropping an earlier cancellation's mark, so no invitation can turn it
+// back on (Prepare treats it as an administrator's choice). Turning on only undoes that mark: an account somebody turned off at Keycloak
+// itself stays off (error). changed=false: no account, or already as asked.
+func (k *KeycloakLogins) SetAccountEnabled(ctx context.Context, email string, enabled bool) (bool, error) {
+	u, err := k.find(ctx, email)
+	if err != nil || u == nil {
+		return false, err
+	}
+	deactivated := u.attr(deactivatedAttribute) == "true"
+	if enabled {
+		switch {
+		case u.Enabled && !deactivated:
+			return false, nil
+		case !u.Enabled && !deactivated:
+			return false, errAccountOffAtKeycloak
+		}
+		err := k.updateUser(ctx, u.ID, func(fresh kcUser) bool { return fresh.attr(deactivatedAttribute) == "true" }, func(rep map[string]any) {
+			rep["enabled"] = true
+			setAttributes(rep, nil, deactivatedAttribute)
+		})
+		return err == nil, err
+	}
+	if !u.Enabled && deactivated {
+		return false, nil
+	}
+	err = k.updateUser(ctx, u.ID, func(kcUser) bool { return true }, func(rep map[string]any) {
+		rep["enabled"] = false
+		setAttributes(rep, map[string]string{deactivatedAttribute: "true"}, disabledAttribute)
+	})
+	return err == nil, err
 }
 
 func (k *KeycloakLogins) find(ctx context.Context, email string) (*kcUser, error) {

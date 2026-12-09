@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
@@ -14,6 +15,7 @@ import (
 	contactdomain "github.com/omnira/omnira/internal/contacts/domain"
 	conversationdomain "github.com/omnira/omnira/internal/conversations/domain"
 	messagedomain "github.com/omnira/omnira/internal/messages/domain"
+	"github.com/omnira/omnira/internal/platform/opsmetrics"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 	ticketdomain "github.com/omnira/omnira/internal/tickets/domain"
 )
@@ -134,10 +136,56 @@ type ParticipantRecorder interface {
 	RecordInbound(ctx context.Context, in ParticipantInput) error
 }
 
+// ParticipantContactLookup answers which contact phone a provider participant of ONE connection is already bound to (by an
+// earlier message that came with a real phone). "" when none. A recorder that implements it lets a sender known only by
+// an opaque id (WhatsApp "@lid" without SenderAlt) be ingested as that contact.
+type ParticipantContactLookup interface {
+	ContactPhoneForParticipant(ctx context.Context, connectionID uuid.UUID, provider, externalID string) (string, error)
+}
+
 // WithParticipants enables participant and reply tracking (ADR-0017). Without it ingestion is exactly as before.
 func (s *InboundService) WithParticipants(r ParticipantRecorder) *InboundService {
 	s.participants = r
 	return s
+}
+
+// SenderResolvable reports whether Ingest can identify the sender of a message that came without a phone: a verified
+// internal identity for the participant, or a participant of this connection already bound to a contact. A message with
+// a phone is always resolvable. It only reads.
+func (s *InboundService) SenderResolvable(ctx context.Context, connection channeldomain.ChannelConnection, inbound channeldomain.InboundMessage) (bool, error) {
+	if inbound.FromE164 != "" {
+		return true, nil
+	}
+	if s.identity != nil && s.internal != nil && inbound.ParticipantID != "" {
+		sender, err := s.identity.ResolveSender(ctx, connection, "", inbound.ParticipantID)
+		if err != nil {
+			return false, err
+		}
+		if sender.Internal && sender.UserID != uuid.Nil {
+			return true, nil
+		}
+	}
+	phone, err := s.participantPhone(ctx, connection, inbound.ParticipantID)
+	return phone != "", err
+}
+
+func (s *InboundService) participantPhone(ctx context.Context, connection channeldomain.ChannelConnection, participantID string) (string, error) {
+	lookup, ok := s.participants.(ParticipantContactLookup)
+	if !ok || participantID == "" {
+		return "", nil
+	}
+	return lookup.ContactPhoneForParticipant(ctx, connection.ID, string(connection.Provider), participantID)
+}
+
+// storedType maps the canonical content to the message row's type, media reference and size.
+func storedType(inbound channeldomain.InboundMessage) (messageType, mediaRef, mimeType string, sizeBytes int64) {
+	switch {
+	case inbound.Media != nil:
+		return string(inbound.Media.Kind), inbound.Media.MediaRef, inbound.Media.MimeType, inbound.Media.SizeBytes
+	case inbound.ContentKind != "":
+		return string(inbound.ContentKind), "", "", 0
+	}
+	return "text", "", "", 0
 }
 
 // WithFlows enables the Flow Builder hook (OMNIRA_FLOWS_ENABLED). Without it ingestion is exactly as before.
@@ -170,6 +218,29 @@ func isAmbiguous(err error) bool {
 	return errors.As(err, &a) && a.Ambiguous()
 }
 
+// crmCreateOutcome counts what happened to an automatic CRM contact creation (closed set, no ids).
+var crmCreateOutcome = opsmetrics.NewCounter("omnira_crm_contact_create_total", "Automatic CRM contact creations on a first message", "outcome",
+	"created", "found_after_error", "unbound_after_error")
+
+// createCRMContact creates the CRM contact once and never retries the creation blindly. A failed call may still have
+// created it (a timeout after the CRM wrote it), so the only follow-up is one lookup by phone; if that finds nothing the
+// conversation goes on without a CRM link (the next conversation looks it up again) and the message is never failed —
+// failing it would make the provider redeliver and the creation run again.
+func (s *InboundService) createCRMContact(ctx context.Context, name, phone string) string {
+	id, err := s.crm.CreateContact(ctx, name, phone, s.crmCompanyID)
+	if err == nil && id != "" {
+		crmCreateOutcome.Inc("created")
+		return id
+	}
+	if found, ferr := s.crm.FindCustomerByPhone(ctx, phone, s.crmCompanyID); ferr == nil && found != "" {
+		crmCreateOutcome.Inc("found_after_error")
+		return found
+	}
+	crmCreateOutcome.Inc("unbound_after_error")
+	slog.Warn("crm contact creation failed; conversation left without a CRM link", "error", err)
+	return ""
+}
+
 // Ingest persists an inbound canonical message. Callers must execute this in
 // one tenant session/transaction. Connection ownership is checked against the
 // TenantContext before any write, so a provider payload cannot switch tenant.
@@ -184,7 +255,7 @@ func (s *InboundService) Ingest(ctx context.Context, connection channeldomain.Ch
 	if connection.ID == uuid.Nil || connection.TenantID != tc.TenantID || inbound.ConnectionID != connection.ID.String() {
 		return nil, errors.New("inbox: trusted connection mismatch")
 	}
-	if inbound.ProviderMessageID == "" || inbound.FromE164 == "" {
+	if inbound.ProviderMessageID == "" || (inbound.FromE164 == "" && inbound.ParticipantID == "") {
 		return nil, errors.New("inbox: inbound message identity is required")
 	}
 	// ADR-0018 resolver order: a VERIFIED internal identity first (never a name, a guessed phone or an AI), then the
@@ -197,6 +268,18 @@ func (s *InboundService) Ingest(ctx context.Context, connection channeldomain.Ch
 		if sender.Internal && sender.UserID != uuid.Nil {
 			return s.ingestInternal(ctx, tc.TenantID, connection, inbound, sender.UserID)
 		}
+	}
+	if inbound.FromE164 == "" {
+		// Known only by an opaque provider id: the contact is the one this participant is already bound to on THIS
+		// connection, never a phone made up from the id. Nothing has been written yet when it is refused.
+		phone, err := s.participantPhone(ctx, connection, inbound.ParticipantID)
+		if err != nil {
+			return nil, fmt.Errorf("inbox: resolve participant: %w", err)
+		}
+		if phone == "" {
+			return nil, channeldomain.ErrUnresolvedSender
+		}
+		inbound.FromE164 = phone
 	}
 	contact, err := contactdomain.NewContact(tc.TenantID, inbound.FromE164, inbound.SenderName)
 	if err != nil {
@@ -233,10 +316,8 @@ func (s *InboundService) Ingest(ctx context.Context, connection channeldomain.Ch
 			} else if err != nil {
 				return nil, fmt.Errorf("inbox: find customer in crm: %w", err)
 			} else if crmContactID == "" && s.crmAutoCreate {
-				crmContactID, err = s.crm.CreateContact(ctx, contact.DisplayName, inbound.FromE164, s.crmCompanyID)
-				if err != nil {
-					return nil, fmt.Errorf("inbox: create contact in crm: %w", err)
-				}
+				crmContactID = s.createCRMContact(ctx, contact.DisplayName, inbound.FromE164)
+				err = nil
 			}
 			if crmContactID != "" {
 				id, parseErr := uuid.Parse(crmContactID)
@@ -258,11 +339,7 @@ func (s *InboundService) Ingest(ctx context.Context, connection channeldomain.Ch
 			}
 		}
 	}
-	messageType, mediaRef, mimeType, sizeBytes := "text", "", "", int64(0)
-	if inbound.Media != nil {
-		messageType = string(inbound.Media.Kind)
-		mediaRef, mimeType, sizeBytes = inbound.Media.MediaRef, inbound.Media.MimeType, inbound.Media.SizeBytes
-	}
+	messageType, mediaRef, mimeType, sizeBytes := storedType(inbound)
 	message, err := messagedomain.NewMessage(tc.TenantID, conversation.ID, messagedomain.DirectionInbound, messageType, inbound.Text, mediaRef, mimeType, sizeBytes, inbound.ProviderMessageID)
 	if err != nil {
 		return nil, err
@@ -327,11 +404,7 @@ func (s *InboundService) ingestInternal(ctx context.Context, tenantID uuid.UUID,
 			return nil, fmt.Errorf("inbox: store internal conversation: %w", err)
 		}
 	}
-	messageType, mediaRef, mimeType, sizeBytes := "text", "", "", int64(0)
-	if inbound.Media != nil {
-		messageType = string(inbound.Media.Kind)
-		mediaRef, mimeType, sizeBytes = inbound.Media.MediaRef, inbound.Media.MimeType, inbound.Media.SizeBytes
-	}
+	messageType, mediaRef, mimeType, sizeBytes := storedType(inbound)
 	message, err := messagedomain.NewMessage(tenantID, conversation.ID, messagedomain.DirectionInbound, messageType, inbound.Text, mediaRef, mimeType, sizeBytes, inbound.ProviderMessageID)
 	if err != nil {
 		return nil, err

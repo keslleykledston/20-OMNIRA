@@ -11,7 +11,10 @@ import {
 import { getTenantId } from '../lib/session'
 import { useAccess } from '../lib/useAccess'
 import AIIntegrationCard from '../components/settings/AIIntegrationCard'
+import AIBudgetCard from '../components/settings/AIBudgetCard'
 import ProtocolPrefixCard from '../components/settings/ProtocolPrefixCard'
+import RetentionCard from '../components/settings/RetentionCard'
+import { SettingsTabs } from '../components/settings/SettingsTabs'
 
 // "30 min", "2 h", "3 d": the same compact units the conversation list uses.
 export function formatMinutes(m: number): string {
@@ -90,6 +93,7 @@ export default function SettingsPage() {
   return (
     <div>
       <PageHeader title="Configurações" description="Preferências da organização." />
+      <SettingsTabs />
       <div className="px-6 py-6 lg:px-8 lg:py-8 max-w-3xl">
         <Card>
           <CardHeader>
@@ -196,6 +200,16 @@ export default function SettingsPage() {
         {accessReady && canManage && (
           <div className="mt-6">
             <AIIntegrationCard />
+          </div>
+        )}
+        {accessReady && canManage && (
+          <div className="mt-6">
+            <AIBudgetCard />
+          </div>
+        )}
+        {accessReady && canManage && (
+          <div className="mt-6">
+            <RetentionCard />
           </div>
         )}
       </div>

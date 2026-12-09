@@ -104,7 +104,8 @@ func serveDelegated(w http.ResponseWriter, r *http.Request, next http.Handler, p
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	tw := &trackedResponseWriter{ResponseWriter: w}
+	tw := platformdb.NewResponseGate(w)
+	defer tw.Finish()
 	serr := platformdb.WithTenantSession(r.Context(), pool, principal.UserID, false, func(ctx context.Context) error {
 		tc, err := resolveServeContext(ctx, pool, hubID, tenantID, principal.UserID)
 		if err != nil {
@@ -156,8 +157,8 @@ func serveDelegated(w http.ResponseWriter, r *http.Request, next http.Handler, p
 		http.Error(tw, "not found", http.StatusNotFound)
 	default:
 		delegationMetric.Inc("error")
-		if tw.wrote {
-			log.Printf("tenancy: delegated serving: error after the response was written: %v", serr)
+		if tw.Wrote() {
+			tw.Fail(r, "tenancy: delegated serving", serr)
 			return
 		}
 		log.Printf("tenancy: delegated serving: %v", serr)
@@ -256,9 +257,10 @@ func ServingConversationVisible(ctx context.Context, pool *pgxpool.Pool, userID,
 		if err != nil || !held {
 			return err
 		}
-		// never a conversation of an internal contact: conversation.read_internal is not delegable (ADR-0018 addendum)
+		// never a conversation of an internal contact: conversation.read_internal is not delegable (ADR-0018 addendum). The ids come from
+		// tenant_internal_contact_ids (000229): a delegate without contact keys cannot read the contact row itself.
 		return platformdb.QuerierFromContext(c, pool).QueryRow(c, `SELECT EXISTS(SELECT 1 FROM conversations cv WHERE cv.tenant_id = $1 AND cv.id = $2
-		  AND (NOT EXISTS (SELECT 1 FROM contacts co WHERE co.tenant_id = cv.tenant_id AND co.id = cv.contact_id AND co.kind = 'internal')
+		  AND (cv.contact_id IS NULL OR NOT cv.contact_id = ANY (tenant_internal_contact_ids($1))
 		       OR actor_has_permission($1, $3, 'conversation.read_internal')))`, tenantID, conversationID, userID).Scan(&visible)
 	})
 	if errors.Is(err, errServeDenied) {
@@ -289,4 +291,24 @@ func ServingScopeUnrestricted(ctx context.Context, pool *pgxpool.Pool, userID, t
 		return false, nil
 	}
 	return open, err
+}
+
+// ServingGroupsReadable — whether the person, in the delegated context, may read the instance's WhatsApp group conversations (ADR-0062 G4): the same
+// database rule as the RLS guard (group_conversation_readable: group.read in the live grant AND the contract's ceiling), in a short delegated transaction.
+// The contract's queue scope is not part of this answer: the instance stream filters every event by conversation visibility when the scope lists queues.
+func ServingGroupsReadable(ctx context.Context, pool *pgxpool.Pool, userID, tenantID, hubID uuid.UUID) (bool, error) {
+	if !delegatedServing.Load() {
+		return false, nil
+	}
+	var readable bool
+	err := platformdb.WithTenantSession(ctx, pool, userID, false, func(c context.Context) error {
+		if _, err := resolveServeContext(c, pool, hubID, tenantID, userID); err != nil {
+			return err
+		}
+		return platformdb.QuerierFromContext(c, pool).QueryRow(c, `SELECT group_conversation_readable($1)`, tenantID).Scan(&readable)
+	})
+	if errors.Is(err, errServeDenied) {
+		return false, nil
+	}
+	return readable, err
 }

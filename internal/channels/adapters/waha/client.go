@@ -72,6 +72,9 @@ type sendTextRequest struct {
 	// WAHA/GOWS 2026.8.2. Omitted (empty) only for call sites that have not
 	// yet adopted stable-id reservation.
 	ID string `json:"id,omitempty"`
+	// ReplyTo quotes a message: WAHA's "reply_to", the quoted message's full serialized id ("<fromMe>_<chatId>_<id>[_<participant>]"), the
+	// form OMNIRA stores as provider_message_id. Omitted when the operator is not replying.
+	ReplyTo string `json:"reply_to,omitempty"`
 }
 
 type sendTextResponse struct {
@@ -88,6 +91,11 @@ type WebhookConfig struct {
 	HMAC   struct {
 		Key string `json:"key"`
 	} `json:"hmac"`
+	Retries struct {
+		Policy       string `json:"policy"`
+		DelaySeconds int    `json:"delaySeconds"`
+		Attempts     int    `json:"attempts"`
+	} `json:"retries"`
 }
 
 type sessionCreateRequest struct {
@@ -130,6 +138,9 @@ func (c *Client) CreateSessionWithWebhook(ctx context.Context, name, webhookURL,
 	request := sessionCreateRequest{Name: name, Start: false}
 	webhook := WebhookConfig{URL: webhookURL, Events: []string{"message.any", "message.ack", "session.status"}}
 	webhook.HMAC.Key = hmacKey
+	webhook.Retries.Policy = "linear"
+	webhook.Retries.DelaySeconds = 2
+	webhook.Retries.Attempts = 15
 	request.Config.Webhooks = []WebhookConfig{webhook}
 	return c.createSession(ctx, request)
 }
@@ -182,8 +193,8 @@ func (c *Client) GetMe(ctx context.Context, name string) (*Account, error) {
 // message id (from NewMessageID) that must be forwarded verbatim — the
 // caller, never this client, decides that value and is responsible for its
 // durability across retries.
-func (c *Client) SendText(ctx context.Context, name, chatID, text, messageID string) (string, error) {
-	body, err := json.Marshal(sendTextRequest{Session: name, ChatID: chatID, Text: text, ID: messageID})
+func (c *Client) SendText(ctx context.Context, name, chatID, text, messageID, replyTo string) (string, error) {
+	body, err := json.Marshal(sendTextRequest{Session: name, ChatID: chatID, Text: text, ID: messageID, ReplyTo: replyTo})
 	if err != nil {
 		return "", ErrConfiguration
 	}
@@ -208,6 +219,7 @@ type sendMediaRequest struct {
 	ChatID  string    `json:"chatId"`
 	File    mediaFile `json:"file"`
 	Caption string    `json:"caption,omitempty"`
+	ReplyTo string    `json:"reply_to,omitempty"` // see sendTextRequest.ReplyTo ("available in all messages", WAHA docs)
 }
 
 // noRedirect: WAHA never legitimately redirects an API call, and a redirect would carry the API key (a custom header, which net/http does
@@ -222,7 +234,7 @@ const mediaTimeout = 90 * time.Second
 
 // SendMedia posts a file through WAHA's image/video/voice/file endpoints. Unlike SendText there is no reserved id to make a repeat safe, so
 // the CALLER (the provider) must treat any ambiguous failure as an unknown outcome and never retry it automatically.
-func (c *Client) SendMedia(ctx context.Context, name, chatID, endpoint, mimetype, filename string, data []byte, caption string) (string, error) {
+func (c *Client) SendMedia(ctx context.Context, name, chatID, endpoint, mimetype, filename string, data []byte, caption, replyTo string) (string, error) {
 	switch endpoint {
 	case "sendImage", "sendVideo", "sendVoice", "sendFile":
 	default:
@@ -236,7 +248,7 @@ func (c *Client) SendMedia(ctx context.Context, name, chatID, endpoint, mimetype
 	case <-ctx.Done():
 		return "", fmt.Errorf("%w: %w: waiting for a media slot", ErrProviderUnavailable, ErrTransient)
 	}
-	req := sendMediaRequest{Session: name, ChatID: chatID, Caption: caption,
+	req := sendMediaRequest{Session: name, ChatID: chatID, Caption: caption, ReplyTo: replyTo,
 		File: mediaFile{Mimetype: mimetype, Filename: filename, Data: base64.StdEncoding.EncodeToString(data)}}
 	if endpoint == "sendVoice" {
 		req.Caption = "" // voice notes carry no caption

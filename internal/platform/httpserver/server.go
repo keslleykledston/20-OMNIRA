@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rsa"
 	"encoding/json"
+	"github.com/omnira/omnira/internal/aiusage/platformai"
 	"log"
 	"net"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 	accountsadapters "github.com/omnira/omnira/internal/accounts/adapters"
 	aiadapters "github.com/omnira/omnira/internal/ai/adapters"
 	aiports "github.com/omnira/omnira/internal/ai/ports"
+	"github.com/omnira/omnira/internal/aiusage"
+	aiusageadapters "github.com/omnira/omnira/internal/aiusage/adapters"
 	attendanceadapters "github.com/omnira/omnira/internal/attendance/adapters"
 	auditadapters "github.com/omnira/omnira/internal/audit/adapters"
 	auditapplication "github.com/omnira/omnira/internal/audit/application"
@@ -24,6 +27,7 @@ import (
 	communitiesadapters "github.com/omnira/omnira/internal/communities/adapters"
 	contactsadapters "github.com/omnira/omnira/internal/contacts/adapters"
 	"github.com/omnira/omnira/internal/conversationcontrol"
+	copilotadapters "github.com/omnira/omnira/internal/copilot/adapters"
 	dashboardadapters "github.com/omnira/omnira/internal/dashboard/adapters"
 	"github.com/omnira/omnira/internal/entitlements"
 	externaladapters "github.com/omnira/omnira/internal/external/adapters"
@@ -33,6 +37,7 @@ import (
 	groupaiadapters "github.com/omnira/omnira/internal/groupai/adapters"
 	groupsadapters "github.com/omnira/omnira/internal/groups/adapters"
 	hubadapters "github.com/omnira/omnira/internal/hub/adapters"
+	"github.com/omnira/omnira/internal/hub/provisioning"
 	identityadapters "github.com/omnira/omnira/internal/identity/adapters"
 	identityapp "github.com/omnira/omnira/internal/identity/application"
 	inboxadapters "github.com/omnira/omnira/internal/inbox/adapters"
@@ -50,6 +55,8 @@ import (
 	"github.com/omnira/omnira/internal/platformrelease/updatemgr"
 	presenceadapters "github.com/omnira/omnira/internal/presence/adapters"
 	presenceapplication "github.com/omnira/omnira/internal/presence/application"
+	quickrepliesadapters "github.com/omnira/omnira/internal/quickreplies/adapters"
+	retentionadapters "github.com/omnira/omnira/internal/retention/adapters"
 	routingadapters "github.com/omnira/omnira/internal/routing/adapters"
 	routingapplication "github.com/omnira/omnira/internal/routing/application"
 	sectorsadapters "github.com/omnira/omnira/internal/sectors/adapters"
@@ -69,12 +76,14 @@ const (
 )
 
 type Server struct {
-	srv           *http.Server
-	mux           *http.ServeMux
-	addr          string
-	ln            net.Listener
-	closed        chan struct{}
-	closedOnce    bool
+	srv        *http.Server
+	mux        *http.ServeMux
+	addr       string
+	ln         net.Listener
+	closed     chan struct{}
+	closedOnce bool
+	// invitations is the tenant invitation flow, kept for the control plane's first-administrator invitation (set by RegisterInvitationHandlers).
+	invitations   *tenancyadapters.InvitationsHandler
 	health        *health.HealthCheck
 	rateLimiter   *ratelimit.Limiter
 	privateKey    *rsa.PrivateKey
@@ -82,13 +91,17 @@ type Server struct {
 	authenticator authn.Authenticator
 	// contactClassification is wired to the company directory by main once the ticketing runtime exists.
 	contactClassification *contactsadapters.ClassificationHandler
-	sessionStore          authn.SessionStore
+	// tickets is wired to the ERP runtime by main (the reconciliation action names the provider and may verify with one read).
+	tickets      *ticketsadapters.Handler
+	sessionStore authn.SessionStore
 	// sessionChecker lets long-lived streams (SSE) re-validate the credential they were opened with (R-3). Optional.
 	sessionChecker authn.SessionChecker
 	natsConn       *nats.Conn
 	valkeyClient   *redis.Client
 	// claimHook tells the optional Service Context module that a person assumed a conversation (ADR-0049); main installs the module's function on it.
 	claimHook claimhook.Hook
+	// aiGuard is the platform AI budget guard (simp/ai-cost); without it the platform AI routes stay off.
+	aiGuard *aiusage.Guard
 	// outboundAttachments / uploadBuffer are set by RegisterInboxHandlers when outbound media is on (ADR-0024); the Hub's routes (registered after) reuse them for a Hub agent's files.
 	outboundAttachments *messagesapplication.Attachments
 	uploadBuffer        func(http.Handler) http.Handler
@@ -145,11 +158,31 @@ func (s *Server) SetupHealth(dbPool *pgxpool.Pool, natsConn *nats.Conn) {
 	s.health = health.NewHealthCheck(dbPool, natsConn)
 }
 
+// SetAIGuard installs the platform AI budget guard (every platform AI call goes through it) and appends its metrics to /metrics.
+// Call after SetupHealth and before RegisterInboxHandlers.
+func (s *Server) SetAIGuard(g *aiusage.Guard, metrics func() string) {
+	s.aiGuard = g
+	if s.health != nil && metrics != nil {
+		prev := s.health.ExtraMetrics
+		s.health.ExtraMetrics = func() string {
+			if prev != nil {
+				return prev() + metrics()
+			}
+			return metrics()
+		}
+	}
+}
+
 // RegisterHealthHandlers — registra handlers de health/ready check.
 // ContactClassification returns the contact classification handler (nil until RegisterInboxHandlers ran) so main can
 // give it the tenant-scoped company directory.
 func (s *Server) ContactClassification() *contactsadapters.ClassificationHandler {
 	return s.contactClassification
+}
+
+// Tickets returns the tickets handler (nil until RegisterInboxHandlers ran) so main can enable the reconciliation action.
+func (s *Server) Tickets() *ticketsadapters.Handler {
+	return s.tickets
 }
 
 func (s *Server) RegisterHealthHandlers() {
@@ -244,11 +277,8 @@ func (s *Server) RegisterAuthHandlers(dbPool *pgxpool.Pool, devAuthEnabled bool,
 	s.mux.HandleFunc("GET /api/v1/auth/health", authHandler.HealthCheck)
 	s.mux.HandleFunc("POST /api/v1/auth/logout", authHandler.Logout)
 
-	// Password reset handlers
-	passwordHandler := authn.NewPasswordHandler(dbPool, nil) // emailSender nil por enquanto (será wired depois)
-	s.mux.HandleFunc("POST /api/v1/auth/password-reset-request", passwordHandler.PasswordResetRequest)
-	s.mux.HandleFunc("POST /api/v1/auth/password-reset", passwordHandler.PasswordReset)
-	s.mux.Handle("POST /api/v1/auth/password-change", authn.WebMiddleware(s.authenticator, sessionStore)(http.HandlerFunc(passwordHandler.PasswordChange)))
+	// No local password routes (reset, reset-request, change): the password lives only in Keycloak (its "forgot password" and the account's
+	// UPDATE_PASSWORD action, GET /api/v1/auth/oidc/start?action=password). The old routes wrote users.password_hash, which sign-in never reads.
 
 	mode := "unavailable"
 	if devAuthEnabled {
@@ -490,6 +520,11 @@ func (s *Server) RegisterTenancyHandlers(dbPool *pgxpool.Pool, invitationDeliver
 	} {
 		s.mux.Handle(rt.pattern, authnMiddleware(tenantSession(rt.fn)))
 	}
+	// Respostas rápidas (migration 000228): whoever attends reads (a Hub agent too, with conversation.reply, inside its contract); tenant.manage writes.
+	quickReplies := quickrepliesadapters.NewHandler(dbPool, auditRepo)
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/quick-replies", tenancyadapters.Delegable("conversation.reply", authnMiddleware(tenantSession(http.HandlerFunc(quickReplies.List)))))
+	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/quick-replies", authnMiddleware(tenantSession(http.HandlerFunc(quickReplies.Create))))
+	s.mux.Handle("PATCH /api/v1/tenants/{tenant_id}/quick-replies/{quick_reply_id}", authnMiddleware(tenantSession(http.HandlerFunc(quickReplies.Update))))
 	// IAM4 operational agents; legacy /users/agents keeps its co-attendance semantics.
 	agentProfiles := tenancyadapters.NewAgentProfilesHandler(dbPool, auditRepo)
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/agents", authnMiddleware(tenantSession(http.HandlerFunc(agentProfiles.List))))
@@ -519,32 +554,44 @@ func (s *Server) RegisterTenancyHandlers(dbPool *pgxpool.Pool, invitationDeliver
 // RegisterHubHandlers mounts the read-only Hub API (feature-flagged by the caller). Every route runs behind
 // the authn middleware and UserSessionMiddleware: the caller's own RLS session, never system admin. Tenant
 // authority is never taken from the request; see hubadapters.HTTPHandler.
-func (s *Server) RegisterHubHandlers(dbPool *pgxpool.Pool, adminAPI, accessAPI, groupOrganizerAPI bool) {
+// RegisterWorkspaceHandlers mounts the single-Workspace discovery route: which operations (tenant, acting) the caller can work in.
+// Independent of the Hub API being on: a person with only own memberships still gets their member operations.
+func (s *Server) RegisterWorkspaceHandlers(dbPool *pgxpool.Pool) {
 	if s.authenticator == nil {
 		return
 	}
 	authnMiddleware := authn.WebMiddleware(s.authenticator, s.sessionStore)
 	userSession := tenancyadapters.UserSessionMiddleware(dbPool)
-	h := hubadapters.NewHTTPHandler(dbPool).WithAdminAPI(adminAPI).WithAccessAPI(accessAPI).WithGroupOrganizerAPI(groupOrganizerAPI).WithClaimHook(&s.claimHook)
+	h := hubadapters.NewHTTPHandler(dbPool)
+	s.mux.Handle("GET /api/v1/me/operations", authnMiddleware(userSession(http.HandlerFunc(h.ListMyOperations))))
+}
+
+func (s *Server) RegisterHubHandlers(dbPool *pgxpool.Pool, adminAPI, accessAPI, groupOrganizerAPI, legacyInbox bool) {
+	if s.authenticator == nil {
+		return
+	}
+	authnMiddleware := authn.WebMiddleware(s.authenticator, s.sessionStore)
+	userSession := tenancyadapters.UserSessionMiddleware(dbPool)
+	h := hubadapters.NewHTTPHandler(dbPool).WithAdminAPI(adminAPI).WithAccessAPI(accessAPI).WithGroupOrganizerAPI(groupOrganizerAPI).WithLegacyInbox(legacyInbox).WithClaimHook(&s.claimHook)
 	h = h.WithAttachments(s.outboundAttachments) // nil unless outbound media is on: the Hub's composer then offers no files
 	if s.natsConn != nil {
 		// the change signal of the aggregated tab (no content; see hub/adapters/events.go). Authentication only: a stream never sits behind the request transaction.
 		h = h.WithEvents(s.natsConn, hubadapters.EventsOptions{SessionRecheck: s.streamCredentialRecheck()})
-		s.mux.Handle("GET /api/v1/hubs/{hub_id}/events", authnMiddleware(http.HandlerFunc(h.StreamEvents)))
+		s.mux.Handle("GET /api/v1/hubs/{hub_id}/events", authnMiddleware(h.LegacyInbox("events", http.HandlerFunc(h.StreamEvents))))
 	}
 	s.mux.Handle("GET /api/v1/hubs", authnMiddleware(userSession(http.HandlerFunc(h.ListMyHubs))))
-	s.mux.Handle("GET /api/v1/hubs/{hub_id}/inbox", authnMiddleware(userSession(http.HandlerFunc(h.ListInbox))))
-	s.mux.Handle("GET /api/v1/hubs/{hub_id}/inbox/{item_id}", authnMiddleware(userSession(http.HandlerFunc(h.OpenInboxItem))))
-	s.mux.Handle("POST /api/v1/hubs/{hub_id}/inbox/{item_id}/claim", authnMiddleware(userSession(http.HandlerFunc(h.ClaimItem))))
-	s.mux.Handle("POST /api/v1/hubs/{hub_id}/inbox/{item_id}/messages", authnMiddleware(userSession(http.HandlerFunc(h.ReplyItem))))
-	s.mux.Handle("GET /api/v1/hubs/{hub_id}/inbox/{item_id}/channel", authnMiddleware(userSession(http.HandlerFunc(h.ChannelItem))))
+	s.mux.Handle("GET /api/v1/hubs/{hub_id}/inbox", authnMiddleware(h.LegacyInbox("list", userSession(http.HandlerFunc(h.ListInbox)))))
+	s.mux.Handle("GET /api/v1/hubs/{hub_id}/inbox/{item_id}", authnMiddleware(h.LegacyInbox("open", userSession(http.HandlerFunc(h.OpenInboxItem)))))
+	s.mux.Handle("POST /api/v1/hubs/{hub_id}/inbox/{item_id}/claim", authnMiddleware(h.LegacyInbox("claim", userSession(http.HandlerFunc(h.ClaimItem)))))
+	s.mux.Handle("POST /api/v1/hubs/{hub_id}/inbox/{item_id}/messages", authnMiddleware(h.LegacyInbox("reply", userSession(http.HandlerFunc(h.ReplyItem)))))
+	s.mux.Handle("GET /api/v1/hubs/{hub_id}/inbox/{item_id}/channel", authnMiddleware(h.LegacyInbox("channel", userSession(http.HandlerFunc(h.ChannelItem)))))
 	if s.outboundAttachments != nil && s.uploadBuffer != nil {
 		// ADR-0024 x ADR-0040: a Hub agent's files. The body is read before the session, like a member's upload.
-		s.mux.Handle("POST /api/v1/hubs/{hub_id}/inbox/{item_id}/attachments", authnMiddleware(s.uploadBuffer(userSession(http.HandlerFunc(h.UploadAttachment)))))
-		s.mux.Handle("DELETE /api/v1/hubs/{hub_id}/inbox/{item_id}/attachments/{attachment_id}", authnMiddleware(userSession(http.HandlerFunc(h.RemoveAttachment))))
+		s.mux.Handle("POST /api/v1/hubs/{hub_id}/inbox/{item_id}/attachments", authnMiddleware(h.LegacyInbox("attachment_upload", s.uploadBuffer(userSession(http.HandlerFunc(h.UploadAttachment))))))
+		s.mux.Handle("DELETE /api/v1/hubs/{hub_id}/inbox/{item_id}/attachments/{attachment_id}", authnMiddleware(h.LegacyInbox("attachment_remove", userSession(http.HandlerFunc(h.RemoveAttachment)))))
 	}
-	s.mux.Handle("GET /api/v1/hubs/{hub_id}/inbox/{item_id}/transfer-candidates", authnMiddleware(userSession(http.HandlerFunc(h.TransferCandidates))))
-	s.mux.Handle("POST /api/v1/hubs/{hub_id}/inbox/{item_id}/transfer", authnMiddleware(userSession(http.HandlerFunc(h.TransferItem))))
+	s.mux.Handle("GET /api/v1/hubs/{hub_id}/inbox/{item_id}/transfer-candidates", authnMiddleware(h.LegacyInbox("transfer_candidates", userSession(http.HandlerFunc(h.TransferCandidates)))))
+	s.mux.Handle("POST /api/v1/hubs/{hub_id}/inbox/{item_id}/transfer", authnMiddleware(h.LegacyInbox("transfer", userSession(http.HandlerFunc(h.TransferItem)))))
 	if adminAPI {
 		// ADR-0038 phase 3: the instances this person may manage through the hub (the same flag as the managed channel routes).
 		s.mux.Handle("GET /api/v1/hubs/{hub_id}/managed", authnMiddleware(userSession(http.HandlerFunc(h.ListManaged))))
@@ -562,6 +609,7 @@ func (s *Server) RegisterHubHandlers(dbPool *pgxpool.Pool, adminAPI, accessAPI, 
 			s.mux.Handle("DELETE /api/v1/hubs/{hub_id}/access/agents/{user_id}", authnMiddleware(userSession(http.HandlerFunc(a.RemoveAgent))))
 			s.mux.Handle("PUT /api/v1/hubs/{hub_id}/access/agents/{user_id}/instances/{tenant_id}", authnMiddleware(userSession(http.HandlerFunc(a.SetAccess))))
 			s.mux.Handle("PUT /api/v1/hubs/{hub_id}/access/agents/{user_id}/instances/{tenant_id}/management", authnMiddleware(userSession(http.HandlerFunc(a.SetManage))))
+			s.mux.Handle("POST /api/v1/hubs/{hub_id}/access/agents/{user_id}/instances/{tenant_id}/review/keep", authnMiddleware(userSession(http.HandlerFunc(a.KeepReviewed))))
 			// ADR-0038 phase 4: work pools (who answers for which instance, and automatic distribution). Hub admins only.
 			pools := hubadapters.NewPoolsHandler(dbPool)
 			// ADR-0038 §6: who changed what in the instances of this hub (read-only, hub admins only).
@@ -600,9 +648,13 @@ func (s *Server) RegisterHubHandlers(dbPool *pgxpool.Pool, adminAPI, accessAPI, 
 	if adminAPI {
 		// Control plane (ADR-0038 phase 1): only an active platform operator who administers the hub gets past the handler.
 		a := hubadapters.NewAdminHandler(dbPool)
+		if s.invitations != nil {
+			a.WithFirstAdminInviter(s.invitations)
+		}
 		s.mux.Handle("GET /api/v1/hubs/{hub_id}/companies", authnMiddleware(userSession(http.HandlerFunc(a.ListCompanies))))
 		s.mux.Handle("POST /api/v1/hubs/{hub_id}/companies", authnMiddleware(userSession(http.HandlerFunc(a.CreateCompany))))
 		s.mux.Handle("PATCH /api/v1/hubs/{hub_id}/companies/{tenant_id}", authnMiddleware(userSession(http.HandlerFunc(a.UpdateCompany))))
+		s.mux.Handle("POST /api/v1/hubs/{hub_id}/companies/{tenant_id}/initial-admin", authnMiddleware(userSession(http.HandlerFunc(a.InviteInitialAdmin))))
 	}
 }
 
@@ -750,13 +802,13 @@ func (s *Server) RegisterExternalWriteHandlers(dbPool *pgxpool.Pool, enabled boo
 	post("heartbeat", externaldomain.ScopeConversationClaim, w.Heartbeat())
 	// the route always exists (the contract says so); without outbound media it answers 501 before reading the body. The multipart body is read BEFORE the database
 	// is touched (a slow client holds only an upload slot), counted per installation.
-	buffer := messagesadapters.UploadBuffer(func() bool { return deps.Media != nil }, func(r *http.Request) (uuid.UUID, bool) {
+	buffer := messagesadapters.UploadBufferRefusing(func() bool { return deps.Media != nil }, func(r *http.Request) (uuid.UUID, bool) {
 		p, ok := externaladapters.PrincipalFrom(r.Context())
 		if !ok || p == nil {
 			return uuid.Nil, false
 		}
 		return p.InstallationID, true
-	})
+	}, externaladapters.UploadRefusal)
 	post("attachments", externaldomain.ScopeMessageSend, buffer(w.UploadAttachment(func(ctx context.Context) (string, string, []byte, bool) {
 		return messagesadapters.UploadedFileFromContext(ctx)
 	})))
@@ -778,6 +830,8 @@ func (s *Server) RegisterInvitationHandlers(dbPool *pgxpool.Pool, devExposeInvit
 	if logins != nil {
 		h.WithLoginPreparer(logins)
 	}
+	// the control plane invites a new company's first administrator through this same flow (RegisterHubHandlers runs after this)
+	s.invitations = h
 
 	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/team/invitations", authnMiddleware(tenantSession(http.HandlerFunc(h.CreateInvitation))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/team/invitations", authnMiddleware(tenantSession(http.HandlerFunc(h.ListInvitations))))
@@ -800,7 +854,7 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 		tenancyadapters.NewPostgresTenantRepository(dbPool),
 	)
 	tenantSession := tenancyadapters.AuthorizationMiddleware(dbPool, authzSvc)
-	handler := inboxadapters.NewInboxAPIHandler(dbPool)
+	handler := inboxadapters.NewInboxAPIHandler(dbPool).WithGroupConversations(cfg != nil && cfg.GroupConversationsEnabled)
 	// SSE: authorize once + periodically in short transactions; never hold a tx while streaming.
 	streamAuth := sessionStreamAuthorizer{pool: dbPool, authz: authzSvc}
 	streamSession := inboxadapters.StreamMiddleware(streamAuth)
@@ -875,15 +929,20 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/contacts/{contact_id}/tickets", authnMiddleware(tenantSession(http.HandlerFunc(contactsHandler.ListContactTickets))))
 
 	ticketsHandler := ticketsadapters.NewHandler(dbPool)
+	s.tickets = ticketsHandler
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/tickets", authnMiddleware(tenantSession(http.HandlerFunc(ticketsHandler.List))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/tickets/export.csv", authnMiddleware(tenantSession(http.HandlerFunc(ticketsHandler.ExportCSV))))
-	// PRODUCT.7A1: read-only ticket reconciliation/audit surface, gated on
-	// ticket.reconcile — GET only, no mutation route exists for this path.
+	// PRODUCT.7A1: ticket reconciliation/audit surface, gated on ticket.reconcile.
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/ticket-reconciliation/create", authnMiddleware(tenantSession(http.HandlerFunc(ticketsHandler.ListCreateAttempts))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/ticket-reconciliation/status", authnMiddleware(tenantSession(http.HandlerFunc(ticketsHandler.ListStatusAttempts))))
+	// The one reconciliation ACTION (ADR-0013 addendum): record what a stuck create attempt really became. Same ticket.reconcile, members
+	// only (not Delegable), never a provider write.
+	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/ticket-reconciliation/create/{attempt_id}/resolve", authnMiddleware(tenantSession(http.HandlerFunc(ticketsHandler.ResolveCreateAttempt))))
 
 	dashboardHandler := dashboardadapters.NewHandler(dbPool)
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/dashboard/snapshot", authnMiddleware(tenantSession(http.HandlerFunc(dashboardHandler.GetSnapshot))))
+	// "Pronto para atender?" for the company administrator (tenant.manage): read-only aggregate of the setup that already exists.
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/dashboard/readiness", authnMiddleware(tenantSession(http.HandlerFunc(dashboardHandler.GetReadiness))))
 
 	auditRec := routingadapters.NewAuditRecorder(auditadapters.NewPostgresAuditEventRepository(dbPool))
 	assignHandler := routingadapters.NewAssignHandler(routingapplication.NewAssigner(
@@ -961,6 +1020,13 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	// other conversation-scoped ticket routes documents intent.
 	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/ticket/refresh", tenancyadapters.Delegable("ticket.create", authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.RefreshTicket)))))     // a Hub agent too (same key as opening the ticket)
 	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/ticket/status", tenancyadapters.Delegable("ticket.update", authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.UpdateTicketStatus))))) // a Hub agent too, where the company allows it (switch hub_ticket_status, on by default)
+	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/ticket/note", tenancyadapters.Delegable("ticket.update", authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.AddTicketNote)))))        // a note on the CRM ticket: same key as the status (ticket.update), a Hub agent only with it in the grant; no new key
+	// "Adicionar ao chamado": a follow-up with the conversation's selected files on the CRM ticket. Same key as the note (ticket.update): a Hub agent only with it in the grant, and the file
+	// itself only through the media domain (RLS of the file reader). Nothing here is sent to WhatsApp.
+	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/ticket/followup", tenancyadapters.Delegable("ticket.update", authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.AddTicketFollowup)))))
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/ticket/followup/{attempt_id}", tenancyadapters.Delegable("ticket.update", authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.GetTicketFollowup)))))
+	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/ticket/followup/{attempt_id}/retry-files", tenancyadapters.Delegable("ticket.update", authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.RetryTicketFollowupFiles)))))
+	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/ticket/followup/{attempt_id}/reconcile", tenancyadapters.Delegable("ticket.update", authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.ReconcileTicketFollowup)))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/ticket/{ticket_id}", authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.GetTicket))))
 	s.mux.Handle("PATCH /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/ticket/{ticket_id}", authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.UpdateTicket))))
 	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/ticket/{ticket_id}/close", authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.CloseTicket))))
@@ -976,6 +1042,12 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	// ADR-0059 addendum 3: "group.manage" added so an operator of a groups-only tenant (no ticket.create nor
 	// contact.classify — e.g. K3G_Grupos) can also read it, to link a group straight to a CRM company. Read-only
 	// (names/CNPJ of this tenant's own active companies; the handler never writes), so this never weakens anything.
+	// K3G-CRM-INTEGRATION.md: the customer of the conversation, the company's open CRM tickets and the conversation's own tickets. Read-only; a
+	// Hub agent too, with the same keys that read/open the ticket.
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/context", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.GetCRMContext))), "ticket.read", "ticket.create"))
+	// The company ticket browser of the Copilot panel is NOT delegable (a Hub agent keeps the delegated context pane): direct members only, ticket.read checked by the service.
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/tickets", authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.ListCRMTickets))))
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/tickets/{external_id}", authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.GetCRMTicket))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/crm/companies", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.ListCompanies))), "ticket.create", "contact.classify", "group.manage"))
 
 	// PRODUCT.7C1: AI conversation summary. generator is nil whenever AI is
@@ -986,7 +1058,7 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	// else this function registers.
 	var aiGenerator aiports.TextGenerator
 	if cfg.AIReady() {
-		if gen, err := aiadapters.NewTextGenerator(cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second); err == nil {
+		if gen, err := platformai.PlatformGenerator(s.aiGuard, cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second); err == nil {
 			aiGenerator = gen
 		}
 	}
@@ -1114,6 +1186,26 @@ func (s *Server) RegisterAIIntegrationHandlers(dbPool *pgxpool.Pool, h *tenancya
 	s.mux.Handle("DELETE "+base+"/key", wrap(h.DeleteKey))
 	s.mux.Handle("POST "+base+"/test", wrap(h.Test))
 	s.mux.Handle("GET "+base+"/usage", wrap(h.Usage))
+	s.mux.Handle("GET "+base+"/budget", wrap(h.Budget))                // platform AI budget of this organization (simp/ai-cost)
+	s.mux.Handle("PUT "+base+"/budget/limits", wrap(h.PutBudgetLimit)) // the organization's own limit, under the operator's ceiling
+}
+
+// RegisterAIBudgetOperatorHandlers mounts the admin console's platform AI budget page (simp/ai-cost): platform-wide, never
+// tenant-scoped (same shape as RegisterContextIntelligenceV2FeatureFlagHandlers); authority is IsPlatformOperator, checked in
+// the handler and again by the store.
+func (s *Server) RegisterAIBudgetOperatorHandlers(dbPool *pgxpool.Pool, h *aiusageadapters.OperatorHandler) {
+	if s.authenticator == nil {
+		return
+	}
+	authnMiddleware := authn.WebMiddleware(s.authenticator, s.sessionStore)
+	userSession := tenancyadapters.UserSessionMiddleware(dbPool)
+	wrap := func(fn http.HandlerFunc) http.Handler { return authnMiddleware(userSession(fn)) }
+	const base = "/api/v1/platform/ai-budget"
+	s.mux.Handle("GET "+base, wrap(h.Get))
+	s.mux.Handle("PUT "+base+"/limits", wrap(h.PutLimit))
+	s.mux.Handle("PUT "+base+"/prices", wrap(h.PutPrice))
+	s.mux.Handle("DELETE "+base+"/prices", wrap(h.DeletePrice))
+	s.mux.Handle("PUT "+base+"/billed", wrap(h.PutBilled))
 }
 
 // RegisterGroupHandlers exposes the read-only WhatsApp group APIs (ADR-0015) behind authn + tenant
@@ -1146,6 +1238,8 @@ func (s *Server) RegisterGroupHandlers(dbPool *pgxpool.Pool, h *groupsadapters.H
 	// ADR-0015 addendum: who writes in a group, identified without a phone (channel_participants, never
 	// contacts/account_id tied to the group — the same participant spans every group on the connection).
 	s.mux.Handle("GET "+base+"/{group_id}/participants", wrap(h.Participants))
+	// GROUPCONV.1: open (or return) the group's attendance conversation; 404 while OMNIRA_GROUP_CONVERSATIONS_ENABLED is off.
+	s.mux.Handle("POST "+base+"/{group_id}/attendance", wrap(h.OpenAttendance))
 	s.mux.Handle("PUT "+base+"/participants/{participant_id}/details", wrap(h.SetParticipantAlias))
 	// company/link (not .../participants/{participant_id}/company): Go's ServeMux (1.22+) refuses the shorter
 	// shape as an unresolvable conflict with DELETE .../groups/{group_id}/accounts/{account_id} above — both are
@@ -1243,6 +1337,29 @@ func (s *Server) RegisterOperatorStatusHandlers(dbPool *pgxpool.Pool, h *hubadap
 	s.mux.Handle("GET /api/v1/platform/operator-status", wrap(h.Get))
 }
 
+// RegisterPlatformPeopleHandlers mounts the platform operator's "deactivate / reactivate a person on the whole platform" (ADR-0038). Like
+// operator-status it depends on no other feature flag; anybody who is not an active platform operator gets the uniform 404.
+// logins is nil when OMNIRA does not manage the Keycloak accounts (the answer then says sign_in=not_configured).
+func (s *Server) RegisterPlatformPeopleHandlers(dbPool *pgxpool.Pool, logins *tenancyadapters.KeycloakLogins) {
+	if s.authenticator == nil {
+		return
+	}
+	var idp provisioning.SignInSwitch
+	if logins != nil {
+		idp = logins
+	}
+	h, err := hubadapters.NewPeopleHandler(dbPool, idp)
+	if err != nil {
+		log.Printf("platform people API disabled: %v", err)
+		return
+	}
+	authnMiddleware := authn.WebMiddleware(s.authenticator, s.sessionStore)
+	userSession := tenancyadapters.UserSessionMiddleware(dbPool)
+	wrap := func(fn http.HandlerFunc) http.Handler { return authnMiddleware(userSession(fn)) }
+	s.mux.Handle("POST /api/v1/platform/people/deactivate", wrap(h.Deactivate))
+	s.mux.Handle("POST /api/v1/platform/people/reactivate", wrap(h.Reactivate))
+}
+
 // RegisterGroupAIHandlers exposes the group copilot (ADR-0060): the AI opt-in of a group, its memory, the imports and the proposals. Authorization is the
 // group.ai.* / group.import / group.memory.erase keys, checked by the handler on top of RLS. Registered only when the memory flag is on.
 func (s *Server) RegisterGroupAIHandlers(dbPool *pgxpool.Pool, h *groupaiadapters.Handler) {
@@ -1257,6 +1374,36 @@ func (s *Server) RegisterGroupAIHandlers(dbPool *pgxpool.Pool, h *groupaiadapter
 	tenantSession := tenancyadapters.AuthorizationMiddleware(dbPool, authzSvc)
 	wrap := func(fn http.HandlerFunc) http.Handler { return authnMiddleware(tenantSession(fn)) }
 	h.Routes(s.mux, wrap)
+}
+
+// RegisterCopilotHandlers exposes the agent's private assistant (OMNIRA Copilot). Authorization is ai.assist plus a conversation the person can see,
+// checked by the handler on top of the tenant session and RLS; the routes are deliberately NOT delegable.
+func (s *Server) RegisterCopilotHandlers(dbPool *pgxpool.Pool, h *copilotadapters.Handler) {
+	if s.authenticator == nil {
+		return
+	}
+	authnMiddleware := authn.WebMiddleware(s.authenticator, s.sessionStore)
+	authzSvc := tenancyapplication.NewAuthorizationService(
+		tenancyadapters.NewPostgresMembershipRepository(dbPool),
+		tenancyadapters.NewPostgresTenantRepository(dbPool),
+	)
+	tenantSession := tenancyadapters.AuthorizationMiddleware(dbPool, authzSvc)
+	h.Routes(s.mux, func(fn http.HandlerFunc) http.Handler { return authnMiddleware(tenantSession(fn)) })
+}
+
+// RegisterRetentionHandlers exposes the per-tenant retention policy, its simulation, legal holds and the erasure of the assistant's derived memory. Gated on
+// tenant.manage inside the handler; not delegable.
+func (s *Server) RegisterRetentionHandlers(dbPool *pgxpool.Pool, h *retentionadapters.Handler) {
+	if s.authenticator == nil {
+		return
+	}
+	authnMiddleware := authn.WebMiddleware(s.authenticator, s.sessionStore)
+	authzSvc := tenancyapplication.NewAuthorizationService(
+		tenancyadapters.NewPostgresMembershipRepository(dbPool),
+		tenancyadapters.NewPostgresTenantRepository(dbPool),
+	)
+	tenantSession := tenancyadapters.AuthorizationMiddleware(dbPool, authzSvc)
+	h.Routes(s.mux, func(fn http.HandlerFunc) http.Handler { return authnMiddleware(tenantSession(fn)) })
 }
 
 // RegisterAttendanceHandlers exposes finalizing an attendance and the contact's attendance history (ADR-0020) behind authn +
@@ -1486,6 +1633,11 @@ func (a sessionStreamAuthorizer) ConversationVisibleServing(ctx context.Context,
 	return tenancyadapters.ServingConversationVisible(ctx, a.pool, userID, tenantID, hubID, conversationID)
 }
 
+// GroupsReadableServing: the delegated face of GroupsReadable (ADR-0062 G4).
+func (a sessionStreamAuthorizer) GroupsReadableServing(ctx context.Context, userID, tenantID, hubID uuid.UUID) (bool, error) {
+	return tenancyadapters.ServingGroupsReadable(ctx, a.pool, userID, tenantID, hubID)
+}
+
 func (a sessionStreamAuthorizer) ScopeUnrestricted(ctx context.Context, userID, tenantID, hubID uuid.UUID) (bool, error) {
 	return tenancyadapters.ServingScopeUnrestricted(ctx, a.pool, userID, tenantID, hubID)
 }
@@ -1502,6 +1654,15 @@ func (a sessionStreamAuthorizer) ConversationVisible(ctx context.Context, userID
 			   AND conversation_in_sector_scope($1, $3, cv.id))`, tenantID, conversationID, userID).Scan(&visible) // ADR-0043 S3: the sector scope, same decision as the routes
 	})
 	return visible, err
+}
+
+// GroupsReadable: may this person read WhatsApp group conversations in the tenant (ADR-0062)? The same database rule as the RLS guard on group conversations.
+func (a sessionStreamAuthorizer) GroupsReadable(ctx context.Context, userID, tenantID uuid.UUID) (bool, error) {
+	var readable bool
+	err := platformdb.WithTenantSession(ctx, a.pool, userID, false, func(scoped context.Context) error {
+		return platformdb.QuerierFromContext(scoped, a.pool).QueryRow(scoped, `SELECT group_conversation_readable($1)`, tenantID).Scan(&readable)
+	})
+	return readable, err
 }
 
 // SectorRestricted: does the company's sector scope narrow what this person may be told about (ADR-0043 S3)? Same SQL decision as the routes and the lists.

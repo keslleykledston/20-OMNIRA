@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -141,5 +142,86 @@ func TestParseEventsKeepsTheRepliedMessageAndTheSenderID(t *testing.T) {
 	}
 	if m := evs[2].Message; m.ReplyToExternalID != "" {
 		t.Fatalf("a malformed context id must be dropped, got %q", m.ReplyToExternalID)
+	}
+}
+
+// A Cloud API group message (Groups API: messages[].group_id) is never ingested as a 1:1 chat with the participant.
+func TestParseEventsSkipsGroupMessages(t *testing.T) {
+	body := `{"entry":[{"changes":[{"value":{"metadata":{"phone_number_id":"pn1"},"messages":[
+	 {"from":"16505551234","group_id":"HBgLMTY1MDM4","id":"wamid.g1","timestamp":"1744344496","type":"text","text":{"body":"oi grupo"}},
+	 {"from":"16505551234","id":"wamid.p1","timestamp":"1744344497","type":"text","text":{"body":"oi privado"}}]}}]}]}`
+	evs, err := meta.ParseEvents(domain.ChannelConnection{ID: uuid.New()}, []byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].Message == nil || evs[0].Message.ProviderMessageID != "wamid.p1" {
+		t.Fatalf("want only the private message, got %+v", evs)
+	}
+}
+
+// Audit "Perdas silenciosas": every customer message type either becomes a visible message (location, contacts, anything
+// unknown as a placeholder) or is deliberately not a message (a reaction, the "request_welcome" opening event) — never a
+// silent `continue`. Fixture: Meta's documented payload examples (testdata/inbound_special_types.json).
+func TestParseEventsSpecialTypesAreVisibleNeverSilentlyDropped(t *testing.T) {
+	body, err := os.ReadFile("testdata/inbound_special_types.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs, err := meta.ParseEvents(domain.ChannelConnection{ID: uuid.New()}, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]*domain.InboundMessage{}
+	for _, ev := range evs {
+		if ev.Message != nil {
+			got[ev.Message.ProviderMessageID] = ev.Message
+		}
+	}
+	if len(got) != 5 {
+		t.Fatalf("want 5 messages (location, contacts, unsupported, future type, empty interactive), got %d: %v", len(got), keys(got))
+	}
+	loc := got["wamid.loc"]
+	if loc == nil || loc.ContentKind != domain.ContentLocation || loc.Media != nil ||
+		!strings.Contains(loc.Text, "Solomon R. Guggenheim Museum") || !strings.Contains(loc.Text, "1071 5th Ave") ||
+		!strings.Contains(loc.Text, "40.782910,-73.959076") || !strings.Contains(loc.Text, "https://www.google.com/maps/search/?api=1&query=40.782910%2C-73.959076") {
+		t.Fatalf("location: %+v", loc)
+	}
+	cts := got["wamid.cts"]
+	if cts == nil || cts.ContentKind != domain.ContentContact || !strings.Contains(cts.Text, "Barbara J. Johnson") ||
+		!strings.Contains(cts.Text, "Telefone: +1 (940) 555-1234") || !strings.Contains(cts.Text, "Telefone: +1 (650) 555-1234") {
+		t.Fatalf("contacts: %+v", cts)
+	}
+	for _, id := range []string{"wamid.uns", "wamid.new", "wamid.nfm"} {
+		m := got[id]
+		if m == nil || m.ContentKind != domain.ContentUnsupported || m.Text != domain.UnsupportedText || m.FromE164 != "+16505551234" {
+			t.Fatalf("%s must become the unsupported placeholder: %+v", id, m)
+		}
+	}
+	if got["wamid.rx"] != nil || got["wamid.welcome"] != nil {
+		t.Fatal("a reaction / request_welcome must not become a message")
+	}
+}
+
+func keys(m map[string]*domain.InboundMessage) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+// An unexpected shape in location/contacts never fails the whole batch (Meta would retry it): that message becomes the
+// placeholder and the others go on.
+func TestParseEventsUnexpectedSpecialShapesFallBackToThePlaceholder(t *testing.T) {
+	body := `{"entry":[{"changes":[{"value":{"metadata":{"phone_number_id":"pn1"},"messages":[
+	 {"from":"16505551234","id":"wamid.a","timestamp":"1","type":"location","location":"x"},
+	 {"from":"16505551234","id":"wamid.b","timestamp":"2","type":"contacts","contacts":{"a":1}},
+	 {"from":"16505551234","id":"wamid.c","timestamp":"3","type":"text","text":{"body":"oi"},"location":7}]}}]}]}`
+	evs, err := meta.ParseEvents(domain.ChannelConnection{ID: uuid.New()}, []byte(body))
+	if err != nil || len(evs) != 3 {
+		t.Fatalf("events=%d err=%v", len(evs), err)
+	}
+	if evs[0].Message.ContentKind != domain.ContentUnsupported || evs[1].Message.ContentKind != domain.ContentUnsupported || evs[2].Message.Text != "oi" {
+		t.Fatalf("%+v %+v %+v", evs[0].Message, evs[1].Message, evs[2].Message)
 	}
 }

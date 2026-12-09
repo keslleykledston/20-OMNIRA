@@ -93,10 +93,9 @@ func (r execRunner) run(ctx context.Context, name string, args ...string) (strin
 
 // ComposeAdapter orquestra pull/apply/health/rollback para a topologia Docker Compose real
 // (ADR-0054 §2.3). BaseFiles é a lista ORDENADA de arquivos compose desta instalação — NUNCA
-// só "docker-compose.yml": este host real também tem um docker-compose.override.yml
-// machine-local (porta da API, mount de mídia, extra_hosts) que o Docker Compose carrega
-// AUTOMATICAMENTE quando nenhum `-f` é passado, mas que desaparece silenciosamente se este
-// adapter especificasse só um `-f` próprio sem incluí-lo (achado Codex: aplicar uma release
+// só "docker-compose.yml": este host real também tem um arquivo do host (deploy/compose/k3g-production.yml, listado
+// no COMPOSE_FILE do .env: mount de mídia, extra_hosts) que o Docker Compose carrega quando nenhum `-f` é passado,
+// mas que desaparece silenciosamente se este adapter especificasse só um `-f` próprio sem incluí-lo (achado Codex: aplicar uma release
 // restauraria a porta/volumes padrão, quebrando o roteamento e os anexos já existentes no
 // disco real). BaseFiles é sempre a lista REAL que a instalação usa, nunca inventada por este
 // adapter; o override gerado por release é sempre APENSADO ao final (que vence em caso de
@@ -123,7 +122,7 @@ func (c *ComposeAdapter) composeFileArgs(overridePath string) []string {
 }
 
 // NewComposeAdapter cria o adapter. baseFiles é a lista ordenada de arquivos compose reais
-// desta instalação (ex. ["docker-compose.yml", "docker-compose.override.yml"]) — nunca um só
+// desta instalação (ex. ["docker-compose.yml", "deploy/compose/k3g-production.yml"]) — nunca um só
 // arquivo presumido. sudo controla se os comandos docker são prefixados com `sudo -n` — usado
 // pelos testes deste pacote neste host, onde o usuário da sessão não está no grupo docker; em
 // produção, o processo do agente normalmente já roda com permissão própria (grupo docker ou

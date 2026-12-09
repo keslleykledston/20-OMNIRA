@@ -356,9 +356,8 @@ func TestListRolesReturnsFixedPermissionMatrixReadOnly(t *testing.T) {
 		// PRODUCT.7A1: ticket.reconcile (migration 000051) never granted to
 		// tenant_agent — support/admin operational visibility, not an
 		// operating-agent capability.
-		// ADR-0061: community.read granted to tenant_agent on purpose — Communities is the agent's own
-		// navigation (seção 1 do pacote), unlike group.read which stays admin/supervisor-only (ADR-0015).
-		"tenant_agent": {"account.read", "community.read", "contact.classify", "conversation.claim", "service.close", "service.create", "service.link_external", "service.read", "service.update", "tenant.read", "ticket.create", "ticket.update", "topic.manage", "topic.read"},
+		// ADR-0061 (Comunidades): community.read; ADR-0062 (migration 000214, grupos no núcleo): group.read — never group.manage.
+		"tenant_agent": {"account.read", "community.read", "contact.classify", "conversation.claim", "group.read", "service.close", "service.create", "service.link_external", "service.read", "service.update", "tenant.read", "ticket.create", "ticket.update", "topic.manage", "topic.read"},
 	}
 
 	// A member with membership.read (supervisor) sees exactly the three fixed roles and their sets.

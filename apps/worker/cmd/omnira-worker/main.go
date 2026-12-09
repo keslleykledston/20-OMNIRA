@@ -6,6 +6,7 @@ import (
 	"flag"
 	"github.com/omnira/omnira/internal/aiusage"
 	aiusageadapters "github.com/omnira/omnira/internal/aiusage/adapters"
+	"github.com/omnira/omnira/internal/aiusage/platformai"
 	attendanceadapters "github.com/omnira/omnira/internal/attendance/adapters"
 	attendanceapplication "github.com/omnira/omnira/internal/attendance/application"
 	auditadapters "github.com/omnira/omnira/internal/audit/adapters"
@@ -13,6 +14,9 @@ import (
 	"github.com/omnira/omnira/internal/external/netpolicy"
 	inboxadapters "github.com/omnira/omnira/internal/inbox/adapters"
 	servicectxadapters "github.com/omnira/omnira/internal/servicectx/adapters"
+	ticketsadapters "github.com/omnira/omnira/internal/tickets/adapters"
+	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
+	toolconnectors "github.com/omnira/omnira/internal/tool/connectors"
 	headlessworker "github.com/omnira/omnira/internal/worker/headless"
 	"log"
 	"net/http"
@@ -25,7 +29,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	aiadapters "github.com/omnira/omnira/internal/ai/adapters"
 	channeladapters "github.com/omnira/omnira/internal/channels/adapters"
 	channelcrypto "github.com/omnira/omnira/internal/channels/adapters/crypto"
 	"github.com/omnira/omnira/internal/channels/adapters/waha"
@@ -76,10 +79,21 @@ import (
 )
 
 func main() {
+	checkConfig := flag.Bool("check-config", false, "validate the configuration from the environment and exit (0 = would start); connects to nothing")
 	flag.Parse()
 
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
+		log.Fatalf("config error: %v", err)
+	}
+	if *checkConfig {
+		log.Printf("config OK: OMNIRA_ENV=%s OMNIRA_AUTH_MODE=%s", cfg.Env, cfg.AuthMode)
+		return
+	}
+	// Where a tenant's CRM token may be sent (K3G-CRM-INTEGRATION.md §4.5): https to a public address, or a private CIDR the operator released for
+	// that tenant in OMNIRA_CRM_PRIVATE_ALLOW ("<tenant>=<cidr>,..."). OMNIRA_CRM_ALLOW_HTTP=true is for development only (refused in staging/production).
+	crmNet, err := toolconnectors.NewCRMNet(cfg.Env, cfg.CRMAllowHTTP, cfg.CRMPrivateAllow)
+	if err != nil {
 		log.Fatalf("config error: %v", err)
 	}
 
@@ -180,17 +194,12 @@ func main() {
 	pub.SetSessionRunner(func(ctx context.Context, fn func(context.Context) error) error {
 		return platformdb.WithTenantSession(ctx, dbPool, uuid.Nil, true, fn)
 	})
-	var assignRepo routingports.AssignmentRepository = routingadapters.NewPostgresAssignmentRepository(dbPool, presenceChecker)
-	var routingEngine *routingengine.Engine
-	if cfg.RoutingEngineEnabled { // ADR-0044 phase 4: the central engine replaces the automatic assignment; manual claims stay as they were
-		routingEngineRepo := routingengine.NewRepository(dbPool, presenceChecker)
-		assignRepo = routingEngineRepo
-		routingEngine = routingEngineRepo.Engine()
-		// customer notices (queues.closed_notice): best effort, idempotent by key, sent through the same system sender the Flow Builder uses
-		noticeSender := messagesapplication.NewSystemSender(messagesadapters.NewPostgresOutboundStore(dbPool))
-		routingEngine.WithNotifier(routingNotifier{sender: noticeSender}, log.Printf)
-		log.Printf("routing engine ENABLED (OMNIRA_ROUTING_ENGINE_ENABLED=true)")
-	}
+	// ADR-0044: the central routing engine is the only automatic distributor (the legacy round-robin and its flag were retired)
+	assignRepo := routingengine.NewRepository(dbPool, presenceChecker)
+	routingEngine := assignRepo.Engine()
+	// customer notices (queues.closed_notice): best effort, idempotent by key, sent through the same system sender the Flow Builder uses
+	noticeSender := messagesapplication.NewSystemSender(messagesadapters.NewPostgresOutboundStore(dbPool))
+	routingEngine.WithNotifier(routingNotifier{sender: noticeSender}, log.Printf)
 	routingHandler, err := routingworker.NewHandler(
 		routingworker.NewPostgresConversationRunner(dbPool),
 		routingapp.NewService(assignRepo),
@@ -201,6 +210,10 @@ func main() {
 
 	// Health check
 	hc := health.NewHealthCheck(dbPool, nc)
+	// Platform AI budget guard (simp/ai-cost): every call to the platform's AI key in this process goes through it.
+	aiCounters := aiusage.NewCounters()
+	aiGuard := aiusage.NewGuard(aiusageadapters.NewPostgresBudget(dbPool).WithRequireBudget(cfg.AIRequireBudget), aiCounters)
+	hc.ExtraMetrics = aiCounters.Render
 
 	// HTTP handlers for metrics/health
 	mux := http.NewServeMux()
@@ -226,9 +239,8 @@ func main() {
 	}
 	defer routingConsumer.Stop()
 
-	if routingEngine != nil { // durable timers (a sector that was closed): the due time is a row, a restart loses nothing
-		go routingEngine.RunTimers(workerCtx, 15*time.Second)
-	}
+	// durable timers (a sector that was closed, a chain wait, SLA): the due time is a row, a restart loses nothing
+	go routingEngine.RunTimers(workerCtx, 15*time.Second)
 
 	// Realtime: Postgres NOTIFY (row triggers) -> NATS -> SSE. Best effort, ephemeral.
 	go realtime.NewBridge(dbPool, nc).Run(workerCtx)
@@ -258,6 +270,9 @@ func main() {
 		go headlessworker.New(dbPool, hookWorker, cfg.HeadlessEventRetentionDays).Run(workerCtx)
 		log.Printf("Headless worker started (journal sequencer, webhook delivery, retention %dd, retry window %dh)\n", cfg.HeadlessEventRetentionDays, cfg.HeadlessWebhookRetryHours)
 	}
+	// ADR-0013 addendum: stuck external ticket create attempts (outcome_unknown / stale in_flight), as counts, for the alert in
+	// docs/ops/TICKET-RECONCILIATION.md. Read-only, every 60s.
+	go ticketsadapters.RunStuckCreateAttemptsReporter(workerCtx, dbPool, time.Minute)
 	// ADR-0038 phase 4: distribute new conversations among the members of round-robin work pools (needs migration 104).
 	if cfg.HubDistributorEnabled {
 		every := time.Duration(cfg.HubDistributorIntervalSeconds) * time.Second
@@ -293,7 +308,7 @@ func main() {
 			log.Printf("Hub group autodiscovery started (every %s)\n", interval)
 		}
 	}
-	livenessRepo := routingadapters.NewPostgresLivenessRepository(dbPool).WithEngineRouting(cfg.RoutingEngineEnabled).WithEngineSince(cfg.RoutingEngineSince)
+	livenessRepo := routingadapters.NewPostgresLivenessRepository(dbPool)
 	go routingworker.NewSweep(livenessRepo).Run(workerCtx)
 	presenceWakeup := routingworker.NewPresenceWakeup(livenessRepo, nc)
 	if err := presenceWakeup.Start(workerCtx); err != nil {
@@ -345,6 +360,15 @@ func main() {
 			registry.Register(domain.ProviderMetaCloud, metaProvider)
 		}
 		channelSvc := channelapp.NewChannelService(channeladapters.NewPostgresChannelConnectionRepository(dbPool), registry)
+		// Homologation recipient guard: every send below (delivery, group SLA alert) goes through channelSvc. Invalid list = refuse to start.
+		recipientAllowlist, err := channelapp.ParseRecipientAllowlist(cfg.OutboundRecipientAllowlist)
+		if err != nil {
+			log.Fatalf("%v", err)
+		}
+		if recipientAllowlist != nil {
+			channelSvc.WithRecipientAllowlist(recipientAllowlist)
+			log.Printf("Outbound recipient allowlist ACTIVE (homologation): %d entries; every other recipient is refused before the provider\n", recipientAllowlist.Len())
+		}
 		deliveryHandler, err := delivery.NewHandler(delivery.NewPostgresOutboundStore(dbPool), channelSvc, delivery.MaxAttempts)
 		if err != nil {
 			log.Fatalf("failed to configure delivery worker: %v", err)
@@ -403,6 +427,27 @@ func main() {
 		log.Printf("Outbound delivery disabled (OMNIRA_WAHA_ENABLED != true)\n")
 	}
 
+	// K3G-CRM-INTEGRATION.md: the CRM has no webhook, so the status of linked, still-open tickets is read back by polling (read-only, each tenant with
+	// its own credential, in a system session of that tenant). Off unless OMNIRA_TICKET_STATUS_POLL_ENABLED=true.
+	if cfg.TicketStatusPollEnabled {
+		if pollCipher, perr := channelcrypto.NewAESGCM(cfg.CredentialsKey); perr != nil {
+			log.Printf("ticket status poll disabled: %v", perr)
+		} else {
+			store := ticketsadapters.NewLocalTicketStore(dbPool)
+			resolver := ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, channeladapters.NewPostgresChannelConnectionRepository(dbPool),
+				channeladapters.NewPostgresCredentialStore(dbPool, pollCipher)).WithNet(crmNet)
+			poller := ticketsapplication.NewStatusPoller(store, resolver,
+				func(ctx context.Context, fn func(context.Context) error) error {
+					return platformdb.WithTenantSession(ctx, dbPool, uuid.Nil, true, fn)
+				},
+				func(ctx context.Context, tenant uuid.UUID, fn func(context.Context) error) error {
+					return platformdb.WithSystemTenantSession(ctx, dbPool, tenant, fn)
+				})
+			go poller.Run(workerCtx, 5*time.Minute)
+			log.Printf("ticket status poll enabled (every 5 min)")
+		}
+	}
+
 	// Outbound media housekeeping (ADR-0024): independent of which providers deliver, so uploads expire and files are purged either way.
 	if cfg.MediaDir != "" {
 		if outFiles, ferr := mediaadapters.NewOutboundFiles(cfg.MediaDir); ferr != nil {
@@ -445,7 +490,11 @@ func main() {
 		fetcher := mediaadapters.NewRoutingFetcher(dbPool, channeladapters.NewPostgresCredentialStore(dbPool, mediaCipher), wahaFetcher, metaMediaClient)
 		av := mediaadapters.NewClamAV(cfg.ClamAVAddr)
 		mediaCounters := mediaapp.NewCounters()
-		hc.ExtraMetrics = mediaCounters.Render
+		if prev := hc.ExtraMetrics; prev != nil {
+			hc.ExtraMetrics = func() string { return prev() + mediaCounters.Render() }
+		} else {
+			hc.ExtraMetrics = mediaCounters.Render
+		}
 		mediaProc, err := mediaapp.NewProcessor(mediaadapters.NewPostgresRepository(dbPool), store, fetcher, av, mediaapp.DefaultConfig(), mediaCounters)
 		if err != nil {
 			log.Fatalf("media processor error: %v", err)
@@ -574,18 +623,18 @@ func main() {
 		if intelligenceFlags.TopicSummariesEnabled {
 			// best-effort extra step: a summary problem never fails or delays message processing
 			summarySvc := intelligenceapp.NewSummaryService(topicRepo, intelligenceadapters.NewPostgresSummaryRepository(dbPool), intelligenceadapters.NewPostgresContextRepository(dbPool),
-				intelligenceadapters.NewPostgresRoutingRepository(dbPool), intelligenceadapters.NewTopicSummarizerFromConfig(cfg), intelligenceFlags).WithLedger(aiusageadapters.NewPostgresLedger(dbPool))
+				intelligenceadapters.NewPostgresRoutingRepository(dbPool), intelligenceadapters.NewTopicSummarizerFromConfig(cfg, aiGuard), intelligenceFlags).WithLedger(aiusageadapters.NewPostgresLedger(dbPool))
 			pipeline = intelligenceapp.SummaryPipeline{Next: pipeline, Summaries: summarySvc}
 		}
 		if intelligenceFlags.TopicAIRoutingEnabled {
 			// shadow only: the proposal is recorded, never applied; a failure never touches the routing
 			pipeline = intelligenceapp.ShadowPipeline{Next: pipeline, Classifier: intelligenceapp.NewTopicClassifier(intelligenceadapters.NewPostgresRoutingRepository(dbPool),
-				intelligenceadapters.NewPostgresContextRepository(dbPool), intelligenceadapters.NewPostgresSummaryRepository(dbPool), intelligenceadapters.NewModelRouterFromConfig(cfg), intelligenceFlags, intelligenceCounters).WithLedger(aiusageadapters.NewPostgresLedger(dbPool))}
+				intelligenceadapters.NewPostgresContextRepository(dbPool), intelligenceadapters.NewPostgresSummaryRepository(dbPool), intelligenceadapters.NewModelRouterFromConfig(cfg, aiGuard), intelligenceFlags, intelligenceCounters).WithLedger(aiusageadapters.NewPostgresLedger(dbPool))}
 		}
 		if intelligenceFlags.AutoTicketPolicyEnabled {
 			// only the unambiguous policy actions, and a problem here never fails the job
 			pipeline = intelligenceapp.TicketPolicyPipeline{Next: pipeline, Tickets: intelligenceapp.NewTopicTicketService(topicRepo, intelligenceadapters.NewPostgresTicketPolicyRepository(dbPool),
-				intelligenceadapters.NewPostgresRoutingRepository(dbPool), inboxadapters.TicketStore{PostgresInboundStore: inboxadapters.NewPostgresInboundStore(dbPool).WithEngineRouting(cfg.RoutingEngineEnabled)}, intelligenceapp.NewTopicService(topicRepo), intelligenceFlags)}
+				intelligenceadapters.NewPostgresRoutingRepository(dbPool), inboxadapters.TicketStore{PostgresInboundStore: inboxadapters.NewPostgresInboundStore(dbPool)}, intelligenceapp.NewTopicService(topicRepo), intelligenceFlags)}
 		}
 		if intelligenceFlags.PrivateHandoffEnabled {
 			// before routing: a valid token places the message with the strongest evidence
@@ -615,7 +664,7 @@ func main() {
 	if os.Getenv("OMNIRA_GROUP_AI_OBSERVER_ENABLED") == "true" {
 		if !cfg.AIReady() {
 			log.Printf("Group AI observer disabled: OMNIRA_AI_* is not configured\n")
-		} else if gen, gerr := aiadapters.NewTextGenerator(cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second); gerr != nil {
+		} else if gen, gerr := platformai.PlatformGenerator(aiGuard, cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second); gerr != nil {
 			log.Printf("Group AI observer disabled: %v\n", gerr)
 		} else {
 			observerCfg := groupsapp.Config{Provider: cfg.AIProvider, Model: cfg.AIModel, MaxOutputTokens: 200, Timeout: time.Duration(cfg.AITimeoutSeconds) * time.Second}
@@ -645,7 +694,7 @@ func main() {
 		sweepSession := func(ctx context.Context, tenantID uuid.UUID, fn func(context.Context) error) error {
 			return platformdb.WithSystemTenantSession(ctx, dbPool, tenantID, fn)
 		}
-		groupAIEngine := groupaiapp.NewEngine(groupaiadapters.NewStore(dbPool), groupAISession, intelligenceadapters.NewModelRouterFromConfig(cfg), groupAIFlags).
+		groupAIEngine := groupaiapp.NewEngine(groupaiadapters.NewStore(dbPool), groupAISession, intelligenceadapters.NewModelRouterFromConfig(cfg, aiGuard), groupAIFlags).
 			WithLedger(aiusageadapters.NewPostgresLedger(dbPool)).WithSweepSessions(sweepSession)
 		go groupAIEngine.RunSweep(workerCtx, time.Minute)
 		if groupAIFlags.MemoryEnabled {
@@ -678,7 +727,7 @@ func main() {
 				return fn(c)
 			})
 		}
-		windowModels := intelligenceadapters.NewModelRouterFromConfig(cfg)
+		windowModels := intelligenceadapters.NewModelRouterFromConfig(cfg, aiGuard)
 		windowLedger := aiusageadapters.NewPostgresLedger(dbPool)
 		// WithMediaPipelines: whether each media pipeline can ever actually settle a "pending" row right now —
 		// without this, a tenant that never opted into vision (or a deployment with transcription off) would
@@ -726,7 +775,7 @@ func main() {
 			attendanceadapters.NewAuditor(auditadapters.NewPostgresAuditEventRepository(dbPool)))
 		var serviceFlow *servicectxadapters.FlowEffects
 		if cfg.ServiceContextEnabled {
-			serviceSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{ExternalOrders: cfg.ServiceExternalOrdersEnabled})
+			serviceSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{})
 			// ADR-0049 phase 6: the service-session nodes of the Flow Builder (without the module they take their error port)
 			serviceFlow = servicectxadapters.NewFlowEffects(dbPool, serviceSvc)
 			if cfg.ServiceFinalizeHookEnabled {
@@ -734,7 +783,7 @@ func main() {
 				attendanceForFlows.WithSessionCloser(servicectxadapters.FinalizeHook(dbPool, serviceSvc))
 			}
 		}
-		flowEffects := flowsadapters.NewPostgresEffects(dbPool, messagesapplication.NewSystemSender(messagesadapters.NewPostgresOutboundStore(dbPool))).WithCloser(attendanceForFlows).WithEngineRouting(cfg.RoutingEngineEnabled)
+		flowEffects := flowsadapters.NewPostgresEffects(dbPool, messagesapplication.NewSystemSender(messagesadapters.NewPostgresOutboundStore(dbPool))).WithCloser(attendanceForFlows)
 		if serviceFlow != nil {
 			flowEffects.WithService(serviceFlow)
 		}
@@ -750,7 +799,7 @@ func main() {
 		// AI nodes (ADR-0019): only with OMNIRA_FLOWS_AI_ENABLED=true AND a ready platform model; otherwise they take their error port.
 		var flowAI flowsports.AIGateway
 		if cfg.FlowsAIEnabled && cfg.AIReady() {
-			gen, gerr := aiadapters.NewTextGenerator(cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second)
+			gen, gerr := platformai.PlatformGenerator(aiGuard, cfg.AIProvider, cfg.AIAPIKey, cfg.AIModel, time.Duration(cfg.AITimeoutSeconds)*time.Second)
 			if gerr != nil {
 				log.Printf("Flow AI nodes disabled: %v\n", gerr)
 			} else {
@@ -758,10 +807,22 @@ func main() {
 				log.Printf("Flow AI nodes enabled (provider=%s)\n", cfg.AIProvider)
 			}
 		}
-		flowEngine := flowsapplication.NewEngine(flowRepo, flowRepo, flowEffects.WithRouting(routingEngine, presenceChecker), flowsapplication.AllExecutorsWith(flowAI)).WithMetrics(flowCounters)
-		if routingEngine != nil { // the overflow chain may start a published flow on a conversation (destination "flow")
-			routingEngine.WithFlowStarter(flowEngine)
+		// HTTP node (ADR-0019 addendum): only with OMNIRA_FLOWS_HTTP_ENABLED=true and the credentials key; otherwise it takes its error port.
+		if cfg.FlowsHTTPEnabled {
+			private, perr := flowsadapters.ParsePrivateAllow(cfg.FlowsHTTPPrivateAllow)
+			if perr != nil {
+				log.Printf("Flow HTTP node: OMNIRA_FLOWS_HTTP_PRIVATE_ALLOW ignored (no private range opened): %v\n", perr)
+				private = nil
+			}
+			if httpCipher, cerr := channelcrypto.NewAESGCM(cfg.CredentialsKey); cerr != nil {
+				log.Printf("Flow HTTP node disabled: %v\n", cerr)
+			} else {
+				flowEffects.WithHTTP(flowsadapters.NewHTTPGateway(dbPool, httpCipher, flowsadapters.HTTPGatewayOptions{PerMinute: cfg.FlowsHTTPPerMinute, Private: private}))
+				log.Printf("Flow HTTP node enabled (%d companies with private ranges opened)\n", len(private))
+			}
 		}
+		flowEngine := flowsapplication.NewEngine(flowRepo, flowRepo, flowEffects.WithRouting(routingEngine, presenceChecker), flowsapplication.AllExecutorsWith(flowAI)).WithMetrics(flowCounters)
+		routingEngine.WithFlowStarter(flowEngine) // the overflow chain may start a published flow on a conversation (destination "flow")
 		flowHandler, err := flowsworker.NewHandler(flowsworker.NewPostgresConversationRunner(dbPool), flowEngine)
 		if err != nil {
 			log.Fatalf("flows handler error: %v", err)

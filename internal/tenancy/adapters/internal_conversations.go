@@ -53,10 +53,12 @@ func RefusesInternalConversation(ctx context.Context, q platformdb.Querier, r *h
 		return false, nil
 	}
 	var internal bool
+	// The internal contacts come from tenant_internal_contact_ids (migration 000229), not from contacts under the caller's RLS: a Hub delegate
+	// without a contact-domain key reads no contact row, and the check must not pass just because the contact is invisible.
 	err := q.QueryRow(ctx, `
 		SELECT EXISTS (
-		  SELECT 1 FROM contacts co
-		  WHERE co.tenant_id = $1 AND co.kind = 'internal' AND co.id IN (
+		  SELECT 1 FROM unnest(tenant_internal_contact_ids($1)) ic
+		  WHERE ic IN (
 		    SELECT $4::uuid
 		    UNION ALL
 		    SELECT cv.contact_id FROM conversations cv WHERE cv.tenant_id = $1 AND cv.id = $2::uuid

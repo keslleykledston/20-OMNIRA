@@ -24,15 +24,6 @@ type PostgresInboundStore struct {
 	pool *pgxpool.Pool
 	// kindDisabled turns the conversation_kind derivation off (OMNIRA_CONVERSATION_KIND_ENABLED=false).
 	kindDisabled bool
-	// engineRouting: the central routing engine (ADR-0044) is on, so a new conversation of a MANUAL queue also gets its routing job. The engine
-	// never assigns inside a manual queue; it applies the sector's closed-hours notice, the SLA clocks and the overflow chain to it.
-	engineRouting bool
-}
-
-// WithEngineRouting says the central routing engine is enabled (OMNIRA_ROUTING_ENGINE_ENABLED); see engineRouting.
-func (s *PostgresInboundStore) WithEngineRouting(enabled bool) *PostgresInboundStore {
-	s.engineRouting = enabled
-	return s
 }
 
 // WithConversationKind switches the derivation of conversation_kind on (the default) or off.
@@ -119,9 +110,9 @@ func (s *PostgresInboundStore) FindOpenInternal(ctx context.Context, userID, con
 		ORDER BY updated_at DESC, id DESC LIMIT 1`, tenantID, userID, connectionID))
 }
 
-// RouteNew selects the queue of the line the conversation came through (ADR-0043, when the line names one), else the tenant's explicit default queue. Round-robin
-// queues enqueue a durable reference in the same transaction as inbound
-// persistence; manual queues remain visible for operator claim.
+// RouteNew selects the queue of the line the conversation came through (ADR-0043, when the line names one), else the tenant's explicit default queue,
+// and enqueues the durable routing job in the same transaction as inbound persistence, for every queue mode: the central engine (ADR-0044)
+// distributes inside automatic queues and, in a manual one, assigns nobody (a person claims) but applies hours, notices, SLA and the chain.
 func (s *PostgresInboundStore) RouteNew(ctx context.Context, conversationID uuid.UUID) error {
 	tenantID, err := tenantID(ctx)
 	if err != nil {
@@ -139,10 +130,10 @@ func (s *PostgresInboundStore) RouteNew(ctx context.Context, conversationID uuid
 		  -- routing_retry_at starts comfortably past the JetStream in-flight
 		  -- window (routing.SweepRetryBackoff, internal/worker/routing/liveness.go)
 		  -- so the IAM4.2-B0 safety sweep never fires on a conversation still
-		  -- being retried by its original job. NULL for non-round_robin
-		  -- (manual) queues: the sweep already excludes them by mode - unless the central engine is on, which sets it for them too and has the sweep re-trigger a manual conversation the engine has never seen.
+		  -- being retried by its original job. Set for manual queues too: it is also the mark that lets the sweep recover a manual conversation the
+		  -- engine has never seen (conversations from before the engine have it NULL and are not pulled in).
 		  UPDATE conversations c SET queue_id=selected.id,updated_at=now(),
-		    routing_retry_at = CASE WHEN selected.mode IN ('round_robin','least_loaded') OR $5::boolean THEN now() + interval '90 seconds' ELSE NULL END
+		    routing_retry_at = now() + interval '90 seconds'
 		  FROM selected WHERE c.tenant_id=$1 AND c.id=$2 AND c.queue_id IS NULL
 		    -- ADR-0014: a spam contact's (or a team member's) conversation is stored but never routed to a queue.
 		    AND c.internal_user_id IS NULL -- ADR-0018: a conversation with staff is never queued for customer service
@@ -152,7 +143,7 @@ func (s *PostgresInboundStore) RouteNew(ctx context.Context, conversationID uuid
 		INSERT INTO outbox_events
 		  (id,tenant_id,event_type,aggregate_type,aggregate_id,correlation_id,payload)
 		SELECT $3,$1,'job.routing.assign.v1','conversation',id::text,$4,'{}'::jsonb
-		FROM routed WHERE mode IN ('round_robin','least_loaded') OR $5::boolean`, tenantID, conversationID, uuid.New(), uuid.New(), s.engineRouting)
+		FROM routed`, tenantID, conversationID, uuid.New(), uuid.New())
 	return err
 }
 

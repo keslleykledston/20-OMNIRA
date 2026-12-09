@@ -314,3 +314,23 @@ func (s *AttemptStore) GetByID(ctx context.Context, attemptID uuid.UUID) (*domai
 	}
 	return attempt, nil
 }
+
+// FindByKey implements ports.AttemptKeyLookup: the tenant's attempt under this Idempotency-Key (unique per tenant), or nil.
+func (s *AttemptStore) FindByKey(ctx context.Context, idempotencyKey string) (*domain.ExternalCreateAttempt, error) {
+	tenantID, err := attemptTenantOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q := platformdb.QuerierFromContext(ctx, s.pool)
+	attempt, err := scanAttempt(q.QueryRow(ctx, `
+		SELECT `+attemptColumns+`
+		FROM ticket_external_create_attempts
+		WHERE tenant_id = $1 AND idempotency_key = $2`, tenantID, idempotencyKey))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("tickets: find external create attempt by key: %w", err)
+	}
+	return attempt, nil
+}

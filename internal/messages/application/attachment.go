@@ -75,7 +75,12 @@ func NewAttachments(sender *Sender, store ports.AttachmentStore, files ports.Att
 // per-company switch installed on that sender (WithEntitlements) is the one that applies: a handler holding its own, different
 // sender would silently skip it (Codex HIGH: the production wiring used two senders).
 func (a *Attachments) SendMedia(ctx context.Context, store ports.AttachmentStore, conversationID, attachmentID uuid.UUID, caption, idempotencyKey string) (SendResult, error) {
-	return a.sender.SendMedia(ctx, store, conversationID, attachmentID, caption, idempotencyKey)
+	return a.sender.ComposeMedia(ctx, store, conversationID, attachmentID, caption, idempotencyKey, ComposeOptions{})
+}
+
+// ComposeMedia is SendMedia with the composer's options (a quote).
+func (a *Attachments) ComposeMedia(ctx context.Context, store ports.AttachmentStore, conversationID, attachmentID uuid.UUID, caption, idempotencyKey string, opts ComposeOptions) (SendResult, error) {
+	return a.sender.ComposeMedia(ctx, store, conversationID, attachmentID, caption, idempotencyKey, opts)
 }
 
 // AttachmentTarget is the conversation an upload is for, after the authorization checks of a send.
@@ -93,7 +98,7 @@ func (s *Sender) mediaSupported(provider string) bool {
 // authorizeUpload runs the checks of a send (permission, assignment, open conversation, active channel, 24 h window) without an
 // idempotency key: there is no point accepting a file the operator could not send.
 func (s *Sender) authorizeUpload(ctx context.Context, conversationID uuid.UUID) (*AttachmentTarget, error) {
-	p, err := s.authorizeConversation(ctx, conversationID)
+	p, err := s.authorizeConversation(ctx, conversationID, true) // an upload is always the person's composer (a WhatsApp group too, G2b)
 	if err != nil {
 		return nil, err
 	}
@@ -218,8 +223,14 @@ func (a *Attachments) Remove(ctx context.Context, conversationID, attachmentID u
 	return nil
 }
 
-// SendMedia queues a media message that carries a previously uploaded file. caption may be empty.
+// SendMedia queues a media message that carries a previously uploaded file. caption may be empty. A file is only ever sent from the
+// person's composer, so a WhatsApp group's conversation is accepted (ADR-0062 G2b).
 func (s *Sender) SendMedia(ctx context.Context, store ports.AttachmentStore, conversationID, attachmentID uuid.UUID, caption, idempotencyKey string) (SendResult, error) {
+	return s.ComposeMedia(ctx, store, conversationID, attachmentID, caption, idempotencyKey, ComposeOptions{})
+}
+
+// ComposeMedia is SendMedia with the composer's options (a quote).
+func (s *Sender) ComposeMedia(ctx context.Context, store ports.AttachmentStore, conversationID, attachmentID uuid.UUID, caption, idempotencyKey string, opts ComposeOptions) (SendResult, error) {
 	if !mediadomain.CaptionValid(caption) {
 		if conversationID == uuid.Nil {
 			return SendResult{}, ErrNotFound
@@ -232,7 +243,7 @@ func (s *Sender) SendMedia(ctx context.Context, store ports.AttachmentStore, con
 		}
 		return SendResult{}, ErrInvalidCaption
 	}
-	p, err := s.authorize(ctx, conversationID, idempotencyKey)
+	p, err := s.authorize(ctx, conversationID, idempotencyKey, true)
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -248,11 +259,14 @@ func (s *Sender) SendMedia(ctx context.Context, store ports.AttachmentStore, con
 	if _, open := SessionWindow(sc.Provider, sc.LastInboundAt, s.clock()); !open {
 		return SendResult{}, ErrWindowClosed
 	}
+	if err := s.withReply(ctx, sc, opts); err != nil {
+		return SendResult{}, err
+	}
 	att, err := store.LoadAttachment(ctx, attachmentID)
 	if err != nil {
 		return SendResult{}, err
 	}
-	hash := mediaRequestHash(conversationID, attachmentID, caption)
+	hash := mediaRequestHash(conversationID, attachmentID, caption, opts)
 	if att == nil || !att.Usable(conversationID, tc.ActorID, s.clock()) {
 		// A replay of the same request finds the attachment already attached to ITS message: let the store resolve that.
 		if att != nil && att.UploadedBy == tc.ActorID && att.ConversationID == conversationID && att.MessageID != nil {
@@ -280,7 +294,7 @@ func (s *Sender) SendMedia(ctx context.Context, store ports.AttachmentStore, con
 	return SendResult{Message: msg, Replayed: replayed}, nil
 }
 
-func mediaRequestHash(conversationID, attachmentID uuid.UUID, caption string) string {
-	sum := sha256.Sum256([]byte(conversationID.String() + "\nmedia:" + attachmentID.String() + "\n" + caption))
+func mediaRequestHash(conversationID, attachmentID uuid.UUID, caption string, opts ComposeOptions) string {
+	sum := sha256.Sum256([]byte(replyHash(conversationID.String()+"\nmedia:"+attachmentID.String()+"\n"+caption, opts)))
 	return hex.EncodeToString(sum[:])
 }

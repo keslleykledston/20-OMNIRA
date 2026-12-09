@@ -146,27 +146,20 @@ test('quem não administra o Hub não vê o console nem o link para ele', async 
   await expect(page.getByText('Sem acesso ao console')).toBeVisible();
 });
 
-test('Conversas unificadas: quem atende duas instâncias vê tudo e filtra por instância no lugar do menu de canais', async ({ page }) => {
+test('Conversas: quem atende duas instâncias pelo Hub tem uma aba por instância (W5/W6: sem caixa agregada nem filtro de instâncias)', async ({ page }) => {
   const { inboxQueries } = await install(page, { admin: false, companies: [{ id: 'A', name: 'ISP Roraima' }, { id: 'B', name: 'NorteNet' }] });
   await page.goto('/inbox');
-  await expect(page.getByRole('heading', { name: 'Conversas' })).toBeVisible();
-  await expect(page.getByText('Cliente Alfa')).toBeVisible();
+  const bar = page.getByRole('tablist', { name: 'Instâncias' });
+  await expect(bar.getByRole('tab', { name: 'NorteNet' })).toBeVisible();
+  await expect(bar.getByRole('tab', { name: /^Todas/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Filtrar por instância' })).toHaveCount(0);
+  await bar.getByRole('tab', { name: 'NorteNet' }).click();
   await expect(page.getByText('Cliente Beta')).toBeVisible();
+  await expect(page.getByText('Cliente Alfa')).toHaveCount(0);
   await expect(page.getByRole('combobox', { name: /canal/i })).toHaveCount(0);
   // cada conversa diz de onde veio (logo do canal); hoje só existe WhatsApp
   await expect(page.getByRole('img', { name: 'WhatsApp' }).first()).toBeVisible();
-
-  const filter = page.getByRole('button', { name: 'Filtrar por instância' });
-  await expect(filter).toContainText('Todas as instâncias');
-  await filter.click();
-  await page.getByLabel('NorteNet').check();
-  await expect(page.getByText('Cliente Alfa')).toHaveCount(0);
-  await expect(page.getByText('Cliente Beta')).toBeVisible();
-  await expect(filter).toContainText('NorteNet');
   expect(inboxQueries).toContain('B');
-
-  await page.getByLabel('Todas as instâncias').check();
-  await expect(page.getByText('Cliente Alfa')).toBeVisible();
 });
 
 test('ficha da pessoa (ADR-0047): abre pelo nome, libera uma instância e coloca a pessoa numa equipe', async ({ page }) => {

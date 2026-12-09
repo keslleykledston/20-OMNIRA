@@ -27,6 +27,10 @@ paths:
         Needs `service.create`. With `conversation_id` the contact comes from the conversation and the conversation's ACTIVE session is returned when it already
         has one (at most one is active at a time; many follow one another). Without a conversation it logs an attendance by another channel (a phone call).
         The protocol (`<PREFIX>-<n>`, e.g. `KTG-1001`: the company's own 2-6 capital letters, numbers from 1001) is unique per company and allocated in the same transaction. A conversation that is closed, internal or not visible cannot have one.
+        A WhatsApp group's conversation (ADR-0062 "Demandas no grupo"; visible only with `group.read`, never through the Hub) may have one when a person acting
+        as themself opens it: `contact_id` is null and, unless `customer_id` is given, `customer_id` is the account the group is linked to. The group's several
+        demands are the session's tasks and cases. A flow, the system or a Hub delegate gets `422 not_a_customer_conversation` (or `404` when it cannot see
+        the group). Nothing is ever sent to the group about the protocol. A task of a group session never names a contact (`400 invalid`).
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
         - { name: Idempotency-Key, in: header, required: false, schema: { type: string, minLength: 8, maxLength: 128 } }
@@ -78,7 +82,14 @@ paths:
       operationId: classifyServiceSession
       tags: [Service sessions]
       summary: Classify an active session (customer, department, category)
-      description: Needs `service.update` and `If-Match`. Only the fields sent change; nothing is cleared in this version. A closed session is read-only.
+      description: >-
+        Needs `service.update` and `If-Match`. Only the fields sent change; the only field that can be cleared is the customer, with `clear_customer: true`. A closed session is read-only.
+        Customer rule: in a WhatsApp group's session only the company linked to the group is accepted (and it cannot be cleared); a group with no company accepts any company the caller can see.
+        In any other session the caller may pick any company visible to them in their effective context (their own organization, or only the instance of a Hub grant), explicitly: the contact's linked
+        companies are the ones offered first, a company outside them is accepted and flagged `outside_contact_links: true` in the event and the audit row (ids only); a company the caller cannot see is 400 `invalid`, like every refused reference of this module.
+        Changing the company of a group's session needs the authority over the group itself (`group.read`, effective, and the group readable by the caller): without it the change is refused (403, never read as "no restriction").
+        Choosing a company changes the session only: the contact's and the group's own links and the cases already opened keep theirs.
+        The event and the audit row carry the company before and after (ids only). Asking for what is already so changes nothing (no new version).
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
         - { $ref: '#/components/parameters/SessionId' }
@@ -260,7 +271,9 @@ paths:
       summary: Open a case (ocorrência)
       description: |
         Needs `service.create` (and `service.assign` to give it a team or an agent). A case is deliberate: the system never makes one for a conversation by itself.
-        With `session_id` the session is kept as the case's origin and its customer is inherited when none is given.
+        With `session_id` the session is kept as the case's origin and its customer is inherited when none is given. In a WhatsApp group's attendance the case (the demand) may name another
+        company the caller can see, explicitly: the group's company and its session do not change, and the audit row carries `customer_id_from`/`customer_id_to` and `outside_group_company: true` (ids only).
+        That needs the authority over the group (`group.read` and the group readable by the caller), else 403.
         `Idempotency-Key` makes a retry return the same case (200, `Idempotent-Replay: true`); with another request, 422.
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
@@ -717,104 +730,8 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
-  /tenants/{tenant_id}/service-sessions/{session_id}/external-service-orders:
-    post:
-      operationId: requestExternalServiceOrder
-      tags: [External requests]
-      summary: Ask the ERP to create a service order for the session
-      description: |
-        Available only with `OMNIRA_SERVICE_EXTERNAL_ORDERS_ENABLED` (otherwise 404) and a gateway adapter for the integration (otherwise 503). Needs `service.request_external` AND `service.link_external` (asking, and keeping the answer; administrators and supervisors; NEVER delegable to a Hub, NEVER executable by the AI). `Idempotency-Key` is REQUIRED.
-        The attempt is made DURABLE in its own transaction before the ERP is called and its outcome is written in another after, so a crash cannot make a call that may have reached the ERP look as if it never happened.
-        `201` created; `200` + `Idempotent-Replay: true` the same key again (no new call); `422 external_rejected` the ERP definitively refused (nothing was created; the session is free to ask again); `202 outcome_unknown` NO ANSWER — the ERP may have processed it: nothing is repeated, the session is blocked from a new request until it is reconciled; `409 request_blocked` another request of the session is in flight or of unknown outcome.
-      parameters:
-        - { $ref: '#/components/parameters/TenantId' }
-        - { $ref: '#/components/parameters/SessionId' }
-        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 8, maxLength: 128 } }
-      requestBody:
-        required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/ServiceOrderRequest' } } }
-      responses:
-        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/ServiceOrderResponse' } } } }
-        '200': { description: Replay of the same Idempotency-Key, headers: { Idempotent-Replay: { schema: { type: string } } }, content: { application/json: { schema: { $ref: '#/components/schemas/ServiceOrderResponse' } } } }
-        '202': { description: No answer from the ERP - outcome unknown, content: { application/json: { schema: { $ref: '#/components/schemas/ServiceOrderResponse' } } } }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '409': { $ref: '#/components/responses/Error' }
-        '422': { $ref: '#/components/responses/Error' }
-        '503': { $ref: '#/components/responses/Error' }
-  /tenants/{tenant_id}/external-requests:
-    get:
-      operationId: listExternalRequests
-      tags: [External requests]
-      summary: List the requests made to the ERP
-      parameters:
-        - { $ref: '#/components/parameters/TenantId' }
-        - { name: state, in: query, schema: { $ref: '#/components/schemas/RequestState' } }
-        - { name: session_id, in: query, schema: { type: string, format: uuid } }
-        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
-        - { name: cursor, in: query, schema: { type: string } }
-      responses:
-        '200': { description: A page, content: { application/json: { schema: { $ref: '#/components/schemas/ExternalRequestPage' } } } }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '503': { $ref: '#/components/responses/Error' }
-  /tenants/{tenant_id}/external-requests/{request_id}:
-    get:
-      operationId: getExternalRequest
-      tags: [External requests]
-      summary: Read a request made to the ERP
-      parameters:
-        - { $ref: '#/components/parameters/TenantId' }
-        - { name: request_id, in: path, required: true, schema: { type: string, format: uuid } }
-      responses:
-        '200': { description: The request, headers: { ETag: { schema: { type: string } } }, content: { application/json: { schema: { $ref: '#/components/schemas/ExternalRequest' } } } }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '503': { $ref: '#/components/responses/Error' }
-  /tenants/{tenant_id}/external-requests/{request_id}/reconcile:
-    post:
-      operationId: reconcileExternalRequest
-      tags: [External requests]
-      summary: Find out whether a request of unknown outcome was processed
-      description: |
-        Needs `service.request_external` and `service.link_external`. A request still in flight (its own call may answer at any moment) is `too_early`. Asks the ERP for the record by the correlation key OMNIRA sent; an answer that is not a service order teaches nothing. Found: confirmed (and linked). Not found: believed only when the request is old enough (an ERP may be eventually consistent), then it is a confirmed failure that frees the session. An ERP that does not answer teaches nothing. An ERP that cannot look a record up (`needs_manual`) is settled by `resolve`.
-      parameters:
-        - { $ref: '#/components/parameters/TenantId' }
-        - { name: request_id, in: path, required: true, schema: { type: string, format: uuid } }
-      responses:
-        '200': { description: What the reconciliation found, content: { application/json: { schema: { $ref: '#/components/schemas/ReconcileResponse' } } } }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '503': { $ref: '#/components/responses/Error' }
-  /tenants/{tenant_id}/external-requests/{request_id}/resolve:
-    post:
-      operationId: resolveExternalRequest
-      tags: [External requests]
-      summary: Settle by hand a request whose outcome is unknown
-      description: |
-        Needs `service.request_external` and `service.link_external`. After somebody checked the ERP: it created the record (give its id; the ERP is asked to confirm it exists) or it created nothing (give the reason, kept in the history). A settled request is final (409).
-      parameters:
-        - { $ref: '#/components/parameters/TenantId' }
-        - { name: request_id, in: path, required: true, schema: { type: string, format: uuid } }
-      requestBody:
-        required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/ResolveRequest' } } }
-      responses:
-        '200': { description: Settled, content: { application/json: { schema: { $ref: '#/components/schemas/ReconcileResponse' } } } }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '409': { $ref: '#/components/responses/Error' }
-        '502': { $ref: '#/components/responses/Error' }
-        '503': { $ref: '#/components/responses/Error' }
+  # The routes that asked the ERP to CREATE a service order (external-service-orders, external-requests/*) were removed: a demand's CRM ticket is opened
+  # by the tickets flow (POST /tenants/{tenant_id}/conversations/{conversation_id}/ticket with service_case_id), docs/architecture/K3G-CRM-INTEGRATION.md.
   /tenants/{tenant_id}/service-settings/protocol-prefix:
     get:
       operationId: getServiceProtocolPrefix
@@ -954,6 +871,7 @@ components:
       additionalProperties: false
       properties:
         customer_id: { type: string, format: uuid }
+        clear_customer: { type: boolean, description: "Back to no company. Cannot be sent together with customer_id; refused for a group that has a company." }
         queue_id: { type: string, format: uuid }
         category_id: { type: string, format: uuid }
     CloseRequest:
@@ -1175,7 +1093,6 @@ components:
         items: { type: array, items: { $ref: '#/components/schemas/Task' } }
         next_cursor: { type: string }
     StatusClass: { type: string, enum: [open, in_progress, done, cancelled, unknown], description: The ERP's own status normalized to a few classes. }
-    RequestState: { type: string, enum: [in_flight, confirmed_success, confirmed_failure, outcome_unknown] }
     LinkExternalRequest:
       type: object
       required: [integration_id, external_type, external_id]
@@ -1227,60 +1144,6 @@ components:
       properties:
         items: { type: array, items: { $ref: '#/components/schemas/ExternalRecord' } }
         next_cursor: { type: string }
-    ServiceOrderRequest:
-      type: object
-      required: [integration_id, title]
-      additionalProperties: false
-      properties:
-        integration_id: { type: string, format: uuid }
-        case_id: { type: string, format: uuid, nullable: true }
-        title: { type: string, maxLength: 120 }
-        description: { type: string, maxLength: 2000, description: What the ERP receives. Only the title is kept here. }
-    ExternalRequest:
-      type: object
-      properties:
-        id: { type: string, format: uuid }
-        integration_id: { type: string, format: uuid }
-        session_id: { type: string, format: uuid }
-        case_id: { type: string, format: uuid, nullable: true }
-        operation: { type: string, enum: [create_service_order] }
-        title: { type: string }
-        state: { $ref: '#/components/schemas/RequestState' }
-        external_record_id: { type: string, format: uuid, nullable: true }
-        failure_class: { type: string, nullable: true }
-        resolution_source: { type: string, enum: [gateway, reconcile, manual], nullable: true }
-        requested_by_user_id: { type: string, format: uuid, nullable: true }
-        created_at: { type: string, format: date-time }
-        resolved_at: { type: string, format: date-time, nullable: true }
-        version: { type: integer }
-    ServiceOrderResponse:
-      type: object
-      properties:
-        outcome: { type: string, enum: [created, replay, rejected, outcome_unknown, blocked] }
-        request: { $ref: '#/components/schemas/ExternalRequest' }
-        record: { allOf: [ { $ref: '#/components/schemas/ExternalRecord' } ], nullable: true }
-        error: { type: string }
-        detail: { type: string }
-    ExternalRequestPage:
-      type: object
-      properties:
-        items: { type: array, items: { $ref: '#/components/schemas/ExternalRequest' } }
-        next_cursor: { type: string }
-    ReconcileResponse:
-      type: object
-      properties:
-        request: { $ref: '#/components/schemas/ExternalRequest' }
-        record: { allOf: [ { $ref: '#/components/schemas/ExternalRecord' } ], nullable: true }
-        needs_manual: { type: boolean, description: The ERP offers no way to look the record up; settle it with resolve. }
-        too_early: { type: boolean, description: The ERP does not know it YET; not believed until the request is old enough. }
-    ResolveRequest:
-      type: object
-      required: [created]
-      additionalProperties: false
-      properties:
-        created: { type: boolean }
-        external_id: { type: string, maxLength: 120, description: Required when created. }
-        reason: { type: string, minLength: 3, maxLength: 500, description: Required when nothing was created. }
     ProtocolPrefix:
       type: object
       required: [prefix, configured, locked, next_protocol]

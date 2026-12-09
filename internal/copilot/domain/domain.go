@@ -1,0 +1,344 @@
+// Package domain: the OMNIRA Copilot, the agent's PRIVATE assistant for one conversation (docs/product/COPILOT-WORKSPACE-API-CONTRACT.md §3).
+// The model has no authority: it may only ASK for read tools (run by the server, scoped to the conversation, as the agent) and PROPOSE actions
+// (rows that only a person's confirmation can move on). Nothing here knows a provider.
+package domain
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Trust says how much the agent may lean on a source. The server assigns it from where the data came from, never the model.
+type Trust string
+
+const (
+	TrustProven      Trust = "proven"      // read from OMNIRA's own records or the CRM now
+	TrustReported    Trust = "reported"    // what the customer said (a message)
+	TrustInference   Trust = "inference"   // produced by a machine (transcription, image reading, summary)
+	TrustSuggestion  Trust = "suggestion"  // a proposal of the assistant
+	TrustUnavailable Trust = "unavailable" // looked for and not found / not reachable
+)
+
+// SourceKind: what a source points at.
+type SourceKind string
+
+const (
+	SourceMessage SourceKind = "message"
+	SourceTicket  SourceKind = "ticket"
+	SourceMedia   SourceKind = "media"
+	SourceContext SourceKind = "context"
+)
+
+// Source is something the assistant really consulted in this answer. Ref is an id that exists in OMNIRA/CRM; the model can only cite what the tools returned.
+type Source struct {
+	Kind        SourceKind `json:"kind"`
+	Ref         string     `json:"ref"`
+	Label       string     `json:"label"`
+	ConsultedAt time.Time  `json:"consulted_at"`
+	Trust       Trust      `json:"trust"`
+}
+
+// Key is the citation key the model writes as [[ref:kind:id]].
+func (s Source) Key() string { return string(s.Kind) + ":" + s.Ref }
+
+// Uncertainty of an answer.
+type Uncertainty string
+
+const (
+	UncertaintyNone         Uncertainty = "none"
+	UncertaintyPartial      Uncertainty = "partial"
+	UncertaintyInsufficient Uncertainty = "insufficient"
+)
+
+type Role string
+
+const (
+	RoleUser      Role = "user"
+	RoleAssistant Role = "assistant"
+)
+
+type Message struct {
+	ID          uuid.UUID   `json:"id"`
+	Role        Role        `json:"role"`
+	Text        string      `json:"text"`
+	Sources     []Source    `json:"sources"`
+	Uncertainty Uncertainty `json:"uncertainty"`
+	CompanyID   string      `json:"company_id,omitempty"`
+	CreatedAt   time.Time   `json:"created_at"`
+}
+
+type Session struct {
+	ID             uuid.UUID
+	TenantID       uuid.UUID
+	UserID         uuid.UUID
+	ConversationID uuid.UUID
+	CompanyID      string
+}
+
+// citation matches [[ref:kind:id]] in an answer; ids are the plain identifiers OMNIRA and the CRM use.
+var citation = regexp.MustCompile(`\[\[ref:([a-z]+):([A-Za-z0-9._\-]{1,64})\]\]`)
+
+// ResolveCitations keeps only the citations the answer's tools really returned: it strips every [[ref:...]] marker from the text, and returns the text, the
+// sources cited (in order of first citation, de-duplicated) and the count of markers that pointed at nothing consulted (a hallucinated reference is dropped,
+// never shown). Consulted is keyed by Source.Key().
+func ResolveCitations(text string, consulted map[string]Source) (clean string, cited []Source, invalid int) {
+	seen := map[string]bool{}
+	clean = citation.ReplaceAllStringFunc(text, func(m string) string {
+		sub := citation.FindStringSubmatch(m)
+		key := sub[1] + ":" + sub[2]
+		src, ok := consulted[key]
+		if !ok {
+			invalid++
+			return ""
+		}
+		if !seen[key] {
+			seen[key] = true
+			cited = append(cited, src)
+		}
+		return ""
+	})
+	clean = tidyAfterCitations(clean)
+	return clean, cited, invalid
+}
+
+var (
+	multiSpace      = regexp.MustCompile(`[ \t]{2,}`)
+	spaceBeforePunc = regexp.MustCompile(`[ \t]+([,.;:!?])`)
+	danglingPunc    = regexp.MustCompile(`([,;:])(\s*[,;:.])+`)
+	emptyParens     = regexp.MustCompile(`\(\s*\)`)
+)
+
+// tidyAfterCitations repairs what removing a marker leaves behind: double spaces, a space before punctuation, empty parentheses and ", ." runs.
+func tidyAfterCitations(s string) string {
+	s = emptyParens.ReplaceAllString(s, "")
+	s = multiSpace.ReplaceAllString(s, " ")
+	s = spaceBeforePunc.ReplaceAllString(s, "$1")
+	s = danglingPunc.ReplaceAllStringFunc(s, func(m string) string {
+		if strings.HasSuffix(m, ".") {
+			return "."
+		}
+		return m[:1]
+	})
+	return strings.TrimSpace(s)
+}
+
+// ---- proposals ----
+
+type ProposalKind string
+
+const (
+	ProposalReplyDraft     ProposalKind = "reply_draft"
+	ProposalInternalNote   ProposalKind = "internal_note"
+	ProposalNewDemand      ProposalKind = "new_demand"
+	ProposalNewTicket      ProposalKind = "new_ticket"
+	ProposalTicketFollowup ProposalKind = "ticket_followup"
+	ProposalTicketStatus   ProposalKind = "ticket_status"
+	ProposalLinkTicket     ProposalKind = "link_ticket"
+)
+
+type ProposalState string
+
+const (
+	ProposalProposed  ProposalState = "proposed"
+	ProposalConfirmed ProposalState = "confirmed"
+	ProposalExecuting ProposalState = "executing"
+	ProposalDone      ProposalState = "done"
+	ProposalCancelled ProposalState = "cancelled"
+	ProposalExpired   ProposalState = "expired"
+	ProposalUncertain ProposalState = "uncertain"
+	ProposalFailed    ProposalState = "failed"
+)
+
+// ProposalTTL: a proposal not confirmed in this time expires (the context it was prepared for has moved on).
+const ProposalTTL = 30 * time.Minute
+
+type Proposal struct {
+	ID          uuid.UUID       `json:"id"`
+	Kind        ProposalKind    `json:"kind"`
+	State       ProposalState   `json:"state"`
+	CompanyID   string          `json:"company_id,omitempty"`
+	Summary     string          `json:"summary"`
+	Payload     json.RawMessage `json:"payload"`
+	PayloadHash string          `json:"payload_hash"`
+	Visibility  string          `json:"visibility,omitempty"`
+	ExpiresAt   time.Time       `json:"expires_at"`
+	CreatedAt   time.Time       `json:"created_at"`
+	Error       string          `json:"error,omitempty"`
+}
+
+var (
+	ErrInvalidPayload = errors.New("copilot: invalid proposal payload")
+	ticketIDPattern   = regexp.MustCompile(`^[0-9]{1,12}$`)
+)
+
+// canonical returns the payload as sorted-key compact JSON so the same content always hashes the same.
+func canonical(raw json.RawMessage) ([]byte, error) {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, ErrInvalidPayload
+	}
+	return json.Marshal(v) // encoding/json sorts map keys
+}
+
+// Hash binds a confirmation to the exact content: kind, company, visibility and the canonical payload.
+func Hash(kind ProposalKind, companyID, visibility string, payload json.RawMessage) (string, error) {
+	c, err := canonical(payload)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	for _, part := range []string{string(kind), companyID, visibility} {
+		h.Write([]byte(part))
+		h.Write([]byte{0})
+	}
+	h.Write(c)
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+type payloadSpec struct {
+	required []string
+	allowed  []string
+}
+
+var specs = map[ProposalKind]payloadSpec{
+	ProposalReplyDraft:     {required: []string{"text"}, allowed: []string{"text"}},
+	ProposalInternalNote:   {required: []string{"text"}, allowed: []string{"text"}},
+	ProposalNewDemand:      {required: []string{"title"}, allowed: []string{"title", "description"}},
+	ProposalNewTicket:      {required: []string{"subject", "description"}, allowed: []string{"subject", "description", "message_ids"}},
+	ProposalTicketFollowup: {required: []string{"external_ticket_id", "text", "private"}, allowed: []string{"external_ticket_id", "text", "private", "message_ids"}},
+	ProposalTicketStatus:   {required: []string{"external_ticket_id", "status_code"}, allowed: []string{"external_ticket_id", "status_code"}},
+	ProposalLinkTicket:     {required: []string{"external_ticket_id"}, allowed: []string{"external_ticket_id"}},
+}
+
+// ValidatePayload checks the payload of a proposal strictly: known kind, only the allowed keys, the required ones present with the right shape and size.
+// Free text is bounded; ids are plain identifiers; the status is one of the K3G codes. The model's output is data until it passes here.
+func ValidatePayload(kind ProposalKind, raw json.RawMessage) error {
+	spec, ok := specs[kind]
+	if !ok {
+		return ErrInvalidPayload
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return ErrInvalidPayload
+	}
+	allowed := map[string]bool{}
+	for _, k := range spec.allowed {
+		allowed[k] = true
+	}
+	for k := range m {
+		if !allowed[k] {
+			return ErrInvalidPayload
+		}
+	}
+	for _, k := range spec.required {
+		if _, ok := m[k]; !ok {
+			return ErrInvalidPayload
+		}
+	}
+	str := func(k string, max int, mustHave bool) bool {
+		v, ok := m[k]
+		if !ok {
+			return !mustHave
+		}
+		var s string
+		if json.Unmarshal(v, &s) != nil {
+			return false
+		}
+		s = strings.TrimSpace(s)
+		return (!mustHave || s != "") && len([]rune(s)) <= max
+	}
+	req := map[string]bool{}
+	for _, k := range spec.required {
+		req[k] = true
+	}
+	for _, k := range []string{"text", "description", "title", "subject"} {
+		max := 4000
+		if k == "title" || k == "subject" {
+			max = 200
+		}
+		if !str(k, max, req[k]) {
+			return ErrInvalidPayload
+		}
+	}
+	if v, ok := m["external_ticket_id"]; ok {
+		var s string
+		if json.Unmarshal(v, &s) != nil || !ticketIDPattern.MatchString(s) {
+			return ErrInvalidPayload
+		}
+	}
+	if v, ok := m["status_code"]; ok {
+		var s string
+		if json.Unmarshal(v, &s) != nil || len(s) != 1 || s[0] < '1' || s[0] > '6' {
+			return ErrInvalidPayload
+		}
+	}
+	if v, ok := m["private"]; ok {
+		var b bool
+		if json.Unmarshal(v, &b) != nil {
+			return ErrInvalidPayload
+		}
+	}
+	if v, ok := m["message_ids"]; ok {
+		var ids []uuid.UUID
+		if json.Unmarshal(v, &ids) != nil || len(ids) > 20 {
+			return ErrInvalidPayload
+		}
+	}
+	return nil
+}
+
+// CRMWrite: whether the kind changes something in the CRM (needs the company and a ticket check at confirmation).
+func (k ProposalKind) CRMWrite() bool {
+	switch k {
+	case ProposalNewTicket, ProposalTicketFollowup, ProposalTicketStatus, ProposalLinkTicket:
+		return true
+	}
+	return false
+}
+
+// SortSources orders sources by kind then ref, for stable output.
+func SortSources(s []Source) {
+	sort.SliceStable(s, func(i, j int) bool { return s[i].Key() < s[j].Key() })
+}
+
+// Summarize is the one-line TITLE of a proposal, built by the server from its payload (never taken from the model, and rebuilt on every edit), so what a
+// person reads in the card can never differ from what is executed. The body is shown in full by the client next to it.
+func Summarize(kind ProposalKind, payload json.RawMessage) string {
+	var m map[string]any
+	_ = json.Unmarshal(payload, &m)
+	str := func(k string) string { s, _ := m[k].(string); return s }
+	short := func(s string) string {
+		r := []rune(strings.Join(strings.Fields(s), " "))
+		if len(r) > 80 {
+			return string(r[:80]) + "…"
+		}
+		return string(r)
+	}
+	switch kind {
+	case ProposalReplyDraft:
+		return "Rascunho de resposta ao cliente"
+	case ProposalInternalNote:
+		return "Nota interna do OMNIRA"
+	case ProposalNewTicket:
+		return "Novo chamado: " + short(str("subject"))
+	case ProposalTicketFollowup:
+		vis := "público (o cliente pode ver)"
+		if p, _ := m["private"].(bool); p {
+			vis = "privado (interno)"
+		}
+		return "Follow-up " + vis + " no chamado #" + str("external_ticket_id")
+	case ProposalTicketStatus:
+		return "Status do chamado #" + str("external_ticket_id") + " → " + str("status_code")
+	case ProposalLinkTicket:
+		return "Vincular o chamado #" + str("external_ticket_id")
+	}
+	return string(kind)
+}

@@ -1,12 +1,9 @@
-import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import HubAccessPage, { instanceLabel } from '../pages/HubAccessPage';
-import CompanyFilter, { filterSummary } from '../components/hub/CompanyFilter';
 import ConversationsEntry from '../pages/ConversationsEntry';
-import { render } from '@testing-library/react';
 import { renderAt, setSession } from './testUtils';
 import type { AccessOverview } from '../lib/hub';
 
@@ -212,6 +209,49 @@ describe('HubAccessPage', () => {
     await waitFor(() => expect(vi.mocked(axios.get).mock.calls.some((c) => String(c[0]).endsWith('/hubs/hub-2/access'))).toBe(true));
   });
 
+  it('says what each mode means, which queues each instance covers, and when the contract does not open the Workspace', async () => {
+    ov.instances[0] = { ...ov.instances[0], queue_scope: { mode: 'listed', queue_ids: ['q1'], needs_review: false }, queues: [{ id: 'q1', name: 'Suporte' }], ceiling_missing: [] };
+    ov.instances[2] = { ...ov.instances[2], queue_scope: { mode: 'legacy_all', queue_ids: [], needs_review: true }, ceiling_missing: ['conversation.read', 'media.read'] };
+    renderAt(<HubAccessPage />);
+    const legend = await screen.findByLabelText('O que cada acesso permite');
+    expect(legend).toHaveTextContent(/Só leitura:.*anexos.*ficha do contato.*Não assume nem responde/);
+    expect(legend).toHaveTextContent(/Ler e responder:.*assume, responde e transfere para um colega/);
+    const table = await screen.findByRole('table');
+    expect(within(table).getByText('Filas: Suporte')).toBeInTheDocument();
+    expect(within(table).getByText(/contrato antigo: revisar/)).toBeInTheDocument();
+    expect(within(table).getByText(/não libera o atendimento no Workspace/)).toBeInTheDocument();
+  });
+
+  it('a grant marked by migration 000229 says what it kept and what it did not get; keep or apply the mode', async () => {
+    ov.agents[1] = { ...ov.agents[1], grants: [{ tenant_id: 'A', mode: 'reply', keys: ['conversation.read', 'conversation.claim', 'conversation.reply', 'conversation.transfer'], review_pending: true, review_withheld: ['contact.read', 'media.read'] }, { tenant_id: 'C', mode: 'read' }] };
+    vi.mocked(axios.post).mockResolvedValue({ data: {} });
+    vi.mocked(axios.put).mockResolvedValue({ data: {} });
+    renderAt(<HubAccessPage />);
+    const note = await screen.findByLabelText('Revisão pendente — x@k3g.com em Alfa');
+    expect(note).toHaveTextContent(/ver as conversas, assumir conversas, responder, transferir para colega/);
+    expect(note).toHaveTextContent(/Não liberado: ver a ficha do contato, abrir anexos recebidos/);
+    expect(screen.queryByLabelText('Revisão pendente — x@k3g.com em Gama')).toBeNull();
+    await userEvent.click(within(note).getByRole('button', { name: 'Manter como está' }));
+    await waitFor(() => expect(axios.post).toHaveBeenCalled());
+    expect(String(vi.mocked(axios.post).mock.calls[0][0])).toMatch(/\/hubs\/hub-1\/access\/agents\/u-x\/instances\/A\/review\/keep$/);
+    await userEvent.click(within(note).getByRole('button', { name: 'Liberar o modo completo' }));
+    await waitFor(() => expect(axios.put).toHaveBeenCalled());
+    expect(String(vi.mocked(axios.put).mock.calls[0][0])).toMatch(/\/access\/agents\/u-x\/instances\/A$/);
+    expect(vi.mocked(axios.put).mock.calls[0][1]).toMatchObject({ mode: 'reply' });
+  });
+
+  it('a marked grant says what happens to it when the legacy inbox goes away (on: warning; off: already the rule)', async () => {
+    ov.agents[1] = { ...ov.agents[1], grants: [{ tenant_id: 'A', mode: 'reply', keys: ['conversation.read'], review_pending: true, review_withheld: ['media.read'] }] };
+    renderAt(<HubAccessPage />);
+    let note = await screen.findByLabelText('Revisão pendente — x@k3g.com em Alfa');
+    expect(note).toHaveTextContent(/Se o inbox legado do Hub for desligado, esta pessoa atenderá só pelo que está liberado acima/);
+    cleanup();
+    hubs = [{ id: 'hub-1', name: 'K3G Solutions', role: 'hub_admin', can_manage_access: true, can_manage_companies: true, legacy_inbox_enabled: false }];
+    renderAt(<HubAccessPage />);
+    note = await screen.findByLabelText('Revisão pendente — x@k3g.com em Alfa');
+    expect(note).toHaveTextContent(/O inbox legado do Hub está desligado: esta pessoa atende só pelo que está liberado acima/);
+  });
+
   it('labels', () => {
     expect(instanceLabel(0)).toBe('Nenhuma instância');
     expect(instanceLabel(1)).toBe('Uma instância');
@@ -307,36 +347,6 @@ describe('HubAccessPage: ficha da pessoa (ADR-0047)', () => {
   });
 });
 
-describe('CompanyFilter', () => {
-  const cos = [{ id: 'A', name: 'Alfa' }, { id: 'B', name: 'Beta' }, { id: 'C', name: 'Gama' }];
-
-  it('summarises: all by default, one by name, several by count', () => {
-    expect(filterSummary(cos, [])).toBe('Todas as instâncias');
-    expect(filterSummary(cos, ['B'])).toBe('Beta');
-    expect(filterSummary(cos, ['A', 'C'])).toBe('2 instâncias');
-    expect(filterSummary(cos, ['A', 'B', 'C'])).toBe('Todas as instâncias');
-    expect(filterSummary(cos, ['zzz'])).toBe('Todas as instâncias'); // an id the person no longer serves narrows nothing
-  });
-
-  it('picks one, then more, and goes back to all', async () => {
-    const calls: string[][] = [];
-    function Host() {
-      const [v, setV] = useState<string[]>([]);
-      return <CompanyFilter companies={cos} value={v} onChange={(ids) => { calls.push(ids); setV(ids); }} />;
-    }
-    render(<Host />);
-    await userEvent.click(screen.getByRole('button', { name: 'Filtrar por instância' }));
-    expect(screen.getByLabelText('Todas as instâncias')).toBeChecked();
-    await userEvent.click(screen.getByLabelText('Beta'));
-    await userEvent.click(screen.getByLabelText('Gama'));
-    expect(calls).toEqual([['B'], ['B', 'C']]);
-    expect(screen.getByLabelText('Todas as instâncias')).not.toBeChecked();
-    await userEvent.click(screen.getByLabelText('Todas as instâncias'));
-    expect(calls[2]).toEqual([]);
-    expect(screen.getByRole('button', { name: 'Filtrar por instância' })).toHaveTextContent('Todas as instâncias');
-  });
-});
-
 describe('ConversationsEntry', () => {
   // the person's OWN instances (memberships); empty means a Hub-only person
   let mine: object[] = [{ id: 'T1', legal_name: 'Minha instância' }];
@@ -378,68 +388,26 @@ describe('ConversationsEntry', () => {
     expect(await screen.findByText('Caixa completa da instância')).toBeInTheDocument();
   });
 
-  it('a person with NO instance of their own and ONE authorized instance still gets the Hub inbox (no empty classic workspace)', async () => {
+  it('a person with NO instance of their own and ONE authorized instance still gets the Hub text view of it (no empty classic workspace)', async () => {
     mine = [];
     inbox([{ id: 'A', name: 'Alfa' }]);
     renderAt(<ConversationsEntry />);
-    expect(await screen.findByRole('heading', { name: 'Conversas' })).toBeInTheDocument();
+    expect(await screen.findByText(/Você acessa esta instância pelo Hub/)).toBeInTheDocument();
     expect(screen.queryByText('Caixa completa da instância')).toBeNull();
-  });
-
-  it('shows every company in one inbox, with the company filter, for someone who serves two or more', async () => {
-    inbox([{ id: 'A', name: 'Alfa' }, { id: 'B', name: 'Beta' }]);
-    renderAt(<ConversationsEntry />);
-    expect(await screen.findByRole('heading', { name: 'Conversas' })).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: 'Filtrar por instância' })).toHaveTextContent('Todas as instâncias');
-    expect(screen.queryByText('Caixa completa da instância')).toBeNull();
-    // the default request carries NO company filter: everything the server authorizes
-    const inboxCalls = vi.mocked(axios.get).mock.calls.filter((c) => String(c[0]).includes('/inbox'));
-    expect(inboxCalls.every((c) => !('companies' in ((c[1] as { params: object }).params)))).toBe(true);
-  });
-
-  it('narrows the server request when companies are picked', async () => {
-    inbox([{ id: 'A', name: 'Alfa' }, { id: 'B', name: 'Beta' }]);
-    renderAt(<ConversationsEntry />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Filtrar por instância' }));
-    await userEvent.click(screen.getByLabelText('Beta'));
+    // the list is narrowed to that instance (a screen filter: the server still decides what is readable)
     await waitFor(() => {
-      const last = vi.mocked(axios.get).mock.calls.filter((c) => String(c[0]).includes('/inbox')).at(-1)!;
-      expect((last[1] as { params: Record<string, string> }).params.companies).toBe('B');
+      const lists = vi.mocked(axios.get).mock.calls.filter((c) => String(c[0]).includes('/inbox') && (c[1] as { params: Record<string, unknown> }).params.limit === 30);
+      expect(lists.length).toBeGreaterThan(0);
+      expect(lists.every((c) => (c[1] as { params: Record<string, string> }).params.companies === 'A')).toBe(true);
     });
   });
 
-  it('keeps the filter on screen while the narrower request is still loading', async () => {
-    let release: () => void = () => undefined;
-    const gate = new Promise<void>((r) => { release = r; });
-    vi.mocked(axios.get).mockImplementation(async (url: string, cfg?: unknown) => {
-      if (String(url).endsWith('/hubs')) return { data: { items: hubs } };
-      if (tenants(url)) return tenants(url);
-      const params = (cfg as { params?: Record<string, string> })?.params ?? {};
-      if (params.companies) await gate; // the filtered request hangs
-      return { data: { items: [], companies: [{ id: 'A', name: 'Alfa' }, { id: 'B', name: 'Beta' }], has_more: false, count: 0, limit: 30 } };
-    });
+  it('W5/W6: two or more instances never open an aggregated inbox nor a company filter', async () => {
+    inbox([{ id: 'A', name: 'Alfa' }, { id: 'B', name: 'Beta' }]);
     renderAt(<ConversationsEntry />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Filtrar por instância' }));
-    await userEvent.click(screen.getByLabelText('Beta'));
-    // still there, still open, and the choice is shown as made
-    expect(screen.getByRole('button', { name: 'Filtrar por instância' })).toHaveTextContent('Beta');
-    expect(screen.getByLabelText('Beta')).toBeChecked();
-    release();
-  });
-
-  it('with two hubs, the one that serves two or more companies is used (not just the first)', async () => {
-    hubs = [{ id: 'hub-1', name: 'Primeiro', role: 'hub_agent' }, { id: 'hub-2', name: 'Segundo', role: 'hub_agent' }];
-    vi.mocked(axios.get).mockImplementation(async (url: string) => {
-      if (String(url).endsWith('/hubs')) return { data: { items: hubs } };
-      if (tenants(url)) return tenants(url);
-      if (String(url).includes('/hubs/hub-2/inbox')) return { data: { items: [], companies: [{ id: 'A', name: 'Alfa' }, { id: 'B', name: 'Beta' }], has_more: false, count: 0, limit: 30 } };
-      if (String(url).includes('/hubs/hub-1/inbox')) return { data: { items: [], companies: [{ id: 'Z', name: 'Zeta' }], has_more: false, count: 0, limit: 30 } };
-      return Promise.reject({ response: { status: 404 } });
-    });
-    renderAt(<ConversationsEntry />);
-    expect(await screen.findByRole('button', { name: 'Filtrar por instância' })).toBeInTheDocument();
-    expect(screen.getByLabelText('Trocar de Hub')).toHaveValue('hub-2');
-    expect(screen.queryByText('Caixa completa da instância')).toBeNull();
+    expect(await screen.findByRole('tab', { name: 'Alfa' })).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /^Todas/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Filtrar por instância' })).toBeNull();
   });
 
   it('?modo=empresa asks for the classic workspace and never probes the Hub', async () => {

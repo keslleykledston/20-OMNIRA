@@ -41,6 +41,20 @@ beforeEach(() => {
 })
 
 describe('RoutingPanel', () => {
+  it('never says the conversation waits in a queue when an attendant holds it (the engine record can be stale after a manual claim)', async () => {
+    show(routing({ assigned: { id: 'u1', name: 'Keslley Kledton' }, engine: { state: 'queued', last_decision: 'ENQUEUE', episode: 1, step: 1, hops: 0, entered_queue_at: iso(-5), waiting_seconds: 300, next_attempt_at: iso(5) } }))
+    const panel = await screen.findByRole('region', { name: 'Roteamento' })
+    expect(within(panel).getByText('Com um atendente')).toBeInTheDocument()
+    expect(within(panel).queryByText(/Na fila, aguardando/)).toBeNull()
+    expect(within(panel).queryByText(/Próxima tentativa/)).toBeNull()
+  })
+
+  it('still says it waits in the queue when nobody holds it', async () => {
+    show(routing({ assigned: null, engine: { state: 'queued', last_decision: 'ENQUEUE', episode: 1, step: 1, hops: 0, entered_queue_at: iso(-5), waiting_seconds: 300 } }))
+    const panel = await screen.findByRole('region', { name: 'Roteamento' })
+    expect(within(panel).getByText('Na fila, aguardando um atendente')).toBeInTheDocument()
+  })
+
   it('diz onde a conversa está, por que espera, o SLA e o histórico', async () => {
     show(routing())
     const panel = await screen.findByRole('region', { name: 'Roteamento' })

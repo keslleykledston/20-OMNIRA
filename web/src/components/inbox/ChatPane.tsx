@@ -5,13 +5,14 @@ import axios from 'axios';
 import clsx from 'clsx';
 import { MessageItem, ConversationItem } from '../../types/api';
 import { API_BASE } from '../../lib/config';
-import { authHeaders, currentUserId, getTenantId, handleUnauthorized, isUnauthorized } from '../../lib/session';
+import { authHeaders, currentUserId, currentUserName, getTenantId, handleUnauthorized, isUnauthorized } from '../../lib/session';
+import { useQuickReplies } from '../../hooks/useQuickReplies';
 import { useRealtimeEvents } from '../../hooks/useRealtimeEvents';
 import { useThreadScroll } from '../../hooks/useThreadScroll';
 import MessageBubble from './MessageBubble';
 import MessageComposer from './MessageComposer';
 import { windowLeft } from '../../lib/windowLeft';
-import { isActing } from '../../lib/acting';
+import { getActingHub, isActing } from '../../lib/acting';
 import { uploadAttachment, removeAttachment, describeAttachmentError } from '../../lib/attachments';
 import { Icon } from '../primitives';
 import { dayLabel, sortChronological } from '../../lib/inboxModel';
@@ -48,7 +49,9 @@ export default function ChatPane({ conversationId, onBack, onToggleContext }: Ch
   // timeout re-sends the same key, so the backend (required header, 8-128 chars
   // of [A-Za-z0-9._:-] per contracts/openapi/omnira-v1.yaml) never queues a
   // duplicate for the same attempt.
-  const pendingSend = useRef<{ text: string; attachmentId?: string; key: string } | null>(null);
+  const pendingSend = useRef<{ text: string; attachmentId?: string; replyTo?: string; key: string } | null>(null);
+  // ADR-0062 G2b: the message a person is answering in a group (quoted at the provider); cleared after a send or on cancel
+  const [replyTo, setReplyTo] = useState<MessageItem | null>(null);
 
   const lines = useChannelLines();
   const channel = useConversationChannel(conversationId);
@@ -56,6 +59,10 @@ export default function ChatPane({ conversationId, onBack, onToggleContext }: Ch
   const cs = channel.data;
   const windowClosed = !!cs && cs.window_required && !cs.window_open;
   const channelDown = !!cs && !cs.can_send_text;
+  // ADR-0062 G2b: a group is answered from here when its line can send to groups (the server says so); otherwise the notice stays
+  const groupUnsupported = !!cs && !!cs.group && !cs.group_send_supported;
+  // respostas rápidas ("/" no campo): as da empresa e as da fila desta conversa
+  const quickReplies = useQuickReplies(conversation?.queue_id, undefined, !!conversation);
 
   // Fetch conversation details
   const { data: conversationData } = useQuery({
@@ -136,6 +143,7 @@ export default function ChatPane({ conversationId, onBack, onToggleContext }: Ch
       void queryClient.invalidateQueries({ queryKey: ['inbox-messages', tenantId, conversationId] });
       void queryClient.invalidateQueries({ queryKey: ['inbox-timeline', tenantId, conversationId] });
       void queryClient.invalidateQueries({ queryKey: ['inbox-conversation-detail', tenantId, conversationId] });
+      void queryClient.invalidateQueries({ queryKey: ['service-session'] }); // the company or the state of the protocol may have changed on another screen
       // CONTEXT.2C: a new message can turn a caught-up context-view stale again; ContextIntelligencePanel's own
       // polling only runs WHILE already stale, so without this a message arriving after it caught up would never
       // be noticed until a manual refresh or remount (Codex review round 3).
@@ -219,6 +227,11 @@ export default function ChatPane({ conversationId, onBack, onToggleContext }: Ch
       ? ownerName ? `${ownerName} (você)` : 'Você'
       : ownerName || 'Outro atendente';
 
+  const isGroup = conversation?.conversation_kind === 'group';
+  // the reply action is offered where the composer is: a group the person can answer from here (open, theirs or managed, line supports it)
+  const canAnswerGroup = isGroup && !!cs && !!cs.group_send_supported && cs.can_send_text && conversation?.status !== 'closed' &&
+    (mine || (!!conversation?.assigned_to_user_id && can('conversation.manage')));
+
   const handleSendMessage = async (text: string, attachmentId?: string): Promise<boolean> => {
     // a file may go without a caption; plain text still needs text
     if (!text.trim() && !attachmentId) return false;
@@ -228,18 +241,20 @@ export default function ChatPane({ conversationId, onBack, onToggleContext }: Ch
 
     // Reuse the key on a retry of the exact same text; a different text is a
     // new attempt and gets its own key.
-    if (pendingSend.current?.text !== text || pendingSend.current?.attachmentId !== attachmentId) {
-      pendingSend.current = { text, attachmentId, key: crypto.randomUUID() };
+    const quoted = replyTo?.id;
+    if (pendingSend.current?.text !== text || pendingSend.current?.attachmentId !== attachmentId || pendingSend.current?.replyTo !== quoted) {
+      pendingSend.current = { text, attachmentId, replyTo: quoted, key: crypto.randomUUID() };
     }
     const idempotencyKey = pendingSend.current.key;
 
     try {
       await axios.post(
         `${API_BASE}/tenants/${tenantId}/inbox/conversations/${conversationId}/messages`,
-        attachmentId ? { text, attachment_id: attachmentId } : { text },
+        { text, ...(attachmentId ? { attachment_id: attachmentId } : {}), ...(quoted ? { reply_to_message_id: quoted } : {}) },
         { headers: { ...authHeaders(), 'Idempotency-Key': idempotencyKey } }
       );
       pendingSend.current = null;
+      setReplyTo(null);
       // Reset and refetch
       void queryClient.invalidateQueries({ queryKey: ['inbox-messages', tenantId, conversationId] });
       return true;
@@ -268,12 +283,15 @@ export default function ChatPane({ conversationId, onBack, onToggleContext }: Ch
             </button>
           )}
           <span className="hidden h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-surface-muted text-xs font-semibold text-text-secondary sm:flex">
-            {(conversation?.contact_name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase() || '?'}
+            {(conversation?.group_name || conversation?.contact_name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase() || '?'}
           </span>
           <div className="min-w-0">
             <h3 className="font-semibold text-text-primary truncate">
-              {conversation?.contact_name}
+              {conversation?.group_name || conversation?.contact_name}
             </h3>
+            {conversation?.conversation_kind === 'group' && (
+              <p className="truncate text-[11px] text-text-secondary">Grupo{conversation.group_account_name ? ` · ${conversation.group_account_name}` : ''}</p>
+            )}
             <WhatsAppName principal={conversation?.contact_name} whatsapp={conversation?.contact_whatsapp_name} />
             <p className="flex items-center gap-1.5 truncate text-[11px] text-text-secondary">
               <ChannelOrigin source={line?.provider ?? 'whatsapp'} detail={line?.label} />
@@ -394,7 +412,19 @@ export default function ChatPane({ conversationId, onBack, onToggleContext }: Ch
                 return (
                   <div key={msg.id} className={turn ? 'mt-1' : undefined}>
                     {dayRule}
-                    <MessageBubble message={msg} sender={firstOfRun ? senderLabel(msg, conversation?.contact_name) : undefined} />
+                    <MessageBubble message={msg} sender={firstOfRun ? senderLabel(msg, conversation?.contact_name, conversation?.conversation_kind === 'group') : undefined} />
+                    {canAnswerGroup && msg.status !== 'queued' && (
+                      <div className={clsx('flex', msg.direction === 'outbound' ? 'justify-end' : 'justify-start')}>
+                        <button
+                          type="button"
+                          onClick={() => setReplyTo(msg)}
+                          aria-label={`Responder a esta mensagem${msg.author_name ? ` de ${msg.author_name}` : ''}`}
+                          className="px-1 text-[11px] text-text-tertiary hover:text-accent-primary hover:underline"
+                        >
+                          Responder
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })
@@ -436,6 +466,10 @@ export default function ChatPane({ conversationId, onBack, onToggleContext }: Ch
       ) : !!conversation?.assigned_to_user_id && !mine && !can('conversation.manage') && conversation.contact_kind !== 'spam' ? (
         <div role="status" className="border-t border-border-subtle bg-surface-muted px-4 py-3 text-xs text-text-secondary">
           Atendimento com {ownerName || 'outro atendente'}. Resposta indisponível.
+        </div>
+      ) : isGroup && groupUnsupported ? (
+        <div role="status" className="border-t border-border-subtle bg-surface-muted px-4 py-3 text-xs text-text-secondary">
+          Esta linha (WhatsApp Cloud API) não envia mensagens a grupos. Responda pelo WhatsApp do grupo; a leitura, a fila e o encerramento funcionam aqui.
         </div>
       ) : conversation?.contact_kind === 'spam' ? (
         <div className="border-t border-border-subtle bg-surface-muted px-4 py-3 text-xs text-text-secondary">
@@ -485,15 +519,28 @@ export default function ChatPane({ conversationId, onBack, onToggleContext }: Ch
             </div>
           )
         })()}
+        {replyTo && (
+          <div className="mb-2 flex items-start gap-2 rounded-control border-l-2 border-accent-primary bg-surface-muted px-2 py-1.5 text-xs">
+            <div className="min-w-0 flex-1">
+              <p className="font-medium text-text-primary">Respondendo a {senderLabel(replyTo, conversation?.contact_name, conversation?.conversation_kind === 'group') || 'mensagem'}</p>
+              <p className="truncate text-text-secondary">{replyTo.body || 'Anexo'}</p>
+            </div>
+            <button type="button" onClick={() => setReplyTo(null)} aria-label="Cancelar resposta" className="text-text-tertiary hover:text-text-primary">
+              ×
+            </button>
+          </div>
+        )}
         <MessageComposer
-          draftKey={`${tenantId}:${conversationId}`}
+          draftKey={`${tenantId}:${getActingHub() || 'member'}:${conversationId}`}
           onSend={handleSendMessage}
           onAttach={cs?.can_send_media ? (file) => uploadAttachment(tenantId, conversationId, file) : undefined}
           onRemoveAttachment={(id) => void removeAttachment(tenantId, conversationId, id)}
           describeError={describeAttachmentError}
-          label={`Responder ao contato${line ? ` · ${line.label}` : ''}`}
-          disabled={sending || windowClosed || channelDown}
+          label={`${isGroup ? 'Responder ao grupo' : 'Responder ao contato'}${line ? ` · ${line.label}` : ''}`}
+          disabled={sending || windowClosed || channelDown || (isGroup && !cs)}
           placeholder="Escreva uma resposta..."
+          quickReplies={quickReplies}
+          quickReplyVars={{ nome_cliente: isGroup ? undefined : conversation?.contact_name, nome_agente: currentUserName() }}
         />
       </div>
       )}
@@ -532,6 +579,8 @@ function describeSendError(err: any): string {
       : 'A conversa mudou, tente novamente.';
   }
   if (status === 403) return 'Você não pode responder — esta conversa não está atribuída a você.';
+  if (status === 422 && body.startsWith('group_send_unsupported')) return 'Esta linha não envia mensagens a grupos: só a linha do WhatsApp conectada por QR code envia.';
+  if (status === 422 && body.includes('quoted message')) return 'A mensagem respondida não está nesta conversa.';
   if (status === 422) return body || 'Mensagem inválida.';
   return body || 'Erro ao enviar mensagem.';
 }

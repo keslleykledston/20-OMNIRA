@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/omnira/omnira/internal/aiusage"
 	"github.com/omnira/omnira/internal/platform/authn"
 	"net/http"
 	"strconv"
@@ -190,6 +191,9 @@ func fail(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 	case errors.Is(err, ports.ErrIdempotencyMismatch):
 		http.Error(w, "idempotency key already used for a different request", http.StatusConflict)
+	case errors.Is(err, aiusage.ErrBudgetExceeded):
+		// the platform AI budget is exhausted for the period: nothing was sent to the provider; the rest keeps working
+		http.Error(w, "the AI budget limit for this period was reached", http.StatusTooManyRequests)
 	case errors.Is(err, application.ErrCopilotUnavailable):
 		http.Error(w, "the copilot is unavailable right now", http.StatusServiceUnavailable)
 	case errors.Is(err, application.ErrCopilotThrottled):

@@ -166,6 +166,35 @@ Motor em `internal/routing/engine`: `Decide` (ASSIGN_AGENT, ENQUEUE, WAIT_UNTIL_
 - **Down:** transforma 0 em 100.
 - **Provas:** Postgres real (rodízio, atribuição, destino `agent`, plantão, rotas, convite), unidade (elegibilidade, domínio) e ida e volta da migration 137.
 
+### 11.12 Retirada do caminho antigo e da flag (branch `simp/routing`, 2026-12-08) — NÃO implantado
+Ordem do dono: retirar o rodízio legado **na branch**, depois de provar a substituição. Produção continua com a flag ligada até a implantação.
+
+**Inventário (antes):** um só ponto de decisão no worker (`job.routing.assign.v1` → `routingapp.Service.AssignRoundRobin` → porta `AssignmentRepository`); a flag global `OMNIRA_ROUTING_ENGINE_ENABLED` (não é por empresa) trocava o repositório: desligada, `PostgresAssignmentRepository.AssignRoundRobin` (SQL de rodízio, com variante por presença paginada); ligada, `engine.Repository` → `engine.Decide`. A mesma flag ainda: (a) dava job e `routing_retry_at` a filas **manuais** em `RouteNew` (ingestão) e `assign_queue` (fluxo); (b) ligava a recuperação, pela varredura, de conversa manual nunca vista pelo motor, limitada por `OMNIRA_ROUTING_ENGINE_SINCE`; (c) liberava `least_loaded` na API; (d) ligava timers, avisos, destino `flow` e `apply_overflow` do fluxo. Fora da flag e intocados: assumir para si (`ClaimUnassigned`), atribuição/transferência manual (`assign.go`, `RouteToQueue` — já mandava o job sempre), transferência pelo CRM (`conversationcontrol`), distribuição do Hub (`internal/hub/distribution`, pools do Hub, trava a linha da conversa e respeita dono/retenção — mecanismo próprio do ADR-0040, não é o legado).
+
+**Paridade (Postgres real, runtime sob RLS):**
+
+| Item | Legado | Motor | Prova |
+|---|---|---|---|
+| Rodízio (nunca atribuído primeiro, depois o mais antigo, desempate por id) | sim | sim | `TestRoundRobinOrderIsTheLegacyRotation` |
+| Fila grande (legado percorria todos; motor tem janela de 2000) | sim | **lacuna corrigida**: a janela segue o rodízio (quem pode receber primeiro, depois o mais antigo) | `TestParityABigQueueRotatesThroughEveryMember` (vermelho antes da correção) |
+| Membro/perfil/`available`/`active` | sim | sim | `TestParityMembershipProfileAndQueueFlagsGateTheAutomaticAssignment` |
+| Capacidade por fila, 0 = sem limite | sim | sim | `TestParityCapacityIsPerQueueAndZeroMeansNoLimit`, `TestQueueCapacityZeroMeansNoLimit` |
+| Presença (flag da empresa; offline pula; backend fora → reentrega; sem Valkey → falha fechada; lotes de 50) | sim | sim | testes de presença migrados para `internal/routing/engine/presence_*` |
+| Reentrega idempotente, histórico `system`, empresa A/B | sim | sim | `TestParityRedeliveryIsIdempotentAndTheHistoryIsTheSystems`, `TestManualClosedAndAssignedConversationsAreLeftAlone` |
+| Retenção por aplicação externa (ADR-0048) | não atribui | não atribui | h4/h5 e `conversationcontrol` agora contra o motor |
+| Grupo (`conversation_kind='group'` ⇔ `wa_group_id`, CHECK 000212) | não atribui | `NO_ACTION`, sem estado/timer | `TestGroupConversationIsLeftAloneByEveryAutomaticPath`; varredura exclui `wa_group_id` |
+| Empresa suspensa | não atribui | não atribui (runner) | `TestRunnerDoesNotRunForASuspendedCompany` |
+| Setores, horários, aviso fora do expediente, transbordo, SLA, Hub como destino, plantão, `least_loaded` | não existia | sim | suítes do motor (§11.3–11.11) |
+| Transferência entre filas | job | job → motor | `TestAConversationSentToAnotherQueueIsDistributedThereByTheEngine` |
+
+Mudança de comportamento esperada (não é regressão): o legado atribuía fora do horário do setor e ignorava a escala do atendente; o motor espera a abertura. Fila sem calendário continua sempre aberta.
+
+**O que saiu:** `AssignRoundRobin` legado e variante por presença (`routing/adapters/postgres.go`, só o claim ficou), `RoutingEngineEnabled/Since` (config, compose), `WithEngineRouting/WithEngineSince`, `LeastLoadedEnabled`; testes que só comparavam legado × motor (`TestLegacyAndEngineWorkersShareTheLastSlotOfAnAgent`, subteste legado de grupos). `wired_to_router` passa a `true`.
+
+**Conversas antigas abertas (sem perda de atribuição):** produtores (`RouteNew`, `assign_queue`) dão job e `routing_retry_at` a **todo** modo de fila. Esse `routing_retry_at` substitui o `SINCE`: a varredura recupera conversa de fila manual nunca vista pelo motor **só se** foi entregue ao motor por um produtor (`routing_retry_at` preenchido); as anteriores ao motor têm `NULL` e não são puxadas (mantém a ordem do dono de 2026-10-13). Elas entram no motor no próximo evento de roteamento (transferência, liberação, fluxo). O motor nunca reatribui quem já tem dono (`already_assigned`, sem histórico novo) — `TestParityLegacyEraConversationsAreAssumedOnTheirNextEventWithoutLosingAnything`, `TestRetrigger_ManualQueue_*`. Em produção, como a flag está ligada desde 2026-10-13 12:50Z, "routing_retry_at preenchido" coincide com o `SINCE` atual. Sem migration.
+
+**Risco residual:** fila com mais de 2000 membros **todos offline/indisponíveis na janela** ainda pode deixar quem está fora da janela esperando (antes do corte, a ordenação põe primeiro quem pode receber pelo banco; presença não entra na ordenação). Remover `OMNIRA_ROUTING_ENGINE_*` do `.env` de produção na implantação (variável sobrando é ignorada).
+
 ## 12. Decisões que precisam do dono (padrão adotado até resposta)
 1. **Feriados:** cadastro manual por tenant (padrão) ou importação de calendário nacional.
 2. **Fuso padrão do tenant:** `America/Manaus`, editável por calendário.

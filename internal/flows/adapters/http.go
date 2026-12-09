@@ -39,6 +39,9 @@ type Handler struct {
 	cp   *application.ControlPlane
 	ts   *application.TemplateService
 	runs ports.RunReader
+	// HTTP node destinations (ADR-0019 addendum)
+	destCipher Encrypter
+	audit      ports.Auditor
 }
 
 // WithRuns enables the runs, timeline and analytics endpoints.
@@ -667,6 +670,9 @@ func (h *Handler) Routes(mux Registrar, wrap func(http.HandlerFunc) http.Handler
 	mux.Handle("POST "+base+"/{flow_id}/versions/{version}/activate", wrap(h.Activate))
 	mux.Handle("POST "+base+"/{flow_id}/archive", wrap(h.Archive))
 	mux.Handle("GET /api/v1/tenants/{tenant_id}/flow-node-types", wrap(h.NodeTypes))
+	mux.Handle("GET /api/v1/tenants/{tenant_id}/flow-http-destinations", wrap(h.ListHTTPDestinations))
+	mux.Handle("POST /api/v1/tenants/{tenant_id}/flow-http-destinations", wrap(h.CreateHTTPDestination))
+	mux.Handle("PATCH /api/v1/tenants/{tenant_id}/flow-http-destinations/{destination_id}", wrap(h.UpdateHTTPDestination))
 	mux.Handle("GET "+base+"/{flow_id}/analytics", wrap(h.FlowAnalytics))
 	mux.Handle("GET /api/v1/tenants/{tenant_id}/flow-runs", wrap(h.ListRuns))
 	mux.Handle("GET /api/v1/tenants/{tenant_id}/flow-runs/{run_id}", wrap(h.GetRun))

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useMutation, useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
 import { Badge, Button, ConfirmDialog, Icon } from '../primitives'
 import { GroupCopilot } from './GroupCopilot'
@@ -47,6 +48,17 @@ export function GroupThread({ group, canManage, onBack }: Props) {
   const [openingAttendance, setOpeningAttendance] = useState(false)
   const access = useAccess()
   const canOpenAttendance = access.can('conversation.claim')
+  const navigate = useNavigate()
+
+  // ADR-0062: the group as a channel of the normal inbox (queue, owner, finalize). Opening is idempotent.
+  const openAttendance = useMutation({
+    mutationFn: () => groupsAPI.openAttendance(group.id),
+    onSuccess: (a) => {
+      void queryClient.invalidateQueries({ queryKey: ['groups-list', tenantId] })
+      navigate(`/inbox?conversation_id=${encodeURIComponent(a.conversation_id)}`)
+    },
+    onError: (err) => setError(groupErrorMessage(err)),
+  })
 
   const setPurpose = useMutation({
     mutationFn: (purpose: GroupPurpose) => groupsAPI.setPurpose(group.id, purpose),
@@ -181,8 +193,24 @@ export function GroupThread({ group, canManage, onBack }: Props) {
               </label>
             )
           })()}
-          {/* ADR-0061 Decisão 2: a única forma de um grupo ganhar fila/SLA — clique explícito do agente. */}
-          {canOpenAttendance && (
+          {group.attendance_available && group.open_conversation_id && (
+            <Button size="sm" variant="secondary" onClick={() => navigate(`/inbox?conversation_id=${encodeURIComponent(group.open_conversation_id!)}`)}>
+              Ver atendimento
+            </Button>
+          )}
+          {group.attendance_available && !group.open_conversation_id && canManage && (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => openAttendance.mutate()}
+              disabled={openAttendance.isPending || !group.enabled}
+              title={group.enabled ? 'Coloca o grupo na caixa de conversas, com fila e responsável' : 'Ative a leitura do grupo para atendê-lo'}
+            >
+              Abrir atendimento
+            </Button>
+          )}
+          {/* ADR-0061 (Comunidades) Decisão 2: com o atendimento de grupo-conversa indisponível, a única forma de um grupo ganhar fila/SLA é o clique explícito do agente, nomeando uma pessoa. */}
+          {canOpenAttendance && !group.attendance_available && (
             <Button size="sm" variant="secondary" onClick={() => setOpeningAttendance(true)}>
               Abrir atendimento
             </Button>
@@ -330,7 +358,7 @@ export function GroupThread({ group, canManage, onBack }: Props) {
           onClose={() => setEditingParticipant(null)}
         />
       )}
-      {canOpenAttendance && (
+      {canOpenAttendance && !group.attendance_available && (
         <OpenAttendanceModal groupId={group.id} groupName={group.name} open={openingAttendance} onClose={() => setOpeningAttendance(false)} />
       )}
     </div>

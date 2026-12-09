@@ -5,6 +5,7 @@ import HubAccessPage from '../pages/HubAccessPage'
 import HubManagedPage, { HubManagedChannelsRoute } from '../pages/HubManagedPage'
 import HubGroupOrganizerPage from '../pages/HubGroupOrganizerPage'
 import PlatformReleasesPage from '../pages/PlatformReleasesPage'
+import PlatformAIBudgetPage from '../pages/PlatformAIBudgetPage'
 import AdminShell from './AdminShell'
 import { useMyHubs } from '../hooks/useMyHubs'
 import { usePlatformOperator } from '../hooks/usePlatformOperator'
@@ -35,6 +36,7 @@ export function AdminRoutes() {
         <Route path="/instancias/:hubId/:tenantId/canais/whatsapp/new" element={<HubManagedChannelsRoute wizard />} />
         <Route path="/grupos" element={<HubGroupOrganizerPage />} />
         <Route path="/plataforma" element={<PlatformReleasesPage />} />
+        <Route path="/consumo-ia" element={<PlatformAIBudgetPage />} />
         <Route path="*" element={<Navigate to="/acessos" replace />} />
       </Route>
     </Routes>

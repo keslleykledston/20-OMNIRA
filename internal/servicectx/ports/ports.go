@@ -18,6 +18,14 @@ type ConversationFacts struct {
 	Kind       string
 	AssignedTo *uuid.UUID
 	Channel    string // provider of the line (whatsapp, ...), "" when unknown
+	// GroupAccountID is, for a WhatsApp group's conversation (Kind "group", ADR-0062), the customer account the group is linked to by an
+	// administrator (wa_groups.account_id, group.manage). nil for any other conversation, an unlinked group or a group row the caller cannot read.
+	GroupAccountID *uuid.UUID
+	// GroupID is conversations.wa_group_id (the conversation row the caller reads under RLS), and GroupReadable says whether the caller can read the
+	// wa_groups ROW itself. A group conversation whose row is not readable has a company nobody can tell: GroupAccountID nil there means "unknown", never
+	// "no company", so a change of company on it is refused (fail closed).
+	GroupID       *uuid.UUID
+	GroupReadable bool
 }
 
 // Receipt scopes (one per kind of record that takes an Idempotency-Key).
@@ -243,6 +251,9 @@ type CaseRepository interface {
 	// LockCase reads FOR UPDATE. GetCase is the plain read.
 	LockCase(ctx context.Context, id uuid.UUID) (*domain.Case, error)
 	GetCase(ctx context.Context, id uuid.UUID) (*domain.Case, error)
+	// CaseIsGroup: the case belongs to a WhatsApp group's attendance (its origin session or any linked session is a group's; 000212
+	// service_case_is_group). A group's demands never name a contact.
+	CaseIsGroup(ctx context.Context, id uuid.UUID) (bool, error)
 	ListCases(ctx context.Context, f CaseFilter) ([]domain.Case, string, error)
 	InsertCase(ctx context.Context, c *domain.Case) error
 	UpdateCase(ctx context.Context, c *domain.Case, expectedVersion int) error

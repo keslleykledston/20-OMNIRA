@@ -1,11 +1,12 @@
 package adapters
 
 import (
+	"github.com/omnira/omnira/internal/aiusage/platformai"
 	"os"
 	"strings"
 	"time"
 
-	aiadapters "github.com/omnira/omnira/internal/ai/adapters"
+	"github.com/omnira/omnira/internal/aiusage"
 	"github.com/omnira/omnira/internal/intelligence/application"
 	"github.com/omnira/omnira/internal/intelligence/ports"
 	"github.com/omnira/omnira/internal/platform/config"
@@ -15,9 +16,12 @@ import (
 // global AI switch). Each task may use its own model: OMNIRA_AI_MODEL_TOPIC_CLASSIFY, OMNIRA_AI_MODEL_TOPIC_SUMMARY and OMNIRA_AI_MODEL_COPILOT
 // override OMNIRA_AI_MODEL (a small model to classify, a better one to summarize). When AI is not ready the router is
 // empty: every task is simply unavailable, never a half-configured attempt that fails at request time.
-func NewModelRouterFromConfig(cfg *config.Config) *application.ModelRouter {
+//
+// Every route is built by platformai.PlatformGenerator, i.e. behind the platform AI budget guard; without a guard the router
+// is empty (no unguarded platform AI).
+func NewModelRouterFromConfig(cfg *config.Config, guard *aiusage.Guard) *application.ModelRouter {
 	router := application.NewModelRouter()
-	if cfg == nil || !cfg.AIReady() {
+	if cfg == nil || !cfg.AIReady() || guard == nil {
 		return router
 	}
 	timeout := time.Duration(cfg.AITimeoutSeconds) * time.Second
@@ -26,7 +30,7 @@ func NewModelRouterFromConfig(cfg *config.Config) *application.ModelRouter {
 		if model == "" {
 			model = cfg.AIModel
 		}
-		gen, err := aiadapters.NewTextGenerator(cfg.AIProvider, cfg.AIAPIKey, model, timeout)
+		gen, err := platformai.PlatformGenerator(guard, cfg.AIProvider, cfg.AIAPIKey, model, timeout)
 		if err != nil {
 			return
 		}
@@ -47,8 +51,8 @@ func NewModelRouterFromConfig(cfg *config.Config) *application.ModelRouter {
 }
 
 // NewTopicSummarizerFromConfig is the summary task of the router as a TopicSummarizer (nil when unavailable).
-func NewTopicSummarizerFromConfig(cfg *config.Config) ports.TopicSummarizer {
-	r, err := NewModelRouterFromConfig(cfg).Route(application.TaskTopicSummary)
+func NewTopicSummarizerFromConfig(cfg *config.Config, guard *aiusage.Guard) ports.TopicSummarizer {
+	r, err := NewModelRouterFromConfig(cfg, guard).Route(application.TaskTopicSummary)
 	if err != nil {
 		return nil
 	}

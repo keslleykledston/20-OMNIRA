@@ -44,9 +44,9 @@ func TestEndToEndFromIngestToTheClosedNoticeOnAManualSector(t *testing.T) {
 	e.exec(t, `INSERT INTO memberships (tenant_id, user_id, role_id, status) VALUES ($1,$2,$3,'active')`, a, user, role)
 
 	conv := e.conversation(t, a, nil) // arrives with no queue, exactly like a new inbound conversation
-	route := func(engineOn bool) {
+	route := func() {
 		t.Helper()
-		store := inboxadapters.NewPostgresInboundStore(e.app).WithEngineRouting(engineOn)
+		store := inboxadapters.NewPostgresInboundStore(e.app)
 		if err := platformdb.WithTenantSession(e.ctx, e.app, user, false, func(ctx context.Context) error {
 			tc, err := tenancydomain.NewTenantContext(a, user, tenancydomain.AccessSourceDirect)
 			if err != nil {
@@ -57,10 +57,10 @@ func TestEndToEndFromIngestToTheClosedNoticeOnAManualSector(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	route(true)
+	route()
 	var raw []byte
 	if err := e.seed.QueryRow(e.ctx, `SELECT json_build_object('aggregate_id', aggregate_id, 'payload', payload)::text::bytea FROM outbox_events WHERE event_type='job.routing.assign.v1' AND aggregate_id=$1`, conv.String()).Scan(&raw); err != nil {
-		t.Fatalf("ingest must leave the durable routing job for a manual queue when the engine is on: %v", err)
+		t.Fatalf("ingest must leave the durable routing job for a manual queue: %v", err)
 	}
 	if !json.Valid(raw) {
 		t.Fatalf("job envelope: %s", raw)

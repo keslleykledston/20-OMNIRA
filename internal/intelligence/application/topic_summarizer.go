@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/google/uuid"
+
 	aiports "github.com/omnira/omnira/internal/ai/ports"
 	"github.com/omnira/omnira/internal/intelligence/domain"
 	"github.com/omnira/omnira/internal/intelligence/ports"
+	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 )
 
 // TopicSummaryPromptVersion is stored with every machine summary so a change of recipe is traceable.
@@ -66,10 +69,11 @@ func (s *AITopicSummarizer) SummarizeTopic(ctx context.Context, in domain.TopicC
 	}
 	r := in.Render(hex.EncodeToString(nonce))
 	input := "DADOS CONFIÁVEIS DO SISTEMA\n" + r.Trusted + "\n" + r.Untrusted
-	resp, err := s.generator.Generate(ctx, aiports.GenerateRequest{Instructions: topicSummaryInstructions, Input: input, MaxOutputTokens: s.maxOutputTokens})
+	resp, err := s.generator.Generate(ctx, aiports.GenerateRequest{Instructions: topicSummaryInstructions, Input: input, MaxOutputTokens: s.maxOutputTokens,
+		TenantID: tenantOf(ctx), Feature: string(TaskTopicSummary)})
 	if err != nil {
 		// Provider and model are returned with the error so the failed call can still be accounted
-		return ports.SummaryResult{Provider: s.provider, Model: s.model}, fmt.Errorf("%w: %v", ports.ErrSummarizerUnavailable, err)
+		return ports.SummaryResult{Provider: s.provider, Model: s.model}, fmt.Errorf("%w: %w", ports.ErrSummarizerUnavailable, err)
 	}
 	structured, _ := json.Marshal(map[string]any{"truncated": r.Truncated, "included_messages": len(in.RecentMessages) + len(in.RelevantMessages)})
 	return ports.SummaryResult{Text: resp.OutputText, StructuredContext: structured, Provider: s.provider, Model: s.model, PromptVersion: TopicSummaryPromptVersion, InputTokens: resp.InputTokens, OutputTokens: resp.OutputTokens}, nil
@@ -77,3 +81,12 @@ func (s *AITopicSummarizer) SummarizeTopic(ctx context.Context, in domain.TopicC
 
 // ErrNothingToSummarize: the topic has no message yet; no model is called.
 var ErrNothingToSummarize = errors.New("intelligence: nothing to summarize")
+
+// tenantOf attributes a summary call to the tenant of the caller's context (every caller of the summary service runs in one);
+// without it the budget guard refuses the call.
+func tenantOf(ctx context.Context) uuid.UUID {
+	if tc, err := tenancydomain.FromContext(ctx); err == nil && tc != nil {
+		return tc.TenantID
+	}
+	return uuid.Nil
+}

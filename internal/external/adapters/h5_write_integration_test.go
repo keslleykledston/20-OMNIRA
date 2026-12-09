@@ -25,7 +25,7 @@ import (
 	messagesadapters "github.com/omnira/omnira/internal/messages/adapters"
 	messagesapp "github.com/omnira/omnira/internal/messages/application"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
-	routingadapters "github.com/omnira/omnira/internal/routing/adapters"
+	routingengine "github.com/omnira/omnira/internal/routing/engine"
 )
 
 // ADR-0048 H5: the coordinated write commands. Real PostgreSQL as omnira_app, the real HTTP handlers, the real control service, sender and attendance service.
@@ -75,13 +75,13 @@ func (e *env) writeAPI(opts ...func(*adapters.WriteDeps)) {
 	post("notes", domain.ScopeMessageNote, w.Note())
 	post("finalize", domain.ScopeConversationFinalize, w.Finalize())
 	post("heartbeat", domain.ScopeConversationClaim, w.Heartbeat())
-	buffer := messagesadapters.UploadBuffer(func() bool { return deps.Media != nil }, func(r *http.Request) (uuid.UUID, bool) {
+	buffer := messagesadapters.UploadBufferRefusing(func() bool { return deps.Media != nil }, func(r *http.Request) (uuid.UUID, bool) {
 		p, ok := adapters.PrincipalFrom(r.Context())
 		if !ok || p == nil {
 			return uuid.Nil, false
 		}
 		return p.InstallationID, true
-	})
+	}, adapters.UploadRefusal)
 	post("attachments", domain.ScopeMessageSend, buffer(w.UploadAttachment(func(ctx context.Context) (string, string, []byte, bool) {
 		return messagesadapters.UploadedFileFromContext(ctx)
 	})))
@@ -794,7 +794,7 @@ func TestWriteRacesWithWorkspaceRoutingTransferAndClose(t *testing.T) {
 	q := e.queue(tn)
 	e.exec(`UPDATE queues SET mode='round_robin' WHERE id=$1`, q)
 	agent := e.agentInQueue(tn, q)
-	rr := routingadapters.NewPostgresAssignmentRepository(e.app, nil)
+	rr := routingengine.NewRepository(e.app, nil)
 	var mu sync.Mutex
 	const rounds = 25
 

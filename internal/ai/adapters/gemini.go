@@ -151,38 +151,9 @@ func (g *GeminiGenerator) Generate(ctx context.Context, req ports.GenerateReques
 	if err != nil {
 		return ports.GenerateResponse{}, fmt.Errorf("%w: encode request: %v", ErrProviderMalformedResponse, err)
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, g.baseURL+"/v1beta/models/"+g.model+":generateContent", bytes.NewReader(body))
+	respBody, err := g.post(ctx, body)
 	if err != nil {
-		return ports.GenerateResponse{}, fmt.Errorf("%w: build request: %v", ErrProviderMalformedResponse, err)
-	}
-	httpReq.Header.Set("x-goog-api-key", g.apiKey)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	res, err := g.client.Do(httpReq)
-	if err != nil {
-		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
-			return ports.GenerateResponse{}, ErrProviderTimeout
-		}
-		// the text of a net/http error may carry the URL, never a header; still, only the cause is wrapped
-		return ports.GenerateResponse{}, fmt.Errorf("%w: %v", ErrProviderUnavailable, errors.Unwrap(err))
-	}
-	defer res.Body.Close()
-	respBody, err := io.ReadAll(io.LimitReader(res.Body, geminiMaxBody))
-	if err != nil {
-		return ports.GenerateResponse{}, fmt.Errorf("%w: read response", ErrProviderUnavailable)
-	}
-
-	switch {
-	case res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden:
-		return ports.GenerateResponse{}, ErrProviderUnauthorized
-	case res.StatusCode == http.StatusTooManyRequests:
-		return ports.GenerateResponse{}, ErrProviderRateLimited
-	case res.StatusCode == http.StatusRequestTimeout || res.StatusCode == http.StatusGatewayTimeout:
-		return ports.GenerateResponse{}, ErrProviderTimeout
-	case res.StatusCode >= 500:
-		return ports.GenerateResponse{}, ErrProviderUnavailable
-	case res.StatusCode != http.StatusOK:
-		return ports.GenerateResponse{}, fmt.Errorf("%w: status %d", ErrProviderMalformedResponse, res.StatusCode)
+		return ports.GenerateResponse{}, err
 	}
 
 	var parsed geminiTextResponse
@@ -214,4 +185,66 @@ func (g *GeminiGenerator) Generate(ctx context.Context, req ports.GenerateReques
 	}
 	out.OutputText = text
 	return out, nil
+}
+
+// post sends one generateContent body and returns the raw 200 response, with every transport failure already mapped to the
+// provider-neutral errors. Shared by Generate and Chat so both keep the same key handling, no-redirect, no-retry and 4 MB cap.
+func (g *GeminiGenerator) post(ctx context.Context, body []byte) ([]byte, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, g.baseURL+"/v1beta/models/"+g.model+":generateContent", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("%w: build request: %v", ErrProviderMalformedResponse, err)
+	}
+	httpReq.Header.Set("x-goog-api-key", g.apiKey)
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	res, err := g.client.Do(httpReq)
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+			return nil, ErrProviderTimeout
+		}
+		// the text of a net/http error may carry the URL, never a header; still, only the cause is wrapped
+		return nil, fmt.Errorf("%w: %v", ErrProviderUnavailable, errors.Unwrap(err))
+	}
+	defer res.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(res.Body, geminiMaxBody))
+	if err != nil {
+		return nil, fmt.Errorf("%w: read response", ErrProviderUnavailable)
+	}
+
+	switch {
+	case res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden:
+		return nil, ErrProviderUnauthorized
+	case res.StatusCode == http.StatusTooManyRequests:
+		return nil, ErrProviderRateLimited
+	case res.StatusCode == http.StatusRequestTimeout || res.StatusCode == http.StatusGatewayTimeout:
+		return nil, ErrProviderTimeout
+	case res.StatusCode >= 500:
+		return nil, ErrProviderUnavailable
+	case res.StatusCode == http.StatusBadRequest && geminiKeyRejected(respBody):
+		// the Gemini API answers an invalid or revoked key with 400 + API_KEY_INVALID (not 401/403): found by the live homologation
+		return nil, ErrProviderUnauthorized
+	case res.StatusCode != http.StatusOK:
+		return nil, fmt.Errorf("%w: status %d", ErrProviderMalformedResponse, res.StatusCode)
+	}
+	return respBody, nil
+}
+
+// geminiKeyRejected reports whether a 400 body is the provider refusing the API key. Only the machine reason is read; the body is never logged.
+func geminiKeyRejected(body []byte) bool {
+	var e struct {
+		Error struct {
+			Details []struct {
+				Reason string `json:"reason"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &e) != nil {
+		return false
+	}
+	for _, d := range e.Error.Details {
+		if d.Reason == "API_KEY_INVALID" {
+			return true
+		}
+	}
+	return false
 }

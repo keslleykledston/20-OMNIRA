@@ -8,6 +8,7 @@ import (
 	"log"
 	"mime/multipart"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -72,31 +73,48 @@ func (h *SendHandler) BufferUpload(next http.Handler) http.Handler {
 	return bufferUpload(next, func() bool { return h.att != nil }, func() *uploadLimiter { return h.limiter }, func() chan struct{} { return h.slots }, func(r *http.Request) (uuid.UUID, bool) {
 		principal, err := authn.FromContext(r.Context())
 		return principal.UserID, err == nil
-	})
+	}, plainRefusal)
 }
 
 // UploadBuffer is BufferUpload for a caller that is not a signed-in person (an external application, ADR-0048): ownerOf names who the rate limit counts, the way
 // the person's id does for an operator. It has its own limiter and its own upload slots, so a busy integration cannot starve the operators' composer (nor the reverse).
 func UploadBuffer(enabled func() bool, ownerOf func(*http.Request) (uuid.UUID, bool)) func(http.Handler) http.Handler {
+	return UploadBufferRefusing(enabled, ownerOf, plainRefusal)
+}
+
+// Refusal says how the buffer answers when it stops a request before the handler: the HTTP status, a stable code and a fixed sentence. The workspace answers
+// plain text (plainRefusal); an API with its own error document (the external API: RFC 9457 problem+json, ADR-0048) passes its own. retryAfter is the number of
+// seconds a client should wait (0 = none to give).
+type Refusal func(w http.ResponseWriter, r *http.Request, status int, code, detail string, retryAfter int)
+
+func plainRefusal(w http.ResponseWriter, _ *http.Request, status int, _ string, detail string, retryAfter int) {
+	if retryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+	}
+	http.Error(w, detail, status)
+}
+
+// UploadBufferRefusing is UploadBuffer with the caller's own way of refusing (same limits, same slots, same statuses).
+func UploadBufferRefusing(enabled func() bool, ownerOf func(*http.Request) (uuid.UUID, bool), refuse Refusal) func(http.Handler) http.Handler {
 	limiter, slots := newUploadLimiter(20, time.Minute), make(chan struct{}, maxConcurrentUploads)
 	return func(next http.Handler) http.Handler {
-		return bufferUpload(next, enabled, func() *uploadLimiter { return limiter }, func() chan struct{} { return slots }, ownerOf)
+		return bufferUpload(next, enabled, func() *uploadLimiter { return limiter }, func() chan struct{} { return slots }, ownerOf, refuse)
 	}
 }
 
-func bufferUpload(next http.Handler, enabled func() bool, limiterOf func() *uploadLimiter, slotsOf func() chan struct{}, ownerOf func(*http.Request) (uuid.UUID, bool)) http.Handler {
+func bufferUpload(next http.Handler, enabled func() bool, limiterOf func() *uploadLimiter, slotsOf func() chan struct{}, ownerOf func(*http.Request) (uuid.UUID, bool), refuse Refusal) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !enabled() {
-			http.Error(w, "outbound media is not enabled", http.StatusNotImplemented)
+			refuse(w, r, http.StatusNotImplemented, "media_not_enabled", "outbound media is not enabled", 0)
 			return
 		}
 		owner, ok := ownerOf(r)
 		if !ok {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			refuse(w, r, http.StatusUnauthorized, "unauthenticated", "unauthorized", 0)
 			return
 		}
 		if !limiterOf().allow(owner) {
-			http.Error(w, "too many uploads, wait a moment", http.StatusTooManyRequests)
+			refuse(w, r, http.StatusTooManyRequests, "upload_rate", "too many uploads, wait a moment", 10)
 			return
 		}
 		slots := slotsOf() // captured: SetUploadSlots must not change the channel this request releases
@@ -104,8 +122,7 @@ func bufferUpload(next http.Handler, enabled func() bool, limiterOf func() *uplo
 		case slots <- struct{}{}:
 			defer func() { <-slots }()
 		default:
-			w.Header().Set("Retry-After", "3")
-			http.Error(w, "the server is busy with other uploads, try again in a moment", http.StatusServiceUnavailable)
+			refuse(w, r, http.StatusServiceUnavailable, "unavailable", "the server is busy with other uploads, try again in a moment", 3)
 			return
 		}
 		rc := http.NewResponseController(w)
@@ -115,7 +132,7 @@ func bufferUpload(next http.Handler, enabled func() bool, limiterOf func() *uplo
 		r.Body = http.MaxBytesReader(w, r.Body, mediadomain.MaxOutboundBytes+(1<<20))
 		mr, err := r.MultipartReader()
 		if err != nil {
-			http.Error(w, "multipart/form-data with a \"file\" part is required", http.StatusBadRequest)
+			refuse(w, r, http.StatusBadRequest, "invalid_request", "multipart/form-data with a \"file\" part is required", 0)
 			return
 		}
 		var part *multipart.Part
@@ -125,7 +142,7 @@ func bufferUpload(next http.Handler, enabled func() bool, limiterOf func() *uplo
 				break
 			}
 			if err != nil {
-				http.Error(w, "invalid or oversized upload", http.StatusRequestEntityTooLarge)
+				refuse(w, r, http.StatusRequestEntityTooLarge, "file_too_large", "invalid or oversized upload", 0)
 				return
 			}
 			if p.FormName() == "file" {
@@ -135,16 +152,16 @@ func bufferUpload(next http.Handler, enabled func() bool, limiterOf func() *uplo
 			_ = p.Close()
 		}
 		if part == nil {
-			http.Error(w, "a \"file\" part is required", http.StatusBadRequest)
+			refuse(w, r, http.StatusBadRequest, "invalid_request", "a \"file\" part is required", 0)
 			return
 		}
 		data, err := io.ReadAll(io.LimitReader(part, mediadomain.MaxOutboundBytes+1))
 		if err != nil {
-			http.Error(w, "invalid or oversized upload", http.StatusRequestEntityTooLarge)
+			refuse(w, r, http.StatusRequestEntityTooLarge, "file_too_large", "invalid or oversized upload", 0)
 			return
 		}
 		if len(data) > mediadomain.MaxOutboundBytes {
-			http.Error(w, "file too large (limit 16 MiB)", http.StatusRequestEntityTooLarge)
+			refuse(w, r, http.StatusRequestEntityTooLarge, "file_too_large", "file too large (limit 16 MiB)", 0)
 			return
 		}
 		_ = rc.SetReadDeadline(time.Time{})

@@ -159,6 +159,10 @@ export function ManageGroupsModal({ open, onClose }: Props) {
               </div>
               <div className="flex flex-shrink-0 items-center gap-2">
                 {g.enabled && <StatusBadge status="success" size="sm">Lendo</StatusBadge>}
+                {!g.enabled && g.reading_state === 'pending' && g.group_id && (
+                  <StatusBadge status="warning" size="sm">Aguardando classificação</StatusBadge>
+                )}
+                {!g.enabled && g.reading_state === 'excluded' && <StatusBadge status="default" size="sm">Excluído</StatusBadge>}
                 <Button
                   size="sm"
                   variant={g.enabled ? 'secondary' : 'primary'}

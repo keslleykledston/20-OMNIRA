@@ -207,3 +207,30 @@ Pergunta do ADR §5: os handlers de canal/integração dependem só do `TenantCo
 - A equipe **não concede acesso**: só escolhe entre quem já tem.
 - **Auditoria (§6, tela 6):** aba **Auditoria** do painel (`GET /hubs/{hub}/audit`): só administrador do Hub; só mudanças de configuração das instâncias **deste** Hub (acessos, delegação, equipes, conexões, situação) — nunca mensagens/atendimentos nem outro Hub; cada evento leva uma lista **branca** de fatos, jamais o registro cru.
 - **Fora desta entrega:** habilidades (`skills`), filtro por presença, SLA por equipe, reatribuição por administrador, tela "Equipe do Hub" separada (a matriz de agentes já cobre quem é do Hub e com que papel).
+
+## Adendo 2026-12-08 — primeiro administrador e desligar pessoa (auditoria AUTH-ONBOARDING)
+
+- **Primeiro administrador sempre por convite:** `POST /hubs/{hub}/companies` com `initial_admin_email` cria um convite `tenant_admin`
+  marcado `first_admin` pelo mesmo fluxo da Equipe (token, 72 h, senha temporária, conta preparada no Keycloak — ADR-0046 —, e-mail,
+  auditoria) em nome do operador, **tenha o e-mail conta ou não** (revisão Codex: a promoção direta de conta existente não exigia e-mail
+  verificado e criava oráculo por tempo; o aceite exige `email_verified` do IdP e o trabalho é o mesmo nos dois casos). Resposta única
+  (`"initial_admin": "requested"`). `POST /hubs/{hub}/companies/{tenant}/initial-admin` `{"email"}` pede de novo enquanto a empresa não
+  tem administrador. **Um primeiro administrador por empresa:** novo pedido revoga qualquer convite `first_admin` pendente (qualquer
+  e-mail); índice único parcial garante no máximo um pendente; o aceite toma o lock `omnira.tenant-admins:<tenant>` e recusa (409) e
+  revoga o convite se a empresa já tem `tenant_admin` ativo (`first_admin_invitation_taken`, SECURITY DEFINER, só responde a quem lê o
+  convite). No aceite vale a regra da antiga promoção direta, não a do ADR-0039: a pessoa tem de ser a única conta ativa com o
+  e-mail (`first_admin_account_eligible`), mas pode já atuar em outras empresas/Hub (ex.: admin da K3G que administra várias).
+  Migration 000225: a sessão de sistema só insere convite `first_admin`, papel `tenant_admin`, criado por operador de
+  plataforma ativo; a via comum de 000135 ganha `NOT first_admin` (só o plano de controle escreve esse tipo). O down de 000225 é
+  recusado enquanto houver convite `first_admin` pendente. Ordem de locks no aceite: lock da empresa, depois a linha do convite (a
+  mesma ordem do novo pedido).
+  **Risco aceito (Codex, MEDIUM residual):** o tempo de resposta ainda pode variar conforme a conta já exista no Keycloak (preparo do
+  login em `KeycloakLogins.Prepare`). Só o operador de plataforma aciona essa rota, e ele já administra o Keycloak e enxerga as contas
+  por lá; não há o que vazar para ele. Reavaliado 2026-12-08: `authorize` exige `is_platform_operator AND is_hub_admin` e Hub ativo; qualquer outro recebe o mesmo `ErrForbidden` antes de qualquer trabalho; a resposta HTTP é sempre `"initial_admin": "requested"` (o resultado da entrega só vai para a auditoria). Quem pode medir o tempo já tem leitura direta das contas no Keycloak, então atraso artificial não reduz risco real: não adotado. Falha do Keycloak/SMTP não desfaz a empresa (auditado em
+  `platform.company.created.metadata.initial_admin_delivery`).
+- **Desligar pessoa da plataforma:** `POST /api/v1/platform/people/{deactivate,reactivate}` `{"email"}` (só operador de plataforma; 404
+  uniforme para os outros, inclusive `tenant_admin`) e `omnira-hubctl person deactivate|reactivate`. Desligar = `users.status=inactive`
+  + todas as `auth_sessions` e instalações de app (`auth_devices`/`auth_families`, motivo `admin`) revogadas + conta do Keycloak
+  desligada e marcada `omnira_deactivated` (convite nenhum a religa) + `platform.person.deactivated` auditado. Vínculos ficam; reativar
+  religa só o que o OMNIRA desligou. O operador não desliga a si mesmo nem outro operador ativo (revogue antes com o hubctl). O recheck de
+  SSE (`ValidateSession`) passou a olhar `session_account_active` como a requisição comum já olhava.

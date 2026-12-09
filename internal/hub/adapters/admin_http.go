@@ -30,6 +30,12 @@ func NewAdminHandler(pool *pgxpool.Pool) *AdminHandler {
 	return &AdminHandler{pool: pool, svc: companies.New(pool)}
 }
 
+// WithFirstAdminInviter lets a new company's first administrator be somebody with no account yet (a tenant_admin invitation by e-mail).
+func (h *AdminHandler) WithFirstAdminInviter(i companies.FirstAdminInviter) *AdminHandler {
+	h.svc.WithFirstAdminInviter(i)
+	return h
+}
+
 // scope = requestScope + "is an active operator and admin of this hub", asked in the caller's own session.
 func (h *AdminHandler) scope(w http.ResponseWriter, r *http.Request) (operator, hub uuid.UUID, ok bool) {
 	operator, hub, ok = requestScope(w, r)
@@ -129,6 +135,11 @@ type updateCompanyRequest struct {
 	Capabilities map[string]bool `json:"capabilities"`
 	// ManagementScopes: absent = unchanged; [] = withdraw every delegation (ADR-0038 phase 3)
 	ManagementScopes *[]string `json:"management_scopes"`
+	// QueueScope (migration 000219): absent = unchanged; {"mode":"all"} | {"mode":"none"} | {"mode":"listed","queue_ids":[...]}
+	QueueScope *struct {
+		Mode     string      `json:"mode"`
+		QueueIDs []uuid.UUID `json:"queue_ids"`
+	} `json:"queue_scope"`
 }
 
 func (h *AdminHandler) UpdateCompany(w http.ResponseWriter, r *http.Request) {
@@ -145,10 +156,40 @@ func (h *AdminHandler) UpdateCompany(w http.ResponseWriter, r *http.Request) {
 	if !decodeWrite(w, r, &body) {
 		return
 	}
-	co, err := h.svc.Update(r.Context(), operator, hub, tenant, companies.UpdateInput{Status: body.Status, Capabilities: body.Capabilities, ManagementScopes: body.ManagementScopes})
+	in := companies.UpdateInput{Status: body.Status, Capabilities: body.Capabilities, ManagementScopes: body.ManagementScopes}
+	if body.QueueScope != nil {
+		in.QueueScope = &companies.QueueScopeInput{Mode: body.QueueScope.Mode, QueueIDs: body.QueueScope.QueueIDs}
+	}
+	co, err := h.svc.Update(r.Context(), operator, hub, tenant, in)
 	if err != nil {
 		writeAdminError(w, err)
 		return
 	}
 	writeJSON(w, co)
+}
+
+// InviteInitialAdmin — POST /api/v1/hubs/{hub_id}/companies/{tenant_id}/initial-admin {"email": "..."}: names (again) the first
+// administrator of a company that has none yet (an invitation that was not delivered, a mistyped e-mail). The answer is the same whether
+// the e-mail had an account or not.
+func (h *AdminHandler) InviteInitialAdmin(w http.ResponseWriter, r *http.Request) {
+	operator, hub, ok := h.scope(w, r)
+	if !ok {
+		return
+	}
+	tenant, err := uuid.Parse(r.PathValue("tenant_id"))
+	if err != nil || tenant == uuid.Nil {
+		httpError(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	var body struct {
+		Email string `json:"email"`
+	}
+	if !decodeWrite(w, r, &body) {
+		return
+	}
+	if err := h.svc.InviteInitialAdmin(r.Context(), operator, hub, tenant, body.Email); err != nil {
+		writeAdminError(w, err)
+		return
+	}
+	writeJSON(w, map[string]string{"initial_admin": companies.InitialAdminRequested})
 }

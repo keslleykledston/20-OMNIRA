@@ -356,7 +356,7 @@ func TestAccessInvite_RequestValidationAndWhoMayAsk(t *testing.T) {
 	otherHub, foreign := uuid.New(), uuid.New()
 	w.exec(`INSERT INTO service_hubs (id, name) VALUES ($1, 'Other')`, otherHub)
 	w.exec(`INSERT INTO tenants (id, legal_name, status) VALUES ($1, 'Foreign', 'active')`, foreign)
-	w.exec(`INSERT INTO hub_tenant_service_contracts (hub_id, tenant_id, valid_from) VALUES ($1, $2, now() - interval '1 day')`, otherHub, foreign)
+	w.exec(`INSERT INTO hub_tenant_service_contracts (hub_id, tenant_id, valid_from, service_scope) VALUES ($1, $2, now() - interval '1 day', '{"queues":"all"}')`, otherHub, foreign)
 	if code, _ := api.invite(admin, w.e("a"), map[string]string{"tenant_id": foreign.String(), "mode": "read"}); code != 404 {
 		t.Errorf("a company of another hub: %d, want 404", code)
 	}

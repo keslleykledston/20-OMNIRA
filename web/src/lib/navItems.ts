@@ -42,5 +42,5 @@ export const navItems: NavItem[] = [
   // ADR-0048: aplicações externas (CRMs) que usam a API headless. Sempre visível como as outras entradas de administração; o acesso é conferido dentro da página
   // (integration.read / integration.manage) e a própria página explica quando o recurso não está ligado neste ambiente.
   { label: 'Integrações', path: '/settings/integrations/apps', icon: 'plug', group: 'configuracao', alsoActiveOn: '/settings/integrations' },
-  { label: 'Configurações', path: '/settings/general', icon: 'settings', group: 'configuracao' },
+  { label: 'Configurações', path: '/settings/general', icon: 'settings', group: 'configuracao', alsoActiveOn: '/settings/audit,/settings/quick-replies' },
 ]

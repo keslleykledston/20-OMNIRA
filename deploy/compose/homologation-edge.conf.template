@@ -1,0 +1,41 @@
+# TLS edge of the homologation environment (deploy/compose/k3g-homologation.yml). Rendered by the nginx image's envsubst: only the
+# HML_* variables are replaced. Keycloak is exposed through the SAME snippet production uses, so /admin and the master realm are 404 here too.
+upstream omnira_keycloak { server keycloak:8888; }
+
+# anything that is not one of the two names: no certificate is offered
+server {
+  listen ${HML_EDGE_PORT} ssl default_server;
+  ssl_reject_handshake on;
+}
+
+server {
+  listen ${HML_EDGE_PORT} ssl;
+  server_name ${HML_APP_HOST};
+  ssl_certificate     /etc/omnira-hml/tls/server.crt;
+  ssl_certificate_key /etc/omnira-hml/tls/server.key;
+  ssl_protocols TLSv1.2 TLSv1.3;
+  client_max_body_size 25m;
+  # the web container may be recreated with a new address: resolve at request time (same reason as web/nginx.conf)
+  resolver 127.0.0.11 valid=5s ipv6=off;
+  set $web_upstream web:80;
+  location / {
+    proxy_pass http://$web_upstream;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_buffering off;
+    proxy_read_timeout 3600s;
+  }
+}
+
+server {
+  listen ${HML_EDGE_PORT} ssl;
+  server_name ${HML_AUTH_HOST};
+  ssl_certificate     /etc/omnira-hml/tls/server.crt;
+  ssl_certificate_key /etc/omnira-hml/tls/server.key;
+  ssl_protocols TLSv1.2 TLSv1.3;
+  include /etc/nginx/snippets/keycloak-public-locations.conf;
+}

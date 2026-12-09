@@ -459,3 +459,73 @@ export function providerStatusOptions(provider: string | null | undefined): Prov
   if (!provider) return null;
   return PROVIDER_STATUS_OPTIONS[provider] ?? null;
 }
+
+// A note on the CRM ticket of the conversation (POST .../ticket/note). The CRM documents no idempotency for a note, so an answer that does not
+// prove the note was NOT written is 'uncertain' and the screen asks the person to check the ticket in the CRM before sending again. Never retried here.
+export interface AddTicketNoteResponse {
+  outcome: 'sent' | 'replay_sent';
+  attempt_id: string;
+  external_ticket_id: string;
+  followup_id: string;
+  private: boolean;
+  content_chars: number;
+  replayed: boolean;
+}
+
+export type AddTicketNoteResult =
+  | { kind: 'ok'; data: AddTicketNoteResponse }
+  | { kind: 'uncertain'; attemptId?: string } // 409 NOTE_OUTCOME_UNCERTAIN, a 5xx other than 503, or no HTTP answer at all: the request may have reached the CRM (attemptId: the record the CRM can be checked against)
+  | { kind: 'rejected' } // 422 NOTE_REJECTED: the CRM refused it, nothing was written
+  | { kind: 'in_progress' } // 409 NOTE_IN_PROGRESS
+  | { kind: 'duplicate' } // 409 NOTE_DUPLICATE: the same text was just sent
+  | { kind: 'conflict' } // 409 for another reason (no link, reconciliation): nothing was sent
+  | { kind: 'forbidden' }
+  | { kind: 'not_found' }
+  | { kind: 'unavailable' } // 503: nothing was sent
+  | { kind: 'invalid' }; // 400: empty, too long, not text
+
+export async function addConversationTicketNote(params: {
+  conversationId: string;
+  content: string;
+  /** true = internal (only the team), false = public. Always explicit: the server refuses a note that is not classified. */
+  isPrivate: boolean;
+  idempotencyKey: string;
+  target?: DelegatedTarget;
+}): Promise<AddTicketNoteResult> {
+  const { conversationId, content, isPrivate, idempotencyKey, target } = params;
+  try {
+    const res = await axios.post(
+      `${tenantBase(target)}/conversations/${conversationId}/ticket/note`,
+      { content, private: isPrivate },
+      { headers: { ...scopedHeaders(target), 'Idempotency-Key': idempotencyKey, 'Content-Type': 'application/json' } },
+    );
+    return { kind: 'ok', data: res.data };
+  } catch (err: any) {
+    if (isUnauthorized(err)) {
+      handleUnauthorized();
+      return { kind: 'forbidden' };
+    }
+    const status = err?.response?.status;
+    const code = err?.response?.data?.code;
+    switch (status) {
+      case 400:
+        return { kind: 'invalid' };
+      case 403:
+        return { kind: 'forbidden' };
+      case 404:
+        return { kind: 'not_found' };
+      case 409:
+        if (code === 'NOTE_OUTCOME_UNCERTAIN') return { kind: 'uncertain', attemptId: err?.response?.data?.attempt_id };
+        if (code === 'NOTE_IN_PROGRESS') return { kind: 'in_progress' };
+        if (code === 'NOTE_DUPLICATE') return { kind: 'duplicate' };
+        return { kind: 'conflict' };
+      case 422:
+        return { kind: 'rejected' };
+      case 503:
+        return { kind: 'unavailable' };
+      default:
+        // No HTTP answer (the request may have left) or an unexpected 5xx (it may have failed after the CRM got it): uncertain, never "failed".
+        return { kind: 'uncertain' };
+    }
+  }
+}

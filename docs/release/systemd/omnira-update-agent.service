@@ -24,7 +24,7 @@
 #      para a lista completa de OMNIRA_AGENT_*):
 #        OMNIRA_AGENT_INSTALLATION_ID=<id real da instalação>
 #        OMNIRA_AGENT_DATABASE_URL=postgres://<schema owner, nunca omnira_app>@...
-#        OMNIRA_AGENT_COMPOSE_BASE_FILES=docker-compose.yml:docker-compose.prod.yml
+#        OMNIRA_AGENT_COMPOSE_BASE_FILES=docker-compose.yml:deploy/compose/k3g-production.yml   (= COMPOSE_FILE do .env)
 #        OMNIRA_AGENT_COMPOSE_SUDO=true
 #   5. sudoers restrito (NUNCA grupo `docker` — ver NoNewPrivileges abaixo sobre por que este
 #      unit não pode usar o hardening de sandbox mais estrito do projeto, ex.

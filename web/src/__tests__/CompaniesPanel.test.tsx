@@ -87,6 +87,54 @@ describe('CompaniesPanel', () => {
     expect(within(b).queryByRole('link', { name: 'Abrir canais e integrações' })).toBeNull();
   });
 
+  it('shows the queue scope, flags a legacy contract for review, and sends an explicit choice (migration 000219)', async () => {
+    companies = [
+      company('A', { queue_scope: { mode: 'legacy_all', queue_ids: [], needs_review: true } }),
+      company('B', { queue_scope: { mode: 'none', queue_ids: [], needs_review: false } }),
+    ];
+    serve();
+    vi.mocked(axios.patch).mockResolvedValue({ data: company('A') });
+    renderAt(<CompaniesPanel hubId="hub-1" hubName="Hub K3G" />);
+    const a = await screen.findByRole('region', { name: 'Instância Instância A' });
+    expect(within(a).getByRole('status')).toHaveTextContent(/Revisão pendente/);
+    expect(within(a).getByLabelText(/Todas as filas/)).not.toBeChecked();
+    expect(within(a).getByLabelText(/Nenhuma fila/)).not.toBeChecked();
+    const b = screen.getByRole('region', { name: 'Instância Instância B' });
+    expect(within(b).getByLabelText(/Nenhuma fila/)).toBeChecked();
+    expect(within(b).queryByRole('status')).toBeNull();
+    // the review list names only the pending contract, with the hub, the scope and the agents
+    const review = screen.getByRole('region', { name: 'Contratos para revisar' });
+    expect(within(review).getByText('Instância A')).toBeInTheDocument();
+    expect(within(review).queryByText('Instância B')).toBeNull();
+    expect(within(review).getByText('Hub K3G')).toBeInTheDocument();
+    expect(within(review).getByText(/antigo, sem escolha/)).toBeInTheDocument();
+    // choosing is not applying: nothing changes until the operator confirms, and the dialog says the effect
+    await userEvent.click(within(a).getByLabelText(/Todas as filas/));
+    expect(axios.patch).not.toHaveBeenCalled();
+    await userEvent.click(within(a).getByRole('button', { name: 'Confirmar filas' }));
+    expect(await screen.findByText(/inclusive conversas sem fila/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Confirmar' }));
+    await waitFor(() => expect(axios.patch).toHaveBeenCalledTimes(1));
+    expect(String(vi.mocked(axios.patch).mock.calls[0][0])).toMatch(/\/hubs\/hub-1\/companies\/A$/);
+    expect(vi.mocked(axios.patch).mock.calls[0][1]).toEqual({ queue_scope: { mode: 'all' } });
+  });
+
+  it('specific queues: picks the instance\'s own queues and sends them after confirmation', async () => {
+    companies = [company('A', { queue_scope: { mode: 'legacy_all', queue_ids: [], needs_review: true }, queues: [{ id: 'q1', name: 'Financeiro' }, { id: 'q2', name: 'Suporte' }] })];
+    serve();
+    vi.mocked(axios.patch).mockResolvedValue({ data: company('A') });
+    renderAt(<CompaniesPanel hubId="hub-1" />);
+    const a = await screen.findByRole('region', { name: 'Instância Instância A' });
+    await userEvent.click(within(a).getByLabelText(/Filas específicas/));
+    expect(within(a).getByRole('button', { name: 'Confirmar filas' })).toBeDisabled();
+    await userEvent.click(within(a).getByLabelText(/Fila Suporte/));
+    await userEvent.click(within(a).getByRole('button', { name: 'Confirmar filas' }));
+    expect(await screen.findByText(/ver só: Suporte/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Confirmar' }));
+    await waitFor(() => expect(axios.patch).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(axios.patch).mock.calls[0][1]).toEqual({ queue_scope: { mode: 'listed', queue_ids: ['q2'] } });
+  });
+
   it('suspending asks first and says what happens; cancelling changes nothing', async () => {
     renderAt(<CompaniesPanel hubId="hub-1" />);
     const a = await screen.findByRole('region', { name: 'Instância Instância A' });
@@ -153,15 +201,29 @@ describe('CompaniesPanel', () => {
     expect(key(2)).not.toBe(key(0));
   });
 
-  it('shows the server message when the administrator e-mail is not an existing user', async () => {
-    vi.mocked(axios.post).mockRejectedValue({ response: { status: 422, data: 'companies: invalid request: initial_admin_email must match exactly one existing user' } });
+  it('naming a first administrator says an invitation was sent, without telling whether the e-mail had an account', async () => {
+    vi.mocked(axios.post).mockResolvedValue({ data: company('N', { display_name: 'Com Admin', legal_name: 'Com Admin', initial_admin: 'requested' }) });
+    renderAt(<CompaniesPanel hubId="hub-1" />);
+    await screen.findByRole('region', { name: 'Instância Instância A' });
+    await userEvent.click(screen.getByRole('button', { name: 'Nova instância' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Nova instância' });
+    expect(within(dialog).getByText(/A pessoa recebe um convite por e-mail e vira administradora ao aceitar/)).toBeInTheDocument();
+    await userEvent.type(within(dialog).getByLabelText(/Razão social/), 'Com Admin');
+    await userEvent.type(within(dialog).getByLabelText(/primeiro administrador/), 'ninguem@example.test');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Criar instância' }));
+    const notice = await screen.findByText(/Convite de administrador enviado para ninguem@example.test/);
+    expect(notice).toHaveTextContent('passa a administrar a instância ao aceitar')
+  });
+
+  it('a refused administrator e-mail shows the server message', async () => {
+    vi.mocked(axios.post).mockRejectedValue({ response: { status: 422, data: 'companies: invalid request: initial_admin_email is not an e-mail address' } });
     renderAt(<CompaniesPanel hubId="hub-1" />);
     await screen.findByRole('region', { name: 'Instância Instância A' });
     await userEvent.click(screen.getByRole('button', { name: 'Nova instância' }));
     const dialog = await screen.findByRole('dialog', { name: 'Nova instância' });
     await userEvent.type(within(dialog).getByLabelText(/Razão social/), 'Com Admin');
-    await userEvent.type(within(dialog).getByLabelText(/primeiro administrador/), 'ninguem@example.test');
+    await userEvent.type(within(dialog).getByLabelText(/primeiro administrador/), 'x@y');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Criar instância' }));
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('exactly one existing user');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('is not an e-mail address');
   });
 });

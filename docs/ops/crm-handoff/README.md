@@ -1,6 +1,6 @@
 # OMNIRA como motor do CRM: pacote para a equipe do CRM
 
-Versão do pacote: 2026-10-18. Contrato: `omnira-external-v1.yaml` (OpenAPI 3.0, é a fonte da verdade; este guia explica como usá-lo).
+Versão do pacote: 2026-10-18. Contrato: `omnira-external-v1.yaml` (OpenAPI 3.0, é a fonte da verdade; este guia explica como usá-lo). Exemplos reais de requisição e resposta (curl + corpo, inclusive todos os erros): `EXEMPLOS-API-EXTERNA.md`.
 
 ## 1. O que muda para o CRM
 
@@ -96,7 +96,7 @@ Rotas (todas `POST /external/conversations/{id}/...`):
 |---|---|---|
 | `401 unauthenticated` | credencial inválida, expirada, suspensa ou revogada (a causa nunca é dita) | pare e avise o operador |
 | `403 forbidden_scope` / `queue_not_allowed` / `capability_disabled` | falta escopo; fila fora da lista; anexos desligados na empresa | corrija a configuração; não repita |
-| `404` | não existe **ou** não é visível para esta credencial (igual) | trate como inexistente |
+| `404` | não existe **ou** não é visível para esta credencial (o mesmo documento, indistinguível) | trate como inexistente |
 | `409 not_holder` | você não segura a conversa | faça `claim` antes (se `can.claim`) |
 | `409 held_by_other` | outro titular (pessoa, Hub, outra aplicação) | releia; não tome |
 | `409 conversation_closed` | já finalizada | atualize a tela |
@@ -110,7 +110,8 @@ Rotas (todas `POST /external/conversations/{id}/...`):
 | `503 scanner_unavailable` | o antivírus está fora do ar; **o arquivo não foi aceito** | espere um pouco e suba de novo o mesmo arquivo |
 | `413 file_too_large` | acima de 16 MiB | reduza |
 | `429` (`rate_limited`, `upload_rate`) | limite de taxa | espere o `Retry-After` |
-| `5xx` / falha de rede | transitório | repita com a **mesma** `Idempotency-Key` |
+| `501 media_not_enabled` | este servidor não entrega arquivos | não envie anexos |
+| `503 unavailable` (com `Retry-After`) / falha de rede | transitório (banco, antivírus, dependência) | espere o `Retry-After` e repita com a **mesma** `Idempotency-Key` |
 
 **Lease (titularidade com prazo).** Se o administrador definiu `lease_seconds` para a credencial (ver `/me`), toda conversa que o CRM segura expira quando o CRM fica calado por *lease + 120 s*: o OMNIRA devolve a conversa ao roteador (`reason lease_expired`) e o CRM descobre pela versão (`412`/`409` no próximo comando e o fato `conversation.control_changed.v1`). Enquanto houver atendente com a conversa aberta na tela, mande `heartbeat` (por exemplo a cada `lease/3`). Pessoa do OMNIRA nunca perde a conversa por prazo.
 

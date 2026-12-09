@@ -61,6 +61,15 @@ export interface ServiceSession {
   version: number
 }
 
+// Companies tied to a contact (primary first) and whether the attendant still has to choose one: GET /contacts/{id}/service-context.
+export interface ContactCompany { id: string; name: string; is_primary?: boolean }
+export interface ContactServiceContext {
+  contact_id: string
+  customers: ContactCompany[]
+  needs_customer_selection: boolean
+  selected_customer_id: string | null
+}
+
 export interface ServiceTask {
   id: string
   title: string
@@ -98,18 +107,6 @@ export interface TimelineItem {
   actor_type: 'user' | 'system' | 'flow' | 'ai' | 'integration'
   note?: string
   derived?: boolean
-}
-
-export type RequestState = 'in_flight' | 'confirmed_success' | 'confirmed_failure' | 'outcome_unknown'
-export const REQUEST_STATE_LABEL: Record<RequestState, string> = {
-  in_flight: 'Enviando ao ERP', confirmed_success: 'Criada no ERP', confirmed_failure: 'Recusada pelo ERP', outcome_unknown: 'Sem resposta do ERP: confirmar antes de repetir',
-}
-export interface ExternalRequest {
-  id: string
-  title: string
-  state: RequestState
-  operation: string
-  created_at: string
 }
 
 // What the history shows for each stored event (ids and enums only; never message text). An unknown type is shown by its raw name: the module may grow.
@@ -171,6 +168,13 @@ export const serviceAPI = {
     call<ServiceSession>(() => axios.post(`${base(target)}/service-sessions/${s.id}/status`, { status }, h(target, { 'If-Match': ifMatch(s.version) }))),
   close: (s: ServiceSession, body: { resolution_code?: string; note?: string; abandon?: boolean }, target?: DelegatedTarget) =>
     call<ServiceSession>(() => axios.post(`${base(target)}/service-sessions/${s.id}/close`, body, h(target, { 'If-Match': ifMatch(s.version) }))),
+  // The company of the attendance (customer_accounts). null = back to "no company". Only the session changes: the contact's and the group's own links never do.
+  setCustomer: (s: ServiceSession, customerId: string | null, target?: DelegatedTarget) =>
+    call<ServiceSession>(() =>
+      axios.patch(`${base(target)}/service-sessions/${s.id}`, customerId ? { customer_id: customerId } : { clear_customer: true }, h(target, { 'If-Match': ifMatch(s.version) })),
+    ),
+  contactContext: (contactId: string, target?: DelegatedTarget) =>
+    call<ContactServiceContext>(() => axios.get(`${base(target)}/contacts/${contactId}/service-context`, h(target))),
   tasksOfSession: (sessionId: string, target?: DelegatedTarget) =>
     call<{ items: ServiceTask[] }>(() => axios.get(`${base(target)}/service-tasks`, { ...h(target), params: { session_id: sessionId, limit: 50 } })).then((r) => r.items),
   createTask: (body: { title: string; session_id: string; priority?: Priority }, key: string, target?: DelegatedTarget) =>
@@ -179,13 +183,11 @@ export const serviceAPI = {
     call<ServiceTask>(() => axios.post(`${base(target)}/service-tasks/${t.id}/complete`, {}, h(target, { 'If-Match': ifMatch(t.version) }))),
   casesOfSession: (sessionId: string, target?: DelegatedTarget) =>
     call<{ items: ServiceCase[] }>(() => axios.get(`${base(target)}/service-cases`, { ...h(target), params: { session_id: sessionId, limit: 50 } })).then((r) => r.items),
-  openCase: (body: { title: string; session_id: string }, key: string, target?: DelegatedTarget) =>
+  openCase: (body: { title: string; session_id: string; customer_id?: string }, key: string, target?: DelegatedTarget) =>
     call<ServiceCase>(() => axios.post(`${base(target)}/service-cases`, body, h(target, { 'Idempotency-Key': key }))),
   timeline: (sessionId: string, target?: DelegatedTarget) =>
     call<{ items: TimelineItem[] }>(() => axios.get(`${base(target)}/service-sessions/${sessionId}/timeline`, { ...h(target), params: { order: 'desc', limit: 50 } })).then((r) => r.items),
   // The requests made to the ERP are the company's own (never delegable): a member asks, a Hub agent does not.
-  externalRequestsOfSession: (sessionId: string) =>
-    call<{ items: ExternalRequest[] }>(() => axios.get(`${base()}/external-requests`, { ...h(), params: { session_id: sessionId, limit: 20 } })).then((r) => r.items),
   // Members only (never delegable): the company's prefix and the next protocol number.
   protocolPrefix: () => call<ProtocolPrefix>(() => axios.get(`${base()}/service-settings/protocol-prefix`, h())),
   setProtocolPrefix: (prefix: string) =>
@@ -204,8 +206,9 @@ export function isModuleAbsent(err: unknown): boolean {
 }
 
 // Mensagem para o operador (nunca expõe detalhes internos).
-export function serviceErrorMessage(err: unknown): string {
+export function serviceErrorMessage(err: unknown, topic?: 'company'): string {
   const status = (err as { response?: { status?: number } })?.response?.status
+  if (topic === 'company' && (status === 400 || status === 422)) return 'Esta empresa não pode ser escolhida para este atendimento.'
   if (status === 403) return 'Você não tem permissão para esta ação.'
   if (status === 404) return 'Atendimento não encontrado.'
   if (status === 409) return 'O atendimento mudou de estado. Atualize e tente de novo.'

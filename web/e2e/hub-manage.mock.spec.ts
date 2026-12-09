@@ -112,7 +112,8 @@ test('quem gerencia vê "Canais das instâncias" e usa a MESMA tela de Canais, f
   await expect(page.getByText('WhatsApp (não oficial)').first()).toBeVisible();
   await page.screenshot({ path: info.outputPath('hub-canais-instancia.png') });
   expect(gets.some((p) => p === `/hubs/${HUB}/instances/A/channels/connections`)).toBe(true);
-  expect(gets.some((p) => p.startsWith('/tenants/') && p.includes('/channels'))).toBe(false); // nunca as rotas da empresa
+  // nunca as rotas da empresa gerenciada (W5/W6: "Conversas" abre a instância da própria pessoa, que lê os canais DELA pelas rotas dela)
+  expect(gets.some((p) => p.startsWith('/tenants/A/') && p.includes('/channels'))).toBe(false);
 });
 
 test('a chave "Gerenciar" na matriz só aparece onde o contrato delega e envia exatamente aquele grant', async ({ page }) => {
@@ -154,7 +155,7 @@ test('equipes: criar, escolher integrantes com capacidade e instâncias, e ligar
 
 test('transferir: o titular escolhe quem recebe e a tela envia a pessoa com a instância exibida', async ({ page }, info) => {
   const { writes } = await install(page, { role: 'hub_agent' });
-  await page.goto('/inbox');
+  await page.goto('/inbox?instancia=A');
   await page.getByText('Cliente Alfa').click();
   await page.getByRole('button', { name: 'Transferir conversa' }).click();
   const dialog = page.getByRole('dialog', { name: 'Transferir conversa' });

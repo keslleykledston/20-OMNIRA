@@ -23,7 +23,7 @@ func (e *env) hub(t *testing.T, tenant uuid.UUID, queueScope []uuid.UUID) hubWor
 	e.exec(t, `INSERT INTO users (id, external_subject, email, display_name, status) VALUES ($1,$2,$3,'op','active')`, w.op, w.op.String(), w.op.String()+"@example.com")
 	t.Cleanup(func() { _, _ = e.seed.Exec(context.Background(), `DELETE FROM users WHERE id=$1`, w.op) })
 	e.exec(t, `INSERT INTO hub_memberships (hub_id, user_id, role_id) SELECT $1,$2,id FROM roles WHERE key='hub_agent' AND tenant_id IS NULL`, w.hub, w.op)
-	scope := `{}`
+	scope := `{"queues":"all"}`
 	if queueScope != nil {
 		ids := ""
 		for i, q := range queueScope {
@@ -72,7 +72,9 @@ func TestHubDestinationReadyEqualsTheLiveAccessOracleInEveryState(t *testing.T) 
 		"contract revoked":      `UPDATE hub_tenant_service_contracts SET status='revoked' WHERE id=$1`,
 		"contract expired":      `UPDATE hub_tenant_service_contracts SET valid_from=now()-interval '2 days', valid_until=now()-interval '1 day' WHERE id=$1`,
 		"contract not started":  `UPDATE hub_tenant_service_contracts SET valid_from=now()+interval '1 day' WHERE id=$1`,
-		"scope absent (all)":    `UPDATE hub_tenant_service_contracts SET service_scope='{}'::jsonb WHERE id=$1`,
+		"scope all (explicit)":  `UPDATE hub_tenant_service_contracts SET service_scope='{"queues":"all"}'::jsonb WHERE id=$1`,
+		"scope absent (none)":   `UPDATE hub_tenant_service_contracts SET service_scope='{}'::jsonb WHERE id=$1`,
+		"scope none (explicit)": `UPDATE hub_tenant_service_contracts SET service_scope='{"queues":"none"}'::jsonb WHERE id=$1`,
 		"scope empty list":      `UPDATE hub_tenant_service_contracts SET service_scope='{"queue_ids":[]}'::jsonb WHERE id=$1`,
 		"scope malformed":       `UPDATE hub_tenant_service_contracts SET service_scope='{"queue_ids":"x"}'::jsonb WHERE id=$1`,
 		"grant suspended":       `UPDATE effective_access_grants SET status='suspended' WHERE service_contract_id=$1`,

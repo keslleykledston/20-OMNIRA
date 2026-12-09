@@ -19,3 +19,10 @@ Estágio 1: texto, mídia recebida, status de entrega. Templates (fora da janela
 2. Canais → Adicionar canal → WhatsApp oficial: Phone Number ID, WABA ID, token permanente, App Secret.
 3. Copiar Callback URL + Verify Token para Meta → WhatsApp → Configuration → Webhook; assinar `messages`.
 4. "Testar conexão" (leitura apenas): a conexão só fica `active` se a Meta respondeu.
+
+## Tipos sem texto nem mídia
+`location` → mensagem `location` (nome, endereço, coordenadas, link de mapa); `contacts` → `contact` (nome + telefones);
+qualquer outro tipo (`unsupported` da Meta, tipo novo, `interactive` sem título, mídia sem id) → placeholder `unsupported`
+"veja no celular". `reaction` e `request_welcome` não viram mensagem (log `meta: customer event not stored as a message`).
+Tudo contado em `omnira_meta_inbound_special_content_total{type}` (contado no parse: reentrega da Meta conta de novo; a
+mensagem é deduplicada pelo wamid). Detalhes e alertas: `RUNBOOK-INBOX-WAHA.md`, seção "Conteúdo sem texto nem mídia".

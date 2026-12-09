@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { describeHubWriteError, hubWriteAPI, type HubItemDetail, type HubMessage } from '../../lib/hub';
-import { handleUnauthorized, isUnauthorized } from '../../lib/session';
+import { currentUserName, handleUnauthorized, isUnauthorized } from '../../lib/session';
+import { useQuickReplies } from '../../hooks/useQuickReplies';
 import { describeAttachmentError } from '../../lib/attachments';
 import { TenantBadge } from '../primitives/TenantBadge';
 import MessageComposer from '../inbox/MessageComposer';
@@ -11,6 +12,7 @@ import FinalizeDialog from '../inbox/FinalizeDialog';
 import { ChannelOrigin, channelLabel } from '../inbox/ChannelOrigin';
 import { Icon } from '../primitives';
 import ProtocolTag from '../service/ProtocolTag';
+import { groupAuthorLabel } from '../../lib/senderLabel';
 
 const TYPE_LABEL: Record<string, string> = { image: 'Imagem', video: 'Vídeo', audio: 'Áudio', document: 'Documento', sticker: 'Figurinha' };
 
@@ -28,6 +30,7 @@ function Bubble({ m }: { m: HubMessage }) {
           outbound ? 'border-accent-primary/10 bg-accent-primary-soft' : 'border-border-subtle bg-surface',
         )}
       >
+        {m.in_group && !outbound && <p className="text-[11.5px] font-medium text-text-secondary">{groupAuthorLabel(m)}</p>}
         {m.body && <p className="whitespace-pre-wrap break-words text-text-primary">{m.body}</p>}
         {attachment && <p className="italic text-text-secondary">{attachment}</p>}
         <p className="mt-0.5 text-right text-[11px] text-text-tertiary">
@@ -66,6 +69,8 @@ export default function HubItemView({ hubId, detail, onBack, onToggleContext }: 
     staleTime: 60_000,
     queryFn: () => hubWriteAPI.channel(hubId, detail.item.id, detail.tenant.id),
   });
+  // respostas rápidas da instância atendida (rota delegável com conversation.reply; o servidor restringe ao escopo do contrato)
+  const quickReplies = useQuickReplies(detail.item.queue_id, { tenantId: detail.tenant.id, hubId }, mode === 'reply');
   useEffect(() => {
     setError(null);
     pending.current = null;
@@ -190,6 +195,8 @@ export default function HubItemView({ hubId, detail, onBack, onToggleContext }: 
             onAttach={channel.data?.can_send_media ? (file) => hubWriteAPI.uploadAttachment(hubId, detail.item.id, detail.tenant.id, file) : undefined}
             onRemoveAttachment={(id) => void hubWriteAPI.removeAttachment(hubId, detail.item.id, detail.tenant.id, id)}
             describeError={describeAttachmentError}
+            quickReplies={quickReplies}
+            quickReplyVars={{ nome_cliente: detail.item.customer_name || undefined, nome_agente: currentUserName() }}
           />
         )}
       </footer>

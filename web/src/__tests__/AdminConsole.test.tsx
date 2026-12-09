@@ -135,7 +135,9 @@ describe('console shell', () => {
     inConsole('/acessos')
     expect(await screen.findByRole('link', { name: 'Acessos' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Canais das instâncias' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Plataforma' })).toBeInTheDocument()
+    // The Plataforma tab comes from a SECOND query (operator-status) that resolves on its own render, independently of /hubs: wait for it, never
+    // assume both answers land in the same render (it failed 1 in 8 full runs under load; a 30 ms slower probe makes the old getByRole fail every time).
+    expect(await screen.findByRole('link', { name: 'Plataforma' })).toBeInTheDocument()
   })
 
   it('without a session remembers the console address and sends the person to sign in', async () => {
@@ -151,7 +153,8 @@ describe('console shell', () => {
     operatorProbe = 'operator'
     inConsole('/')
     expect(await screen.findByRole('link', { name: 'Plataforma' })).toBeInTheDocument()
-    expect(screen.getByText('Versões e atualizações')).toBeInTheDocument()
+    // The tab is in the shell; the page only appears one commit later, after the front door's <Navigate> effect: wait for the destination itself.
+    expect(await screen.findByText('Versões e atualizações')).toBeInTheDocument()
   })
 
   it('ADR-0059: someone delegated ONLY the groups scope sees the console (Organizador de grupos only), never Acessos/Canais', async () => {

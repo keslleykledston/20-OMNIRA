@@ -626,7 +626,7 @@ func TestCreateExternalTicketInFlightReplayNeverPosts(t *testing.T) {
 	h.conversation.assignedTo = &cmd.ActorUserID
 	ctx := withTenantContext(cmd.TenantID, cmd.ActorUserID)
 
-	hash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, cmd.Subject, cmd.Description)
+	hash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, cmd.Subject, cmd.Description, nil)
 	if _, _, err := h.attempts.Acquire(ctx, cmd.ConversationID, h.localTickets.candidate.ID, cmd.ActorUserID, cmd.IdempotencyKey, hash); err != nil {
 		t.Fatalf("seed acquire: %v", err)
 	}
@@ -648,7 +648,7 @@ func TestCreateExternalTicketOutcomeUnknownReplayNeverPosts(t *testing.T) {
 	h.conversation.assignedTo = &cmd.ActorUserID
 	ctx := withTenantContext(cmd.TenantID, cmd.ActorUserID)
 
-	hash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, cmd.Subject, cmd.Description)
+	hash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, cmd.Subject, cmd.Description, nil)
 	attempt, _, err := h.attempts.Acquire(ctx, cmd.ConversationID, h.localTickets.candidate.ID, cmd.ActorUserID, cmd.IdempotencyKey, hash)
 	if err != nil {
 		t.Fatalf("seed acquire: %v", err)
@@ -674,7 +674,7 @@ func TestCreateExternalTicketConfirmedFailureReplayNeverPosts(t *testing.T) {
 	h.conversation.assignedTo = &cmd.ActorUserID
 	ctx := withTenantContext(cmd.TenantID, cmd.ActorUserID)
 
-	hash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, cmd.Subject, cmd.Description)
+	hash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, cmd.Subject, cmd.Description, nil)
 	attempt, _, err := h.attempts.Acquire(ctx, cmd.ConversationID, h.localTickets.candidate.ID, cmd.ActorUserID, cmd.IdempotencyKey, hash)
 	if err != nil {
 		t.Fatalf("seed acquire: %v", err)
@@ -929,7 +929,7 @@ func TestCreateExternalTicketDifferentKeyBlockedByInFlightAttemptNeverPosts(t *t
 	ctx := withTenantContext(cmd.TenantID, cmd.ActorUserID)
 
 	// Seed an in_flight attempt under a DIFFERENT key for the same local ticket.
-	otherHash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, "different subject", cmd.Description)
+	otherHash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, "different subject", cmd.Description, nil)
 	if _, _, err := h.attempts.Acquire(ctx, cmd.ConversationID, h.localTickets.candidate.ID, cmd.ActorUserID, "other-key-0001", otherHash); err != nil {
 		t.Fatalf("seed acquire: %v", err)
 	}
@@ -1052,7 +1052,7 @@ func TestCreateExternalTicketProjectionFailureKeepsConfirmedSuccessNoSecondPOST(
 		t.Fatalf("result = %+v, want reconciliation_required", res)
 	}
 	// attempt row must remain confirmed_success durably.
-	hash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, cmd.Subject, cmd.Description)
+	hash := requestHash(cmd.TenantID, cmd.ConversationID, testCompanyID, cmd.Subject, cmd.Description, nil)
 	attempt, acquired, err := h.attempts.Acquire(ctx, cmd.ConversationID, h.localTickets.candidate.ID, cmd.ActorUserID, cmd.IdempotencyKey, hash)
 	if err != nil || acquired {
 		t.Fatalf("Acquire replay: attempt=%+v acquired=%v err=%v", attempt, acquired, err)
@@ -1079,5 +1079,41 @@ func TestCreateExternalTicketProjectionFailureKeepsConfirmedSuccessNoSecondPOST(
 	}
 	if h.localTickets.enrichCalls != 2 {
 		t.Fatalf("EnrichExternalProjection called %d times, want 2 (initial failure + recovery retry)", h.localTickets.enrichCalls)
+	}
+}
+
+func (f *fakeAttempts) FindByKey(ctx context.Context, idempotencyKey string) (*ticketsdomain.ExternalCreateAttempt, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if a, ok := f.byKey[idempotencyKey]; ok {
+		cp := *a
+		return &cp, nil
+	}
+	return nil, nil
+}
+
+// Codex review MEDIUM: the same Idempotency-Key with ANOTHER payload is an idempotency mismatch even when the ticket is already linked; the
+// already-linked short cut must not hide it (it used to answer 409 already_linked before looking at the key).
+func TestCreateExternalTicketSameKeyOtherPayloadIsAMismatchEvenWhenLinked(t *testing.T) {
+	h := newHarness(false, uuid.Nil)
+	cmd := testCommand(nil)
+	h.conversation.assignedTo = &cmd.ActorUserID
+	if _, err := h.svc.CreateExternalTicket(withTenantContext(cmd.TenantID, cmd.ActorUserID), cmd); err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	provider, externalID := "k3g", "28182"
+	h.localTickets.candidate.Provider, h.localTickets.candidate.ExternalTicketID = &provider, &externalID
+	other := cmd
+	other.Subject = cmd.Subject + " (outro)"
+	_, err := h.svc.CreateExternalTicket(withTenantContext(cmd.TenantID, cmd.ActorUserID), other)
+	if !errors.Is(err, ErrIdempotencyMismatch) {
+		t.Fatalf("same key, another payload, ticket linked: err = %v, want ErrIdempotencyMismatch", err)
+	}
+	// the same key with the SAME payload keeps answering already linked; a new key too (PRODUCT.6-M5)
+	if res, err := h.svc.CreateExternalTicket(withTenantContext(cmd.TenantID, cmd.ActorUserID), cmd); err != nil || res.Outcome != OutcomeAlreadyLinked {
+		t.Fatalf("same key, same payload: %+v %v", res, err)
+	}
+	if h.ticketing.calls != 1 {
+		t.Fatalf("CreateTicket calls = %d, want 1", h.ticketing.calls)
 	}
 }

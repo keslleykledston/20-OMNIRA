@@ -5,9 +5,11 @@ import (
 	"crypto/hmac"
 	"crypto/sha512"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -153,10 +155,11 @@ func TestParseInboundResolvesLinkedIDSenderFromSenderAlt(t *testing.T) {
 		t.Fatalf("opaque LID leaked into E.164: %q", parsed.Message.FromE164)
 	}
 
-	// Sem SenderAlt não há número confiável; recusar continua sendo o correto.
+	// Sem SenderAlt não há número confiável: o LID segue só como participante (a ingestão resolve por um participante já
+	// ligado a um contato, ou não ingere), nunca como telefone.
 	noAlt := `{"id":"evt-lid2","event":"message.any","session":"` + sessionName(conn) + `","payload":{"id":"m2","timestamp":1710000000,"from":"175222334484588@lid","fromMe":false,"body":"oi"}}`
-	if _, err := provider.ParseWebhook(conn, []byte(noAlt)); err == nil {
-		t.Fatal("lid without SenderAlt accepted as E.164")
+	if p, err := provider.ParseWebhook(conn, []byte(noAlt)); err != nil || p.Message == nil || p.Message.FromE164 != "" || p.Message.ParticipantID != "175222334484588@lid" {
+		t.Fatalf("lid without SenderAlt must carry the LID as participant and no phone: %+v err=%v", p.Message, err)
 	}
 }
 
@@ -205,9 +208,8 @@ func TestParseWebhookReadsGroupMessagesOnTheirOwnBranch(t *testing.T) {
 
 	// Never a 400: unusable group events are "unsupported".
 	for name, payload := range map[string]string{
-		"id too short":     `{"id":"g","timestamp":1710000000,"from":"123@g.us","body":"x"}`,
-		"no text no media": `{"id":"g","timestamp":1710000000,"from":"120363428576999954@g.us","body":""}`,
-		"bad timestamp":    `{"id":"g","timestamp":0,"from":"120363428576999954@g.us","body":"x"}`,
+		"id too short":  `{"id":"g","timestamp":1710000000,"from":"123@g.us","body":"x"}`,
+		"bad timestamp": `{"id":"g","timestamp":0,"from":"120363428576999954@g.us","body":"x"}`,
 	} {
 		if _, err := provider.ParseWebhook(conn, env(payload)); !errors.Is(err, waha.ErrUnsupportedWebhookEvent) {
 			t.Errorf("%s: want unsupported, got %v", name, err)
@@ -601,5 +603,180 @@ func TestParseWebhookKeepsReplyAndParticipantMetadata(t *testing.T) {
 	odd, err := provider.ParseWebhook(conn, env(`{"id":"m6","timestamp":1710000000,"from":"not a jid","body":"oi","_data":{"Info":{"SenderAlt":"5592991110000@s.whatsapp.net"}}}`))
 	if err == nil && odd.Message != nil && odd.Message.ParticipantID != "" {
 		t.Errorf("an unrecognised sender format must not become a participant id: %q", odd.Message.ParticipantID)
+	}
+}
+
+// Audit "Perdas silenciosas": a private message without text or media is never dropped silently. Location, shared contacts
+// and polls become a readable message; anything unknown becomes the "unsupported" placeholder; only a reaction and a
+// protocol message (delete/edit) are deliberately not messages (202, counted). Fixtures: testdata/special_content.json.
+func TestParseWebhookSpecialContentBecomesVisible(t *testing.T) {
+	conn := webhookConnection()
+	provider := newProvider(t, "secret")
+	fx := loadSpecialFixtures(t)
+	parse := func(name string) (waha.ParsedWebhook, error) {
+		return provider.ParseWebhook(conn, []byte(`{"id":"evt-`+name+`","event":"message.any","session":"`+sessionName(conn)+`","payload":`+string(fx[name])+`}`))
+	}
+	want := map[string]struct {
+		kind     domain.ContentKind
+		contains []string
+	}{
+		"location_data":       {domain.ContentLocation, []string{"MASP", "Av. Paulista, 1578", "-23.561414,-46.655881", "https://www.google.com/maps/search/?api=1&query=-23.561414%2C-46.655881"}},
+		"location_normalized": {domain.ContentLocation, []string{"Teatro Amazonas", "-3.119028,-60.021731"}},
+		"location_ephemeral":  {domain.ContentLocation, []string{"-3.100000,-60.020000"}},
+		"vcard_normalized":    {domain.ContentContact, []string{"Maria Silva", "Telefone: +55 92 99111-0000", "Telefone: +55 92 3333-4444"}},
+		"vcard_data":          {domain.ContentContact, []string{"João Souza", "Telefone: +55 11 97777-6666", "Ana", "Telefone: +55 11 3000-0000"}},
+		"poll_data":           {domain.ContentPoll, []string{"Qual o melhor horário?", "• Manhã", "• Tarde"}},
+		"unknown_data":        {domain.ContentUnsupported, []string{domain.UnsupportedText}},
+		"empty":               {domain.ContentUnsupported, []string{domain.UnsupportedText}},
+	}
+	for name, w := range want {
+		parsed, err := parse(name)
+		if err != nil || parsed.Message == nil {
+			t.Errorf("%s: err=%v message=%v", name, err, parsed.Message)
+			continue
+		}
+		m := parsed.Message
+		if m.ContentKind != w.kind || m.Media != nil || m.FromE164 != "+5511988887777" || parsed.DeduplicationKey != m.ProviderMessageID {
+			t.Errorf("%s: kind=%q media=%v from=%q", name, m.ContentKind, m.Media, m.FromE164)
+		}
+		for _, c := range w.contains {
+			if !strings.Contains(m.Text, c) {
+				t.Errorf("%s: text %q lacks %q", name, m.Text, c)
+			}
+		}
+	}
+	for name, sentinel := range map[string]error{"reaction_data": waha.ErrReaction, "protocol_data": waha.ErrProtocolMessage} {
+		if _, err := parse(name); !errors.Is(err, sentinel) || !errors.Is(err, waha.ErrUnsupportedWebhookEvent) {
+			t.Errorf("%s: %v, want %v (acknowledged, not a message)", name, err, sentinel)
+		}
+	}
+}
+
+// An @lid sender without SenderAlt is no longer refused by the parser: the message carries the LID as participant and no
+// phone, and the intake decides (a participant already bound to a contact on this connection resolves it; otherwise the
+// intake answers domain.ErrUnresolvedSender and the handler acknowledges 202, counted, without a 5xx retry storm).
+func TestWebhookLIDWithoutSenderAltGoesToIntakeAndUnresolvedIs202(t *testing.T) {
+	conn := webhookConnection()
+	conn.SecretRef = "credential-a"
+	provider := newProvider(t, "hmac-secret")
+	fx := loadSpecialFixtures(t)
+	body := []byte(`{"id":"evt-lid","event":"message.any","session":"` + sessionName(conn) + `","payload":` + string(fx["lid_without_alt"]) + `}`)
+	parsed, err := provider.ParseWebhook(conn, body)
+	if err != nil || parsed.Message == nil {
+		t.Fatalf("lid without SenderAlt: err=%v", err)
+	}
+	if m := parsed.Message; m.FromE164 != "" || m.ParticipantID != "175222334484588@lid" || m.ProviderChatID != "175222334484588@lid" || m.Text != "oi, tudo bem?" {
+		t.Fatalf("lid message: %+v", m)
+	}
+	path := "/webhooks/v1/whatsapp/waha/" + conn.ID.String()
+	send := func(intake waha.WebhookIntake, b []byte) int {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(b)))
+		req.Header.Set("X-Webhook-Hmac", hmacSignature(b, "hmac-secret"))
+		req.Header.Set("X-Webhook-Hmac-Algorithm", "sha512")
+		res := httptest.NewRecorder()
+		waha.NewWebhookHandler(provider, wahaResolver{conn: &conn}).UseIntake(intake).ServeHTTP(res, req)
+		return res.Code
+	}
+	unresolved := &countingIntake{err: domain.ErrUnresolvedSender}
+	if code := send(unresolved, body); code != http.StatusAccepted || unresolved.calls != 1 {
+		t.Fatalf("unresolved lid: status %d calls %d, want 202 after one intake call", code, unresolved.calls)
+	}
+	if code := send(&countingIntake{err: errors.New("db down")}, body); code != http.StatusServiceUnavailable {
+		t.Fatalf("an intake failure is still a 503 (retry), got %d", code)
+	}
+	// Reaction / protocol: 202 without reaching the intake. A truly malformed sender is still a 400.
+	counting := &countingIntake{}
+	for _, name := range []string{"reaction_data", "protocol_data"} {
+		b := []byte(`{"id":"evt-` + name + `","event":"message.any","session":"` + sessionName(conn) + `","payload":` + string(fx[name]) + `}`)
+		if code := send(counting, b); code != http.StatusAccepted {
+			t.Errorf("%s: %d, want 202", name, code)
+		}
+	}
+	if counting.calls != 0 {
+		t.Fatalf("a reaction/protocol message reached the intake %d times", counting.calls)
+	}
+	bad := []byte(`{"id":"evt-bad","event":"message.any","session":"` + sessionName(conn) + `","payload":{"id":"b1","timestamp":1710000000,"from":"abc@c.us","body":"oi"}}`)
+	if code := send(counting, bad); code != http.StatusBadRequest {
+		t.Fatalf("malformed sender: %d, want 400", code)
+	}
+}
+
+func loadSpecialFixtures(t *testing.T) map[string]json.RawMessage {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/special_content.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fx map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatal(err)
+	}
+	return fx
+}
+
+type countingIntake struct {
+	calls int
+	err   error
+}
+
+func (c *countingIntake) ProcessWebhook(context.Context, domain.ChannelConnection, string, string, string, *domain.InboundMessage, *domain.DeliveryStatusUpdate) (bool, error) {
+	c.calls++
+	return false, c.err
+}
+
+// The new content fields are decoded only for a message without text or media, and best effort: an unexpected shape in
+// them never turns an ordinary private or group message into a malformed webhook (a 400 WAHA would retry).
+func TestUnexpectedContentShapesNeverBreakOrdinaryMessages(t *testing.T) {
+	conn := webhookConnection()
+	provider := newProvider(t, "secret")
+	odd := `"location":"x","vCards":{"a":1},"_data":{"Info":{"SenderAlt":""},"Message":{"locationMessage":"oops","pollCreationMessageV3":{"options":"no"}}}`
+	for name, payload := range map[string]string{
+		"private text": `{"id":"o1","timestamp":1710000000,"from":"5511988887777@c.us","fromMe":false,"body":"oi",` + odd + `}`,
+		"group text":   `{"id":"o2","timestamp":1710000000,"from":"120363000000000001@g.us","participant":"175222334484588@lid","fromMe":false,"body":"oi grupo",` + odd + `}`,
+	} {
+		parsed, err := provider.ParseWebhook(conn, []byte(`{"id":"evt-`+name+`","event":"message.any","session":"`+sessionName(conn)+`","payload":`+payload+`}`))
+		if err != nil || (parsed.Message == nil && parsed.Group == nil) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	empty := `{"id":"o3","timestamp":1710000000,"from":"5511988887777@c.us","fromMe":false,"body":"",` + odd + `}`
+	parsed, err := provider.ParseWebhook(conn, []byte(`{"id":"evt-o3","event":"message.any","session":"`+sessionName(conn)+`","payload":`+empty+`}`))
+	if err != nil || parsed.Message == nil || parsed.Message.ContentKind != domain.ContentUnsupported {
+		t.Fatalf("an undecodable special content must fall back to the placeholder: %+v %v", parsed.Message, err)
+	}
+}
+
+// Codex MEDIUM 2: in a group, location / vCard / poll / anything unknown without text or media is a visible group message
+// (readable body; type "location" or "other", the types wa_group_messages accepts — the inbox shows both as text), never a
+// 202 that loses it. Reaction / protocol stay acknowledged without a message.
+func TestGroupSpecialContentBecomesVisible(t *testing.T) {
+	conn := webhookConnection()
+	provider := newProvider(t, "secret")
+	fx := loadSpecialFixtures(t)
+	group := func(name string) string {
+		var m map[string]any
+		if err := json.Unmarshal(fx[name], &m); err != nil {
+			t.Fatal(err)
+		}
+		m["from"], m["participant"] = "120363428576999954@g.us", "138122474053653@lid"
+		b, _ := json.Marshal(m)
+		return `{"id":"evt-g-` + name + `","event":"message.any","session":"` + sessionName(conn) + `","payload":` + string(b) + `}`
+	}
+	for name, w := range map[string]struct{ typ, contains string }{
+		"location_data":    {"location", "https://www.google.com/maps/search/?api=1&query=-23.561414%2C-46.655881"},
+		"vcard_normalized": {"other", "Telefone: +55 92 99111-0000"},
+		"poll_data":        {"other", "• Manhã"},
+		"unknown_data":     {"other", domain.UnsupportedText},
+		"empty":            {"other", domain.UnsupportedText},
+	} {
+		parsed, err := provider.ParseWebhook(conn, []byte(group(name)))
+		if err != nil || parsed.Group == nil || parsed.Group.Type != w.typ || !strings.Contains(parsed.Group.Text, w.contains) || parsed.Group.AuthorJID != "138122474053653@lid" {
+			t.Errorf("%s: %+v err=%v", name, parsed.Group, err)
+		}
+	}
+	for _, name := range []string{"reaction_data", "protocol_data"} {
+		if _, err := provider.ParseWebhook(conn, []byte(group(name))); !errors.Is(err, waha.ErrUnsupportedWebhookEvent) {
+			t.Errorf("%s in a group: %v, want acknowledged without a message", name, err)
+		}
 	}
 }

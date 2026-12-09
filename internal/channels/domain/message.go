@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // MediaKind — tipo de mídia normalizado, independente do provider.
 type MediaKind string
@@ -52,6 +55,9 @@ type InboundMessage struct {
 	// ReplyToExternalID é o id (no provedor) da mensagem respondida/citada, se houver. Pode ser o id completo
 	// (Meta) ou só o segmento curto (WAHA); a resolução para uma mensagem do OMNIRA é feita no armazenamento.
 	ReplyToExternalID string
+	// ContentKind marca conteúdo sem texto nem mídia que o adapter transformou num texto legível (localização, contato,
+	// enquete) ou num aviso (conteúdo não suportado). Vazio para texto e mídia. Vira o message_type da mensagem.
+	ContentKind ContentKind
 }
 
 // InboundGroupMessage é uma mensagem de um grupo do WhatsApp (ADR-0015). Fica separada de
@@ -112,7 +118,17 @@ type OutboundTextMessage struct {
 	// provider/worker — reenviar a mesma chave nunca deve duplicar a
 	// mensagem no destinatário.
 	IdempotencyKey string
+	// ReplyToProviderMessageID é o id (no provedor, como foi gravado) da mensagem citada, quando o operador responde a uma mensagem.
+	// Vazio: sem citação. Um provedor que não sabe citar envia a mensagem sem citação.
+	ReplyToProviderMessageID string
 }
+
+// GroupSendSupported diz se o provedor envia mensagem a um grupo de WhatsApp (ADR-0062 G2b). Só o WAHA: a WhatsApp Cloud API (Meta) não
+// tem envio a grupo neste produto.
+func GroupSendSupported(provider string) bool { return provider == ProviderWAHA }
+
+// IsGroupChatID diz se o endereço é o de um grupo de WhatsApp ("<id>@g.us").
+func IsGroupChatID(chatID string) bool { return strings.HasSuffix(chatID, "@g.us") }
 
 // OutboundMediaMessage — comando de envio de mídia.
 type OutboundMediaMessage struct {
@@ -129,6 +145,8 @@ type OutboundMediaMessage struct {
 	Caption  string
 	// IdempotencyKey: nenhum provedor deduplica mídia por id (ver ADR-0024); fica só para correlação e log.
 	IdempotencyKey string
+	// ReplyToProviderMessageID: ver OutboundTextMessage.
+	ReplyToProviderMessageID string
 }
 
 // OutboundTemplateMessage — comando de envio de template aprovado

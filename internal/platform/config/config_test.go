@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/base64"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -53,6 +54,8 @@ func TestValidateValidConfig(t *testing.T) {
 }
 
 func TestLoadRejectsMalformedCredentialKey(t *testing.T) {
+	t.Setenv("OMNIRA_ENV", "test")
+	t.Setenv("OMNIRA_AUTH_MODE", "mock")
 	t.Setenv("OMNIRA_DATABASE_URL", "postgres://test")
 	t.Setenv("OMNIRA_CREDENTIALS_KEY", "bad-base64")
 	if err := Load().Validate(); err == nil {
@@ -97,19 +100,7 @@ func TestValidateWAHAConfig(t *testing.T) {
 }
 
 func TestValidateOIDCConfig(t *testing.T) {
-	base := Config{
-		Env:              "production",
-		DatabaseURL:      "postgres://test",
-		CredentialsKey:   make([]byte, 32),
-		AuthMode:         "oidc",
-		AuthIssuer:       "https://idp.example.com",
-		AuthAudience:     "omnira",
-		AuthClientID:     "client-id",
-		AuthClientSecret: "runtime-secret",
-		AuthRedirectURL:  "https://app.example.com/api/v1/auth/oidc/callback",
-		AuthPostLoginURL: "/login?oidc=complete",
-		AuthCookieSecure: true,
-	}
+	base := *validProduction() // production also needs NATS, a real key, the session-context key... (config_production_test.go)
 	if err := base.Validate(); err != nil {
 		t.Fatalf("valid OIDC config rejected: %v", err)
 	}
@@ -130,5 +121,59 @@ func TestValidateOIDCConfig(t *testing.T) {
 				t.Fatal("unsafe OIDC config accepted")
 			}
 		})
+	}
+}
+
+// Codex review round 2 (HIGH): OMNIRA_CRM_ALLOW_HTTP sends a tenant's CRM token over plain http; staging/production refuse to start with it.
+func TestValidateRefusesCRMAllowHTTPOutsideDevelopment(t *testing.T) {
+	// Start from a complete, valid production config so the ONLY problem is the CRM http switch (the old partial base failed on unrelated variables).
+	base := *validProduction()
+	t.Setenv("OMNIRA_CRM_ALLOW_HTTP", "true")
+	for _, env := range []string{"production", "staging"} {
+		c := base
+		c.Env = env
+		c.CRMAllowHTTP = getEnv("OMNIRA_CRM_ALLOW_HTTP", "false") == "true"
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), "OMNIRA_CRM_ALLOW_HTTP") {
+			t.Errorf("%s with OMNIRA_CRM_ALLOW_HTTP=true: err = %v, want a refusal naming the variable", env, err)
+		}
+	}
+	dev := base
+	dev.Env, dev.AuthMode, dev.CRMAllowHTTP = "development", "mock", true
+	if err := dev.Validate(); err != nil {
+		t.Errorf("development with OMNIRA_CRM_ALLOW_HTTP=true must be accepted: %v", err)
+	}
+}
+
+func TestLoadReadsTheCRMNetworkSettings(t *testing.T) {
+	t.Setenv("OMNIRA_CRM_ALLOW_HTTP", "true")
+	t.Setenv("OMNIRA_CRM_PRIVATE_ALLOW", "t1=10.0.0.0/8")
+	c := Load()
+	if !c.CRMAllowHTTP || c.CRMPrivateAllow != "t1=10.0.0.0/8" {
+		t.Fatalf("CRMAllowHTTP=%v CRMPrivateAllow=%q", c.CRMAllowHTTP, c.CRMPrivateAllow)
+	}
+}
+
+func TestHubLegacyInboxDefaultsOnAndOnlyFalseTurnsItOff(t *testing.T) {
+	for val, want := range map[string]bool{"": true, "true": true, "garbage": true, "false": false} {
+		t.Setenv("OMNIRA_HUB_LEGACY_INBOX_ENABLED", val)
+		if got := Load().HubLegacyInboxEnabled; got != want {
+			t.Errorf("OMNIRA_HUB_LEGACY_INBOX_ENABLED=%q: got %v want %v", val, got, want)
+		}
+	}
+}
+
+// Flow Builder HTTP node (ADR-0019 addendum): off by default; no private range opened; 60 calls per company per minute.
+func TestFlowsHTTPDefaultsAreClosed(t *testing.T) {
+	for _, k := range []string{"OMNIRA_FLOWS_HTTP_ENABLED", "OMNIRA_FLOWS_HTTP_PRIVATE_ALLOW", "OMNIRA_FLOWS_HTTP_PER_MINUTE"} {
+		t.Setenv(k, "")
+	}
+	c := Load()
+	if c.FlowsHTTPEnabled || c.FlowsHTTPPrivateAllow != "" || c.FlowsHTTPPerMinute != 60 {
+		t.Fatalf("defaults must be closed: enabled=%v private=%q per_minute=%d", c.FlowsHTTPEnabled, c.FlowsHTTPPrivateAllow, c.FlowsHTTPPerMinute)
+	}
+	t.Setenv("OMNIRA_FLOWS_HTTP_ENABLED", "yes")
+	if Load().FlowsHTTPEnabled {
+		t.Fatal("only the literal true enables the HTTP node")
 	}
 }

@@ -614,6 +614,34 @@ func (r *PostgresFlowRepository) ExistingSectors(ctx context.Context, ids []uuid
 	return out, rows.Err()
 }
 
+// ExistingHTTPDestinations returns which of ids are ACTIVE HTTP destinations of the session tenant (RLS + explicit filter): a flow that names
+// another company's destination, an unknown one or a deactivated one cannot be published.
+func (r *PostgresFlowRepository) ExistingHTTPDestinations(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	tenantID, err := tenantOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[uuid.UUID]bool{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := r.q(ctx).Query(ctx, `SELECT id FROM flow_http_destinations WHERE tenant_id=$1 AND id = ANY($2) AND active`, tenantID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+var _ ports.HTTPDestinationChecker = (*PostgresFlowRepository)(nil)
+
 var _ ports.FlowLookup = (*PostgresFlowRepository)(nil)
 
 // FlowByID is the lookup the routing engine's "flow" destination uses at run time (the destination is re-checked live: the flow may have been

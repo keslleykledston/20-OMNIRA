@@ -277,7 +277,8 @@ func (e *Engine) ConsolidateGroup(ctx context.Context, ref GroupRef, explicit bo
 		callCtx, cancel = context.WithTimeout(ctx, route.Timeout)
 		defer cancel()
 	}
-	resp, err := route.Generator.Generate(callCtx, aiports.GenerateRequest{Instructions: domain.ConsolidationInstructions, Input: b.String(), MaxOutputTokens: route.MaxOutputTokens})
+	resp, err := route.Generator.Generate(callCtx, aiports.GenerateRequest{Instructions: domain.ConsolidationInstructions, Input: b.String(), MaxOutputTokens: route.MaxOutputTokens,
+		TenantID: ref.TenantID, Feature: string(intelapp.TaskGroupConsolidate)})
 	if err != nil {
 		e.account(ctx, ref, route, intelapp.TaskGroupConsolidate, resp, false, "provider_error")
 		return ErrModelUnavailable

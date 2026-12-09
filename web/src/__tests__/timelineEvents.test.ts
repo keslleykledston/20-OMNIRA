@@ -22,6 +22,11 @@ describe('timelineText', () => {
     expect(timelineText(ev({ kind: 'protocol_closed', protocol: 'KTG-1007' }), null)).toBe('Protocolo KTG-1007 encerrado')
     expect(timelineText(ev({ kind: 'finalized', protocol: 'KTG-1007', detail: 'resolved', actor: 'Ana', actor_id: 'u1' }), 'u2')).toBe('Atendimento finalizado por Ana · Protocolo KTG-1007 · Resolvido')
     expect(timelineText(ev({ kind: 'finalized', detail: 'no_response', system: true }), null)).toBe('Atendimento finalizado automaticamente · Sem resposta do cliente')
+    expect(timelineText(ev({ kind: 'ticket_status_changed', ticket: '28180', detail: 'Resolvido', system: true }), null)).toBe('Chamado 28180 mudou para Resolvido no CRM')
+    expect(timelineText(ev({ kind: 'ticket_note_added', ticket: '28180', detail: 'private', actor: 'Ana', actor_id: 'u1' }), 'u2')).toBe('Ana adicionou uma nota interna ao chamado 28180 no CRM')
+    expect(timelineText(ev({ kind: 'ticket_note_added', ticket: '28180', detail: 'public', actor_id: 'u1' }), 'u1')).toBe('Você adicionou uma nota pública ao chamado 28180 no CRM')
+    expect(timelineText(ev({ kind: 'ticket_note_added', ticket: '28180', detail: 'private', actor: 'Ana', actor_id: 'u1', files: 2 }), 'u2')).toBe('Ana adicionou uma nota interna com 2 anexos ao chamado 28180 no CRM')
+    expect(timelineText(ev({ kind: 'ticket_note_added', ticket: '28180', detail: 'private', actor: 'Ana', actor_id: 'u1', files: 1 }), 'u2')).toBe('Ana adicionou uma nota interna com 1 anexo ao chamado 28180 no CRM')
   })
 })
 

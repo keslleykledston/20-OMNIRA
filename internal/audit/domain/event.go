@@ -37,6 +37,8 @@ const (
 	ActionGroupEnabled             AuditAction = "group.enabled"
 	ActionGroupDisabled            AuditAction = "group.disabled"
 	ActionGroupHistoryDeleted      AuditAction = "group.history_deleted"
+	// GROUPCONV.1: an attendance (a 'group' conversation) was opened for a group. Metadata: conversation id, created, queue id.
+	ActionGroupAttendanceOpened AuditAction = "group.attendance_opened"
 	// ADR-0060: the group copilot. Metadata is ids, enums and counts only, never a message or a memory text.
 	ActionGroupAIEnabled         AuditAction = "group.ai_enabled"
 	ActionGroupAIDisabled        AuditAction = "group.ai_disabled"
@@ -113,6 +115,8 @@ const (
 	ActionQueueCalendarChanged     AuditAction = "queue.calendar_changed"
 	ActionSectorCreated            AuditAction = "sector.created"
 	ActionSectorUpdated            AuditAction = "sector.updated"
+	ActionQuickReplyCreated        AuditAction = "quick_reply.created"
+	ActionQuickReplyUpdated        AuditAction = "quick_reply.updated"
 	ActionCalendarCreated          AuditAction = "calendar.created"
 	ActionCalendarUpdated          AuditAction = "calendar.updated"
 	ActionCalendarDeleted          AuditAction = "calendar.deleted"
@@ -147,6 +151,20 @@ const (
 	// never contains message content, the generated summary, or any PII —
 	// see internal/ai/adapters/http.go's audit helpers.
 	ActionAIConversationSummarize AuditAction = "ai.conversation.summarize"
+	// OMNIRA Copilot (docs/product/COPILOT-WORKSPACE-API-CONTRACT.md): a question to the private assistant (counts and tool names only, never the text or
+	// the answer) and the decisions on its proposals (the proposal id and kind, never the content).
+	ActionCopilotAsk             AuditAction = "copilot.ask"
+	ActionCopilotProposalConfirm AuditAction = "copilot.proposal_confirm"
+	ActionCopilotProposalCancel  AuditAction = "copilot.proposal_cancel"
+	ActionCopilotProposalEdit    AuditAction = "copilot.proposal_edit"
+
+	// Retention policy (OMNIRA Copilot homologation): administration of how long each kind of data is kept. Counts and ids only, never content or a hold's reason.
+	ActionRetentionPolicyUpdated    AuditAction = "retention.policy_updated"
+	ActionRetentionSimulated        AuditAction = "retention.simulated"
+	ActionRetentionExecuted         AuditAction = "retention.executed"
+	ActionRetentionExecutionRefused AuditAction = "retention.execution_refused"
+	ActionRetentionHoldCreated      AuditAction = "retention.hold_created"
+	ActionRetentionHoldReleased     AuditAction = "retention.hold_released"
 
 	// ADR-0048 (Headless): administration of external applications. Never carries a secret or a token.
 	ActionExternalAppCreated           AuditAction = "external_app.created"
@@ -162,6 +180,22 @@ const (
 	ActionExternalWebhookDeleted       AuditAction = "external_app.webhook_deleted"
 	ActionExternalWebhookSecretRotated AuditAction = "external_app.webhook_secret_rotated"
 	ActionExternalWebhookRetried       AuditAction = "external_app.webhook_delivery_retried"
+	// ActionTicketCreateAttemptReconciled: a person with ticket.reconcile recorded what a stuck ERP create attempt really became (the
+	// external ticket exists, or it was not created). Metadata: resolution, from_state, verified, provider/external id; never a note text.
+	ActionTicketCreateAttemptReconciled AuditAction = "ticket.create_attempt_reconciled"
+	// ActionTicketNoteSubmitted: a person (or a Hub agent) sent a note to the CRM ticket of a conversation. Written BEFORE the request leaves (no audit, no send).
+	// Metadata: local_ticket_id, provider, external_ticket_id, content_chars, private; NEVER the text. The outcome lives on the attempt (the resource id).
+	ActionTicketNoteSubmitted AuditAction = "ticket.note_submitted"
+	// ActionTicketFollowupSubmitted: a follow-up WITH FILES was sent to the CRM ticket of a conversation. Written BEFORE the first request leaves. Metadata: ids of the
+	// attempt/ticket/conversation, counts of selected messages and files, size and sha256 of each file, private; NEVER the text nor a file name's content.
+	ActionTicketFollowupSubmitted AuditAction = "ticket.followup_submitted"
+	// ActionTicketFollowupFilesRetried: a person asked to send again files the CRM had refused (same follow-up). Metadata: attempt id, file ids, counts, result per class.
+	ActionTicketFollowupFilesRetried AuditAction = "ticket.followup_files_retried"
+	// ActionTicketFollowupResolved: a person recorded what they found in the CRM about an uncertain follow-up or files (exists / missing). A record, never a send.
+	ActionTicketFollowupResolved AuditAction = "ticket.followup_resolved"
+	// ActionTicketFollowupReadChecked: the CRM ticket's timeline was READ to settle an uncertain follow-up or files. Metadata: ids, counts and the result, never the
+	// text, a file name or a URL. Nothing is sent to the CRM.
+	ActionTicketFollowupReadChecked AuditAction = "ticket.followup_read_checked"
 )
 
 // AuditOutcome — resultado da operação.
@@ -176,28 +210,31 @@ const (
 type ResourceType string
 
 const (
-	ResourceTenant             ResourceType = "tenant"
-	ResourceMembership         ResourceType = "membership"
-	ResourceDevice             ResourceType = "device"
-	ResourceRole               ResourceType = "role"
-	ResourceConversation       ResourceType = "conversation"
-	ResourceChannelConnection  ResourceType = "channel_connection"
-	ResourceAgentProfile       ResourceType = "agent_profile"
-	ResourceQueue              ResourceType = "queue"
-	ResourceContact            ResourceType = "contact"
-	ResourceGroup              ResourceType = "wa_group"
-	ResourceAccount            ResourceType = "customer_account"
-	ResourceUserIdentity       ResourceType = "user_channel_identity"
-	ResourceIdentityConflict   ResourceType = "identity_conflict"
-	ResourceTopic              ResourceType = "topic_thread"
-	ResourceSector             ResourceType = "sector"
-	ResourceCalendar           ResourceType = "calendar"
-	ResourceOnCallRoster       ResourceType = "on_call_roster"
-	ResourceAgentShift         ResourceType = "agent_shift"
-	ResourceOverflowPolicy     ResourceType = "overflow_policy"
-	ResourceSLAPolicy          ResourceType = "sla_policy"
-	ResourceExternalApp        ResourceType = "external_app"
-	ResourceChannelParticipant ResourceType = "channel_participant"
+	ResourceTenant              ResourceType = "tenant"
+	ResourceMembership          ResourceType = "membership"
+	ResourceDevice              ResourceType = "device"
+	ResourceRole                ResourceType = "role"
+	ResourceConversation        ResourceType = "conversation"
+	ResourceChannelConnection   ResourceType = "channel_connection"
+	ResourceAgentProfile        ResourceType = "agent_profile"
+	ResourceQueue               ResourceType = "queue"
+	ResourceContact             ResourceType = "contact"
+	ResourceGroup               ResourceType = "wa_group"
+	ResourceAccount             ResourceType = "customer_account"
+	ResourceUserIdentity        ResourceType = "user_channel_identity"
+	ResourceIdentityConflict    ResourceType = "identity_conflict"
+	ResourceTopic               ResourceType = "topic_thread"
+	ResourceSector              ResourceType = "sector"
+	ResourceCalendar            ResourceType = "calendar"
+	ResourceOnCallRoster        ResourceType = "on_call_roster"
+	ResourceAgentShift          ResourceType = "agent_shift"
+	ResourceOverflowPolicy      ResourceType = "overflow_policy"
+	ResourceSLAPolicy           ResourceType = "sla_policy"
+	ResourceExternalApp         ResourceType = "external_app"
+	ResourceChannelParticipant  ResourceType = "channel_participant"
+	ResourceTicketCreateAttempt ResourceType = "ticket_external_create_attempt"
+	ResourceTicketNoteAttempt   ResourceType = "ticket_external_note_attempt"
+	ResourceQuickReply          ResourceType = "quick_reply"
 	// ADR-0061.
 	ResourceCommunity         ResourceType = "operational_community"
 	ResourceCommunityItemLink ResourceType = "community_item_link"

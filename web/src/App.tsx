@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from 'react'
+import { getEpoch, registerNavigator, subscribeEpoch } from './lib/workspaceContext'
 import { createBrowserRouter, RouterProvider, Routes, Route, Navigate } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClient } from './lib/queryClient'
@@ -15,7 +17,10 @@ import ContactsPage from './pages/ContactsPage'
 import ContactDetailPage from './pages/ContactDetailPage'
 import PeoplePage from './pages/PeoplePage'
 import SettingsPage from './pages/SettingsPage'
+import QuickRepliesPage from './pages/QuickRepliesPage'
+import AuditLogPage from './pages/AuditLogPage'
 import ExternalAppsPage from './pages/ExternalAppsPage'
+import HttpDestinationsPage from './pages/HttpDestinationsPage'
 import GroupsPage from './pages/GroupsPage'
 import CommunitiesPage from './pages/CommunitiesPage'
 import AttendanceSectorsPage from './pages/AttendanceSectorsPage'
@@ -37,8 +42,10 @@ import Layout from './components/Layout'
 // Data router (createBrowserRouter) para termos useBlocker, que intercepta também o botão "voltar" do navegador (o BrowserRouter
 // não permite). As rotas são as mesmas de antes: o <Routes> abaixo é descendente de uma única rota curinga.
 function AppRoutes() {
+  // switching operation without a reload remounts every route (lib/workspaceContext.ts goToContext)
+  const epoch = useSyncExternalStore(subscribeEpoch, getEpoch)
   return (
-    <Routes>
+    <Routes key={epoch}>
       <Route path="/privacidade" element={<PrivacyPolicyPage />} />
       <Route path="/login" element={<Login />} />
       <Route path="/no-access" element={<NoAccess />} />
@@ -77,7 +84,10 @@ function AppRoutes() {
         <Route path="/settings/roles" element={<RolesPermissionsPage />} />
         <Route path="/settings/integrations" element={<Navigate to="/settings/integrations/apps" replace />} />
         <Route path="/settings/integrations/apps" element={<ExternalAppsPage />} />
+        <Route path="/settings/integrations/http-destinations" element={<HttpDestinationsPage />} />
         <Route path="/settings/general" element={<SettingsPage />} />
+        <Route path="/settings/quick-replies" element={<QuickRepliesPage />} />
+        <Route path="/settings/audit" element={<AuditLogPage />} />
         {/* Legacy duplicate retired (DESIGN.5-A) — /channels is the sole Channels UI. */}
         <Route path="/integrations" element={<Navigate to="/channels" replace />} />
         <Route path="/channels" element={<ChannelsPage />} />
@@ -89,6 +99,7 @@ function AppRoutes() {
 }
 
 const router = createBrowserRouter([{ path: '*', element: <AppRoutes /> }])
+registerNavigator((path) => void router.navigate(path))
 
 export default function App() {
   return (

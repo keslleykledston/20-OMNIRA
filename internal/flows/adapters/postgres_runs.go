@@ -37,6 +37,7 @@ func (r *PostgresFlowRepository) LoadConversation(ctx context.Context, id uuid.U
 		LEFT JOIN channel_connections cc ON cc.tenant_id = c.tenant_id AND cc.id = c.channel_connection_id
 		LEFT JOIN contacts ct ON ct.tenant_id = c.tenant_id AND ct.id = c.contact_id
 		WHERE c.tenant_id = $1 AND c.id = $2
+		  AND c.wa_group_id IS NULL -- GROUPCONV.1: no flow (menu, reminder, notice) ever runs on a WhatsApp group's conversation
 		FOR UPDATE OF c`, tenantID, id).
 		Scan(&f.ID, &f.TenantID, &f.Kind, &f.Status, &mode, &f.AssignedTo, &f.HeldExternally, &f.QueueID, &f.ConnectionID, &f.Provider,
 			&f.IdentityConflict, &f.ContactID, &f.ContactName, &f.ContactPhone, &f.ContactKind, &f.ActiveCustomerAccountID)

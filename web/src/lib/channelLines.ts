@@ -26,6 +26,10 @@ export interface ConversationChannel {
   window_open: boolean
   last_inbound_at?: string
   window_expires_at?: string
+  /** ADR-0062 G2b: the conversation is a WhatsApp group's. */
+  group?: boolean
+  /** Whether this line can send to a group at all (only the WhatsApp line connected by QR code; the Cloud API cannot). */
+  group_send_supported?: boolean
 }
 
 async function guarded<T>(fn: () => Promise<{ data: T }>): Promise<T> {

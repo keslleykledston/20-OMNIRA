@@ -85,18 +85,29 @@ func TestTheDelegableRoutesAndTheirKeysAreExactlyTheReviewedOnes(t *testing.T) {
 		// e.g. K3G_Grupos) can also read it while acting for the tenant, to link a group straight to a CRM
 		// company. Read-only (names/CNPJ of the delegated tenant's own active companies), re-scoped to that
 		// tenant by resolveServeContext on every request — reviewed, not a widening of what gets returned.
-		"GET " + tn + "/crm/companies":                             "contact.classify|group.manage|ticket.create",
-		"GET " + tn + "/contacts/{contact_id}/company-suggestions": "account.read",
-		"GET " + tn + "/conversations/{conversation_id}/ticket":    "ticket.create|ticket.read",
-		"POST " + tn + "/conversations/{conversation_id}/ticket":   "ticket.create",
+		"GET " + tn + "/crm/companies":                               "contact.classify|group.manage|ticket.create",
+		"GET " + tn + "/contacts/{contact_id}/company-suggestions":   "account.read",
+		"GET " + tn + "/conversations/{conversation_id}/ticket":      "ticket.create|ticket.read",
+		"GET " + tn + "/conversations/{conversation_id}/crm/context": "ticket.create|ticket.read", // K3G-CRM-INTEGRATION.md
+		"POST " + tn + "/conversations/{conversation_id}/ticket":     "ticket.create",
 		// files for a Hub agent (ADR-0024 x ADR-0040): upload and remove need the reply key; the wrapper sends a delegated request to the Hub's write path, never to the member's handler
 		"POST " + tn + "/inbox/conversations/{conversation_id}/attachments":                   "conversation.reply",
 		"DELETE " + tn + "/inbox/conversations/{conversation_id}/attachments/{attachment_id}": "conversation.reply",
 		// what the composer may offer on the line (a delegate cannot read channel_connections: the Hub's write path answers)
 		"GET " + tn + "/inbox/conversations/{conversation_id}/channel": "conversation.read",
+		// the company's quick replies (migration 000228): read-only, offered by the composer; RLS keeps a delegate to the active ones of the instance it acts
+		// for and, for a queue's reply, to a queue of the contract's scope. Writing them (tenant.manage) is never delegable.
+		"GET " + tn + "/quick-replies": "conversation.reply",
 		// refreshing the ERP projection of the ticket: the same key as opening it (the service asks the database for the person of the context). Changing the ERP status is NOT here on purpose.
 		"POST " + tn + "/conversations/{conversation_id}/ticket/refresh": "ticket.create",
 		"POST " + tn + "/conversations/{conversation_id}/ticket/status":  "ticket.update", // the company's switch hub_ticket_status (on by default) decides on top of the key
+		// a note on the CRM ticket: the same key as the status, no new key, no company switch (a note changes no status)
+		"POST " + tn + "/conversations/{conversation_id}/ticket/note": "ticket.update",
+		// "Adicionar ao chamado": the follow-up with files; the same key as the note, and the file only through the media domain (media.read) inside the handler
+		"POST " + tn + "/conversations/{conversation_id}/ticket/followup":                          "ticket.update",
+		"GET " + tn + "/conversations/{conversation_id}/ticket/followup/{attempt_id}":              "ticket.update",
+		"POST " + tn + "/conversations/{conversation_id}/ticket/followup/{attempt_id}/retry-files": "ticket.update",
+		"POST " + tn + "/conversations/{conversation_id}/ticket/followup/{attempt_id}/reconcile":   "ticket.update",
 		// phase 05: the realtime streams (admitted in a short transaction, rechecked every 15 s)
 		"GET " + tn + "/inbox/events":                                    "conversation.read",
 		"GET " + tn + "/inbox/conversations/{conversation_id}/events":    "conversation.read",

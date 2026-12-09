@@ -45,4 +45,18 @@ describe('ChannelSwitcher', () => {
     fireEvent.click(await screen.findByRole('button', { name: /WhatsApp oficial/ }))
     expect(await screen.findByRole('alert')).toHaveTextContent(/não pode ser contatado/)
   })
+
+  it('keeps the original tenant when the request finishes after a context change', async () => {
+    let finish!: (value: unknown) => void
+    mocked.post.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    const client = new QueryClient()
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+    const onOpen = vi.fn()
+    render(<QueryClientProvider client={client}><ChannelSwitcher contactId="c1" onOpenConversation={onOpen} /></QueryClientProvider>)
+    fireEvent.click(await screen.findByRole('button', { name: /WhatsApp oficial/ }))
+    localStorage.setItem('tenantId', 't2')
+    finish({ data: { conversation_id: 'conv-meta', created: true } })
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['inbox-conversations', 't1'] }))
+    expect(onOpen).not.toHaveBeenCalled()
+  })
 })

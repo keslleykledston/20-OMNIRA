@@ -185,7 +185,7 @@ func TestProvisioning_Validation(t *testing.T) {
 	f.exec(`UPDATE users SET status = 'inactive' WHERE id = $1`, inactiveUser)
 	inactiveTenant := f.tenant("Inactive")
 	f.exec(`UPDATE tenants SET status = 'suspended' WHERE id = $1`, inactiveTenant.id)
-	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: a.id})
+	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: a.id, QueueMode: "all"})
 	f.must(err)
 
 	check := func(name string, want error, err error) {
@@ -211,13 +211,13 @@ func TestProvisioning_Validation(t *testing.T) {
 	check("unknown tenant", provisioning.ErrNotFound, err)
 	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: inactiveTenant.id})
 	check("inactive tenant", provisioning.ErrInvalid, err)
-	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: a.id})
+	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: a.id, QueueMode: "all"})
 	check("second contract for the same pair", provisioning.ErrConflict, err)
 	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: b.id, QueueIDs: []uuid.UUID{a.queue1}})
 	check("another tenant's queue in the allowlist", provisioning.ErrInvalid, err)
 	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: b.id, QueueIDs: []uuid.UUID{uuid.New()}})
 	check("nonexistent queue", provisioning.ErrInvalid, err)
-	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: b.id, QueueIDs: []uuid.UUID{}})
+	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: b.id, QueueMode: "listed", QueueIDs: []uuid.UUID{}})
 	check("empty allowlist", provisioning.ErrInvalid, err)
 	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: b.id, ValidUntil: past()})
 	check("contract already expired", provisioning.ErrInvalid, err)
@@ -264,7 +264,7 @@ func TestProvisioning_IdempotencyAndMembership(t *testing.T) {
 	if got := f.audits("hub.member.role_changed", hub); got != 1 {
 		t.Errorf("a role change must be audited, got %d", got)
 	}
-	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: a.id})
+	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: a.id, QueueMode: "all"})
 	f.must(err)
 	g1, err := f.svc.Grant(f.ctx, provisioning.GrantSpec{Hub: hub, Tenant: a.id, User: agent})
 	f.must(err)
@@ -379,7 +379,7 @@ func TestProvisioning_ReplyCapabilityIsExplicitAndAudited(t *testing.T) {
 	hub, err := f.svc.CreateHub(f.ctx, "Hub", "")
 	f.must(err)
 	f.must(f.svc.AddMember(f.ctx, hub, agent, provisioning.RoleAgent))
-	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: a.id})
+	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: a.id, QueueMode: "all"})
 	f.must(err)
 	canReply := func() bool {
 		var v bool
@@ -424,7 +424,7 @@ func TestProvisioning_GrantingAgainNeverWidensAccessByAccident(t *testing.T) {
 	hub, err := f.svc.CreateHub(f.ctx, "Hub", "BPO")
 	f.must(err)
 	f.must(f.svc.AddMember(f.ctx, hub, agent, provisioning.RoleAgent))
-	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: a.id})
+	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: a.id, QueueMode: "all"})
 	f.must(err)
 	spec := provisioning.GrantSpec{Hub: hub, Tenant: a.id, User: agent, ValidUntil: future()}
 	_, err = f.svc.Grant(f.ctx, spec)

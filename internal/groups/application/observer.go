@@ -394,7 +394,8 @@ func (s *Service) classifyWindow(ctx context.Context, w []Candidate) int {
 	}
 	input := buildInput(ctxMsgs, targetBlock(w))
 	started := s.now()
-	resp, err := s.gen.Generate(ctx, aiports.GenerateRequest{Instructions: Instructions, Input: input, MaxOutputTokens: s.cfg.MaxOutputTokens})
+	resp, err := s.gen.Generate(ctx, aiports.GenerateRequest{Instructions: Instructions, Input: input, MaxOutputTokens: s.cfg.MaxOutputTokens,
+		TenantID: last.TenantID, Feature: "group_observer"})
 	latency := int(s.now().Sub(started) / time.Millisecond)
 	if err != nil {
 		s.metrics.Observed("provider_error")

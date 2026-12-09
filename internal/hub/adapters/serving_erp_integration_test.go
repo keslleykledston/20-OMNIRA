@@ -134,7 +134,7 @@ func (w *world) erpAPI(t *testing.T) *erpAPI {
 	cipher, err := channelcrypto.NewAESGCM([]byte(erpCipherKey))
 	w.must(err)
 	creds := channeladapters.NewPostgresCredentialStore(w.app, cipher)
-	resolver := ticketsadapters.NewK3GTicketingRuntimeResolver(w.app, channeladapters.NewPostgresChannelConnectionRepository(w.app), creds)
+	resolver := ticketsadapters.NewK3GTicketingRuntimeResolver(w.app, channeladapters.NewPostgresChannelConnectionRepository(w.app), creds).WithNet(w.testCRMNet())
 	perms := channeladapters.NewPostgresPermissionChecker(w.app)
 	authorizer := ticketsadapters.NewConversationAuthorizer(w.app)
 	localTickets := ticketsadapters.NewLocalTicketStore(w.app)

@@ -227,6 +227,53 @@ paths:
         '200': { description: Node types, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/NodeType' } } } } } } }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+  /tenants/{tenant_id}/flow-http-destinations:
+    get:
+      operationId: listFlowHTTPDestinations
+      tags: [Flows]
+      summary: Destinations the HTTP node may call (the company's allowlist)
+      description: |
+        Requires `flow.view`. Never returns a secret: only whether one is stored (`has_secret`). ADR-0019 addendum.
+      parameters: [ { $ref: '#/components/parameters/TenantId' } ]
+      responses:
+        '200': { description: Destinations, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/HTTPDestination' } } } } } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createFlowHTTPDestination
+      tags: [Flows]
+      summary: Allow a destination for the HTTP node
+      description: |
+        Requires `integration.manage` (the company's administrator). base_url is http(s)://host[:80|443|8080|8443][/path] with no credentials,
+        query or fragment; loopback, link-local and metadata addresses are refused. A private address is saved but is only callable when the
+        platform operator opened that range for the company. The secret is sealed with the platform key and never returned.
+      parameters: [ { $ref: '#/components/parameters/TenantId' } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/HTTPDestinationInput' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/HTTPDestination' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /tenants/{tenant_id}/flow-http-destinations/{destination_id}:
+    patch:
+      operationId: updateFlowHTTPDestination
+      tags: [Flows]
+      summary: Change, rotate the secret of, or deactivate a destination
+      description: |
+        Requires `integration.manage`. An absent or empty secret keeps the stored one only while the auth kind and the host stay the same
+        (a credential follows its destination). Nothing is deleted: set active=false.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { name: destination_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/HTTPDestinationInput' } } } }
+      responses:
+        '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/HTTPDestination' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
   /tenants/{tenant_id}/flows/{flow_id}/analytics:
     get:
       operationId: getFlowAnalytics
@@ -601,6 +648,28 @@ components:
         pack_installation_id: { type: string, format: uuid, nullable: true }
         flows: { type: array, items: { type: object, properties: { flow_id: { type: string, format: uuid }, slug: { type: string }, template: { type: string }, template_version: { type: integer }, is_default: { type: boolean }, dependency: { type: boolean }, issues: { type: array, items: { $ref: '#/components/schemas/Issue' } } } } }
         notes: { type: array, items: { type: string } }
+    HTTPDestination:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        base_url: { type: string }
+        auth_kind: { type: string, enum: [none, bearer, basic, header] }
+        auth_header: { type: string, nullable: true }
+        has_secret: { type: boolean }
+        active: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    HTTPDestinationInput:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, maxLength: 80 }
+        base_url: { type: string, maxLength: 500 }
+        auth_kind: { type: string, enum: [none, bearer, basic, header] }
+        auth_header: { type: string, nullable: true, description: 'Header name for auth_kind=header (e.g. X-Api-Key)' }
+        secret: { type: string, writeOnly: true, description: 'Token, user:password (basic) or header value. Never returned.' }
+        active: { type: boolean }
     NodeType:
       type: object
       properties:

@@ -15,9 +15,12 @@ type Summary = { id: string; version: number; summary_text: string; status: stri
 
 async function openConversation(page: Page) {
   const panel = page.getByLabel('Assuntos da conversa');
-  if (!(await panel.isVisible().catch(() => false))) {
+  const section = page.locator('summary').filter({ has: page.getByText('Assuntos', { exact: true }) });
+  if (!(await section.isVisible().catch(() => false))) {
     await page.getByText('Maria Souza').first().click();
   }
+  // Desde f4629797 os assuntos ficam numa seção recolhível do painel de detalhes, fechada por padrão: abri-la é o gesto do atendente.
+  await section.click();
   await expect(panel).toBeVisible({ timeout: 15_000 });
 }
 
@@ -58,6 +61,9 @@ function makeApi(page: Page) {
         const p = url.pathname.replace('/api/v1/tenants/' + TENANT, '');
         const m = req.method();
         if (m !== 'GET') state.posts.push(`${m} ${p}`);
+        // listMyTenants (omnira-v1.yaml): Conversas lê as instâncias da pessoa desde 8e3ac1fb/6e670d30 (ADR-0039); sem isto o
+        // 404 entra num ciclo de recarga e a lista fica em "Carregando conversas…".
+        if (url.pathname === '/api/v1/tenants') return json(route, [{ id: TENANT, legal_name: 'ISP Teste' }]);
         if (p.endsWith('/events') || p.includes('/presence')) return route.abort();
         if (p === '/me/access' || p.endsWith('/me/access')) return json(route, { permissions: ['topic.read', 'topic.manage', 'conversation.claim', 'ticket.read'], role_key: 'tenant_agent' });
         if (m === 'GET' && p === '/inbox/conversations') {
@@ -101,6 +107,10 @@ function makeApi(page: Page) {
 }
 
 test.describe('Painel de assuntos (ADR-0017)', () => {
+  // Desde eb36bb3c o painel de detalhes (onde ficam os assuntos) só é uma coluna ao lado da conversa a partir de 1440px;
+  // abaixo disso vira gaveta. A spec confere o painel AO LADO da conversa, então usa uma janela larga (o teste de tela
+  // estreita abaixo define a própria).
+  test.use({ viewport: { width: 1600, height: 900 } });
   test('abrir conversa, ver assuntos, linha do tempo, resolver ambiguidade e confirmar resumo', async ({ page }) => {
     const api = makeApi(page);
     await api.install();

@@ -795,6 +795,9 @@ func TestReadAPIListLatencyOnAMidSizeCompany(t *testing.T) {
 	e.exec(`INSERT INTO conversations(id,tenant_id,contact_id,status,created_at,updated_at)
 	        SELECT uuid_generate_v4(), $1, c.id, 'open', now() - (row_number() OVER (ORDER BY c.id)) * interval '1 second', now() FROM contacts c WHERE c.tenant_id = $1`, a)
 	e.exec(`INSERT INTO messages(id,tenant_id,conversation_id,direction,message_type,body,status) SELECT uuid_generate_v4(), tenant_id, id, 'inbound', 'text', 'oi', 'received' FROM conversations WHERE tenant_id = $1`, a)
+	// A bulk load right before measuring leaves the planner without statistics (autovacuum may or may not have run yet):
+	// the plan then depends on timing, not on the query. Production keeps statistics; so does this measurement.
+	e.exec(`ANALYZE contacts, conversations, messages`)
 	var times []time.Duration
 	cursor := ""
 	for i := 0; i < 20; i++ {
@@ -998,5 +1001,33 @@ func TestReadAPIListTemplatesIsApprovedOnlyAllowlistedAndTenantScoped(t *testing
 	}
 	if code, _ := templates(noScope.Credential.Token); code != http.StatusForbidden {
 		t.Errorf("without template.read = %d, want 403", code)
+	}
+}
+
+// Migration 000227: a location / shared contact / poll / "unsupported" placeholder is served to a v1 application as "text"
+// (its body is the readable representation), so the v1 closed set of message types holds; the internal API keeps the real type.
+func TestReadAPIServesTheNewContentTypesAsTextInV1(t *testing.T) {
+	e := newEnv(t)
+	e.readAPI(nil)
+	a := e.tenant()
+	app := e.install(e.member(a, "tenant_admin"), a, "CRM", readScopes...)
+	conv, _ := e.conv(a, convOpts{})
+	for _, typ := range []string{"location", "contact", "poll", "unsupported"} {
+		e.exec(`INSERT INTO messages(id,tenant_id,conversation_id,direction,message_type,body,status) VALUES($1,$2,$3,'inbound',$4,$5,'received')`, uuid.New(), a, conv, typ, "corpo "+typ)
+	}
+	code, body, _ := e.callExt(http.MethodGet, "/api/v1/external/conversations/"+conv.String()+"/messages?limit=50", app.Credential.Token, nil)
+	var page struct {
+		Items []struct {
+			Type string `json:"type"`
+			Body string `json:"body"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(body, &page); err != nil || code != 200 || len(page.Items) != 4 {
+		t.Fatalf("messages = %d %s", code, body)
+	}
+	for _, m := range page.Items {
+		if m.Type != "text" || !strings.HasPrefix(m.Body, "corpo ") {
+			t.Fatalf("v1 message type %q body %q, want text with the body kept", m.Type, m.Body)
+		}
 	}
 }

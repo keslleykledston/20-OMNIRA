@@ -47,6 +47,13 @@ var (
 	ErrInvalidCompany        = errors.New("tickets: selected company is not a valid, active company for this tenant")
 	ErrNoLocalTicketToEnrich = errors.New("tickets: conversation has no open local ticket to enrich")
 	ErrIdempotencyMismatch   = errors.New("tickets: Idempotency-Key was already used with a different request")
+	// ErrCompanyNotLinked: the conversation is a group tied to a company, and the selection is not (one of) that group's companies on this
+	// connection. The group's link decides, never a participant's phone nor the browser.
+	ErrCompanyNotLinked = errors.New("tickets: the selected company is not the company this group is linked to")
+	// ErrCaseNotInConversation: see ports.ErrCaseNotInConversation.
+	ErrCaseNotInConversation = ports.ErrCaseNotInConversation
+	// ErrCaseTicketsUnsupported: a demand was named but this deployment has no case ticket store.
+	ErrCaseTicketsUnsupported = errors.New("tickets: opening a ticket for a demand is not available")
 )
 
 // Outcome is the provider-neutral result of a CreateExternalTicket call.
@@ -104,6 +111,9 @@ type CreateExternalTicketCommand struct {
 	Subject                    string
 	Description                string
 	IdempotencyKey             string
+	// ServiceCaseID (optional) opens the ticket for ONE demand of the conversation instead of the conversation ticket: the demand gets its own
+	// local ticket (topic-scoped, unique per demand) and the rest of the flow is exactly the same.
+	ServiceCaseID *uuid.UUID
 }
 
 // Result is returned for every non-error outcome.
@@ -156,6 +166,14 @@ type Service struct {
 	// accounts (ADR-0018, optional) resolves the OMNIRA customer account of the validated company; without it tickets
 	// keep working exactly as before and simply carry no account.
 	accounts ports.AccountResolver
+	// scope (optional) ties a group conversation to its company: a selection outside it is refused.
+	scope ports.ConversationCompanyScope
+}
+
+// WithCompanyScope makes the group's company link authoritative for its tickets.
+func (s *Service) WithCompanyScope(sc ports.ConversationCompanyScope) *Service {
+	s.scope = sc
+	return s
 }
 
 // WithAccounts enables the customer account projection of tickets.
@@ -183,10 +201,12 @@ func NewService(perms ports.PermissionChecker, conversation ports.ConversationAu
 // ActorUserID is carried on the attempt row for audit (who initiated it)
 // but never enters the fingerprint, and — per PRODUCT.6-K2 section 12 — is
 // never forwarded to the provider.
-func requestHash(tenantID, conversationID uuid.UUID, validatedCustomerExternalID, subject, description string) string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{
-		tenantID.String(), conversationID.String(), validatedCustomerExternalID, subject, description,
-	}, "\n")))
+func requestHash(tenantID, conversationID uuid.UUID, validatedCustomerExternalID, subject, description string, caseID *uuid.UUID) string {
+	parts := []string{tenantID.String(), conversationID.String(), validatedCustomerExternalID, subject, description}
+	if caseID != nil {
+		parts = append(parts, "case:"+caseID.String()) // only when set: the hash of a conversation ticket intent is unchanged
+	}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\n")))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -257,12 +277,43 @@ func (s *Service) CreateExternalTicket(ctx context.Context, cmd CreateExternalTi
 		return nil, err
 	}
 
-	localTicket, err := s.localTickets.FindEnrichmentCandidate(ctx, cmd.ConversationID)
+	if s.scope != nil {
+		linked, groupHasAccount, err := s.scope.LinkedCompanies(ctx, cmd.ConversationID, rt.ConnectionID)
+		if err != nil {
+			return nil, err
+		}
+		if groupHasAccount && !containsString(linked, validatedCustomerExternalID) {
+			return nil, ErrCompanyNotLinked
+		}
+	}
+
+	var localTicket *ticketsdomain.Ticket
+	if cmd.ServiceCaseID != nil {
+		cases, ok := s.localTickets.(ports.CaseTicketStore)
+		if !ok {
+			return nil, ErrCaseTicketsUnsupported
+		}
+		localTicket, err = cases.EnsureCaseTicket(ctx, cmd.ConversationID, *cmd.ServiceCaseID, cmd.Subject)
+	} else {
+		localTicket, err = s.localTickets.FindEnrichmentCandidate(ctx, cmd.ConversationID)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if localTicket == nil {
 		return nil, ErrNoLocalTicketToEnrich
+	}
+
+	// The key decides first (Codex review MEDIUM): the same Idempotency-Key with another payload is a mismatch, whatever the ticket's state.
+	hash := requestHash(cmd.TenantID, cmd.ConversationID, validatedCustomerExternalID, cmd.Subject, cmd.Description, cmd.ServiceCaseID)
+	if lookup, ok := s.attempts.(ports.AttemptKeyLookup); ok {
+		prior, err := lookup.FindByKey(ctx, cmd.IdempotencyKey)
+		if err != nil {
+			return nil, err
+		}
+		if prior != nil && prior.RequestHash != hash {
+			return nil, ErrIdempotencyMismatch
+		}
 	}
 
 	// PRODUCT.6-M5 Problem A: an already-linked local ticket must never
@@ -292,7 +343,6 @@ func (s *Service) CreateExternalTicket(ctx context.Context, cmd CreateExternalTi
 		}
 	}
 
-	hash := requestHash(cmd.TenantID, cmd.ConversationID, validatedCustomerExternalID, cmd.Subject, cmd.Description)
 	attempt, acquired, err := s.attempts.Acquire(ctx, cmd.ConversationID, localTicket.ID, cmd.ActorUserID, cmd.IdempotencyKey, hash)
 	if err != nil {
 		if errors.Is(err, ports.ErrIdempotencyMismatch) {
@@ -341,6 +391,15 @@ func (s *Service) CreateExternalTicket(ctx context.Context, cmd CreateExternalTi
 // what the agent may do is decided by the permission key, asked of the database, and by the rows the database lets them see).
 func servesTickets(tc *tenancydomain.TenantContext) bool {
 	return tc.Source == tenancydomain.AccessSourceDirect || tc.Source == tenancydomain.AccessSourceHubServe
+}
+
+func containsString(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }
 
 func validateCommand(cmd CreateExternalTicketCommand) error {

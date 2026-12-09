@@ -59,13 +59,13 @@ func (r *PostgresIdentityResolver) SessionProfile(ctx context.Context, userID uu
 	err := platformdb.WithTenantSession(ctx, r.pool, uuid.Nil, true, func(scoped context.Context) error {
 		q := platformdb.QuerierFromContext(scoped, r.pool)
 		err := q.QueryRow(scoped, `
-		SELECT u.id::text, COALESCE(u.email,''), COALESCE(u.display_name,''), t.id::text, t.legal_name, u.password_expires_at
+		SELECT u.id::text, COALESCE(u.email,''), COALESCE(u.display_name,''), t.id::text, t.legal_name
 		FROM users u
 		JOIN memberships m ON m.user_id=u.id AND m.status='active'
 		JOIN tenants t ON t.id=m.tenant_id AND t.status='active'
 		WHERE u.id=$1 AND u.status='active'
 		ORDER BY m.created_at, t.id
-		LIMIT 1`, userID).Scan(&profile.User.ID, &profile.User.Email, &profile.User.Name, &profile.Tenant.ID, &profile.Tenant.Name, &profile.User.PasswordExpiresAt)
+		LIMIT 1`, userID).Scan(&profile.User.ID, &profile.User.Email, &profile.User.Name, &profile.Tenant.ID, &profile.Tenant.Name)
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -73,11 +73,11 @@ func (r *PostgresIdentityResolver) SessionProfile(ctx context.Context, userID uu
 		// (The Hub relationship is what authorizes every later request; this only lets the sign-in finish instead of ending in "Sem Acesso".)
 		profile = SessionProfile{}
 		err = q.QueryRow(scoped, `
-		SELECT u.id::text, COALESCE(u.email,''), COALESCE(u.display_name,''), u.password_expires_at
+		SELECT u.id::text, COALESCE(u.email,''), COALESCE(u.display_name,'')
 		FROM users u
 		WHERE u.id=$1 AND u.status='active'
 		  AND EXISTS (SELECT 1 FROM hub_memberships hm JOIN service_hubs h ON h.id=hm.hub_id AND h.status='active' WHERE hm.user_id=u.id)`, userID).
-			Scan(&profile.User.ID, &profile.User.Email, &profile.User.Name, &profile.User.PasswordExpiresAt)
+			Scan(&profile.User.ID, &profile.User.Email, &profile.User.Name)
 		if err == nil {
 			profile.HubOnly = true
 		}
@@ -176,4 +176,24 @@ func (r *PostgresIdentityResolver) ProvisionIdentity(ctx context.Context, issuer
 		r.afterProvision(ctx, userID)
 	}
 	return userID, err
+}
+
+// RequiresAdminMFA: whether the person administers something in OMNIRA and so signs in with a second factor (oidc_admin_mfa.go): an
+// active platform operator, an active tenant_admin membership, a Hub administrator, or someone with a pending, unexpired tenant_admin
+// invitation to their address (so a new administrator registers the authenticator at their very first access, before accepting).
+// Read in a system session: it is about the person signing in, never chosen by the request.
+func (r *PostgresIdentityResolver) RequiresAdminMFA(ctx context.Context, userID uuid.UUID) (bool, error) {
+	var required bool
+	err := platformdb.WithTenantSession(ctx, r.pool, uuid.Nil, true, func(scoped context.Context) error {
+		return platformdb.QuerierFromContext(scoped, r.pool).QueryRow(scoped, `
+			SELECT EXISTS (SELECT 1 FROM platform_operators WHERE user_id = $1 AND status = 'active')
+			    OR EXISTS (SELECT 1 FROM memberships m JOIN roles r ON r.id = m.role_id
+			               WHERE m.user_id = $1 AND m.status = 'active' AND r.key = 'tenant_admin' AND r.tenant_id IS NULL)
+			    OR EXISTS (SELECT 1 FROM hub_memberships hm JOIN roles r ON r.id = hm.role_id
+			               WHERE hm.user_id = $1 AND r.key = 'hub_admin' AND r.tenant_id IS NULL)
+			    OR EXISTS (SELECT 1 FROM membership_invitations i JOIN roles r ON r.id = i.role_id JOIN users u ON u.id = $1
+			               WHERE i.status = 'pending' AND i.expires_at > now() AND r.key = 'tenant_admin' AND r.tenant_id IS NULL
+			                 AND u.email IS NOT NULL AND lower(i.email) = lower(u.email))`, userID).Scan(&required)
+	})
+	return required, err
 }

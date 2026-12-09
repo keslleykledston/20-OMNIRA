@@ -63,7 +63,7 @@ func TestAtomicClaimHasExactlyOneWinner(t *testing.T) {
 		_, _ = seed.Exec(context.Background(), `DELETE FROM tenants WHERE id=$1`, tenantID)
 		_, _ = seed.Exec(context.Background(), `DELETE FROM users WHERE id IN ($1,$2)`, userA, userB)
 	})
-	svc := application.NewService(NewPostgresAssignmentRepository(app, nil))
+	svc := application.NewService(claimOnly{NewPostgresAssignmentRepository(app)})
 	results := make(chan error, 2)
 	var wg sync.WaitGroup
 	for _, actor := range []uuid.UUID{userA, userB} {
@@ -124,53 +124,12 @@ func TestAtomicClaimHasExactlyOneWinner(t *testing.T) {
 		t.Fatal("cross-tenant claim changed owner")
 	}
 
-	queueID := uuid.New()
-	if _, err := seed.Exec(ctx, `INSERT INTO queues(id,tenant_id,name,mode) VALUES($1,$2,'Round robin','round_robin')`, queueID, tenantID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := seed.Exec(ctx, `UPDATE conversations SET queue_id=$1 WHERE id=$2`, queueID, protectedConversationID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := seed.Exec(ctx, `
-		INSERT INTO queue_members(tenant_id,queue_id,user_id,available,capacity,last_assigned_at)
-		VALUES ($1,$2,$3,true,2,NULL),($1,$2,$4,false,2,now())`, tenantID, queueID, userA, userB); err != nil {
-		t.Fatal(err)
-	}
-	var selected uuid.UUID
-	if err := platformdb.WithSystemTenantSession(ctx, app, tenantID, func(sc context.Context) error {
-		var routeErr error
-		selected, routeErr = svc.AssignRoundRobin(sc, protectedConversationID)
-		return routeErr
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if selected != userA {
-		t.Fatalf("round-robin selected %s, want %s", selected, userA)
-	}
-	var actorSource string
-	var changedBy *uuid.UUID
-	if err := seed.QueryRow(ctx, `
-		SELECT actor_source,changed_by FROM assignment_events
-		WHERE tenant_id=$1 AND conversation_id=$2`, tenantID, protectedConversationID).Scan(&actorSource, &changedBy); err != nil {
-		t.Fatal(err)
-	}
-	if actorSource != "system" || changedBy != nil {
-		t.Fatalf("system assignment actor_source=%q changed_by=%v", actorSource, changedBy)
-	}
-	if err := platformdb.WithSystemTenantSession(ctx, app, tenantID, func(sc context.Context) error {
-		redelivered, routeErr := svc.AssignRoundRobin(sc, protectedConversationID)
-		if routeErr != nil || redelivered != selected {
-			t.Fatalf("redelivery result=%s err=%v", redelivered, routeErr)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var roundRobinEvents int
-	if err := seed.QueryRow(ctx, `SELECT count(*) FROM assignment_events WHERE tenant_id=$1 AND conversation_id=$2 AND reason='round_robin'`, tenantID, protectedConversationID).Scan(&roundRobinEvents); err != nil {
-		t.Fatal(err)
-	}
-	if roundRobinEvents != 1 {
-		t.Fatalf("round-robin redelivery created %d events", roundRobinEvents)
-	}
+	// the automatic distribution of the same kind of conversation is the engine's: TestParityRedeliveryIsIdempotentAndTheHistoryIsTheSystems
+}
+
+// claimOnly gives the claim repository the service's port; the automatic half is the engine's and is never called here.
+type claimOnly struct{ *PostgresAssignmentRepository }
+
+func (claimOnly) AssignRoundRobin(context.Context, uuid.UUID, string) (uuid.UUID, bool, error) {
+	return uuid.Nil, false, errors.New("not used: the automatic distribution is the routing engine's")
 }

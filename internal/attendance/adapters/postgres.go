@@ -98,9 +98,13 @@ const closureColumns = `id, tenant_id, conversation_id, contact_id, closed_by_us
 
 func scanClosure(row pgx.Row) (*domain.Closure, error) {
 	c := &domain.Closure{}
-	if err := row.Scan(&c.ID, &c.TenantID, &c.ConversationID, &c.ContactID, &c.ClosedBy, &c.Source, &c.Reason, &c.Note, &c.Summary,
+	var contact *uuid.UUID // NULL for a group attendance (migration 000213): uuid.Nil in the domain
+	if err := row.Scan(&c.ID, &c.TenantID, &c.ConversationID, &contact, &c.ClosedBy, &c.Source, &c.Reason, &c.Note, &c.Summary,
 		&c.SummaryTruth, &c.LocalTicketsClosed, &c.TicketsKept, &c.CreatedAt); err != nil {
 		return nil, err
+	}
+	if contact != nil {
+		c.ContactID = *contact
 	}
 	return c, nil
 }
@@ -205,11 +209,15 @@ func (r *PostgresRepository) MarkClosed(ctx context.Context, conversationID uuid
 }
 
 func (r *PostgresRepository) InsertClosure(ctx context.Context, c *domain.Closure) error {
+	var contact *uuid.UUID // a group attendance names no contact (uuid.Nil -> NULL; the database checks it is a group's, migration 000213)
+	if c.ContactID != uuid.Nil {
+		contact = &c.ContactID
+	}
 	_, err := r.q(ctx).Exec(ctx, `
 		INSERT INTO conversation_closures (id, tenant_id, conversation_id, contact_id, closed_by_user_id, source, reason, note, summary,
 		  summary_truth, local_tickets_closed, tickets_kept, created_at, closed_by_installation_id)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-		c.ID, c.TenantID, c.ConversationID, c.ContactID, c.ClosedBy, c.Source, c.Reason, c.Note, c.Summary, c.SummaryTruth,
+		c.ID, c.TenantID, c.ConversationID, contact, c.ClosedBy, c.Source, c.Reason, c.Note, c.Summary, c.SummaryTruth,
 		c.LocalTicketsClosed, c.TicketsKept, c.CreatedAt, c.ClosedByInstallation)
 	return err
 }

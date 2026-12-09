@@ -27,6 +27,7 @@ docker compose exec api /app/omnira-hubctl --operator <seu-nome> <comando> ...
 | `grant revoke --hub ID --tenant ID (--user ID \| --email E)` | revoga |
 | `show --hub ID` | membros, contratos e grants do hub (somente leitura) |
 | `platform-operator add\|revoke (--user ID \| --email E)` / `platform-operator list` | quem pode (futuramente) criar empresas/Hubs e ligar/desligar empresas pelo Hub (ADR-0038; migration 099). Não há rota HTTP: só este comando concede ou retira |
+| `person deactivate\|reactivate (--user ID \| --email E)` | tira a pessoa do OMNIRA inteiro, ou devolve: `users.status`, todas as sessões e apps revogados, conta do Keycloak desligada/religada (se `OMNIRA_KEYCLOAK_PROVISIONER_SECRET` e `OMNIRA_AUTH_ISSUER` estiverem no ambiente; senão avisa). Vínculos ficam. Também no console `/admin/plataforma` > Pessoas (ADR-0038, adendo 2026-12-08) |
 | `reconcile` | projeta uma vez as conversas na inbox do Hub (o worker faz isso no intervalo quando `OMNIRA_HUB_PROJECTOR_ENABLED=true`); útil logo após provisionar |
 
 ## Regras que a ferramenta impõe (testadas)

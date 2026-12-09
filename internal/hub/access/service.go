@@ -11,12 +11,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	hubdomain "github.com/omnira/omnira/internal/hub/domain"
 	"github.com/omnira/omnira/internal/hub/provisioning"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 )
@@ -83,6 +85,18 @@ type Instance struct {
 	HubAgents      int       `json:"hub_agents"`    // people with a live grant through this hub
 	// ManagementScopes: what the contract delegates the hub to manage here (channels, integrations). Empty = nothing.
 	ManagementScopes []string `json:"management_scopes"`
+	// QueueScope: which of the company's queues the contract lets the hub serve (all | listed | none | legacy_all with needs_review), and the
+	// names of the listed ones, so the panel says WHAT "ler"/"responder" reaches.
+	QueueScope hubdomain.QueueScope `json:"queue_scope"`
+	Queues     []QueueRef           `json:"queues"`
+	// CeilingMissing: keys of the panel's modes (leitura / atendimento) the contract's ceiling does not delegate. A mode is written only inside
+	// the ceiling, so with conversation.read missing here the agents of this instance cannot use the Workspace (raising it is hubctl's).
+	CeilingMissing []string `json:"ceiling_missing"`
+}
+
+type QueueRef struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
 }
 
 type Grant struct {
@@ -90,6 +104,12 @@ type Grant struct {
 	Mode       string     `json:"mode"`       // read | reply (a revoked/suspended grant is not listed: it is "none")
 	CanManage  bool       `json:"can_manage"` // may manage the scopes the contract delegates (ADR-0038 phase 3); never implied by the mode
 	ValidUntil *time.Time `json:"valid_until,omitempty"`
+	// Keys: the grant's permission keys (what the Workspace lets the person do here, always cut again by the contract's ceiling).
+	Keys []string `json:"keys"`
+	// ReviewPending / ReviewWithheld (migration 000229): an old grant that got only what the Hub inbox already gave it; the keys of its mode
+	// that were NOT given (new resources such as files or the contact card, or keys outside the ceiling) wait for an administrator.
+	ReviewPending  bool     `json:"review_pending"`
+	ReviewWithheld []string `json:"review_withheld"`
 }
 
 type Agent struct {
@@ -123,7 +143,7 @@ func (s *Service) Overview(ctx context.Context, actor, hub uuid.UUID) (Overview,
 			         WHERE m.tenant_id = t.id AND m.status = 'active' AND r.key <> 'tenant_admin'),
 			       (SELECT count(DISTINCT g.user_id) FROM effective_access_grants g
 			         WHERE g.hub_id = k.hub_id AND g.tenant_id = t.id AND g.status = 'active' AND (g.valid_until IS NULL OR g.valid_until > now())),
-			       k.management_scopes
+			       k.management_scopes, k.service_scope, k.delegable_permissions
 			FROM hub_tenant_service_contracts k JOIN tenants t ON t.id = k.tenant_id
 			WHERE k.hub_id = $1 ORDER BY lower(COALESCE(NULLIF(t.trade_name, ''), t.legal_name)), t.id`, hub)
 		if err != nil {
@@ -132,17 +152,44 @@ func (s *Service) Overview(ctx context.Context, actor, hub uuid.UUID) (Overview,
 		idx := map[uuid.UUID]int{}
 		for rows.Next() {
 			var in Instance
-			if err := rows.Scan(&in.TenantID, &in.Name, &in.TenantStatus, &in.ContractStatus, &in.DirectAgents, &in.HubAgents, &in.ManagementScopes); err != nil {
+			var scope map[string]any
+			var ceiling []string
+			if err := rows.Scan(&in.TenantID, &in.Name, &in.TenantStatus, &in.ContractStatus, &in.DirectAgents, &in.HubAgents, &in.ManagementScopes, &scope, &ceiling); err != nil {
 				rows.Close()
 				return err
 			}
-			in.Admins = []Person{}
+			in.Admins, in.Queues = []Person{}, []QueueRef{}
+			in.QueueScope = hubdomain.ParseQueueScope(scope)
+			in.CeilingMissing = ceilingMissing(ceiling)
 			idx[in.TenantID] = len(out.Instances)
 			out.Instances = append(out.Instances, in)
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return err
+		}
+		// names of the queues a listed contract names (only the company's own queues: requireTenantQueues checked them when set)
+		for i := range out.Instances {
+			ids := out.Instances[i].QueueScope.QueueIDs
+			if out.Instances[i].QueueScope.Mode != hubdomain.QueueScopeListed || len(ids) == 0 {
+				continue
+			}
+			qr, err := q.Query(c, `SELECT id, name FROM queues WHERE tenant_id = $1 AND id = ANY($2::uuid[]) ORDER BY lower(name), id`, out.Instances[i].TenantID, ids)
+			if err != nil {
+				return err
+			}
+			for qr.Next() {
+				var ref QueueRef
+				if err := qr.Scan(&ref.ID, &ref.Name); err != nil {
+					qr.Close()
+					return err
+				}
+				out.Instances[i].Queues = append(out.Instances[i].Queues, ref)
+			}
+			qr.Close()
+			if err := qr.Err(); err != nil {
+				return err
+			}
 		}
 		admins, err := q.Query(c, `
 			SELECT m.tenant_id, u.id, COALESCE(u.email, ''), COALESCE(u.display_name, '')
@@ -192,7 +239,7 @@ func (s *Service) Overview(ctx context.Context, actor, hub uuid.UUID) (Overview,
 			return err
 		}
 		grants, err := q.Query(c, `
-			SELECT g.user_id, g.tenant_id, g.can_reply, g.can_manage, g.valid_until
+			SELECT g.user_id, g.tenant_id, g.can_reply, g.can_manage, g.valid_until, g.permissions, g.serving_review_pending, g.serving_review_withheld
 			FROM effective_access_grants g
 			WHERE g.hub_id = $1 AND g.status = 'active' AND (g.valid_until IS NULL OR g.valid_until > now())`, hub)
 		if err != nil {
@@ -202,7 +249,7 @@ func (s *Service) Overview(ctx context.Context, actor, hub uuid.UUID) (Overview,
 			var user uuid.UUID
 			var g Grant
 			var reply bool
-			if err := grants.Scan(&user, &g.TenantID, &reply, &g.CanManage, &g.ValidUntil); err != nil {
+			if err := grants.Scan(&user, &g.TenantID, &reply, &g.CanManage, &g.ValidUntil, &g.Keys, &g.ReviewPending, &g.ReviewWithheld); err != nil {
 				grants.Close()
 				return err
 			}
@@ -331,8 +378,35 @@ func (s *Service) SetAccess(ctx context.Context, actor, hub, user, tenant uuid.U
 		}
 		return mapProv(err)
 	}
-	_, err := s.prov.Grant(pctx, provisioning.GrantSpec{Hub: hub, Tenant: tenant, User: user, ValidUntil: validUntil, CanReply: mode == "reply", Renew: true})
+	// the mode writes the keys of its preset too (provisioning.PanelModePresets: ler = leitura, responder = atendimento), inside the contract's ceiling
+	_, err := s.prov.Grant(pctx, provisioning.GrantSpec{Hub: hub, Tenant: tenant, User: user, ValidUntil: validUntil, CanReply: mode == "reply", Renew: true, ServingMode: mode})
 	return mapProv(err)
+}
+
+// KeepReviewed is the administrator's answer to a grant marked by migration 000229 that keeps it AS IT IS (only what the Hub inbox already gave);
+// choosing the mode again in the matrix is the other answer (the mode's preset). Audited; nothing else changes.
+func (s *Service) KeepReviewed(ctx context.Context, actor, hub, user, tenant uuid.UUID) error {
+	return mapProv(s.prov.KeepServingReview(provisioning.WithActor(ctx, actor), hub, tenant, user))
+}
+
+// ceilingMissing: the keys of the panel's two modes that the contract's ceiling does not hold (sorted).
+func ceilingMissing(ceiling []string) []string {
+	have := map[string]bool{}
+	for _, k := range ceiling {
+		have[k] = true
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	for _, mode := range []string{"read", "reply"} {
+		for _, k := range provisioning.PanelModeKeys(mode) {
+			if !have[k] && !seen[k] {
+				seen[k] = true
+				out = append(out, k)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // SetManage switches, for one agent on one instance, the delegated management of channels/integrations (the "Gerenciar" switch).

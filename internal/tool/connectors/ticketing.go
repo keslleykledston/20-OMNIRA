@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -112,6 +114,9 @@ type ExternalTicket struct {
 	ExternalID          string
 	ExternalStatus      string
 	ExternalStatusLabel string
+	// Title is the ticket's subject when the provider's answer carries it (K3G: "name", the field the create payload sends; read back
+	// only by ListTickets, NOT VERIFIED on a real list answer). Empty when absent: never invented.
+	Title string
 }
 
 // TicketingErrorCode is a provider-neutral error category every future
@@ -165,6 +170,9 @@ const (
 	// TicketingProviderUnavailable for its own transport/5xx failures,
 	// since a failed read has no write-duplication risk.
 	TicketingWriteOutcomeUnknown TicketingErrorCode = "WRITE_OUTCOME_UNKNOWN"
+	// TicketingUnexpectedFormat: a READ answered 2xx with a body this connector does not recognise (not JSON, not a list of items with an id, or bigger than
+	// the limit). Fails closed: never read as "empty", never as "found". Only reads return it, so nothing was written and a retry is safe.
+	TicketingUnexpectedFormat TicketingErrorCode = "UNEXPECTED_FORMAT"
 )
 
 // TicketingError is the error type every TicketingConnector method returns
@@ -214,4 +222,132 @@ type TicketingConnectorResolver interface {
 	// — never a fake/mock connector, never an error for the "not
 	// configured" case (that is the expected, common state today).
 	ResolveTicketingConnector(ctx context.Context, tenantID uuid.UUID) (TicketingConnector, error)
+}
+
+// TicketLister is an OPTIONAL capability of a TicketingConnector (checked with a type assertion; a provider without it simply offers no
+// "tickets of this customer" list). It reads the provider's tickets of ONE customer: a call without a customer is refused before any request,
+// so it can never enumerate every customer of the provider.
+type TicketLister interface {
+	ListTickets(ctx context.Context, filter TicketListFilter) (*TicketPage, error)
+}
+
+// TicketNoter is an OPTIONAL capability of a TicketingConnector (checked with a type assertion; a provider without it offers no "add a note to the
+// ticket"). One call = one write attempt, never retried: the provider documents no idempotency for it, so a result that cannot be told (timeout,
+// transport error after sending, 5xx, 429, an unreadable 2xx) comes back as TicketingWriteOutcomeUnknown and the caller must have a person check the
+// ticket before sending again.
+type TicketNoter interface {
+	AddTicketNote(ctx context.Context, externalTicketID string, content string, private bool) (*TicketNoteResult, error)
+}
+
+// TicketAttachmentUploader is an OPTIONAL capability of a TicketingConnector: attach files to a follow-up that ALREADY exists on the ticket (the id the note
+// call returned). Same rule as TicketNoter: the provider documents no idempotency, so nothing is sent twice by the connector, and what cannot be told
+// (timeout, transport error after sending, 5xx, 429, an unreadable 2xx) comes back as TicketFileUncertain, never as a failure. A returned error means the
+// request was refused BEFORE anything left (bad input); once requests are made, every file has its own result.
+type TicketAttachmentUploader interface {
+	AddTicketAttachments(ctx context.Context, externalTicketID, followupID string, files []TicketFile) (*TicketAttachmentsResult, error)
+}
+
+// TicketTimelineReader is an OPTIONAL capability of a TicketingConnector: READ the follow-ups of a ticket (GET .../timeline). Read-only, one request, never
+// retried. It exists so an uncertain write (a follow-up whose answer did not arrive, a file whose upload answer was lost) can be checked without sending again.
+// The shape of the answer is only partly known (FIXTURE until homologated), so an answer that is not recognised is TicketingUnexpectedFormat, never "empty".
+type TicketTimelineReader interface {
+	GetTicketTimeline(ctx context.Context, externalTicketID string) (*TicketTimeline, error)
+}
+
+// TicketTimeline is what one read of the timeline returned. Truncated: the provider signalled there is more than this answer (or the answer was cut): nothing
+// can be concluded from what is MISSING in it, only from what is present.
+type TicketTimeline struct {
+	Items     []TimelineItem
+	Truncated bool
+	// Skipped: entries of the answer that carry neither id nor eventId (they cannot be told apart, so they can never be matched, but they may be the very
+	// follow-up being looked for: an absence is not proven while there are any).
+	Skipped int
+}
+
+// TimelineItem is one entry of the timeline, only the keys registered live (id, eventId, content, isPrivate, attachments) plus the date when it is RFC 3339.
+type TimelineItem struct {
+	ID      string
+	EventID string
+	Content string
+	// HasContent / Private: false / nil when the entry did not carry them (not a bool, absent): a match never assumes either.
+	HasContent bool
+	// Type and Author are display-only (the agent's reading of the timeline): "ticket.created", "ITILFollowup"... and the author's name. They never
+	// take part in matching a follow-up.
+	Type    string
+	Author  string
+	Private *bool
+	// Date is zero when the entry has none or it is not RFC 3339.
+	Date time.Time
+	// AttachmentsListed: the entry had an "attachments" array (possibly empty). Without it, the absence of a file in this entry proves nothing.
+	AttachmentsListed bool
+	Attachments       []TimelineAttachment
+}
+
+// TimelineAttachment: the CRM's id and the file name it shows (both keys are the ones of the upload answer; NOT VERIFIED on the timeline).
+type TimelineAttachment struct {
+	ID   string
+	Name string
+	// MIME and Size: display-only, as the CRM states them (0 / "" when it does not).
+	MIME string
+	Size int64
+	// EventID: the follow-up the CRM ties the attachment to, when the entry says so (the upload answer's own key). "" when it does not.
+	EventID string
+}
+
+// TicketFile is one file to attach. Open is called right before it is sent (the bytes are streamed, never held whole in memory) and may be called once.
+// Name must be a plain, unique file name (letters, digits, ". _ -"); Size is the exact length of the bytes Open returns.
+type TicketFile struct {
+	Name string
+	MIME string
+	Size int64
+	Open func() (io.ReadCloser, error)
+}
+
+// TicketFileOutcome is what is known about ONE file after its request.
+type TicketFileOutcome string
+
+const (
+	// TicketFileConfirmed: the provider returned the file attached to the follow-up we asked for (eventId equal to it).
+	TicketFileConfirmed TicketFileOutcome = "confirmed"
+	// TicketFileRejected: the provider refused it (or it was never sent): nothing is stored for it, sending it again is safe.
+	TicketFileRejected TicketFileOutcome = "rejected"
+	// TicketFileNotAssociated: the provider stored the file but did not tie it to the follow-up (eventId null or another one): it is NOT on the timeline.
+	TicketFileNotAssociated TicketFileOutcome = "not_associated"
+	// TicketFileUncertain: it may or may not be on the ticket. Never sent again by itself.
+	TicketFileUncertain TicketFileOutcome = "uncertain"
+)
+
+// TicketFileResult: ExternalAttachmentID only when confirmed; FailureCode is a short stable class, never the provider's own words, a URL or a credential.
+type TicketFileResult struct {
+	Name                 string
+	Outcome              TicketFileOutcome
+	ExternalAttachmentID string
+	FailureCode          string
+}
+
+// TicketAttachmentsResult has one entry per file given, in the same order.
+type TicketAttachmentsResult struct {
+	ExternalTicketID string
+	FollowupID       string
+	Files            []TicketFileResult
+}
+
+// TicketNoteResult is what the provider confirmed: the id of the follow-up it created on the ticket.
+type TicketNoteResult struct {
+	ExternalTicketID string
+	FollowupID       string
+}
+
+// TicketListFilter: CustomerExternalID is the provider's customer id (K3G companyId), already validated by the caller against the company the
+// conversation is linked to. OpenOnly asks for tickets the provider considers open; which codes those are is the adapter's knowledge.
+type TicketListFilter struct {
+	CustomerExternalID string
+	OpenOnly           bool
+}
+
+// TicketPage is one bounded read: Truncated says the provider has more than what came back (the caller shows "and more in the CRM").
+type TicketPage struct {
+	Tickets   []ExternalTicket
+	Total     int
+	Truncated bool
 }

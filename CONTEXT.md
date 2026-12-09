@@ -4,7 +4,7 @@ Este arquivo contém **termos de domínio**, não detalhes de implementação.
 
 ## Tenant
 
-Empresa contratante isolada logicamente na plataforma. No contexto comercial brasileiro, normalmente corresponde a um CNPJ, mas o identificador técnico não deve ser o CNPJ.
+Organização SaaS isolada logicamente na plataforma: fronteira de dados e de RLS. Não é sinônimo de CNPJ nem de empresa atendida; o CNPJ é atributo de cadastro e nunca fronteira de autorização.
 
 **Evitar:** usar “cliente” para significar Tenant e também consumidor final.
 
@@ -32,9 +32,35 @@ Contexto explícito e imutável aplicado a cada operação de domínio que acess
 
 Identidade não humana usada por webhooks e workers após o Tenant ser derivado de um registro persistido confiável. Não possui `UserID` e nunca pode ser construída a partir de `tenant_id` recebido em payload.
 
+## Operação
+
+Par (Tenant, modo de atuação): o próprio vínculo do usuário (`member`) ou o serviço delegado por um Hub (`hub:<id>`). É onde o agente trabalha no Workspace. Membro e delegado do mesmo Tenant são duas operações, nunca somadas. Agrupamento visual (organização > operação > empresa > grupos/conversas) é navegação, não hierarquia de Tenants.
+
+## Empresa cliente
+
+Empresa atendida, cadastrada dentro de um Tenant (`customer_accounts`). O mesmo CNPJ pode existir em Tenants diferentes, de forma independente.
+
+**Evitar:** tratar Empresa cliente como Tenant.
+
 ## Conversa
 
-Thread omnichannel com um contato em um canal. Pode originar ou estar associada a um Ticket.
+Thread omnichannel em um canal com um contato, um colaborador interno ou um grupo. Existe sem atendimento ativo e pode ter vários atendimentos ao longo do tempo.
+
+## Grupo
+
+Conversa coletiva de WhatsApp tratada como canal de negócio completo (fila, responsável, atendimento, várias demandas). Tem contexto empresarial próprio; o remetente de cada mensagem não é necessariamente o titular desse contexto. Estado de leitura: pendente de classificação, habilitado ou excluído.
+
+## Atendimento
+
+Ciclo de trabalho humano sobre uma conversa: entrada em fila, responsável, finalização. Um ativo por conversa; o histórico permanece.
+
+## Ocorrência
+
+Demanda ou registro relevante dentro de um contexto de conversa. Várias podem coexistir (comum em grupos). Pode ser resolvida sem gerar chamado.
+
+## Tarefa
+
+Atividade a executar, interna ou ligada a um chamado de sistema externo.
 
 ## Ticket
 
@@ -42,7 +68,11 @@ Unidade de trabalho operacional com estado, fila, prioridade, SLA e responsável
 
 ## Contato
 
-Pessoa física ou entidade externa atendida pelo Tenant. Um mesmo ser humano presente em dois Tenants produz dois registros independentes.
+Pessoa física ou entidade externa atendida pelo Tenant. Um mesmo ser humano presente em dois Tenants produz dois registros independentes. Dentro de um Tenant, um contato pode representar várias Empresas clientes; o vínculo nunca é automático.
+
+## Identidade de comunicação
+
+Endereço de um participante em um canal (número, LID). Identifica o remetente; não define a empresa da conversa.
 
 ## Canal
 

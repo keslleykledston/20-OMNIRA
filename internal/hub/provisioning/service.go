@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	hubdomain "github.com/omnira/omnira/internal/hub/domain"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 )
 
@@ -315,8 +316,40 @@ func (s *Service) RemoveMember(ctx context.Context, hub, user uuid.UUID) (grants
 type ContractSpec struct {
 	Hub, Tenant uuid.UUID
 	ValidUntil  *time.Time
-	// QueueIDs, when non-nil, restricts the contract to those queues of the tenant (an allowlist). nil = every queue.
-	QueueIDs []uuid.UUID
+	// Queue scope (migration 000219): QueueMode all | listed | none; "" = none, the safe default (every queue is never implicit).
+	// QueueIDs is the list of a listed scope (queues of the tenant).
+	QueueMode string
+	QueueIDs  []uuid.UUID
+}
+
+// queueScopeOf validates the administrator's choice; "" with a list means listed, "" without one means none.
+func queueScopeOf(mode string, queues []uuid.UUID) (hubdomain.QueueScope, error) {
+	if mode == "" {
+		mode = hubdomain.QueueScopeNone
+		if len(queues) > 0 {
+			mode = hubdomain.QueueScopeListed
+		}
+	}
+	qs, err := hubdomain.NewQueueScope(mode, queues)
+	if err != nil {
+		return qs, invalid("%s", err.Error())
+	}
+	return qs, nil
+}
+
+// requireTenantQueues: every queue of a listed scope exists and is the tenant's.
+func requireTenantQueues(c context.Context, q platformdb.Querier, tenant uuid.UUID, qs hubdomain.QueueScope) error {
+	if qs.Mode != hubdomain.QueueScopeListed {
+		return nil
+	}
+	var found int
+	if err := q.QueryRow(c, `SELECT count(*) FROM queues WHERE tenant_id = $1 AND id = ANY($2::uuid[])`, tenant, qs.QueueIDs).Scan(&found); err != nil {
+		return err
+	}
+	if found != len(qs.QueueIDs) {
+		return invalid("every queue must exist and belong to tenant %s", tenant)
+	}
+	return nil
 }
 
 func (s *Service) CreateContract(ctx context.Context, spec ContractSpec) (uuid.UUID, error) {
@@ -326,24 +359,12 @@ func (s *Service) CreateContract(ctx context.Context, spec ContractSpec) (uuid.U
 	if spec.ValidUntil != nil && !spec.ValidUntil.After(s.now()) {
 		return uuid.Nil, invalid("valid_until must be in the future")
 	}
-	var queues []string
-	if spec.QueueIDs != nil {
-		if len(spec.QueueIDs) == 0 {
-			return uuid.Nil, invalid("an empty queue list would expose no queue at all; omit the list to cover every queue")
-		}
-		seen := map[uuid.UUID]bool{}
-		for _, id := range spec.QueueIDs {
-			if id == uuid.Nil {
-				return uuid.Nil, invalid("queue ids must not be nil")
-			}
-			if !seen[id] {
-				seen[id] = true
-				queues = append(queues, id.String())
-			}
-		}
+	qs, err := queueScopeOf(spec.QueueMode, spec.QueueIDs)
+	if err != nil {
+		return uuid.Nil, err
 	}
 	id := uuid.New()
-	err := s.tx(ctx, func(c context.Context, q platformdb.Querier) error {
+	err = s.tx(ctx, func(c context.Context, q platformdb.Querier) error {
 		if err := s.requireHub(c, q, spec.Hub); err != nil {
 			return err
 		}
@@ -354,18 +375,10 @@ func (s *Service) CreateContract(ctx context.Context, spec ContractSpec) (uuid.U
 		if tenantStatus != "active" {
 			return invalid("tenant %s is %s", spec.Tenant, tenantStatus)
 		}
-		scope := map[string]any{}
-		if queues != nil {
-			var found int
-			if err := q.QueryRow(c, `SELECT count(*) FROM queues WHERE tenant_id = $1 AND id = ANY($2::uuid[])`, spec.Tenant, queues).Scan(&found); err != nil {
-				return err
-			}
-			if found != len(queues) {
-				return invalid("every queue must exist and belong to tenant %s", spec.Tenant)
-			}
-			scope["queue_ids"] = queues
+		if err := requireTenantQueues(c, q, spec.Tenant, qs); err != nil {
+			return err
 		}
-		scopeJSON, err := json.Marshal(scope)
+		scopeJSON, err := json.Marshal(qs.Stored())
 		if err != nil {
 			return err
 		}
@@ -376,13 +389,45 @@ func (s *Service) CreateContract(ctx context.Context, spec ContractSpec) (uuid.U
 			}
 			return err
 		}
-		meta := map[string]any{"hub_id": spec.Hub, "queue_ids": queues}
+		meta := map[string]any{"hub_id": spec.Hub, "queues": qs.Mode, "queue_ids": qs.QueueIDs}
 		if spec.ValidUntil != nil {
 			meta["valid_until"] = spec.ValidUntil.UTC().Format(time.RFC3339)
 		}
 		return s.audit(c, q, &spec.Tenant, "hub.contract.created", "hub_contract", id, meta)
 	})
 	return id, err
+}
+
+// SetContractScope replaces the contract's queue scope (all | listed | none) with an explicit choice; the other keys of service_scope are kept.
+// This is also how a legacy_all contract (existing before migration 000219) is reviewed.
+func (s *Service) SetContractScope(ctx context.Context, hub, tenant uuid.UUID, mode string, queues []uuid.UUID) error {
+	if mode == "" {
+		return invalid("choose the queue scope explicitly: all, listed or none")
+	}
+	qs, err := queueScopeOf(mode, queues)
+	if err != nil {
+		return err
+	}
+	return s.tx(ctx, func(c context.Context, q platformdb.Querier) error {
+		var id uuid.UUID
+		var prev map[string]any
+		if err := q.QueryRow(c, `SELECT id, service_scope FROM hub_tenant_service_contracts WHERE hub_id = $1 AND tenant_id = $2 FOR UPDATE`, hub, tenant).Scan(&id, &prev); err != nil {
+			return mapNoRows(err, "no contract between hub %s and tenant %s", hub, tenant)
+		}
+		if err := requireTenantQueues(c, q, tenant, qs); err != nil {
+			return err
+		}
+		raw, err := json.Marshal(qs.Stored())
+		if err != nil {
+			return err
+		}
+		if _, err := q.Exec(c, `UPDATE hub_tenant_service_contracts SET service_scope = (service_scope - 'queues' - 'queue_ids') || $2::jsonb, updated_at = now() WHERE id = $1`, id, string(raw)); err != nil {
+			return err
+		}
+		from := hubdomain.ParseQueueScope(prev)
+		return s.audit(c, q, &tenant, "hub.contract.scope_changed", "hub_contract", id, map[string]any{"hub_id": hub,
+			"from": from.Mode, "from_queue_ids": from.QueueIDs, "to": qs.Mode, "to_queue_ids": qs.QueueIDs})
+	})
 }
 
 func (s *Service) SetContractStatus(ctx context.Context, hub, tenant uuid.UUID, status string) error {
@@ -421,6 +466,86 @@ type GrantSpec struct {
 	// only keep or narrow access: a revoked grant is not silently revived, a validity is not silently lifted or extended,
 	// and read-only is not silently upgraded to reply. (Codex review: re-running `grant add` must not widen access.)
 	Renew bool
+	// ServingMode is the Access panel's mode ("read" | "reply"): besides can_reply, the grant's KEYS are written from the panel's preset (PanelModeKeys),
+	// inside the contract's ceiling, so the person can work in the Workspace (W5/W6 passo 2). "" keeps the keys untouched (hubctl `grant add`; keys
+	// are hubctl `serving grant`). See servingKeysForMode for how keys chosen before are kept or narrowed.
+	ServingMode string
+}
+
+// PanelModePresets: what the Access panel's two modes mean as keys (existing presets, decisão do dono 2026-12-08). "read" = see the conversations,
+// their files and the contact card (leitura); "reply" = that plus taking a conversation and answering it (atendimento).
+var PanelModePresets = map[string]string{"read": "leitura", "reply": "atendimento"}
+
+// PanelModeKeys is what a panel mode writes before the ceiling cut: its preset, and for "reply" also conversation.transfer (the legacy Hub inbox
+// let whoever could reply hand a conversation to a colleague; decisão do orquestrador 2026-12-08). The hubctl preset atendimento is unchanged.
+func PanelModeKeys(mode string) []string {
+	keys := append([]string{}, ServingPresets[PanelModePresets[mode]]...)
+	if mode == "reply" {
+		keys = append(keys, "conversation.transfer")
+	}
+	return keys
+}
+
+// LegacyServingKeys is what the Hub's text inbox let a grant WITHOUT keys do, as keys (mirror of hub_legacy_serving_keys, migration 000229):
+// read = list, open and read the text; reply = also take it, answer it (text and outbound files) and hand it over to a hub colleague or release it.
+func LegacyServingKeys(canReply bool) []string {
+	if canReply {
+		return []string{"conversation.claim", "conversation.read", "conversation.reply", "conversation.transfer"}
+	}
+	return []string{"conversation.read"}
+}
+
+// readOnlyKeys are the keys a grant set to "read" keeps from keys it had before (chosen by hubctl): reading only, nothing that writes or takes.
+var readOnlyKeys = map[string]bool{"conversation.read": true, "media.read": true, "contact.read": true, "account.read": true, "ticket.read": true,
+	"topic.read": true, "attendance.history": true, "service.read": true, "group.read": true}
+
+// servingKeysForMode computes the keys of a grant set from the panel. A new grant, a grant without keys or one coming back from revocation gets the
+// mode's preset; a live grant whose keys were chosen before (hubctl presets such as completo_fin) is never narrowed by "reply" (preset added) and,
+// for "read", keeps only its reading keys plus the preset. Everything is cut to the contract's ceiling; withheld = the preset's keys the ceiling lacks.
+// The SetServing invariants hold on the result: claim needs read, reply needs claim, group.read needs read.
+func servingKeysForMode(mode string, prior []string, priorLive bool, ceiling []string) (keys, withheld []string) {
+	preset := PanelModeKeys(mode)
+	set := map[string]bool{}
+	if priorLive {
+		for _, k := range prior {
+			if mode == "reply" || readOnlyKeys[k] {
+				set[k] = true
+			}
+		}
+	}
+	for _, k := range preset {
+		set[k] = true
+	}
+	inCeiling := map[string]bool{}
+	for _, k := range ceiling {
+		inCeiling[k] = true
+	}
+	for k := range set {
+		if !inCeiling[k] {
+			delete(set, k)
+		}
+	}
+	if !set["conversation.read"] {
+		delete(set, "conversation.claim")
+		delete(set, "group.read")
+	}
+	if !set["conversation.claim"] {
+		delete(set, "conversation.reply")
+		delete(set, "conversation.transfer")
+	}
+	keys = []string{}
+	for k := range set {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	withheld = []string{}
+	for _, k := range preset {
+		if !set[k] {
+			withheld = append(withheld, k)
+		}
+	}
+	sort.Strings(withheld)
+	return keys, withheld
 }
 
 // Grant lets a hub member act on a tenant. The contract is derived from (hub, tenant), never supplied.
@@ -431,6 +556,12 @@ func (s *Service) Grant(ctx context.Context, spec GrantSpec) (uuid.UUID, error) 
 	}
 	if spec.ValidUntil != nil && !spec.ValidUntil.After(s.now()) {
 		return uuid.Nil, invalid("valid_until must be in the future")
+	}
+	if spec.ServingMode != "" && PanelModePresets[spec.ServingMode] == "" {
+		return uuid.Nil, invalid("serving mode must be read or reply")
+	}
+	if spec.ServingMode != "" && spec.CanReply != (spec.ServingMode == "reply") {
+		return uuid.Nil, invalid("serving mode %q disagrees with can_reply", spec.ServingMode)
 	}
 	var id uuid.UUID
 	err := s.tx(ctx, func(c context.Context, q platformdb.Querier) error {
@@ -453,9 +584,10 @@ func (s *Service) Grant(ctx context.Context, spec GrantSpec) (uuid.UUID, error) 
 		var contract uuid.UUID
 		var status string
 		var until *time.Time
+		var ceiling []string
 		// FOR SHARE conflicts with SetContractStatus's FOR UPDATE: a contract revoked concurrently cannot be granted
-		// against after the check (the check and the write see the same contract state).
-		if err := q.QueryRow(c, `SELECT id, status, valid_until FROM hub_tenant_service_contracts WHERE hub_id = $1 AND tenant_id = $2 FOR SHARE`, spec.Hub, spec.Tenant).Scan(&contract, &status, &until); err != nil {
+		// against after the check (the check and the write see the same contract state). It also holds the ceiling (SetCeiling waits).
+		if err := q.QueryRow(c, `SELECT id, status, valid_until, delegable_permissions FROM hub_tenant_service_contracts WHERE hub_id = $1 AND tenant_id = $2 FOR SHARE`, spec.Hub, spec.Tenant).Scan(&contract, &status, &until, &ceiling); err != nil {
 			return mapNoRows(err, "no contract between hub %s and tenant %s", spec.Hub, spec.Tenant)
 		}
 		if status != "active" || (until != nil && !until.After(s.now())) {
@@ -479,6 +611,18 @@ func (s *Service) Grant(ctx context.Context, spec GrantSpec) (uuid.UUID, error) 
 				return err
 			}
 		}
+		// the keys before this call (the panel's mode keeps or narrows what hubctl chose; see servingKeysForMode)
+		var priorKeys []string
+		priorLive := false
+		if spec.ServingMode != "" {
+			var st string
+			err := q.QueryRow(c, `SELECT status, permissions FROM effective_access_grants WHERE hub_id = $1 AND user_id = $2 AND tenant_id = $3 AND service_contract_id = $4 FOR UPDATE`,
+				spec.Hub, spec.User, spec.Tenant, contract).Scan(&st, &priorKeys)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			priorLive = err == nil && st == "active"
+		}
 		if err := q.QueryRow(c, `INSERT INTO effective_access_grants (hub_id, user_id, tenant_id, service_contract_id, valid_until, can_reply)
 		                         VALUES ($1, $2, $3, $4, $5, $6)
 		                         ON CONFLICT (hub_id, user_id, tenant_id, service_contract_id) DO UPDATE SET
@@ -493,6 +637,15 @@ func (s *Service) Grant(ctx context.Context, spec GrantSpec) (uuid.UUID, error) 
 		meta := map[string]any{"hub_id": spec.Hub, "user_id": spec.User, "contract_id": contract, "can_reply": spec.CanReply}
 		if spec.ValidUntil != nil {
 			meta["valid_until"] = spec.ValidUntil.UTC().Format(time.RFC3339)
+		}
+		if spec.ServingMode != "" {
+			keys, withheld := servingKeysForMode(spec.ServingMode, priorKeys, priorLive, ceiling)
+			// an explicit choice of the mode is also the administrator's review of a grant marked by migration 000229
+			if _, err := q.Exec(c, `UPDATE effective_access_grants SET permissions = $2, serving_review_pending = false, serving_review_withheld = '{}', serving_backfilled_keys = NULL,
+			                        grant_version = grant_version + 1, updated_at = now() WHERE id = $1`, id, keys); err != nil {
+				return err
+			}
+			meta["mode"], meta["permissions"], meta["withheld_by_ceiling"] = spec.ServingMode, keys, withheld
 		}
 		return s.audit(c, q, &spec.Tenant, "hub.grant.granted", "hub_grant", id, meta)
 	})
@@ -565,7 +718,8 @@ func (s *Service) SetManage(ctx context.Context, hub, tenant, user uuid.UUID, ca
 // account.read; phase 04a); "chamados" is that plus opening the ERP ticket of a conversation the agent holds (ticket.read, ticket.create; phase 04b);
 // "completo" is that plus handing a conversation over to a colleague and the notes of the contact (conversation.transfer, contact.note; phase 04c);
 // "completo_fin" is "completo" plus ending the attendance of a conversation the agent holds (conversation.finalize; phase 05b); "completo_pleno" is every optional key together (transfer and notes, finalize, memory of the contact, AI: phase 07 adds the AI draft of the closing, which needs ai.assist and conversation.finalize); "completo_ia" is "completo" plus the AI summary of a conversation (ai.assist; phase 05): the conversation text goes to the platform's AI provider, so it is never in
-// a preset by default; "leitura" is the read-only part, without claiming or replying.
+// a preset by default; "leitura" is the read-only part, without claiming or replying. No preset carries group.read (ADR-0062 G4): the company's
+// WhatsApp groups are delegated only by naming the key explicitly, in the ceiling AND in the grant.
 var ServingPresets = map[string][]string{
 	"atendimento":    {"conversation.read", "conversation.claim", "conversation.reply", "media.read", "contact.read"},
 	"classificacao":  {"conversation.read", "conversation.claim", "conversation.reply", "media.read", "contact.read", "contact.classify", "account.read"},
@@ -656,6 +810,10 @@ func (s *Service) SetServing(ctx context.Context, hub, tenant, user uuid.UUID, k
 		if (has("conversation.claim") || has("conversation.reply")) && !has("conversation.read") {
 			return invalid("claiming or replying needs conversation.read")
 		}
+		// ADR-0062 G4: group.read opens the company's WhatsApp group conversations (inside the contract's queue scope) on top of reading conversations
+		if has("group.read") && !has("conversation.read") {
+			return invalid("group.read needs conversation.read")
+		}
 		var grant uuid.UUID
 		var status string
 		var ceiling []string
@@ -678,11 +836,40 @@ func (s *Service) SetServing(ctx context.Context, hub, tenant, user uuid.UUID, k
 				return invalid("%q is above the contract's ceiling for this company: the platform must delegate it first", k)
 			}
 		}
-		if _, err := q.Exec(c, `UPDATE effective_access_grants SET permissions = $2, can_reply = $3, grant_version = grant_version + 1, updated_at = now() WHERE id = $1`,
+		if _, err := q.Exec(c, `UPDATE effective_access_grants SET permissions = $2, can_reply = $3, serving_review_pending = false, serving_review_withheld = '{}', serving_backfilled_keys = NULL,
+		                        grant_version = grant_version + 1, updated_at = now() WHERE id = $1`,
 			grant, clean, has("conversation.reply")); err != nil {
 			return err
 		}
 		return s.audit(c, q, &tenant, "hub.grant.serving_changed", "hub_grant", grant, map[string]any{"hub_id": hub, "user_id": user, "permissions": clean})
+	})
+}
+
+// KeepServingReview answers the review of a grant marked by migration 000229 by keeping it exactly as it is: the keys stay (only what the Hub inbox
+// already gave), the mark goes. Needs a live grant that is marked; audited with what was kept and what stays withheld.
+func (s *Service) KeepServingReview(ctx context.Context, hub, tenant, user uuid.UUID) error {
+	return s.tx(ctx, func(c context.Context, q platformdb.Querier) error {
+		if err := s.guard(c, q, hub); err != nil {
+			return err
+		}
+		var id uuid.UUID
+		var status string
+		var pending bool
+		var keys, withheld []string
+		if err := q.QueryRow(c, `SELECT id, status, serving_review_pending, permissions, serving_review_withheld FROM effective_access_grants
+		                         WHERE hub_id = $1 AND tenant_id = $2 AND user_id = $3 FOR UPDATE`, hub, tenant, user).Scan(&id, &status, &pending, &keys, &withheld); err != nil {
+			return mapNoRows(err, "user %s has no grant on tenant %s in hub %s", user, tenant, hub)
+		}
+		if status != "active" {
+			return invalid("the grant is %s", status)
+		}
+		if !pending {
+			return nil // idempotent
+		}
+		if _, err := q.Exec(c, `UPDATE effective_access_grants SET serving_review_pending = false, serving_review_withheld = '{}', serving_backfilled_keys = NULL, updated_at = now() WHERE id = $1`, id); err != nil {
+			return err
+		}
+		return s.audit(c, q, &tenant, "hub.grant.review_kept", "hub_grant", id, map[string]any{"hub_id": hub, "user_id": user, "permissions": keys, "not_granted": withheld})
 	})
 }
 
@@ -709,6 +896,9 @@ type ContractInfo struct {
 	ValidUntil *time.Time
 	QueueIDs   []string
 	Restricted bool
+	// QueueMode: all | listed | none | legacy_all (migration 000219); NeedsReview for legacy_all.
+	QueueMode   string
+	NeedsReview bool
 }
 type GrantInfo struct {
 	UserID, TenantID uuid.UUID
@@ -752,14 +942,9 @@ func (s *Service) Describe(ctx context.Context, hub uuid.UUID) (Summary, error) 
 				rows.Close()
 				return err
 			}
-			if list, ok := scope["queue_ids"].([]any); ok {
-				ci.Restricted = true
-				for _, v := range list {
-					if sv, ok := v.(string); ok {
-						ci.QueueIDs = append(ci.QueueIDs, sv)
-					}
-				}
-			}
+			qs := hubdomain.ParseQueueScope(scope)
+			ci.QueueMode, ci.QueueIDs, ci.NeedsReview = qs.Mode, qs.QueueIDs, qs.NeedsReview
+			ci.Restricted = qs.Mode == hubdomain.QueueScopeListed || qs.Mode == hubdomain.QueueScopeNone
 			out.Contracts = append(out.Contracts, ci)
 		}
 		rows.Close()

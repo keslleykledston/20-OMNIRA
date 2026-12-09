@@ -20,6 +20,8 @@ export interface HubSummary {
   // At least one instance where the contract delegates the 'groups' scope to this person specifically (ADR-0059). Unlike
   // can_manage_instances, this does NOT light up for a contract that only delegates channels/integrations.
   can_manage_groups?: boolean
+  // OMNIRA_HUB_LEGACY_INBOX_ENABLED as the server reads it. Absent (older server) = on; false = the legacy text inbox answers 410 and is not shown.
+  legacy_inbox_enabled?: boolean
 }
 
 export interface HubInboxItem {
@@ -79,6 +81,11 @@ export interface HubMessage {
   body: string
   status: string
   created_at: string
+  // a WhatsApp group's message only (ADR-0062): who wrote it, the number masked by the server
+  in_group?: boolean
+  author_participant_id?: string
+  author_name?: string
+  author_phone?: string
 }
 
 export interface HubItemDetail {
@@ -280,8 +287,23 @@ export interface HubCompany {
   agents: number
   /** What the contract delegates the Hub to manage in this instance. Absent from older servers. */
   management_scopes?: ManagementScope[]
+  /** Which queues of the instance the Hub serves (migration 000219). Absent from older servers. */
+  queue_scope?: HubQueueScope
+  /** Every queue of the instance (to choose specific queues). Absent from older servers. */
+  queues?: HubQueueRef[]
   created_at: string
+  /** Only in the answer of a creation that named a first administrator: always 'requested', whether the e-mail had an account or not. */
+  initial_admin?: 'requested'
 }
+
+/** all = every queue (explicit choice); listed = only queue_ids; none = no queue (default of a new instance); legacy_all = predates the choice, needs review. */
+export interface HubQueueScope {
+  mode: 'all' | 'listed' | 'none' | 'legacy_all'
+  queue_ids: string[]
+  needs_review: boolean
+}
+
+export type HubQueueScopeChoice = { mode: 'all' | 'none' } | { mode: 'listed'; queue_ids: string[] }
 
 export interface HubCompanyList {
   items: HubCompany[]
@@ -302,7 +324,7 @@ export const hubAdminAPI = {
     axios
       .post<HubCompany>(`${API_BASE}/hubs/${enc(hubId)}/companies`, body, { headers: { ...authHeaders(), 'Idempotency-Key': idempotencyKey } })
       .then((r) => r.data),
-  update: (hubId: string, tenantId: string, body: { status?: 'active' | 'suspended'; capabilities?: Record<string, boolean>; management_scopes?: ManagementScope[] }): Promise<HubCompany> =>
+  update: (hubId: string, tenantId: string, body: { status?: 'active' | 'suspended'; capabilities?: Record<string, boolean>; management_scopes?: ManagementScope[]; queue_scope?: HubQueueScopeChoice }): Promise<HubCompany> =>
     axios.patch<HubCompany>(`${API_BASE}/hubs/${enc(hubId)}/companies/${enc(tenantId)}`, body, { headers: authHeaders() }).then((r) => r.data),
 }
 
@@ -342,6 +364,17 @@ export interface AccessInstance {
   direct_agents: number
   hub_agents: number
   management_scopes?: ManagementScope[]
+  /** Which queues the contract lets the Hub serve here (what "ler"/"responder" reach). Absent from older servers. */
+  queue_scope?: HubQueueScope
+  /** Names of the queues a listed scope names. */
+  queues?: HubQueueRef[]
+  /** Keys of the two modes the contract's ceiling does not delegate (a mode is written only inside it). */
+  ceiling_missing?: string[]
+}
+
+export interface HubQueueRef {
+  id: string
+  name: string
 }
 
 export interface AccessGrant {
@@ -349,6 +382,28 @@ export interface AccessGrant {
   mode: 'read' | 'reply'
   can_manage?: boolean
   valid_until?: string
+  /** The grant's permission keys (cut again by the contract's ceiling). */
+  keys?: string[]
+  /** Migration 000229 gave this old grant only what the Hub inbox already let it do; an administrator decides. */
+  review_pending?: boolean
+  /** Keys of the mode NOT given (new resources such as files and the contact card, or outside the ceiling). */
+  review_withheld?: string[]
+}
+
+/** Plain words for the keys the Access panel talks about. */
+export const SERVING_KEY_LABEL: Record<string, string> = {
+  'conversation.read': 'ver as conversas',
+  'conversation.claim': 'assumir conversas',
+  'conversation.reply': 'responder',
+  'conversation.transfer': 'transferir para colega',
+  'conversation.finalize': 'finalizar atendimento',
+  'media.read': 'abrir anexos recebidos',
+  'contact.read': 'ver a ficha do contato',
+  'group.read': 'grupos de WhatsApp',
+}
+
+export function servingKeyLabels(keys: string[] | undefined): string {
+  return (keys ?? []).map((k) => SERVING_KEY_LABEL[k] ?? k).join(', ')
 }
 
 export interface AccessAgent extends AccessPerson {
@@ -393,6 +448,8 @@ export const hubAccessAPI = {
     axios.delete(`${API_BASE}/hubs/${enc(hubId)}/access/invitations/${enc(id)}`, { headers: authHeaders() }).then(() => undefined),
   removeAgent: (hubId: string, userId: string): Promise<void> =>
     axios.delete(`${API_BASE}/hubs/${enc(hubId)}/access/agents/${enc(userId)}`, { headers: authHeaders() }).then(() => undefined),
+  keepReviewed: (hubId: string, userId: string, tenantId: string): Promise<void> =>
+    axios.post(`${API_BASE}/hubs/${enc(hubId)}/access/agents/${enc(userId)}/instances/${enc(tenantId)}/review/keep`, {}, { headers: authHeaders() }).then(() => undefined),
   setAccess: (hubId: string, userId: string, tenantId: string, mode: AccessMode, validUntil?: string | null): Promise<void> =>
     axios
       .put(`${API_BASE}/hubs/${enc(hubId)}/access/agents/${enc(userId)}/instances/${enc(tenantId)}`, { mode, valid_until: validUntil ?? null }, { headers: authHeaders() })

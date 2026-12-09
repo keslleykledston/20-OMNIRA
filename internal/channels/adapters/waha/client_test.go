@@ -25,6 +25,11 @@ func TestClientCreateSessionWithWebhookConfiguresOnlyAllowedEvents(t *testing.T)
 					HMAC   struct {
 						Key string `json:"key"`
 					} `json:"hmac"`
+					Retries struct {
+						Policy       string `json:"policy"`
+						DelaySeconds int    `json:"delaySeconds"`
+						Attempts     int    `json:"attempts"`
+					} `json:"retries"`
 				} `json:"webhooks"`
 			} `json:"config"`
 		}
@@ -36,6 +41,9 @@ func TestClientCreateSessionWithWebhookConfiguresOnlyAllowedEvents(t *testing.T)
 		}
 		if got := body.Config.Webhooks[0].Events; len(got) != 3 || got[0] != "message.any" || got[1] != "message.ack" || got[2] != "session.status" {
 			t.Fatalf("unexpected webhook events: %#v", got)
+		}
+		if got := body.Config.Webhooks[0].Retries; got.Policy != "linear" || got.DelaySeconds != 2 || got.Attempts != 15 {
+			t.Fatalf("unexpected webhook retry configuration: %+v", got)
 		}
 		_, _ = w.Write([]byte(`{"name":"session","status":"STOPPED"}`))
 	}))
@@ -116,7 +124,7 @@ func TestClientSendTextUsesCanonicalWAHABody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := c.SendText(context.Background(), "omnira_conn", "5511999999999@c.us", "hello", "reserved-msg-id-1")
+	id, err := c.SendText(context.Background(), "omnira_conn", "5511999999999@c.us", "hello", "reserved-msg-id-1", "")
 	if err != nil || id != "reserved-msg-id-1" {
 		t.Fatalf("unexpected result: %q, %v", id, err)
 	}
@@ -225,7 +233,7 @@ func TestClientSendTextForwardsSuppliedIDVerbatim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := c.SendText(context.Background(), "omnira_conn", "5511999999999@c.us", "hello", suppliedID)
+	id, err := c.SendText(context.Background(), "omnira_conn", "5511999999999@c.us", "hello", suppliedID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +259,7 @@ func TestClientSendTextRejectsEmptyResponseID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.SendText(context.Background(), "omnira_conn", "5511999999999@c.us", "hello", "reserved-id-1"); !errors.Is(err, waha.ErrUnknown) {
+	if _, err := c.SendText(context.Background(), "omnira_conn", "5511999999999@c.us", "hello", "reserved-id-1", ""); !errors.Is(err, waha.ErrUnknown) {
 		t.Fatalf("empty response id accepted or misclassified: %v", err)
 	}
 }
@@ -275,7 +283,7 @@ func TestClientErrorsNeverContainAPIKey(t *testing.T) {
 	if strings.Contains(err.Error(), secretKey) {
 		t.Fatalf("error message leaked the API key: %v", err)
 	}
-	_, sendErr := c.SendText(context.Background(), "omnira_conn", "5511999999999@c.us", "hello", "some-id")
+	_, sendErr := c.SendText(context.Background(), "omnira_conn", "5511999999999@c.us", "hello", "some-id", "")
 	if sendErr == nil || strings.Contains(sendErr.Error(), secretKey) {
 		t.Fatalf("sendText error leaked the API key: %v", sendErr)
 	}

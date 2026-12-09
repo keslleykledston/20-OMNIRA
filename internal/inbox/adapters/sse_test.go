@@ -304,3 +304,50 @@ func TestSSEClosesWhenOnlyTheSessionIsRevoked(t *testing.T) {
 		t.Fatal("stream stayed open after the session was revoked")
 	}
 }
+
+// flipPolicy is an AdminMFAPolicy whose answer the test changes (a promotion while the stream is open).
+type flipPolicy struct{ admin atomic.Bool }
+
+func (p *flipPolicy) RequiresAdminMFA(context.Context, uuid.UUID) (bool, error) {
+	return p.admin.Load(), nil
+}
+
+// Two-step verification for administrators (docs/ops/KEYCLOAK-2FA.md): a stream opened with a credential that proves no second factor
+// (here a Bearer-like principal) ends at the next recheck after its person becomes an administrator - with the API's real checker.
+func TestSSEClosesWhenThePersonBecomesAnAdministratorWithoutASecondFactor(t *testing.T) {
+	policy := &flipPolicy{}
+	checker := authn.NewSessionChecker(nil, nil).WithAdminMFA(authn.AdminMFAEnforce, policy)
+	var refused atomic.Int32
+	f := newSSEWith(t, inboxadapters.RealtimeOptions{Recheck: 120 * time.Millisecond, Keepalive: 80 * time.Millisecond,
+		SessionRecheck: func(ctx context.Context, p *authn.Principal) error {
+			err := checker.StillValid(ctx, p)
+			if errors.Is(err, authn.ErrAdminMFARequired) {
+				refused.Add(1)
+			}
+			return err
+		}})
+	_, r, _ := f.open(t, "/t/"+f.tenant.String()+"/events")
+	done := make(chan error, 1)
+	go func() {
+		for {
+			if _, err := r.ReadString('\n'); err != nil {
+				done <- err
+				return
+			}
+		}
+	}()
+	select {
+	case <-done:
+		t.Fatal("an agent's stream closed")
+	case <-time.After(400 * time.Millisecond):
+	}
+	policy.admin.Store(true) // promoted while the stream is open
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("stream stayed open after the promotion to administrator without a second factor")
+	}
+	if refused.Load() < 1 {
+		t.Fatal("the stream closed for another reason than the administrator rule")
+	}
+}

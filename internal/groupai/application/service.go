@@ -581,7 +581,8 @@ func (s *Service) draft(ctx context.Context, tenantID, groupID uuid.UUID, kind d
 		callCtx, cancel = context.WithTimeout(ctx, route.Timeout)
 		defer cancel()
 	}
-	resp, err := route.Generator.Generate(callCtx, aiports.GenerateRequest{Instructions: domain.ProposalInstructions, Input: b.String(), MaxOutputTokens: route.MaxOutputTokens})
+	resp, err := route.Generator.Generate(callCtx, aiports.GenerateRequest{Instructions: domain.ProposalInstructions, Input: b.String(), MaxOutputTokens: route.MaxOutputTokens,
+		TenantID: tenantID, Feature: string(intelapp.TaskGroupProposal)})
 	ok := err == nil
 	var t, d, p string
 	if ok {

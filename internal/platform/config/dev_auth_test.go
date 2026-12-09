@@ -32,13 +32,9 @@ func TestDevAuthActive(t *testing.T) {
 
 func TestDevAuthFlagRefusesBootOutsideDevEnvironments(t *testing.T) {
 	base := func(env string, flag bool) *Config {
-		return &Config{
-			Env: env, DatabaseURL: "postgres://x", CredentialsKey: make([]byte, 32),
-			AuthMode: "oidc", AuthIssuer: "https://idp.test", AuthAudience: "omnira",
-			AuthClientID: "id", AuthClientSecret: "secret",
-			AuthRedirectURL: "https://app.test/cb", AuthPostLoginURL: "/login",
-			AuthCookieSecure: true, DevAuthEnabled: flag,
-		}
+		c := validProduction()
+		c.Env, c.DevAuthEnabled = env, flag
+		return c
 	}
 
 	for _, env := range []string{"production", "staging"} {

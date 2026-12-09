@@ -15,10 +15,13 @@ export type TimelineEventKind =
   | 'protocol_opened'
   | 'protocol_closed'
   | 'finalized'
+  | 'ticket_status_changed'
+  | 'ticket_note_added'
 
 const KNOWN_KINDS: ReadonlySet<string> = new Set<TimelineEventKind>([
   'claimed', 'assigned', 'released', 'transferred', 'sent_to_queue', 'taken_over', 'auto_assigned',
   'external_claimed', 'external_released', 'protocol_opened', 'protocol_closed', 'finalized',
+  'ticket_status_changed', 'ticket_note_added',
 ])
 
 export interface TimelineEvent {
@@ -32,6 +35,8 @@ export interface TimelineEvent {
   protocol?: string
   detail?: string
   system?: boolean
+  ticket?: string
+  files?: number // confirmed files on a follow-up of the CRM ticket (never a name)
 }
 
 const FINALIZE_REASON: Record<string, string> = {
@@ -80,6 +85,11 @@ export function timelineText(ev: TimelineEvent, selfId: string | null): string {
       const tail = [ev.protocol ? `Protocolo ${ev.protocol}` : '', reason].filter(Boolean).join(' · ')
       return `Atendimento finalizado${by}${tail ? ` · ${tail}` : ''}`
     }
+    case 'ticket_status_changed':
+      return `Chamado ${ev.ticket ?? ''} mudou para ${ev.detail || 'outro estado'} no CRM`.replace('  ', ' ')
+    case 'ticket_note_added':
+      // never the text of the note: who, which ticket, internal or public
+      return `${actor || 'Um atendente'} adicionou uma nota ${ev.detail === 'private' ? 'interna' : 'pública'}${ev.files ? ` com ${ev.files} anexo${ev.files === 1 ? '' : 's'}` : ''} ao chamado ${ev.ticket ?? ''} no CRM`.replace('  ', ' ')
     default:
       return ''
   }

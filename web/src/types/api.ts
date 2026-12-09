@@ -20,7 +20,7 @@ export interface ConversationItem {
   assigned_to_user_id?: string;
   // ADR-0048: who holds the conversation, typed. Absent while free. An external application is named by kind only (never its operator).
   control?: { kind: 'tenant_user' | 'hub_user' | 'crm_application' | 'crm_agent_verified'; origin?: string; version: number; since?: string };
-  // Owner's display name (single-conversation read only).
+  // Owner's display name (single read and list rows).
   assigned_to_name?: string;
   // Single-conversation read only (absent in list items).
   message_count?: number;
@@ -31,6 +31,8 @@ export interface ConversationItem {
   last_message_preview?: string;
   waiting_since?: string;
   queue_id?: string;
+  // the queue's name (list rows), so a row of "Todas as operações" says where the conversation is
+  queue_name?: string;
   crm_contact_id?: string;
   contact_id?: string;
   channel_connection_id?: string;
@@ -41,7 +43,12 @@ export interface ConversationItem {
   // team | partner | supplier, present when contact_kind is internal (ADR-0018 addendum).
   contact_internal_role?: 'team' | 'partner' | 'supplier';
   // ADR-0018: what the conversation is, derived from who takes part. There is no "mixed" kind.
-  conversation_kind?: 'internal' | 'customer_service' | 'external_other' | 'unclassified';
+  conversation_kind?: 'internal' | 'customer_service' | 'external_other' | 'unclassified' | 'group';
+  // ADR-0062: a WhatsApp group's conversation (conversation_kind 'group'): the group and its client, no contact.
+  wa_group_id?: string;
+  group_name?: string;
+  group_account_id?: string;
+  group_account_name?: string;
   has_unclassified_participants?: boolean;
   // Set INSTEAD of contact_id for a conversation with a verified staff member (staff are never contacts).
   internal_user_id?: string;
@@ -69,6 +76,10 @@ export interface MessageItem {
   failure_reason?: string;
   // Who sent an outbound message (absent for inbound): a person, an external app, automation, or the phone itself.
   sender_kind?: 'agent' | 'external_app' | 'automation' | 'device';
+  // ADR-0062 G2: in a group conversation, who wrote each inbound message (never set for a 1:1 conversation).
+  author_participant_id?: string;
+  author_name?: string;
+  author_phone?: string;
   media_urls?: string[]; // DEPRECATED: use /api/v1/tenants/{id}/messages/{id}/media instead
 }
 

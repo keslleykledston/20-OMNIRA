@@ -50,6 +50,8 @@ type K3GCRMConfig struct {
 	BaseURL string
 	Token   string
 	Timeout time.Duration
+	// Client: see K3GTicketingConfig.Client (nil = the strict production policy).
+	Client *http.Client
 }
 
 func NewK3GCRMClient(cfg K3GCRMConfig) (*K3GCRMClient, error) {
@@ -64,7 +66,11 @@ func NewK3GCRMClient(cfg K3GCRMConfig) (*K3GCRMClient, error) {
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-	return &K3GCRMClient{baseURL: base, token: cfg.Token, client: &http.Client{Timeout: timeout}}, nil
+	client, err := crmHTTPClient(base, cfg.Client, timeout)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrCRMNotConfigured, err)
+	}
+	return &K3GCRMClient{baseURL: base, token: cfg.Token, client: client}, nil
 }
 
 func (c *K3GCRMClient) Name() string { return "k3g_crm" }

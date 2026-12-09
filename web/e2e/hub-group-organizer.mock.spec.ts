@@ -35,6 +35,13 @@ async function install(page: Page) {
     if (p === `/hubs/${HUB}/managed`) return json(route, { items: [{ tenant_id: 'A', name: 'ISP Roraima', scopes: ['groups'] }, { tenant_id: 'B', name: 'NorteNet', scopes: ['groups'] }] });
     if (p === `/hubs/${HUB}/groups/catalog` && method === 'GET') return json(route, { items: [entry('g-unclassified', 'Suporte geral'), entry('g-alpha', 'Clientes Alpha')] });
     if (p === `/hubs/${HUB}/groups/relationships` && method === 'GET') return json(route, { items: [] });
+    // Contrato atual (omnira-v1.yaml listHubGroupLinksForHub / listHubGroupClassification): a tela carrega os
+    // vínculos de TODO o catálogo numa chamada só (be59646d, fim do N+1) e a classificação do tenant (59030903).
+    // "Suporte geral" nunca foi aberto na tela de Grupos do tenant: fica fora da classificação, como o contrato diz.
+    if (p === `/hubs/${HUB}/groups/links` && method === 'GET') return json(route, { items: Object.values(links).flat() });
+    if (p === `/hubs/${HUB}/groups/classification` && method === 'GET') {
+      return json(route, { items: [{ hub_group_id: 'g-alpha', wa_group_id: 'wa-alpha', purpose: 'client_support', additional_accounts: [] }] });
+    }
     const linksMatch = /^\/hubs\/[^/]+\/groups\/catalog\/([^/]+)\/links$/.exec(p);
     if (linksMatch && method === 'GET') return json(route, { items: links[linksMatch[1]] ?? [] });
     if (linksMatch && method === 'POST') {
@@ -56,7 +63,9 @@ test('a aba só aparece para quem tem o escopo "groups", e a lista mostra origem
   await expect(page.getByRole('link', { name: 'Organizador de grupos' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Acessos' })).toHaveCount(0);
   const row = page.getByText('Suporte geral').locator('xpath=ancestor::tr');
-  await expect(row.getByText('Sem classificação')).toBeVisible();
+  // exact: a mesma linha também mostra "Sem classificação no CRM" (badge da classificação do tenant, 59030903).
+  await expect(row.getByText('Sem classificação', { exact: true })).toBeVisible();
+  await expect(row.getByText('Sem classificação no CRM')).toBeVisible();
   await page.screenshot({ path: info.outputPath('group-organizer-list.png'), fullPage: true });
 });
 
@@ -91,11 +100,21 @@ test('revogar: o menu do vínculo abre confirmação antes de mandar a versão e
   expect(writes.find((w) => w.path.endsWith('/links/A/revoke'))!.body).toEqual({ expected_version: 1 });
 });
 
-test('kanban: nenhum elemento é arrastável — mover é só pelo menu (decisão D-12, sem DnD nesta fatia)', async ({ page }, info) => {
+test('kanban: só arrasta o cartão cuja classificação é conhecida — D-12 revista (18ba218c), Pastas e Lista seguem sem DnD', async ({ page }, info) => {
+  // D-12 revista pelo dono (2026-11-12, comentário no topo de HubGroupOrganizerPage.tsx): o Kanban aceita arrastar
+  // entre colunas, mas SÓ cartões com wa_group_id conhecido. Antes esta spec exigia zero arrastáveis.
   await install(page);
   await page.goto('/admin/grupos');
+  await expect(page.getByText('Clientes Alpha')).toBeVisible();
+  expect(await page.locator('[draggable="true"]').count()).toBe(0); // lista: nada arrastável
+  await page.getByRole('tab', { name: /^Pastas/ }).click();
+  await expect(page.getByText('Clientes Alpha').first()).toBeVisible();
+  expect(await page.locator('[draggable="true"]').count()).toBe(0); // pastas: nada arrastável
   await page.getByRole('tab', { name: /^Kanban/ }).click();
   await expect(page.getByRole('list', { name: 'Quadro de grupos por pasta' })).toBeVisible();
-  expect(await page.locator('[draggable="true"]').count()).toBe(0);
+  const draggable = page.locator('[draggable="true"]');
+  await expect(draggable).toHaveCount(1);
+  await expect(draggable).toContainText('Clientes Alpha');
+  await expect(draggable).not.toContainText('Suporte geral');
   await page.screenshot({ path: info.outputPath('group-organizer-kanban.png'), fullPage: true });
 });

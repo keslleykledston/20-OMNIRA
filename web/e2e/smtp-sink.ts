@@ -73,3 +73,33 @@ export function startSmtpSink(port: number): Promise<SmtpSink> {
     );
   });
 }
+
+// The same sink over Mailpit's HTTP API, for a stack whose API runs in a container (scripts/cleanroom-compose.sh): the API
+// sends to the compose `mailpit` service, the test reads what arrived through Mailpit's published HTTP port. A container
+// cannot reach a port opened on a firewalled host, while the host reaches a published container port.
+export async function mailpitSink(base: string): Promise<SmtpSink> {
+  const del = await fetch(`${base}/api/v1/messages`, { method: 'DELETE' });
+  if (!del.ok) throw new Error(`mailpit: cannot clear the mailbox (${del.status})`);
+  const mails: CapturedMail[] = [];
+  const refresh = async () => {
+    const list = await (await fetch(`${base}/api/v1/messages?limit=200`)).json();
+    const oldestFirst = [...(list.messages ?? [])].reverse();
+    for (const m of oldestFirst.slice(mails.length)) {
+      const raw = await (await fetch(`${base}/api/v1/message/${m.ID}/raw`)).text();
+      mails.push({ from: m.From?.Address ?? '', to: m.To?.[0]?.Address ?? '', raw: decodeQuotedPrintable(raw) });
+    }
+  };
+  return {
+    mails,
+    async waitForCount(n, timeoutMs = 10_000) {
+      const start = Date.now();
+      for (;;) {
+        await refresh();
+        if (mails.length >= n) return mails;
+        if (Date.now() - start > timeoutMs) throw new Error(`expected ${n} e-mails, got ${mails.length}`);
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    },
+    close: async () => undefined,
+  };
+}

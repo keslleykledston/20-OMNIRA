@@ -463,9 +463,10 @@ func (e *Engine) extractBatch(ctx context.Context, ref GroupRef, msgs []sourceMs
 		callCtx, cancel = context.WithTimeout(ctx, route.Timeout)
 		defer cancel()
 	}
-	req := aiports.GenerateRequest{Instructions: domain.ExtractionInstructions, Input: input, MaxOutputTokens: route.MaxOutputTokens}
+	req := aiports.GenerateRequest{Instructions: domain.ExtractionInstructions, Input: input, MaxOutputTokens: route.MaxOutputTokens,
+		TenantID: ref.TenantID, Feature: string(intelapp.TaskGroupMemory)}
 	resp, err := route.Generator.Generate(callCtx, req)
-	if err != nil && callCtx.Err() == nil {
+	if err != nil && callCtx.Err() == nil && !errors.Is(err, aiusage.ErrBudgetExceeded) { // a budget refusal is not retried
 		// one more try (see ProviderRetryDelay); the first failure is accounted too, so the cost and the failure rate stay visible
 		e.account(ctx, ref, route, intelapp.TaskGroupMemory, resp, false, "provider_error_retried")
 		select {

@@ -1,0 +1,6 @@
+# the image installs its own dependencies (npm ci) and builds its own dist: a local node_modules (host binaries, or a symlink)
+# in the context would overwrite or collide with them at COPY . .
+node_modules
+dist
+test-results
+playwright-report

@@ -32,10 +32,14 @@ export interface AccountRef {
   name: string
 }
 
+// Migration 000211: pending = nobody classified the group yet; excluded = an administrator turned it off.
+export type GroupReadingState = 'pending' | 'enabled' | 'excluded'
+
 export interface Group {
   id: string
   name: string
   enabled: boolean
+  reading_state?: GroupReadingState
   purpose: GroupPurpose
   account_id: string | null
   account_name: string | null
@@ -50,6 +54,14 @@ export interface Group {
   is_alert_channel: boolean
   last_message_at: string | null
   last_message: GroupLastMessage | null
+  // ADR-0062: attendances can be opened for groups here, and the group's open conversation (if any)
+  attendance_available?: boolean
+  open_conversation_id?: string | null
+}
+
+export interface GroupAttendance {
+  conversation_id: string
+  created: boolean
 }
 
 // A suggestion the AI observer left on one message (ADR-0055) — only ever a suggestion for a human to
@@ -60,7 +72,7 @@ export interface GroupMessageSuggestion {
   category: GroupSuggestionCategory
   summary: string
   suggested_action: string
-  confidence: number
+  confidence: number | null
 }
 
 export interface AvailableGroup {
@@ -68,6 +80,7 @@ export interface AvailableGroup {
   name: string
   participant_count: number
   enabled: boolean
+  reading_state?: GroupReadingState | null
   group_id: string | null
 }
 
@@ -167,6 +180,9 @@ export const groupsAPI = {
     call<Group>(() =>
       axios.post(base(), { provider_group_id: providerGroupId, ...(connectionId ? { connection_id: connectionId } : {}) }, { headers: authHeaders() }),
     ),
+  // ADR-0062: opens (or returns the open) attendance of the group in the normal inbox. Needs group.read + group.manage.
+  openAttendance: (id: string, queueId?: string) =>
+    call<GroupAttendance>(() => axios.post(`${base()}/${id}/attendance`, queueId ? { queue_id: queueId } : {}, { headers: authHeaders() })),
   setEnabled: (id: string, enabled: boolean) =>
     call<Group>(() => axios.patch(`${base()}/${id}`, { enabled }, { headers: authHeaders() })),
   setPurpose: (id: string, purpose: GroupPurpose) =>

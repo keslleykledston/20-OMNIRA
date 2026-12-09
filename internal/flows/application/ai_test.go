@@ -322,3 +322,35 @@ func TestSimulatorScriptsAIAndNeverCallsAModel(t *testing.T) {
 		t.Fatal("confidence out of range must be rejected")
 	}
 }
+
+// denyAll is a budget store whose limit is already reached.
+type denyAll struct{ reserves int }
+
+func (d *denyAll) Reserve(context.Context, aiusage.ReserveRequest) (aiusage.Reservation, error) {
+	d.reserves++
+	return aiusage.Reservation{}, &aiusage.BudgetError{Platform: true, Period: aiusage.PeriodMonth, Reason: aiusage.DenyTokens}
+}
+func (d *denyAll) Settle(context.Context, uuid.UUID, int, int, error) ([]aiusage.Crossing, error) {
+	return nil, nil
+}
+
+// With the platform AI budget exhausted, a flow with an AI node still runs to the end through the node's error port, and the
+// provider is never called.
+func TestAIBudgetExhaustedFlowTakesTheErrorPortAndCompletes(t *testing.T) {
+	gen, store := &fakeGen{answer: `{"intent":"tech","confidence":0.99}`}, &denyAll{}
+	guarded := aiusage.NewGuard(store, nil).Wrap(gen, "gemini", "m", time.Second)
+	svc := NewAIService(guarded, &fakeLedger{}, fakeMessages{}, "gemini", "m")
+	if _, err := svc.Classify(aiCtx(), uuid.New(), "minha vpn caiu", intents); !errors.Is(err, aiusage.ErrBudgetExceeded) {
+		t.Fatalf("the typed budget error must surface: %v", err)
+	}
+	store.reserves = 0
+	w := newWorld(t, flowSpec{slug: "ai", def: aiFlow})
+	w.eng = NewEngine(w.runs, w.ver, w.fx, AllExecutorsWith(svc)).WithClock(func() time.Time { return w.now }).WithLogger(func(string, ...any) {})
+	w.inbound("minha vpn caiu", true)
+	if lastNode(w) != "no_ai" || w.onlyRun().Status != domain.RunCompleted {
+		t.Fatalf("budget exhausted: the run must take the error port and complete, got %s / %s", lastNode(w), w.onlyRun().Status)
+	}
+	if gen.calls != 0 || store.reserves == 0 { // reserves > 0: the node really asked the guard (it was not refused for another reason)
+		t.Fatalf("the provider must never be called (calls=%d reserves=%d)", gen.calls, store.reserves)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	channeladapters "github.com/omnira/omnira/internal/channels/adapters"
 	mediaports "github.com/omnira/omnira/internal/media/ports"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 	"github.com/omnira/omnira/internal/platform/pagination"
@@ -23,9 +24,19 @@ type InboxAPIHandler struct {
 	pool        *pgxpool.Pool
 	media       *MediaRetriever
 	mediaReader mediaports.MediaReader
+	// groupConversations (GROUPCONV.1, OMNIRA_GROUP_CONVERSATIONS_ENABLED): a group's attendance conversation is listed and readable here. Off (the
+	// default): a group conversation is in no list and its read answers 404, so the Inbox is exactly what it was before. RLS
+	// (conversations_group_guard) already hides it from whoever lacks group.read either way.
+	groupConversations bool
 }
 
 func NewInboxAPIHandler(pool *pgxpool.Pool) *InboxAPIHandler { return &InboxAPIHandler{pool: pool} }
+
+// WithGroupConversations lists and serves group conversations (GROUPCONV.1); see InboxAPIHandler.groupConversations.
+func (h *InboxAPIHandler) WithGroupConversations(on bool) *InboxAPIHandler {
+	h.groupConversations = on
+	return h
+}
 
 func (h *InboxAPIHandler) WithMediaRetriever(m *MediaRetriever) *InboxAPIHandler {
 	h.media = m
@@ -39,15 +50,31 @@ func (h *InboxAPIHandler) WithMediaReader(r mediaports.MediaReader) *InboxAPIHan
 	return h
 }
 
-// displayNameSQL is the name shown for the other side of a conversation: the contact's, or the staff member's for an
-// internal conversation (never a made-up value).
-const displayNameSQL = "COALESCE(co.display_name, NULLIF(iu.display_name,''), iu.email, '')"
+// displayNameSQL is the name shown for the other side of a conversation: the contact's, the staff member's for an
+// internal conversation, or the group's for a group conversation (never a made-up value). Needs the joins of conversationJoinsSQL.
+const displayNameSQL = "COALESCE(co.display_name, NULLIF(iu.display_name,''), iu.email, wg.name, '')"
+
+// conversationJoinsSQL: the other side of a conversation (contact, staff member or WhatsApp group), for displayNameSQL; and the group's company
+// (wa_groups.account_id -> customer_accounts) for groupColumnsSQL.
+// groupColumnsSQL: GROUPCONV.2 DTO fields of a group conversation (empty / NULL for any other). Needs the joins of conversationJoinsSQL.
+const groupColumnsSQL = "coalesce(wg.name,''),wg.account_id,coalesce(ga.name,'')"
+
+const conversationJoinsSQL = `LEFT JOIN contacts co ON co.id=c.contact_id AND co.tenant_id=c.tenant_id
+		LEFT JOIN users iu ON iu.id=c.internal_user_id
+		LEFT JOIN wa_groups wg ON wg.tenant_id=c.tenant_id AND wg.id=c.wa_group_id
+		LEFT JOIN customer_accounts ga ON ga.tenant_id=wg.tenant_id AND ga.id=wg.account_id`
 
 type ConversationItem struct {
 	ID uuid.UUID `json:"id"`
 	// ContactID is absent for an INTERNAL conversation (a staff member, ADR-0018): staff are never contacts.
 	ContactID      *uuid.UUID `json:"contact_id,omitempty"`
 	InternalUserID *uuid.UUID `json:"internal_user_id,omitempty"`
+	WaGroupID      *uuid.UUID `json:"wa_group_id,omitempty"` // the WhatsApp group of a 'group' conversation (GROUPCONV.1); absent otherwise
+	// GROUPCONV.2, group conversations only (absent otherwise): the group's name, and the company (customer account) the group belongs to
+	// (wa_groups.account_id), when one is linked.
+	GroupName        string     `json:"group_name,omitempty"`
+	GroupAccountID   *uuid.UUID `json:"group_account_id,omitempty"`
+	GroupAccountName string     `json:"group_account_name,omitempty"`
 	// ConversationKind: internal | customer_service | external_other | unclassified (ADR-0018). There is no "mixed":
 	// HasUnclassifiedParticipants flags a conversation that also has someone not classified yet.
 	ConversationKind            string     `json:"conversation_kind"`
@@ -59,9 +86,11 @@ type ConversationItem struct {
 	// Control is who holds the conversation, typed (ADR-0048): kind tenant_user | hub_user | crm_application, the version the clients
 	// compare, and where it came from. Absent while free. An external application is named by kind only; its operator is never shown.
 	Control *ControlItem `json:"control,omitempty"`
-	// AssignedToName is the owner's display name (single-conversation read only), so the UI can say who has the attendance.
+	// AssignedToName is the owner's display name, so the UI can say who has the attendance; QueueName is the queue's (list rows of the
+	// Workspace's "Todas as operações" say where each conversation is). Conveniences: empty when they cannot be read.
 	AssignedToName string     `json:"assigned_to_name,omitempty"`
 	QueueID        *uuid.UUID `json:"queue_id,omitempty"`
+	QueueName      string     `json:"queue_name,omitempty"`
 	ContactName    string     `json:"contact_name"`
 	ContactPhone   string     `json:"contact_phone"`
 	// ContactWhatsAppName is the name the person declared on WhatsApp; the UI shows it smaller below ContactName (the
@@ -126,12 +155,22 @@ type MessageItem struct {
 	// using OMNIRA), "external_app" (an application through the external API), "automation" (flow, menu, notice, the
 	// bot) or "device" (sent from the phone itself, outside OMNIRA). Empty for inbound. A kind only, never an identity.
 	SenderKind string `json:"sender_kind,omitempty"`
+	// GROUPCONV.2, messages of a group conversation only (absent otherwise): who wrote it in the group (a group has a different author per
+	// message). AuthorParticipantID is the channel participant (migration 000064); AuthorName is the contact's name when the participant is
+	// bound to one, else the name the author declared on WhatsApp; AuthorPhone is the bound contact's phone, else the number in the author's
+	// WhatsApp address when it carries one (an opaque @lid does not: empty); for a Hub agent acting for the company the phone is masked
+	// (channeladapters.MaskPhone) and the name is the participant's own unless the agent may read the bound contact. ReplyToMessageID is the quoted message, when it is in the same
+	// conversation.
+	AuthorParticipantID *uuid.UUID `json:"author_participant_id,omitempty"`
+	AuthorName          string     `json:"author_name,omitempty"`
+	AuthorPhone         string     `json:"author_phone,omitempty"`
+	ReplyToMessageID    *uuid.UUID `json:"reply_to_message_id,omitempty"`
 }
 
 // ListConversations pages the tenant's conversations by LAST ACTIVITY (last message, else
 // creation), newest first, with no cap on how far a client can page (cursor on
 // (last_activity, id)). Optional filters: q (contact name or phone), assigned=me, waiting=true
-// (the last message is from the customer).
+// (the last message is from the customer), assigned=none|<user uuid>, conversation_kind=private (view filters only).
 func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Request) {
 	tc, err := tenancydomain.FromContext(r.Context())
 	if err != nil || tc.TenantID == uuid.Nil {
@@ -169,9 +208,17 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		where += " AND c.assigned_to_user_id=" + arg(tc.ActorID)
+	case "none":
+		// Workspace "Todas as operações": a VIEW filter like the others (who holds it), never an authorization boundary. A conversation an
+		// external application controls (ADR-0048) is not "without an owner", so it is not listed here.
+		where += " AND c.assigned_to_user_id IS NULL AND c.control_kind IS NULL"
 	default:
-		http.Error(w, "invalid assigned filter", http.StatusBadRequest)
-		return
+		uid, perr := uuid.Parse(r.URL.Query().Get("assigned"))
+		if perr != nil {
+			http.Error(w, "invalid assigned filter", http.StatusBadRequest)
+			return
+		}
+		where += " AND c.assigned_to_user_id=" + arg(uid)
 	}
 	// ADR-0043 (S3-lite): a VIEW filter by group (sector), not an authorization boundary - a person who may read the tenant's
 	// conversations still can, with or without it. "mine" = the groups the caller is an active member of, plus what is assigned to
@@ -210,7 +257,8 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	} else if !canInternal {
-		where += " AND (co.kind IS NULL OR co.kind <> 'internal')"
+		// tenant_internal_contact_ids (000229) answers even when the caller cannot read contacts (a Hub delegate without contact keys sees no co row)
+		where += " AND (co.kind IS NULL OR co.kind <> 'internal') AND NOT EXISTS (SELECT 1 FROM unnest(tenant_internal_contact_ids($1::uuid)) ic WHERE ic = c.contact_id)"
 	}
 	// ADR-0043 S3: with the company's sector scope on, an agent's list holds only their queues, their own conversations and the unqueued ones (same SQL decision as the routes).
 	if restricted, perr := tenancyadapters.SectorScopeRestricts(r.Context(), platformdb.QuerierFromContext(r.Context(), h.pool), tc); perr != nil {
@@ -221,6 +269,10 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 	}
 	// Conversations with staff (internal) are kept but, like spam, out of the default view: they are not attendance.
 	// Ask for them (or any other kind) explicitly with conversation_kind.
+	// GROUPCONV.1: a group conversation is attendance too, so with the flag on it is in the default view; with the flag off it is in no view.
+	if !h.groupConversations {
+		where += " AND c.wa_group_id IS NULL"
+	}
 	switch ck := r.URL.Query().Get("conversation_kind"); ck {
 	case "":
 		where += " AND c.conversation_kind <> 'internal'"
@@ -230,6 +282,15 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 		where += " AND (c.conversation_kind='internal' OR co.kind='internal')"
 	case "customer_service", "external_other", "unclassified":
 		where += " AND c.conversation_kind=" + arg(ck)
+	case "group":
+		if !h.groupConversations {
+			http.Error(w, "invalid conversation_kind filter", http.StatusBadRequest)
+			return
+		}
+		where += " AND c.conversation_kind='group'"
+	case "private":
+		// every attendance that is not a WhatsApp group's (the default view without the groups)
+		where += " AND c.conversation_kind NOT IN ('internal','group')"
 	default:
 		http.Error(w, "invalid conversation_kind filter", http.StatusBadRequest)
 		return
@@ -262,14 +323,20 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 		where += " AND (" + activity + ",c.id) < (" + arg(cursor.Timestamp) + "," + arg(cursor.ID) + ")"
 	}
 	limit := arg(opts.Limit + 1)
+	// JIT off for THIS request's transaction (as the Hub's noJIT): the policies make the plan look costly, so PostgreSQL spent 2.7–3.0 s
+	// JIT-compiling ~870 functions per page at 10k open conversations; with JIT off the same handler answers in ~0.76 s (docs/perf/RLS-BENCHMARK.md).
+	// Transaction-local, best effort.
+	_, _ = platformdb.QuerierFromContext(r.Context(), h.pool).Exec(r.Context(), `SELECT set_config('jit', 'off', true)`)
 	rows, err := platformdb.QuerierFromContext(r.Context(), h.pool).Query(r.Context(), `
 		SELECT c.id,c.contact_id,c.channel_connection_id,c.status,c.title,c.assigned_to_user_id,c.queue_id,
 		       `+displayNameSQL+`,coalesce(co.phone_e164,''),t.status,t.priority,c.crm_contact_id,c.created_at,c.updated_at,
 		       `+activity+`,lm.created_at,coalesce(lm.direction,''),coalesce(lm.message_type,''),left(coalesce(lm.body,''),160),w.since,coalesce(co.kind,''),
 		       c.conversation_kind,c.has_unclassified_participants,c.internal_user_id,coalesce(co.whatsapp_name,''),coalesce(co.internal_role,''),
-		       c.control_kind,c.control_origin,c.control_version,c.control_since
-		FROM conversations c LEFT JOIN contacts co ON co.id=c.contact_id AND co.tenant_id=c.tenant_id
-		LEFT JOIN users iu ON iu.id=c.internal_user_id
+		       c.control_kind,c.control_origin,c.control_version,c.control_since,c.wa_group_id,`+groupColumnsSQL+`,
+		       coalesce(lq.name,''),coalesce(NULLIF(btrim(lu.display_name),''),lu.email,'')
+		FROM conversations c `+conversationJoinsSQL+`
+		LEFT JOIN queues lq ON lq.id=c.queue_id AND lq.tenant_id=c.tenant_id
+		LEFT JOIN users lu ON lu.id=c.assigned_to_user_id
 		LEFT JOIN LATERAL (SELECT tk.status,tk.priority FROM tickets tk
 			WHERE tk.conversation_id=c.id AND tk.tenant_id=c.tenant_id AND tk.status IN ('open','in_progress','waiting')
 			ORDER BY tk.topic_scoped ASC, tk.created_at DESC LIMIT 1) t ON true
@@ -347,12 +414,11 @@ func (h *InboxAPIHandler) GetConversation(w http.ResponseWriter, r *http.Request
 		SELECT c.id,c.contact_id,c.channel_connection_id,c.status,c.title,c.assigned_to_user_id,c.queue_id,
 		       `+displayNameSQL+`,coalesce(co.phone_e164,''),t.status,t.priority,c.crm_contact_id,c.created_at,c.updated_at,coalesce(co.kind,''),
 		       c.conversation_kind,c.has_unclassified_participants,c.internal_user_id,coalesce(co.whatsapp_name,''),coalesce(co.internal_role,''),
-		       c.control_kind,c.control_origin,c.control_version,c.control_since
-		FROM conversations c LEFT JOIN contacts co ON co.id=c.contact_id AND co.tenant_id=c.tenant_id
-		LEFT JOIN users iu ON iu.id=c.internal_user_id
+		       c.control_kind,c.control_origin,c.control_version,c.control_since,c.wa_group_id,`+groupColumnsSQL+`
+		FROM conversations c `+conversationJoinsSQL+`
 		LEFT JOIN tickets t ON t.conversation_id=c.id AND t.tenant_id=c.tenant_id AND t.status IN ('open','in_progress','waiting')
-		WHERE c.tenant_id=$1 AND c.id=$2
-		ORDER BY t.topic_scoped ASC NULLS LAST, t.created_at DESC NULLS LAST LIMIT 1`, tenantID, conversationID))
+		WHERE c.tenant_id=$1 AND c.id=$2 AND ($3::boolean OR c.wa_group_id IS NULL)
+		ORDER BY t.topic_scoped ASC NULLS LAST, t.created_at DESC NULLS LAST LIMIT 1`, tenantID, conversationID, h.groupConversations))
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, "conversation not found", http.StatusNotFound)
 		return
@@ -396,9 +462,16 @@ func (h *InboxAPIHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	args := []any{tenantID, conversationID, opts.Limit + 1}
+	delegated := false
+	if tc, err := tenancydomain.FromContext(r.Context()); err == nil && tc.Source == tenancydomain.AccessSourceHubServe {
+		delegated = true
+	}
 	// ADR-0053: a private note is a CRM-only capability (external API), out of scope for the Workspace feed until it has a UI that labels it as
 	// internal — so it stays invisible here rather than risk an operator reading it as something that was sent to the customer.
 	where := "m.tenant_id=$1 AND m.conversation_id=$2 AND NOT m.private"
+	if !h.groupConversations { // GROUPCONV.1/2: with the flag off a group conversation is not served here (RLS still hides it from who lacks group.read)
+		where += " AND NOT m.in_group_conversation"
+	}
 	limitPos := 3
 	if cursor != nil {
 		where += " AND (m.created_at,m.id) < ($3,$4)"
@@ -414,8 +487,11 @@ func (h *InboxAPIHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		            WHEN m.sent_by_user_id IS NOT NULL THEN 'agent'
 		            WHEN m.sent_by_installation_id IS NOT NULL THEN 'external_app'
 		            WHEN m.idempotency_key IS NOT NULL THEN 'automation'
-		            ELSE 'device' END
+		            ELSE 'device' END,
+		       `+channeladapters.GroupAuthorColumns+`,
+		       CASE WHEN m.in_group_conversation THEN m.reply_to_message_id END
 		FROM messages m
+		`+channeladapters.GroupAuthorJoins+`
 		LEFT JOIN message_media mm ON mm.tenant_id=m.tenant_id AND mm.message_id=m.id
 		LEFT JOIN message_outbound_media om ON om.tenant_id=m.tenant_id AND om.message_id=m.id
 		LEFT JOIN message_media_analysis ma ON ma.tenant_id=m.tenant_id AND ma.message_id=m.id AND ma.kind='transcript'
@@ -434,6 +510,9 @@ func (h *InboxAPIHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			http.Error(w, "failed to read messages", http.StatusInternalServerError)
 			return
+		}
+		if delegated && last.AuthorPhone != "" { // a Hub agent sees the author of a group message, not their number (ADR-0062)
+			last.AuthorPhone = channeladapters.MaskPhone(last.AuthorPhone)
 		}
 		items = append(items, last)
 	}
@@ -457,7 +536,8 @@ func scanConversationItem(row rowScanner) (ConversationItem, error) {
 	var ctrlVersion int64
 	var ctrlSince *time.Time
 	err := row.Scan(&item.ID, &item.ContactID, &item.ChannelConnectionID, &status, &item.Title, &item.AssignedToUserID, &item.QueueID, &item.ContactName, &item.ContactPhone, &ticketStatus, &ticketPriority, &item.CRMContactID, &created, &updated, &item.ContactKind,
-		&item.ConversationKind, &item.HasUnclassifiedParticipants, &item.InternalUserID, &item.ContactWhatsAppName, &item.ContactInternalRole, &ctrlKind, &ctrlOrigin, &ctrlVersion, &ctrlSince)
+		&item.ConversationKind, &item.HasUnclassifiedParticipants, &item.InternalUserID, &item.ContactWhatsAppName, &item.ContactInternalRole, &ctrlKind, &ctrlOrigin, &ctrlVersion, &ctrlSince, &item.WaGroupID,
+		&item.GroupName, &item.GroupAccountID, &item.GroupAccountName)
 	item.Status, item.TicketStatus, item.TicketPriority = status, ticketStatus, ticketPriority
 	item.Control = controlItem(ctrlKind, ctrlOrigin, ctrlVersion, ctrlSince)
 	item.CreatedAt, item.UpdatedAt = created.UTC().Format(time.RFC3339Nano), updated.UTC().Format(time.RFC3339Nano)
@@ -475,7 +555,8 @@ func scanConversationListItem(row rowScanner) (ConversationItem, time.Time, erro
 	var ctrlSince *time.Time
 	err := row.Scan(&item.ID, &item.ContactID, &item.ChannelConnectionID, &status, &item.Title, &item.AssignedToUserID, &item.QueueID, &item.ContactName, &item.ContactPhone, &ticketStatus, &ticketPriority, &item.CRMContactID, &created, &updated,
 		&activity, &lastAt, &item.LastMessageDirection, &item.LastMessageType, &item.LastMessagePreview, &waitingSince, &item.ContactKind,
-		&item.ConversationKind, &item.HasUnclassifiedParticipants, &item.InternalUserID, &item.ContactWhatsAppName, &item.ContactInternalRole, &ctrlKind, &ctrlOrigin, &ctrlVersion, &ctrlSince)
+		&item.ConversationKind, &item.HasUnclassifiedParticipants, &item.InternalUserID, &item.ContactWhatsAppName, &item.ContactInternalRole, &ctrlKind, &ctrlOrigin, &ctrlVersion, &ctrlSince, &item.WaGroupID,
+		&item.GroupName, &item.GroupAccountID, &item.GroupAccountName, &item.QueueName, &item.AssignedToName)
 	item.Status, item.TicketStatus, item.TicketPriority = status, ticketStatus, ticketPriority
 	item.Control = controlItem(ctrlKind, ctrlOrigin, ctrlVersion, ctrlSince)
 	item.CreatedAt, item.UpdatedAt = created.UTC().Format(time.RFC3339Nano), updated.UTC().Format(time.RFC3339Nano)
@@ -495,7 +576,8 @@ func scanMessageItem(row rowScanner) (MessageItem, error) {
 	var direction, status string
 	var created time.Time
 	var mediaRef interface{} // discard media_ref from DB row; never expose to public DTO
-	err := row.Scan(&item.ID, &item.ConversationID, &item.ChannelConnectionID, &direction, &item.MessageType, &item.Body, &mediaRef, &item.MimeType, &item.SizeBytes, &status, &created, &item.MediaStatus, &item.MediaText, &item.MediaTextStatus, &item.MediaTextSuspicious, &item.FailureReason, &item.SenderKind)
+	err := row.Scan(&item.ID, &item.ConversationID, &item.ChannelConnectionID, &direction, &item.MessageType, &item.Body, &mediaRef, &item.MimeType, &item.SizeBytes, &status, &created, &item.MediaStatus, &item.MediaText, &item.MediaTextStatus, &item.MediaTextSuspicious, &item.FailureReason, &item.SenderKind,
+		&item.AuthorParticipantID, &item.AuthorName, &item.AuthorPhone, &item.ReplyToMessageID)
 	item.Direction, item.Status, item.CreatedAt = direction, status, created.UTC().Format(time.RFC3339Nano)
 	return item, err
 }
@@ -705,6 +787,12 @@ func (h *InboxAPIHandler) serveStoredMedia(w http.ResponseWriter, r *http.Reques
 		w.Header().Set("Content-Type", "application/octet-stream")
 		name := sanitizeFilename("media_" + messageID.String() + extensionForMime(media.Mime))
 		w.Header().Set("Content-Disposition", "attachment; filename=\""+name+"\"")
+	}
+	// the file is open and authorized: the rest is a stream to the client, which must not keep a database connection idle in transaction for as long as
+	// the client takes to read it (commit gate LAB, docs/ops/TXGATE-HOMOLOGACAO.md)
+	if err := platformdb.ReleaseSession(r.Context(), w); err != nil {
+		http.Error(w, "failed to retrieve media", http.StatusInternalServerError)
+		return
 	}
 	// ServeContent adds Range support, which the audio player needs to seek.
 	http.ServeContent(w, r, "", time.Time{}, io.ReadSeeker(media.File))

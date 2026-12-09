@@ -123,6 +123,9 @@ func TestEverySecretAndAdministrativeKeyIsOutsideTheDelegableSet(t *testing.T) {
 	var keys []string
 	w.must(w.owner.QueryRow(w.ctx, `SELECT array_agg(permission_key ORDER BY permission_key) FROM permission_domains`).Scan(&keys))
 	for _, k := range keys {
+		if k == "group.read" {
+			continue // ADR-0062 G4 (000217): the ONE group key a contract may delegate (reading/attending, inside its queues); group.manage and group.ai.* never
+		}
 		for _, banned := range []string{"membership.", "tenant.manage", "agent.manage", "channel.manage", "identity.manage", "audit.read", "grant.", "hub.", "group.", "dashboard.", "flow.archive", "flow.publish", "flow.edit", "flow.create", "account.manage", "ticket.reconcile", "conversation.manage"} {
 			if len(k) >= len(banned) && k[:len(banned)] == banned {
 				t.Errorf("%q is delegable but must never be (team, contract, credentials, security, administration)", k)

@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // K3GTicketingConnector talks to K3G's ticket/service-desk namespace
@@ -29,6 +32,8 @@ type K3GTicketingConnector struct {
 	baseURL string
 	token   string
 	client  *http.Client
+	// uploadTimeout bounds ONE attachments request (the files are streamed, so it is much longer than a JSON call). Zero = k3gUploadTimeout.
+	uploadTimeout time.Duration
 }
 
 // K3GTicketingConfig mirrors K3GCRMConfig's shape deliberately (same
@@ -40,6 +45,9 @@ type K3GTicketingConfig struct {
 	BaseURL string
 	Token   string
 	Timeout time.Duration
+	// Client is the HTTP client built by the caller's CRMNet for this tenant (base_url already validated against it). Nil = the strict production
+	// policy: https, a public address, ports 443/8443, no redirect, no proxy (Codex review HIGH: the token never goes anywhere else).
+	Client *http.Client
 }
 
 func NewK3GTicketingConnector(cfg K3GTicketingConfig) (*K3GTicketingConnector, error) {
@@ -54,7 +62,11 @@ func NewK3GTicketingConnector(cfg K3GTicketingConfig) (*K3GTicketingConnector, e
 	if timeout <= 0 {
 		timeout = 20 * time.Second
 	}
-	return &K3GTicketingConnector{baseURL: base, token: cfg.Token, client: &http.Client{Timeout: timeout}}, nil
+	client, err := crmHTTPClient(base, cfg.Client, timeout)
+	if err != nil {
+		return nil, &TicketingError{Code: TicketingUnknownProviderError, Message: "base url is not an allowed destination", Err: err}
+	}
+	return &K3GTicketingConnector{baseURL: base, token: cfg.Token, client: client}, nil
 }
 
 func (c *K3GTicketingConnector) Name() string { return "k3g" }
@@ -161,6 +173,78 @@ func (c *K3GTicketingConnector) GetTicket(ctx context.Context, externalTicketID 
 	return resp.Ticket.toExternalTicket()
 }
 
+// k3gOpenStatusCodes are the codes of the official vocabulary (PRODUCT.6-O2A2) that mean "still open": 1 Novo, 2 Em atendimento,
+// 3 Planejado, 4 Pendente. 5 Resolvido and 6 Encerrado are closed.
+var k3gOpenStatusCodes = []string{"1", "2", "3", "4"}
+
+// k3gListPageSize bounds one list read. The CRM's ordering of the list is NOT VERIFIED, so a company with more open tickets than this
+// is reported as Truncated (the agent is told there is more in the CRM), never silently cut.
+const k3gListPageSize = 50
+
+// ListTickets implements TicketLister on GET /api/support/tickets (path in the CRM's OpenAPI 1.61.1; companyId and status filters and the
+// page/pageSize/total/totalPages paging confirmed real by PRODUCT.6-C1, ADR-0013). The list key "tickets" is NOT VERIFIED (the OpenAPI body is
+// an untyped JsonValue): an answer without it is an unknown shape and fails closed, never "no tickets". OpenOnly asks once per open code,
+// because the only status filter proven real takes one code.
+func (c *K3GTicketingConnector) ListTickets(ctx context.Context, filter TicketListFilter) (*TicketPage, error) {
+	company := strings.TrimSpace(filter.CustomerExternalID)
+	if company == "" {
+		return nil, &TicketingError{Code: TicketingValidationError, Message: "a customer is required to list tickets"}
+	}
+	statuses := []string{""}
+	if filter.OpenOnly {
+		statuses = k3gOpenStatusCodes
+	}
+	out := &TicketPage{Tickets: []ExternalTicket{}}
+	for _, st := range statuses {
+		q := url.Values{}
+		q.Set("companyId", company)
+		q.Set("page", "1")
+		q.Set("pageSize", strconv.Itoa(k3gListPageSize))
+		if st != "" {
+			q.Set("status", st)
+		}
+		body, err := c.doOnce(ctx, http.MethodGet, "/api/support/tickets?"+q.Encode(), nil, false)
+		if err != nil {
+			return nil, err
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(body, &raw); err != nil {
+			return nil, &TicketingError{Code: TicketingUnknownProviderError, Message: "malformed list response", Err: err}
+		}
+		list, ok := raw["tickets"]
+		if !ok {
+			return nil, &TicketingError{Code: TicketingUnknownProviderError, Message: "list response has no tickets key (unrecognized shape)"}
+		}
+		var items []struct {
+			k3gTicketWire
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(list, &items); err != nil {
+			return nil, &TicketingError{Code: TicketingUnknownProviderError, Message: "malformed tickets list", Err: err}
+		}
+		var total int
+		if t, ok := raw["total"]; ok {
+			_ = json.Unmarshal(t, &total)
+		}
+		for _, it := range items {
+			tk, err := it.k3gTicketWire.toExternalTicket()
+			if err != nil {
+				continue // an item without a usable id cannot be shown nor linked
+			}
+			tk.Title = strings.TrimSpace(it.Name)
+			out.Tickets = append(out.Tickets, *tk)
+		}
+		if total > len(items) {
+			out.Truncated = true
+		}
+		if total < len(items) {
+			total = len(items)
+		}
+		out.Total += total
+	}
+	return out, nil
+}
+
 // k3gStatusCodes is the official K3G ticket status vocabulary confirmed by
 // the K3G team (PRODUCT.6-O2A2) and exercised live for codes 1 (create,
 // ticket 28180) and 5 (status mutation, ticket 9115, PRODUCT.6-O2A3). 2/3/
@@ -238,6 +322,12 @@ func (c *K3GTicketingConnector) UpdateTicketStatus(ctx context.Context, external
 // structural: there is no loop, no backoff, nothing here that could ever
 // send a second request for a single doOnce call.
 func (c *K3GTicketingConnector) doOnce(ctx context.Context, method, path string, jsonBody any, mutating bool) ([]byte, error) {
+	return c.doOnceMax(ctx, method, path, jsonBody, mutating, 1<<20, false)
+}
+
+// doOnceMax is doOnce with the size of the answer it reads. failOnOverflow: an answer bigger than max is an error (TicketingUnexpectedFormat) instead of
+// being cut silently, for the reads whose meaning would change if cut.
+func (c *K3GTicketingConnector) doOnceMax(ctx context.Context, method, path string, jsonBody any, mutating bool, max int64, failOnOverflow bool) ([]byte, error) {
 	var reader io.Reader
 	if jsonBody != nil {
 		b, err := json.Marshal(jsonBody)
@@ -269,7 +359,11 @@ func (c *K3GTicketingConnector) doOnce(ctx context.Context, method, path string,
 		return nil, &TicketingError{Code: TicketingProviderUnavailable, Message: "transport error", Err: transportCause(err)}
 	}
 	defer res.Body.Close()
-	body, readErr := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	body, readErr := io.ReadAll(io.LimitReader(res.Body, max+1))
+	overflow := int64(len(body)) > max
+	if overflow {
+		body = body[:max]
+	}
 	if readErr != nil {
 		if mutating {
 			return nil, &TicketingError{Code: TicketingWriteOutcomeUnknown, Message: "failed to read response body of a mutating request; write outcome unknown", Err: readErr}
@@ -278,6 +372,9 @@ func (c *K3GTicketingConnector) doOnce(ctx context.Context, method, path string,
 	}
 
 	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		if overflow && failOnOverflow {
+			return nil, &TicketingError{Code: TicketingUnexpectedFormat, Message: "response is bigger than the limit"}
+		}
 		return body, nil
 	}
 	return nil, classifyK3GError(res.StatusCode, body, mutating)
@@ -346,3 +443,75 @@ func bodyErr(status int, msg string) error {
 	}
 	return fmt.Errorf("status %d: %s", status, msg)
 }
+
+// K3GNoteMaxRunes bounds the text of a note sent to the CRM. The contract documents no limit; this is OMNIRA's own, chosen well under any
+// body limit, so a pasted conversation cannot become one giant follow-up.
+const K3GNoteMaxRunes = 8000
+
+var k3gTicketIDPattern = regexp.MustCompile(`^[0-9A-Za-z._-]{1,64}$`)
+
+// ValidateTicketNote is the check made BEFORE any request (and by the application, before it records an attempt): the text is trimmed, must not be
+// empty, must be valid UTF-8 without control characters other than line breaks and tabs, and has at most K3GNoteMaxRunes characters.
+func ValidateTicketNote(content string) (string, error) {
+	c := strings.TrimSpace(content)
+	if c == "" {
+		return "", &TicketingError{Code: TicketingValidationError, Message: "the note is empty"}
+	}
+	if !utf8.ValidString(c) {
+		return "", &TicketingError{Code: TicketingValidationError, Message: "the note is not valid text"}
+	}
+	for _, r := range c {
+		if r < 0x20 && r != '\n' && r != '\r' && r != '\t' || r == 0x7f {
+			return "", &TicketingError{Code: TicketingValidationError, Message: "the note has control characters"}
+		}
+	}
+	if utf8.RuneCountInString(c) > K3GNoteMaxRunes {
+		return "", &TicketingError{Code: TicketingValidationError, Message: fmt.Sprintf("the note is longer than %d characters", K3GNoteMaxRunes)}
+	}
+	return c, nil
+}
+
+// k3gNoteResponse is the documented success answer of POST /api/support/tickets/{id}/timeline (CRM team's contract, CRM-TICKET-ANEXOS-API.md):
+// {"ok":true,"followup":{"id","eventId","content","attachments":[],"source":"crm"},"source":"crm"}.
+type k3gNoteResponse struct {
+	OK       bool `json:"ok"`
+	Followup struct {
+		ID      string `json:"id"`
+		EventID string `json:"eventId"`
+	} `json:"followup"`
+}
+
+// AddTicketNote implements TicketNoter on POST /api/support/tickets/{id}/timeline, body {"content": "...", "isPrivate": bool}. Exactly one HTTP
+// attempt (the provider documents no idempotency: a repeat could post the same note twice). Any outcome that does not prove the note was NOT written
+// (transport error, timeout, 5xx, 429, a 2xx that is not the documented answer) is TicketingWriteOutcomeUnknown. Attachments are NOT sent here.
+func (c *K3GTicketingConnector) AddTicketNote(ctx context.Context, externalTicketID string, content string, private bool) (*TicketNoteResult, error) {
+	if !k3gTicketIDPattern.MatchString(externalTicketID) {
+		return nil, &TicketingError{Code: TicketingValidationError, Message: "externalTicketID is required and must be a plain identifier"}
+	}
+	text, err := ValidateTicketNote(content)
+	if err != nil {
+		return nil, err
+	}
+	body, err := c.doOnce(ctx, http.MethodPost, "/api/support/tickets/"+url.PathEscape(externalTicketID)+"/timeline",
+		map[string]any{"content": text, "isPrivate": private}, true)
+	if err != nil {
+		return nil, err
+	}
+	var resp k3gNoteResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, &TicketingError{Code: TicketingWriteOutcomeUnknown, Message: "malformed note response on a successful status", Err: err}
+	}
+	if !resp.OK {
+		return nil, &TicketingError{Code: TicketingWriteOutcomeUnknown, Message: "provider returned ok=false for a 2xx note response"}
+	}
+	id := strings.TrimSpace(resp.Followup.ID)
+	if id == "" {
+		id = strings.TrimSpace(resp.Followup.EventID)
+	}
+	if id == "" || len(id) > 128 {
+		return nil, &TicketingError{Code: TicketingWriteOutcomeUnknown, Message: "successful note response is missing a usable followup id"}
+	}
+	return &TicketNoteResult{ExternalTicketID: externalTicketID, FollowupID: id}, nil
+}
+
+var _ TicketNoter = (*K3GTicketingConnector)(nil)

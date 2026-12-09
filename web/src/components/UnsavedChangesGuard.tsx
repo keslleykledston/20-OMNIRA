@@ -1,5 +1,6 @@
 import { useContext, useEffect } from 'react'
 import { UNSAFE_DataRouterContext, useBlocker } from 'react-router-dom'
+import { contextSwitching, registerUnsavedWork } from '../lib/workspaceContext'
 
 export const UNSAVED_MESSAGE = 'Há alterações não salvas. Sair desta página descarta o rascunho local. Continuar?'
 
@@ -11,6 +12,8 @@ export const UNSAVED_MESSAGE = 'Há alterações não salvas. Sair desta página
 export default function UnsavedChangesGuard({ dirty }: { dirty: boolean }) {
   const inDataRouter = useContext(UNSAFE_DataRouterContext) != null
   useBeforeUnload(dirty)
+  // switching instance asks about this work BEFORE anything changes (lib/workspaceContext.ts confirmContextLeave)
+  useEffect(() => (dirty ? registerUnsavedWork() : undefined), [dirty])
   return inDataRouter ? <RouterBlocker dirty={dirty} /> : <ClickGuard dirty={dirty} />
 }
 
@@ -24,7 +27,7 @@ function useBeforeUnload(dirty: boolean) {
 }
 
 function RouterBlocker({ dirty }: { dirty: boolean }) {
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname)
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && !contextSwitching() && currentLocation.pathname !== nextLocation.pathname)
   useEffect(() => {
     if (blocker.state !== 'blocked') return
     if (window.confirm(UNSAVED_MESSAGE)) blocker.proceed()

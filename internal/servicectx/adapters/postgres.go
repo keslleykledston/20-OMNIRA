@@ -22,8 +22,7 @@ import (
 // PostgresRepository runs every statement on the request's tenant-scoped transaction (RLS) and ALSO filters by the tenant of the TenantContext: the
 // second barrier, never the only one.
 type PostgresRepository struct {
-	pool        *pgxpool.Pool
-	lockTimeout time.Duration
+	pool *pgxpool.Pool
 }
 
 var _ ports.Repository = (*PostgresRepository)(nil)
@@ -78,9 +77,10 @@ func (r *PostgresRepository) Now(ctx context.Context) (time.Time, error) {
 }
 
 const conversationFactsSQL = `
-	SELECT c.id, c.contact_id, c.status, c.conversation_kind, c.assigned_to_user_id, COALESCE(cc.provider, '')
+	SELECT c.id, c.contact_id, c.status, c.conversation_kind, c.assigned_to_user_id, COALESCE(cc.provider, ''), g.account_id, c.wa_group_id, (g.id IS NOT NULL)
 	FROM conversations c
 	LEFT JOIN channel_connections cc ON cc.tenant_id = c.tenant_id AND cc.id = c.channel_connection_id
+	LEFT JOIN wa_groups g ON g.tenant_id = c.tenant_id AND g.id = c.wa_group_id
 	WHERE c.tenant_id = $1 AND c.id = $2`
 
 func (r *PostgresRepository) conversation(ctx context.Context, id uuid.UUID, lock bool) (*ports.ConversationFacts, error) {
@@ -99,7 +99,7 @@ func (r *PostgresRepository) conversation(ctx context.Context, id uuid.UUID, loc
 		}
 	}
 	f := &ports.ConversationFacts{}
-	if err := r.q(ctx).QueryRow(ctx, sql, tenant, id).Scan(&f.ID, &f.ContactID, &f.Status, &f.Kind, &f.AssignedTo, &f.Channel); err != nil {
+	if err := r.q(ctx).QueryRow(ctx, sql, tenant, id).Scan(&f.ID, &f.ContactID, &f.Status, &f.Kind, &f.AssignedTo, &f.Channel, &f.GroupAccountID, &f.GroupID, &f.GroupReadable); err != nil {
 		return nil, mapErr(err)
 	}
 	return f, nil
@@ -559,6 +559,12 @@ func (r *PostgresRepository) SaveReceipt(ctx context.Context, scope, key, reques
 	}
 	_, err = r.q(ctx).Exec(ctx, `INSERT INTO service_command_receipts (tenant_id, scope, idempotency_key, request_hash, session_id, case_id, task_id, external_record_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
 		tenant, scope, key, requestHash, sess, cs, task, rec)
+	// The key is taken by a receipt this caller cannot read (migration 000218: a Hub delegate reads only the receipts of what it sees). Same answer as any
+	// reused key, never a 500 and never the other receipt's target.
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23505" {
+		return domain.ErrIdempotencyMismatch
+	}
 	return mapErr(err)
 }
 

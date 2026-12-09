@@ -39,6 +39,7 @@ export default function FlowEditorPage() {
   const typesQ = useQuery({ queryKey: ['flow-node-types', tenantId], queryFn: flowsAPI.nodeTypes, enabled: canView, staleTime: 300_000, retry: false })
   const queuesQ = useQuery({ queryKey: ['queues', tenantId], queryFn: queuesAPI.list, enabled: canView && canEdit, retry: false })
   const sectorsQ = useQuery({ queryKey: ['sectors', tenantId], queryFn: sectorsAPI.list, enabled: canView && canEdit, retry: false })
+  const destinationsQ = useQuery({ queryKey: ['flow-http-destinations', tenantId], queryFn: flowsAPI.httpDestinations, enabled: canView, retry: false })
   const subflowsQ = useQuery({ queryKey: ['flows-subflows', tenantId], queryFn: () => flowsAPI.list({ type: 'SUBFLOW', status: 'published' }), enabled: canView && canEdit, retry: false })
   const versionsQ = useQuery({ queryKey: ['flow-versions', tenantId, flowId], queryFn: () => flowsAPI.versions(flowId), enabled: canView && !!flowId, retry: false })
   const lines = useChannelLines()
@@ -317,6 +318,7 @@ export default function FlowEditorPage() {
                 node={selected}
                 queues={(queuesQ.data ?? []).map((q) => ({ id: q.id, name: q.name }))}
                 sectors={(sectorsQ.data ?? []).map((x) => ({ id: x.id, name: x.name, active: x.active }))}
+                httpDestinations={destinationsQ.data ?? []}
                 subflows={(subflowsQ.data ?? []).filter((f) => f.id !== flowId)}
                 variables={variables}
                 readOnly={readOnly}

@@ -134,7 +134,7 @@ func TestHubAccess_SuspendedCompanyIsNotServed(t *testing.T) {
 	hub, err := f.svc.CreateHub(f.ctx, "Hub", "")
 	f.must(err)
 	f.must(f.svc.AddMember(f.ctx, hub, agent, provisioning.RoleAgent))
-	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: a.id})
+	_, err = f.svc.CreateContract(f.ctx, provisioning.ContractSpec{Hub: hub, Tenant: a.id, QueueMode: "all"})
 	f.must(err)
 	_, err = f.svc.Grant(f.ctx, provisioning.GrantSpec{Hub: hub, Tenant: a.id, User: agent, CanReply: true})
 	f.must(err)

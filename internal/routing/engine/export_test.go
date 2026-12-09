@@ -35,3 +35,10 @@ func (e *Engine) TryAssignForTest(tenant, queue, conversation uuid.UUID, cand se
 	})
 	return ok, err
 }
+
+// SetCandidateLimitForTest shrinks the candidate window of one decision; the returned func restores it.
+func SetCandidateLimitForTest(n int) func() {
+	old := engineCandidateLimit
+	engineCandidateLimit = n
+	return func() { engineCandidateLimit = old }
+}

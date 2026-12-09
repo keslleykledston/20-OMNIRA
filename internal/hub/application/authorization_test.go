@@ -54,7 +54,7 @@ func happy() scenario {
 		membership: &domain.HubMembership{HubID: s.hub, UserID: s.actor},
 		grant: &domain.EffectiveAccessGrant{ID: s.grant, HubID: s.hub, UserID: s.actor, TenantID: s.tenant, ServiceContractID: s.contract,
 			WorkPoolID: &pool, Status: "active", ValidFrom: past},
-		contract: &domain.ServiceContract{ID: s.contract, HubID: s.hub, TenantID: s.tenant, Status: "active", ValidFrom: past, ServiceScope: map[string]interface{}{}},
+		contract: &domain.ServiceContract{ID: s.contract, HubID: s.hub, TenantID: s.tenant, Status: "active", ValidFrom: past, ServiceScope: map[string]interface{}{"queues": "all"}},
 	}
 	return s
 }
@@ -109,6 +109,13 @@ func TestResolveHubAccess_Denials(t *testing.T) {
 			s.repo.contract.ServiceScope = map[string]interface{}{"queue_ids": []interface{}{other.String()}}
 		}, &q},
 		{"empty allowlist", func(s *scenario) { s.repo.contract.ServiceScope = map[string]interface{}{"queue_ids": []interface{}{}} }, &q},
+		// migration 000219: no marker and no list is NONE (the default of a new contract), never "every queue"
+		{"empty scope object (the new default)", func(s *scenario) { s.repo.contract.ServiceScope = map[string]interface{}{} }, &q},
+		{"explicit none", func(s *scenario) { s.repo.contract.ServiceScope = map[string]interface{}{"queues": "none"} }, &q},
+		{"listed scope, resource without queue", func(s *scenario) {
+			s.repo.contract.ServiceScope = map[string]interface{}{"queues": "listed", "queue_ids": []interface{}{q.String()}}
+		}, nil},
+		{"unknown mode", func(s *scenario) { s.repo.contract.ServiceScope = map[string]interface{}{"queues": "ALL"} }, &q},
 		{"restricted contract, resource without queue", func(s *scenario) {
 			s.repo.contract.ServiceScope = map[string]interface{}{"queue_ids": []interface{}{q.String()}}
 		}, nil},
@@ -145,6 +152,21 @@ func TestResolveHubAccess_Denials(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	for name, scope := range map[string]map[string]interface{}{
+		"all, a queue":               {"queues": "all"},
+		"legacy_all (before 000219)": {"queues": "legacy_all"},
+	} {
+		t.Run(name+" covers a queue and a resource without one", func(t *testing.T) {
+			s := happy()
+			s.repo.contract.ServiceScope = scope
+			if _, err := s.resolve(&q); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.resolve(nil); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 	t.Run("grant ending exactly now is expired", func(t *testing.T) {
 		s := happy()
 		end := s.now

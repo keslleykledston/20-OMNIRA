@@ -1,0 +1,92 @@
+# Host file of the ISOLATED HOMOLOGATION environment (project `omnira-hml`). Loaded by scripts/homologation/*.sh with
+#   docker compose -p omnira-hml --env-file ~/.config/omnira-hml/stack.env -f docker-compose.yml -f deploy/compose/k3g-homologation.yml
+# One compose file for every environment: this file only changes what makes the stack isolated and reachable on this machine:
+# no fixed container names (project prefix omnira-hml-), the project's own network and volumes (compose default naming), every published
+# port on 127.0.0.1 only, a TLS edge (nginx) in front of web and Keycloak because OMNIRA_ENV=staging refuses an http issuer, and the
+# edge's own CA trusted by api and worker (SSL_CERT_FILE adds to the system roots; it does not replace them).
+# Secrets never go here: they live in the 600 file outside the repository (docs/ops/HOMOLOGATION-ENV.md).
+services:
+  postgres:
+    container_name: !reset null
+    ports: !override ["127.0.0.1:${HML_PORT_PG:-19433}:5432"]
+  nats:
+    container_name: !reset null
+    ports: !override ["127.0.0.1:${HML_PORT_NATS_MON:-19222}:8222"]
+  valkey:
+    container_name: !reset null
+    ports: !override []
+  keycloak-postgres:
+    container_name: !reset null
+    ports: !override []
+  keycloak:
+    container_name: !reset null
+    # loopback only: the administration console and kcadm. The edge never forwards /admin (deploy/nginx/keycloak-public-locations.conf).
+    ports: !override ["127.0.0.1:${HML_PORT_KC_ADMIN:-19888}:8888"]
+    environment:
+      KC_HOSTNAME_ADMIN: http://127.0.0.1:${HML_PORT_KC_ADMIN:-19888}
+  waha:
+    container_name: !reset null
+    ports: !override ["127.0.0.1:${HML_PORT_WAHA:-19300}:3000"]
+  # not started by the homologation, but renamed/unpublished so that an accidental `up` can never collide with another stack
+  clamav:
+    container_name: !reset null
+  otel-collector:
+    container_name: !reset null
+    ports: !override []
+  mailpit:
+    container_name: !reset null
+    ports: !override []
+  migrate:
+    container_name: !reset null
+  seed:
+    container_name: !reset null
+  api:
+    container_name: !reset null
+    ports: !override []
+    environment:
+      SSL_CERT_FILE: /etc/omnira-hml/ca.crt
+      # The base file does not forward this variable (off = the code default). Homologation is the one place where enforce is authorized
+      # (docs/ops/KEYCLOAK-2FA.md); the production host file does not carry it.
+      OMNIRA_AUTH_ADMIN_MFA: ${OMNIRA_AUTH_ADMIN_MFA:-enforce}
+    volumes:
+      - ${HML_CONFIG_DIR:?HML_CONFIG_DIR comes from the stack.env of scripts/homologation/up.sh}/tls/ca.crt:/etc/omnira-hml/ca.crt:ro
+  worker:
+    container_name: !reset null
+    environment:
+      SSL_CERT_FILE: /etc/omnira-hml/ca.crt
+    volumes:
+      - ${HML_CONFIG_DIR}/tls/ca.crt:/etc/omnira-hml/ca.crt:ro
+  web:
+    container_name: !reset null
+    ports: !override []
+  # TLS edge of the homologation: https://app.<host>:PORT -> web, https://auth.<host>:PORT -> Keycloak (public paths only). The same
+  # port inside and outside the container, so api and browser use ONE issuer URL (the `iss` claim must match byte for byte).
+  edge:
+    image: nginx:alpine
+    container_name: !reset null
+    environment:
+      HML_EDGE_PORT: ${HML_PORT_EDGE:-19443}
+      HML_APP_HOST: ${HML_APP_HOST:-app.omnira-hml.test}
+      HML_AUTH_HOST: ${HML_AUTH_HOST:-auth.omnira-hml.test}
+    ports:
+      - "127.0.0.1:${HML_PORT_EDGE:-19443}:${HML_PORT_EDGE:-19443}"
+    volumes:
+      - ./deploy/compose/homologation-edge.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./deploy/nginx:/etc/nginx/snippets:ro
+      - ${HML_CONFIG_DIR}/tls/edge:/etc/omnira-hml/tls:ro
+    healthcheck:
+      # by NAME (the edge refuses a TLS handshake without one of its two server names); the Keycloak side answers without needing web
+      test: ["CMD-SHELL", "wget -q --no-check-certificate -O /dev/null https://${HML_AUTH_HOST:-auth.omnira-hml.test}:${HML_PORT_EDGE:-19443}/realms/omnira/.well-known/openid-configuration || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+    networks:
+      omnira-network:
+        aliases:
+          - ${HML_APP_HOST:-app.omnira-hml.test}
+          - ${HML_AUTH_HOST:-auth.omnira-hml.test}
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    restart: unless-stopped

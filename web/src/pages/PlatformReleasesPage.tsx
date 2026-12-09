@@ -26,6 +26,7 @@ import {
   type TabItem,
 } from '../components/primitives'
 import { Switch } from '../components/people/controls'
+import PlatformPeoplePanel from '../components/platform/PlatformPeoplePanel'
 import type { usePlatformOperator } from '../hooks/usePlatformOperator'
 import { currentUserId, handleUnauthorized, isUnauthorized } from '../lib/session'
 import { showToast } from '../lib/toast'
@@ -59,11 +60,12 @@ import {
 // como pendência em IMPLEMENTATION-STATUS.md). Esta tela faz o acompanhamento por polling real
 // (ver RunTracking abaixo) — a mesma adaptação, do mesmo jeito documentada aqui (F7).
 
-type SectionId = 'catalogo' | 'atualizacoes' | 'funcionalidades'
+type SectionId = 'catalogo' | 'atualizacoes' | 'funcionalidades' | 'pessoas'
 const TAB_ITEMS: TabItem<SectionId>[] = [
   { id: 'catalogo', label: 'Catálogo' },
   { id: 'atualizacoes', label: 'Atualizações' },
   { id: 'funcionalidades', label: 'Funcionalidades' },
+  { id: 'pessoas', label: 'Pessoas' },
 ]
 
 // Achado Codex [P2] (8a rodada/9a rodada de revisão): `crypto.randomUUID()` chamado DENTRO de
@@ -399,6 +401,8 @@ export default function PlatformReleasesPage() {
             <ContextIntelligenceV2FlagSection />
           </div>
         )}
+
+        {section === 'pessoas' && <PlatformPeoplePanel />}
       </div>
 
       <Modal open={setVersionOpen} title="Registrar versão instalada" onClose={() => { setVersionKey.spend(); setSetVersionOpen(false) }}>

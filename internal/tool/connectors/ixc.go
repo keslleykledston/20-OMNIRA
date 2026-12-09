@@ -16,28 +16,26 @@ import (
 
 // IXCConnector fala com o ERP IXCSoft, usado por provedores de internet.
 //
-// ATENÇÃO — o contrato abaixo foi escrito a partir da documentação pública do
-// IXC e NÃO foi exercido contra um ambiente real: em 2026-09-20 não havia
-// credencial disponível (ver GATE R5). Cada suposição está marcada com
-// "SUPOSIÇÃO:" para ser conferida na primeira execução real; o fake server dos
-// testes implementa exatamente estas suposições, então os testes passam mesmo
-// se elas estiverem erradas. Eles provam o comportamento do adapter, não a
-// compatibilidade com o IXC.
+// ESTADO (2026-12-08, P2/roadmap — docs/ops/IXC-HOMOLOGATION.md): NÃO ligado a
+// nenhuma ação e NUNCA exercido contra um IXC real. Os testes usam um servidor
+// fake; provam o comportamento do adapter, não a compatibilidade com o IXC.
 //
-// SUPOSIÇÃO (autenticação): HTTP Basic com usuário e token da API.
-// SUPOSIÇÃO (consulta): POST na tabela com header "ixcsoft: listar" e corpo
+// Conferido na documentação pública (https://wikiapiprovedor.ixcsoft.com.br/):
+//   - CONFIRMADO autenticação: Basic base64("<id do usuário>:<token>").
+//   - CONFIRMADO listagem: POST <base>/webservice/v1/<tabela>, header
+//     "ixcsoft: listar", corpo {qtype, query, oper, page, rp, sortname,
+//     sortorder}; resposta com "registros". "total"/"type" NÃO CONFIRMADOS.
+//   - CONFIRMADO edição: PUT <tabela>/<id>, mas os exemplos enviam o registro
+//     INTEIRO; edição parcial (o que UpdateTicket faz) NÃO CONFIRMADA.
+//   - NÃO CONFIRMADO formato da resposta da inserção ({type, id}).
 //
-//	{qtype, query, oper, page, rp, sortname, sortorder}; resposta
-//	{type, total, registros:[...]}.
-//
-// SUPOSIÇÃO (inserção): POST na tabela com os campos no corpo; resposta
-//
-//	{type:"success", id:"<novo id>"}.
-//
-// SUPOSIÇÃO (edição): PUT em <tabela>/<id>.
-// SUPOSIÇÃO (tabelas): "cliente" para assinantes, "su_oss_chamado" para
-//
-//	chamados de suporte.
+// DIVERGÊNCIAS CONHECIDAS com a doc (não corrigidas: IXC virou P2):
+//   - "su_oss_chamado" é ORDEM DE SERVIÇO; o atendimento é "su_ticket"
+//     (campos obrigatórios id_ticket_setor, prioridade, menssagem, su_status).
+//   - CPF/CNPJ e telefone são consultados MASCARADOS na doc
+//     ('115.895.877-31', '(xx) xxxx-xxxx'); FindCustomer envia só dígitos.
+//   - Status do atendimento: su_status N/P/EP/S/C; os códigos N/EN/F abaixo
+//     são de OS (A/AN/EN/AS/AG/DS/EX/F/RAG), não de atendimento.
 type IXCConnector struct {
 	baseURL string
 	user    string
@@ -64,6 +62,12 @@ type IXCConfig struct {
 // ErrIXCNotConfigured indica credencial ausente ou incompleta. É permanente:
 // repetir a chamada sem reconfigurar não muda o resultado.
 var ErrIXCNotConfigured = errors.New("ixc: connector is not configured")
+
+// ErrIXCUnauthorized indica que o IXC recusou a credencial (401/403). Segundo
+// a documentação pública (erros_api.php), 401 significa token alterado ou
+// usuário de API apagado. É permanente e é o que "Testar conexão" mostra como
+// credencial recusada.
+var ErrIXCUnauthorized = errors.New("ixc: credential rejected by provider")
 
 // ErrIXCUnavailable indica falha transitória do ERP (timeout, 5xx). Pode ser
 // repetida.
@@ -237,18 +241,53 @@ func (c *IXCConnector) list(ctx context.Context, table string, q ixcQuery) ([]ma
 	if err != nil {
 		return nil, err
 	}
-	var page struct {
-		Type      string           `json:"type"`
-		Total     any              `json:"total"`
-		Registros []map[string]any `json:"registros"`
+	// Um 200 qualquer (página de login, nginx padrão, proxy) não é resposta
+	// do webservice: exige um objeto com "registros" (CONFIRMADO na doc
+	// pública, exemplos PHP $retorno["registros"]) ou "total" (NÃO
+	// CONFIRMADO na doc; aceito porque uma listagem vazia pode vir sem
+	// "registros" — a conferir na homologação).
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf("%w: response is not an IXC webservice listing", ErrIXCRejected)
 	}
-	if err := json.Unmarshal(body, &page); err != nil {
-		return nil, fmt.Errorf("%w: malformed list response", ErrIXCRejected)
+	var kind string
+	if t, ok := raw["type"]; ok {
+		_ = json.Unmarshal(t, &kind)
 	}
-	if strings.EqualFold(page.Type, "error") {
+	if strings.EqualFold(kind, "error") {
 		return nil, fmt.Errorf("%w: provider returned error", ErrIXCRejected)
 	}
-	return page.Registros, nil
+	regs, hasRegs := raw["registros"]
+	total, hasTotal := raw["total"]
+	if hasTotal && !ixcValidTotal(total) {
+		return nil, fmt.Errorf("%w: response is not an IXC webservice listing", ErrIXCRejected)
+	}
+	if !hasRegs && !hasTotal {
+		return nil, fmt.Errorf("%w: response is not an IXC webservice listing", ErrIXCRejected)
+	}
+	var records []map[string]any
+	if hasRegs && string(regs) != "null" {
+		if err := json.Unmarshal(regs, &records); err != nil {
+			return nil, fmt.Errorf("%w: malformed list response", ErrIXCRejected)
+		}
+	}
+	return records, nil
+}
+
+// ixcValidTotal aceita "total" só como contagem: número inteiro >= 0, em JSON
+// ou em texto (a doc mostra "total":"1"). null, objeto ou texto livre não
+// provam uma listagem (revisão Codex: {"total":null} passava).
+func ixcValidTotal(v json.RawMessage) bool {
+	var n json.Number
+	if err := json.Unmarshal(v, &n); err != nil {
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil {
+			return false
+		}
+		n = json.Number(s)
+	}
+	i, err := n.Int64()
+	return err == nil && i >= 0
 }
 
 // do executa a requisição. `retriable` separa o que pode ser repetido do que
@@ -307,7 +346,7 @@ func (c *IXCConnector) attempt(ctx context.Context, method, path string, extraHe
 	switch {
 	case res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden:
 		// Credencial inválida não melhora com repetição.
-		return nil, fmt.Errorf("%w: authentication rejected", ErrIXCNotConfigured)
+		return nil, fmt.Errorf("%w: status %d", ErrIXCUnauthorized, res.StatusCode)
 	case res.StatusCode == http.StatusNotFound:
 		return nil, ErrIXCNotFound
 	case res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500:

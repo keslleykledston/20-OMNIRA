@@ -66,6 +66,10 @@ func (a streamAuth) ConversationVisibleServing(ctx context.Context, userID, tena
 	return tenancyadapters.ServingConversationVisible(ctx, a.w.app, userID, tenantID, hubID, conversationID)
 }
 
+func (a streamAuth) GroupsReadableServing(ctx context.Context, userID, tenantID, hubID uuid.UUID) (bool, error) {
+	return tenancyadapters.ServingGroupsReadable(ctx, a.w.app, userID, tenantID, hubID)
+}
+
 type rtAPI struct {
 	w   *world
 	srv *httptest.Server
@@ -184,7 +188,7 @@ func TestDelegatedRealtimeStreams(t *testing.T) {
 	}
 	narrow := func(queues ...uuid.UUID) { w.queueScope("A", queues...) }
 	open := func() {
-		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}'::jsonb WHERE id = $1`, w.contract["A"])
+		w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}'::jsonb WHERE id = $1`, w.contract["A"])
 	}
 
 	t.Run("the instance stream delivers the events of the instance to a Hub agent, and only of that instance", func(t *testing.T) {
@@ -369,6 +373,74 @@ func TestDelegatedRealtimeStreams(t *testing.T) {
 		t.Cleanup(open)
 		if !s.endsWithin(3 * time.Second) {
 			t.Error("the stream stayed open after the conversation left the scope")
+		}
+	})
+}
+
+// ADR-0062 G4: the instance stream of a Hub agent carries the events of the company's WhatsApp group conversations only while the grant AND the ceiling
+// hold group.read; losing it (or the grant) stops them at the next delegated recheck. The ordinary events are untouched.
+func TestDelegatedRealtimeGroupEventsFollowGroupRead(t *testing.T) {
+	w := newWorld(t)
+	api := w.realtimeAPI(t)
+	keys := append(append([]string{}, provisioning.ServingPresets["atendimento"]...), "group.read")
+	w.ceiling("A", keys...)
+	agent := w.hubAgent("agent")
+	g := w.grantReply(agent, "A")
+	w.grantKeys(g, provisioning.ServingPresets["atendimento"]...)
+	hub := "hub:" + w.hub.String()
+	inbox := "/api/v1/tenants/" + w.tenant["A"].String() + "/inbox/events"
+	groupEvent := func() {
+		body, _ := json.Marshal(map[string]any{"type": "message_received", "id": w.conv["A"].String(), "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "data": map[string]any{"message_id": "g1"}, "group": true})
+		w.must(api.nc.Publish("inbox.events."+w.tenant["A"].String()+"."+w.conv["A"].String(), body))
+		_ = api.nc.Flush()
+	}
+
+	t.Run("without group.read: the ordinary event, never the group's", func(t *testing.T) {
+		s := api.open(t, agent, inbox, hub)
+		if s.status != 200 {
+			t.Fatalf("status %d", s.status)
+		}
+		groupEvent()
+		api.publish(w.tenant["A"], w.conv["A2"], "message_received")
+		if got := s.next(3 * time.Second); !strings.Contains(got, w.conv["A2"].String()) {
+			t.Fatalf("first event = %q, want the ordinary one", got)
+		}
+		if extra := s.next(300 * time.Millisecond); extra != "" {
+			t.Errorf("a group event arrived without group.read: %s", extra)
+		}
+	})
+
+	t.Run("with group.read: the group's event arrives; the ceiling loses it: it stops at the recheck", func(t *testing.T) {
+		w.grantKeys(g, keys...)
+		s := api.open(t, agent, inbox, hub)
+		if s.status != 200 {
+			t.Fatalf("status %d", s.status)
+		}
+		groupEvent()
+		if got := s.next(3 * time.Second); !strings.Contains(got, `"g1"`) {
+			t.Fatalf("group event = %q", got)
+		}
+		w.ceiling("A", provisioning.ServingPresets["atendimento"]...)
+		time.Sleep(2 * time.Second) // beyond one delegated recheck (1.2 s)
+		for len(s.lines) > 0 {
+			<-s.lines
+		}
+		groupEvent()
+		if extra := s.next(500 * time.Millisecond); extra != "" {
+			t.Errorf("a group event arrived after the ceiling lost group.read: %s", extra)
+		}
+		w.ceiling("A", keys...)
+	})
+
+	t.Run("a revoked grant ends the stream", func(t *testing.T) {
+		w.grantKeys(g, keys...)
+		s := api.open(t, agent, inbox, hub)
+		if s.status != 200 {
+			t.Fatalf("status %d", s.status)
+		}
+		w.exec(`UPDATE effective_access_grants SET status = 'revoked' WHERE id = $1`, g)
+		if !s.endsWithin(5 * time.Second) {
+			t.Fatal("the stream outlived the grant")
 		}
 	})
 }

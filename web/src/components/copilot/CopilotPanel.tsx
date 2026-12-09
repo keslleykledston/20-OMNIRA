@@ -1,0 +1,319 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import axios from 'axios'
+import clsx from 'clsx'
+import { API_BASE } from '../../lib/config'
+import { authHeaders, getTenantId, handleUnauthorized, isUnauthorized } from '../../lib/session'
+import { SESSION_STATUS_LABEL, serviceAPI } from '../../lib/serviceContext'
+import { contextViewAPI } from '../../lib/contextView'
+import { topicsAPI } from '../../lib/topics'
+import { crmTicketsAPI, type CrmTicketDetail, type CrmTicketList, type CrmTicketSummary } from '../../lib/crmTickets'
+import { copilotAPI, type CopilotMessage, type CopilotProposal, type CopilotSession, type CopilotStatus } from '../../lib/copilot'
+import { addConversationTicketNote, updateConversationTicketStatus } from '../../lib/tickets'
+import { useAccess } from '../../lib/useAccess'
+import { Button, Icon } from '../primitives'
+import ContextPane from '../inbox/ContextPane'
+import ServiceSessionPanel from '../service/ServiceSessionPanel'
+import UnsavedChangesGuard from '../UnsavedChangesGuard'
+import { TicketFollowupDialog } from '../TicketFollowupDialog'
+import { serviceSessionKey } from '../service/ProtocolTag'
+import { setComposerDraft, getComposerDraft } from '../inbox/MessageComposer'
+
+type Tab = 'Contexto' | 'Chamados' | 'Copiloto'
+type Size = 'collapsed' | 'normal' | 'expanded'
+const SIZE_KEY = 'omnira.copilot.size'
+const SIZE_WIDTH: Record<Exclude<Size, 'collapsed'>, string> = { normal: 'minmax(340px, 23vw)', expanded: 'minmax(460px, 30vw)' }
+const stateLabel: Record<string, string> = { crm_unavailable: 'CRM indisponível', credential_invalid: 'Credencial inválida', unauthorized: 'Sem autorização para consultar o CRM', not_configured: 'CRM não configurado' }
+function proposalBody(proposal: CopilotProposal): Array<[string, string]> {
+  const p = proposal.payload as Record<string, unknown>
+  const rows: Array<[string, string]> = []
+  if (typeof p.subject === 'string') rows.push(['Assunto', p.subject])
+  if (typeof p.external_ticket_id === 'string') rows.push(['Chamado', `#${p.external_ticket_id}`])
+  if (typeof p.status_code === 'string') rows.push(['Novo status (código)', p.status_code])
+  if (typeof p.description === 'string') rows.push(['Descrição', p.description])
+  if (typeof p.text === 'string') rows.push(['Texto', p.text])
+  if (proposal.kind === 'ticket_followup') rows.push(['Visibilidade', p.private === true ? 'PRIVADO — só a equipe vê' : 'PÚBLICO — o cliente pode ver'])
+  return rows
+}
+const proposalStateLabel: Record<string, string> = { proposed: 'Proposta', confirmed: 'Confirmada', executing: 'Executando', done: 'Concluída', cancelled: 'Cancelada', expired: 'Expirada', uncertain: 'Resultado incerto — confira no CRM', failed: 'Falhou' }
+const proposalLabel: Record<string, string> = { reply_draft: 'Rascunho de resposta', internal_note: 'Nota interna', new_demand: 'Nova ocorrência', new_ticket: 'Novo chamado', ticket_followup: 'Informação no chamado', ticket_status: 'Alteração de status', link_ticket: 'Vínculo de chamado' }
+function truthLabel(level: string) {
+  if (level === 'system_verified' || level === 'provider_verified' || level === 'human_confirmed') return 'Comprovado'
+  if (level === 'customer_confirmed' || level === 'said_in_group' || level === 'reported') return 'Relatado'
+  if (level === 'suggestion' || level === 'suggested_action') return 'Sugestão'
+  return 'Inferência'
+}
+function pendingLabel(kind: string, status: string) {
+  if (status === 'confirmed' || status === 'dismissed' || status === 'resolved') return 'Resolvido'
+  if (kind === 'commitment') return 'Em tratamento'
+  if (kind === 'suggested_action') return 'Aguardando'
+  return 'Pendente'
+}
+
+interface Props { conversationId: string; onOpenConversation?: (id: string) => void; onSentToQueue?: () => void; draftKey: string; onSizeChange?: (size: Size) => void; inDrawer?: boolean }
+export default function CopilotPanel({ conversationId, onOpenConversation, onSentToQueue, draftKey, onSizeChange, inDrawer = false }: Props) {
+  const tenantId = getTenantId()
+  const { can } = useAccess()
+  const [storedSize, setSize] = useState<Size>(() => (localStorage.getItem(SIZE_KEY) as Size) || 'normal')
+  // inside the drawer (narrow screens) the size controls make no sense and would sit under the drawer's own close button
+  const size: Size = inDrawer ? 'normal' : storedSize
+  const [tab, setTab] = useState<Tab>('Contexto')
+  const [details, setDetails] = useState(false)
+  const [ticketFilter, setTicketFilter] = useState<'all' | 'active' | 'history'>('all')
+  const [ticketSearch, setTicketSearch] = useState('')
+  const [ticketPage, setTicketPage] = useState(1)
+  const [ticket, setTicket] = useState<CrmTicketSummary | null>(null)
+  const [ticketDetail, setTicketDetail] = useState<CrmTicketDetail | null>(null)
+  const [ticketActionText, setTicketActionText] = useState('')
+  const [ticketStatusText, setTicketStatusText] = useState('')
+  const [followupOpen, setFollowupOpen] = useState(false)
+  const [ticketActionState, setTicketActionState] = useState('')
+  const [question, setQuestion] = useState('')
+  const [copilotState, setCopilotState] = useState<CopilotStatus['state'] | 'loading'>('loading')
+  const [session, setSession] = useState<CopilotSession | null>(null)
+  const [messages, setMessages] = useState<CopilotMessage[]>([])
+  const [proposals, setProposals] = useState<CopilotProposal[]>([])
+  const [sending, setSending] = useState(false)
+  const [draftProposal, setDraftProposal] = useState<string | null>(null)
+  const [draftText, setDraftText] = useState('')
+  const [confirmReplace, setConfirmReplace] = useState(false)
+  const [busyProposal, setBusyProposal] = useState<string | null>(null)
+  const currentContext = useRef('')
+  const requestVersion = useRef(0)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const contextKey = `${tenantId}:${conversationId}`
+  const setPanelSize = (next: Size) => { setSize(next); localStorage.setItem(SIZE_KEY, next); onSizeChange?.(next) }
+
+  const conversation = useQuery({
+    queryKey: ['copilot-conversation', tenantId, conversationId],
+    queryFn: async () => (await axios.get(`${API_BASE}/tenants/${tenantId}/inbox/conversations/${conversationId}`, { headers: authHeaders() })).data as { contact_name?: string; group_name?: string; conversation_kind?: string; group_account_name?: string; assigned_to_name?: string; status?: string; contact_id?: string; crm_contact_id?: string },
+    enabled: !!tenantId && !!conversationId,
+  })
+  const service = useQuery({ queryKey: serviceSessionKey(conversationId), queryFn: () => serviceAPI.ofConversation(conversationId), enabled: !!tenantId && !!conversationId, retry: false })
+  const companyContext = useQuery({ queryKey: ['copilot-contact-company-context', tenantId, conversation.data?.contact_id], queryFn: () => serviceAPI.contactContext(conversation.data!.contact_id!), enabled: !!conversation.data?.contact_id, retry: false })
+  const context = useQuery({ queryKey: ['inbox-context-view', tenantId, conversationId], queryFn: () => contextViewAPI.get(conversationId), enabled: !!tenantId && !!conversationId, retry: false })
+  const topics = useQuery({ queryKey: ['copilot-topics', tenantId, conversationId], queryFn: () => topicsAPI.listForConversation(conversationId), enabled: !!tenantId && !!conversationId, retry: false })
+  const companyId = service.data?.customer_id || undefined
+  const tickets = useQuery({
+    queryKey: ['crm-company-tickets', tenantId, conversationId, companyId, ticketFilter, ticketPage, ticketSearch],
+    queryFn: () => crmTicketsAPI.list(conversationId, { company_id: companyId, scope: ticketFilter, page: ticketPage, page_size: 20, q: ticketSearch.trim() || undefined }),
+    enabled: !!tenantId && !!conversationId && can('ticket.read'), retry: false,
+  })
+
+  // A session belongs to the active conversation/company. Incrementing the generation makes every late result inert.
+  useEffect(() => {
+    const generation = ++requestVersion.current
+    const key = `${tenantId}:${conversationId}:${companyId || ''}`
+    currentContext.current = key
+    setSession(null); setMessages([]); setProposals([]); setCopilotState('loading')
+    setTicket(null); setTicketDetail(null)
+    setConfirmReplace(false); setDraftProposal(null); setDraftText(''); setSending(false); setBusyProposal(null)
+    if (!tenantId || !conversationId) return () => { requestVersion.current++ }
+    void (async () => {
+      try {
+        const status = await copilotAPI.status(conversationId)
+        if (generation !== requestVersion.current || currentContext.current !== key) return
+        if (status.state !== 'ok') { setCopilotState(status.state); return }
+        const data = await copilotAPI.session(conversationId, companyId)
+        if (generation !== requestVersion.current || currentContext.current !== key) return
+        if ((data.company_id || '') !== (companyId || '')) { setCopilotState('unavailable'); return }
+        setSession(data); setMessages(data.messages ?? []); setProposals(data.proposals ?? []); setCopilotState('ok')
+      } catch (err: any) {
+        if (generation !== requestVersion.current) return
+        setCopilotState(err?.status === 403 ? 'not_permitted' : err?.code === 'disabled' ? 'disabled' : err?.code === 'no_budget' ? 'no_budget' : 'unavailable')
+      }
+    })()
+    return () => { requestVersion.current++ }
+  }, [tenantId, conversationId, companyId])
+
+  // the conversation scrolls to its newest message; Contexto and Chamados always open at the top
+  useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = tab === 'Copiloto' ? scrollRef.current.scrollHeight : 0 }, [messages, proposals, tab])
+  useEffect(() => { setTicketPage(1) }, [ticketFilter, ticketSearch, companyId])
+  const companyName = service.data?.customer_id
+    ? conversation.data?.conversation_kind === 'group'
+      ? conversation.data?.group_account_name || 'Empresa do grupo'
+      : companyContext.data?.customers.find((item) => item.id === service.data?.customer_id)?.name || 'Empresa do atendimento'
+    : conversation.data?.conversation_kind === 'group' ? conversation.data?.group_account_name || 'Empresa do grupo' : 'Empresa não selecionada'
+  const displayName = conversation.data?.conversation_kind === 'group' ? conversation.data.group_name || 'Grupo' : conversation.data?.contact_name || 'Contato'
+  const summaryFacts = useMemo(() => context.data?.topics.flatMap((topic) => topic.facts.map((fact) => ({ ...fact, topic: topic.title }))) ?? [], [context.data])
+  const contextDirty = !!question.trim() || confirmReplace
+
+  async function sendQuestion(text = question) {
+    if (!text.trim() || sending || copilotState !== 'ok') return
+    const generation = requestVersion.current
+    const key = currentContext.current
+    const userMessage: CopilotMessage = { id: `local-${crypto.randomUUID()}`, role: 'user', text: text.trim(), created_at: new Date().toISOString(), sources: [], uncertainty: 'none' }
+    setMessages((list) => [...list, userMessage]); setQuestion(''); setSending(true); setTab('Copiloto')
+    try {
+      const result = await copilotAPI.send(conversationId, { session_id: session?.session_id, text: text.trim(), company_id: companyId, client_request_id: crypto.randomUUID() })
+      if (generation !== requestVersion.current || key !== currentContext.current) return
+      setMessages((list) => [...list, result.message]); setProposals((list) => [...list, ...(result.proposals ?? [])])
+    } catch (err: any) {
+      if (generation !== requestVersion.current || key !== currentContext.current) return
+      if (err?.status === 429 || err?.status === 409) { setMessages((list) => [...list, { id: `local-${crypto.randomUUID()}`, role: 'assistant', text: err.status === 429 ? 'Aguarde a resposta anterior terminar antes de enviar outra pergunta.' : 'O contexto mudou (outra empresa ou sessão). Atualize o painel e pergunte de novo.', created_at: new Date().toISOString(), sources: [], uncertainty: 'none' }]); return }
+      const state = err?.status === 503 ? err?.code === 'no_budget' ? 'no_budget' : err?.code === 'disabled' ? 'disabled' : 'unavailable' : err?.status === 403 ? 'not_permitted' : 'unavailable'
+      setCopilotState(state)
+    } finally { if (generation === requestVersion.current) setSending(false) }
+  }
+
+  async function openTicket(item: CrmTicketSummary) {
+    setTicket(item); setTicketDetail(null); setTicketActionState('')
+    try {
+      const data = await crmTicketsAPI.detail(conversationId, item.external_id, companyId)
+      if (currentContext.current === `${tenantId}:${conversationId}:${companyId || ''}`) setTicketDetail(data)
+    } catch (err: any) { setTicketActionState(crmError(err)) }
+  }
+  function crmError(err: any) {
+    if (err?.status === 403) return 'Sem autorização para esta ação.'
+    if (err?.status === 409) return 'O contexto mudou. Atualize os dados antes de continuar.'
+    if (err?.status === 503 || !err?.status) return 'CRM indisponível. O restante do atendimento continua funcionando.'
+    return 'Não foi possível carregar este chamado.'
+  }
+  async function ticketAction(kind: 'note' | 'status') {
+    if (!ticket) return
+    setTicketActionState('Salvando…')
+    try {
+      const requestId = crypto.randomUUID()
+      if (kind === 'note') {
+        if (!ticketActionText.trim()) return
+        const result = await addConversationTicketNote({ conversationId, content: ticketActionText.trim(), isPrivate: true, idempotencyKey: requestId })
+        if (result.kind !== 'ok') { setTicketActionState(result.kind === 'uncertain' ? 'Resultado incerto. Confira o histórico no CRM antes de tentar novamente.' : result.kind === 'forbidden' ? 'Sem autorização para adicionar nota.' : 'Não foi possível registrar a nota.'); return }
+        setTicketActionText('')
+      } else {
+        if (!ticketStatusText.trim()) return
+        const result = await updateConversationTicketStatus({ conversationId, targetStatus: ticketStatusText.trim(), idempotencyKey: requestId })
+        if (result.kind !== 'ok') { setTicketActionState(result.kind === 'network_error' || result.kind === 'reconciliation_required' ? 'Resultado incerto. Confira o chamado no CRM antes de tentar novamente.' : result.kind === 'forbidden' ? 'Sem autorização para alterar o status.' : 'Não foi possível alterar o status.'); return }
+        setTicketStatusText('')
+      }
+      setTicketActionState('Alteração registrada.'); setTicketDetail(await crmTicketsAPI.detail(conversationId, ticket.external_id, companyId))
+    } catch (err: any) { setTicketActionState(crmError(err)) }
+  }
+  async function linkTicket() {
+    if (!ticket) return
+    if (!window.confirm(`Vincular o chamado #${ticket.number} a este atendimento?`)) return
+    try { await crmTicketsAPI.link(conversationId, ticket.external_id, crypto.randomUUID()); setTicketActionState('Chamado vinculado.'); setTicketDetail(await crmTicketsAPI.detail(conversationId, ticket.external_id, companyId)) }
+    catch (err) { setTicketActionState(crmError(err)) }
+  }
+  function useProposalDraft(proposal: CopilotProposal) {
+    if (proposal.kind !== 'reply_draft') return
+    const text = String(proposal.payload.text ?? proposal.payload.reply ?? proposal.summary ?? '')
+    if (getComposerDraft(draftKey).trim()) { setDraftProposal(proposal.id); setDraftText(text); setConfirmReplace(true); return }
+    setComposerDraft(draftKey, text); setTicketActionState('Rascunho copiado ao compositor. Revise antes de enviar.')
+  }
+  function applyDraft(replace: boolean) {
+    if (draftProposal && replace) setComposerDraft(draftKey, draftText)
+    setConfirmReplace(false); setDraftProposal(null)
+  }
+  async function proposalAction(proposal: CopilotProposal, action: 'edit' | 'confirm' | 'cancel') {
+    setBusyProposal(proposal.id)
+    try {
+      let updated: CopilotProposal
+      if (action === 'edit') {
+        const raw = window.prompt('Edite o payload JSON da proposta. A confirmação usará o hash recalculado.', JSON.stringify(proposal.payload, null, 2))
+        if (raw === null) return
+        updated = await copilotAPI.edit(conversationId, proposal.id, JSON.parse(raw), companyId)
+      } else if (action === 'cancel') { await copilotAPI.cancel(conversationId, proposal.id, companyId); updated = { ...proposal, state: 'cancelled' } }
+      else {
+        if (!window.confirm(`Confirmar “${proposal.summary}” para ${companyName}?\n\n${proposalBody(proposal).map(([k, v]) => `${k}: ${v}`).join('\n\n')}`)) return
+        updated = await copilotAPI.confirm(conversationId, proposal.id, proposal.payload_hash, crypto.randomUUID(), companyId)
+      }
+      setProposals((list) => list.map((item) => item.id === updated.id ? updated : item))
+    } catch (err: any) { setTicketActionState(err?.code === 'not_enabled' ? 'A execução desta ação ainda não está habilitada. Nada foi enviado.' : err?.status === 409 ? 'A proposta mudou ou expirou. Revise o conteúdo antes de confirmar.' : err instanceof SyntaxError ? 'JSON inválido. Nada foi alterado.' : crmError(err)) }
+    finally { setBusyProposal(null) }
+  }
+
+  if (size === 'collapsed') return <aside className="flex h-full min-h-0 flex-col items-center border-l border-border-subtle bg-surface px-1 py-2" aria-label="OMNIRA Copilot recolhido">
+    <button type="button" aria-label="Expandir OMNIRA Copilot" onClick={() => setPanelSize('normal')} className="rounded-control p-2 text-accent-primary hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent-primary"><Icon name="sparkles" size={18} /></button>
+    <span className="mt-3 text-[10px] font-semibold text-text-secondary [writing-mode:vertical-rl]">OMNIRA Copilot</span>
+  </aside>
+
+  return <aside className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-surface" aria-label="OMNIRA Copilot" data-testid="copilot-panel" data-size={size}>
+    <header className="shrink-0 border-b border-border-subtle px-3 pt-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0"><h2 className="truncate text-sm font-semibold text-text-primary">OMNIRA Copilot</h2><p className="truncate text-[11px] text-text-secondary">{displayName} · {companyName}</p></div>
+        {!inDrawer && <div className="flex shrink-0 items-center gap-1">
+          <button type="button" aria-label="Expandir painel" title="Expandir painel" onClick={() => setPanelSize(size === 'expanded' ? 'normal' : 'expanded')} className="rounded-control p-1.5 text-text-secondary hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent-primary"><Icon name="sparkles" size={16} /></button>
+          <button type="button" aria-label="Recolher painel" title="Recolher painel" onClick={() => setPanelSize('collapsed')} className="rounded-control p-1.5 text-text-secondary hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent-primary"><Icon name="arrow-left" size={16} /></button>
+        </div>}
+        {inDrawer && <span className="w-8 shrink-0" aria-hidden="true" />}
+      </div>
+      <div className="mt-2 text-[11px] text-text-secondary">{service.data?.protocol || 'Sem protocolo'} · {service.data?.status ? SESSION_STATUS_LABEL[service.data.status] : conversation.data?.status || 'Atendimento'}</div>
+      <div role="tablist" aria-label="OMNIRA Copilot" className="mt-2 grid grid-cols-3">
+        {(['Contexto', 'Chamados', 'Copiloto'] as Tab[]).map((name) => <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => setTab(name)} className={clsx('border-b-2 px-1 py-2 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-primary', tab === name ? 'border-accent-primary text-accent-primary' : 'border-transparent text-text-secondary hover:text-text-primary')}>{name}</button>)}
+      </div>
+    </header>
+
+    <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden" role="tabpanel">
+      {tab === 'Contexto' && <div className="space-y-3 p-3">
+        <section aria-label="Identificação" className="border-b border-border-subtle pb-2">
+          <div className="flex items-center justify-between gap-2"><h3 className="text-xs font-semibold text-text-primary">{displayName}</h3><span className="truncate text-[11px] text-text-secondary">{conversation.data?.conversation_kind === 'group' ? 'Grupo' : 'Contato'}</span></div>
+          <p className="mt-1 truncate text-xs text-text-secondary">{companyName}{conversation.data?.group_account_name ? ` · ${conversation.data.group_account_name}` : ''}</p>
+          <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-tertiary"><span>Operação: operação atual</span><span>CRM: {conversation.data?.crm_contact_id ? 'vínculo existente' : 'sem vínculo'}</span></div>
+        </section>
+        <ServiceSessionPanel conversationId={conversationId} can={can} group={conversation.data?.conversation_kind === 'group'} groupCompanyName={conversation.data?.group_account_name} conversationClosed={conversation.data?.status === 'closed'} />
+        <section aria-label="Resumo operacional"><div className="flex items-center justify-between"><h3 className="text-xs font-semibold text-text-primary">Resumo operacional</h3>{context.data?.stale && <span className="text-[10px] text-status-warning">Desatualizado</span>}</div>
+          {context.isLoading ? <p className="mt-1 text-xs text-text-tertiary">Carregando contexto…</p> : context.data?.summary ? <p className="mt-1 text-xs leading-5 text-text-secondary">{context.data.summary}</p> : <p className="mt-1 text-xs leading-5 text-text-secondary">Sem resumo de IA. Use os dados operacionais disponíveis e confirme informações com o contato.</p>}
+          {summaryFacts.length > 0 && <ul className="mt-2 space-y-1.5">{summaryFacts.slice(0, 5).map((fact) => <li key={fact.id} className="flex gap-2 text-xs"><span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] text-text-secondary bg-surface-muted">{truthLabel(fact.truth_level)}</span><span className="min-w-0 text-text-secondary">{fact.text}</span></li>)}</ul>}</section>
+        <section><h3 className="text-xs font-semibold text-text-primary">Assuntos e pendências</h3>{topics.isLoading ? <p className="mt-1 text-xs text-text-tertiary">Carregando assuntos…</p> : (topics.data ?? []).length === 0 && summaryFacts.length === 0 ? <p className="mt-1 text-xs text-text-tertiary">Nenhum assunto registrado.</p> : <ul className="mt-1 space-y-1.5">{(topics.data ?? []).slice(0, 5).map((item) => <li key={item.id} className="flex items-center justify-between gap-2 text-xs"><span className="truncate text-text-secondary">{item.title}</span><span className="shrink-0 text-[10px] text-text-tertiary">{item.status === 'resolved' || item.status === 'archived' ? 'Resolvido' : 'Pendente'}</span></li>)}{summaryFacts.filter((fact) => fact.status === 'open').slice(0, 4).map((fact) => <li key={fact.id} className="flex items-center justify-between gap-2 text-xs"><span className="min-w-0 truncate text-text-secondary">{fact.text}</span><span className="shrink-0 text-[10px] text-text-tertiary">{pendingLabel(fact.kind, fact.status)}</span></li>)}</ul>}</section>
+        <section><div className="flex items-center justify-between"><h3 className="text-xs font-semibold text-text-primary">Chamados relacionados</h3><button type="button" onClick={() => setTab('Chamados')} className="text-[11px] text-accent-primary hover:underline">Ver todos</button></div>
+          {tickets.data?.state === 'ok' && tickets.data.items.filter((item) => item.linked).slice(0, 3).map((item) => <button key={item.external_id} type="button" onClick={() => { setTab('Chamados'); void openTicket(item) }} className="mt-1 flex w-full justify-between gap-2 text-left text-xs hover:bg-surface-hover"><span className="truncate text-text-primary">#{item.number} · {item.title}</span><span className="shrink-0 text-text-secondary">{item.status_label}</span></button>)}
+          {tickets.isError && <p className="mt-1 text-xs text-text-tertiary">Não foi possível consultar o CRM agora.</p>}
+        </section>
+        <section className="flex flex-wrap gap-1.5 border-t border-border-subtle pt-2" aria-label="Ações rápidas">
+          {can('ticket.create') && <button type="button" onClick={() => setDetails(true)} className="rounded-control border border-border-subtle px-2 py-1 text-[11px] text-text-secondary hover:bg-surface-hover">Novo chamado</button>}
+          {can('contact.note') && <button type="button" onClick={() => setDetails(true)} className="rounded-control border border-border-subtle px-2 py-1 text-[11px] text-text-secondary hover:bg-surface-hover">Nota interna</button>}
+          {can('topic.manage') && <button type="button" onClick={() => setDetails(true)} className="rounded-control border border-border-subtle px-2 py-1 text-[11px] text-text-secondary hover:bg-surface-hover">Registrar demanda</button>}
+          {can('attendance.history') && <button type="button" onClick={() => setDetails(true)} className="rounded-control border border-border-subtle px-2 py-1 text-[11px] text-text-secondary hover:bg-surface-hover">Consultar histórico</button>}
+        </section>
+        <button type="button" aria-expanded={details} onClick={() => setDetails(!details)} className="flex w-full items-center justify-between border-t border-border-subtle pt-2 text-xs font-medium text-text-secondary hover:text-text-primary">Detalhes <Icon name="chevron-down" size={14} /></button>
+        {details && <div className="-mx-3 h-[560px] min-h-[400px] overflow-hidden border-t border-border-subtle"><ContextPane conversationId={conversationId} onOpenConversation={onOpenConversation} onSentToQueue={onSentToQueue} /></div>}
+      </div>}
+
+      {tab === 'Chamados' && <div className="space-y-3 p-3">
+        {ticket ? <div>
+          <button type="button" onClick={() => { setTicket(null); setTicketDetail(null) }} className="mb-2 text-xs text-accent-primary hover:underline">‹ Voltar à lista</button>
+          {!ticketDetail ? <p className="text-xs text-text-secondary">Carregando detalhe do chamado…</p> : <>
+            <div className="border-b border-border-subtle pb-2"><h3 className="text-sm font-semibold text-text-primary">#{ticketDetail.ticket.number} · {ticketDetail.ticket.title}</h3><p className="mt-1 text-xs text-text-secondary">{ticketDetail.ticket.status_label} · {ticketDetail.ticket.assignee || 'Sem responsável'} · {ticketDetail.ticket.company.name}</p><p className="mt-2 whitespace-pre-wrap text-xs leading-5 text-text-secondary">{ticketDetail.ticket.description || 'Sem descrição.'}</p>{ticketDetail.ticket.linked && <span className="mt-2 inline-block text-[10px] font-medium text-accent-primary">Vinculado a este atendimento</span>}</div>
+            <h4 className="text-xs font-semibold text-text-primary">Histórico</h4><ol className="space-y-2 border-l border-border-subtle pl-3">{ticketDetail.timeline.map((event) => <li key={event.id} className="text-xs"><div className="font-medium text-text-secondary">{event.type} · {event.author}</div><p className="mt-0.5 whitespace-pre-wrap text-text-secondary">{event.content}</p><time className="text-[10px] text-text-tertiary">{event.date ? new Date(event.date).toLocaleString('pt-BR') : ''}</time>{event.attachments.map((file) => <div key={file.id} className="mt-1 text-[11px] text-text-tertiary">Anexo: {file.name}</div>)}</li>)}</ol>
+            <div className="space-y-2 border-t border-border-subtle pt-2">
+              {ticketDetail.capabilities.add_note && <><label className="block text-xs font-medium text-text-secondary" htmlFor="ticket-note">Nota interna no chamado</label><textarea id="ticket-note" value={ticketActionText} onChange={(e) => setTicketActionText(e.target.value)} className="w-full rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary" rows={2} /><Button size="sm" onClick={() => void ticketAction('note')}>Adicionar nota</Button></>}
+              {ticketDetail.capabilities.add_followup && <Button size="sm" variant="secondary" onClick={() => setFollowupOpen(true)}>Adicionar informação / anexos</Button>}
+              {ticketDetail.capabilities.change_status && <><label className="block text-xs font-medium text-text-secondary" htmlFor="ticket-status">Código de status aceito pelo CRM</label><input id="ticket-status" value={ticketStatusText} onChange={(e) => setTicketStatusText(e.target.value)} className="w-full rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-xs" /><Button size="sm" variant="secondary" onClick={() => void ticketAction('status')}>Alterar status</Button></>}
+              {ticketDetail.capabilities.link && !ticketDetail.ticket.linked && <Button size="sm" variant="secondary" onClick={() => void linkTicket()}>Vincular ao atendimento</Button>}
+              {ticketDetail.ticket.crm_url && <a className="ml-2 text-xs text-accent-primary hover:underline" href={ticketDetail.ticket.crm_url} target="_blank" rel="noreferrer">Abrir no CRM</a>}
+              {ticketActionState && <p role="status" className="text-xs text-text-secondary">{ticketActionState}</p>}
+            </div>
+          </>}
+        </div> : <>
+          <div className="flex gap-1" aria-label="Filtro de chamados">{([['all', 'Todos'], ['active', 'Ativos'], ['history', 'Resolvidos']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={ticketFilter === value} onClick={() => { setTicketFilter(value); setTicketPage(1) }} className={clsx('rounded-control px-2 py-1 text-[11px]', ticketFilter === value ? 'bg-accent-primary text-white' : 'bg-surface-muted text-text-secondary')}>{label}</button>)}</div>
+          <label className="sr-only" htmlFor="crm-ticket-search">Buscar chamados nesta página</label><input id="crm-ticket-search" value={ticketSearch} onChange={(e) => { setTicketSearch(e.target.value); setTicketPage(1) }} placeholder="Buscar por número ou título" className="w-full rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary" />
+          {!can('ticket.read') ? <p className="rounded-control bg-surface-muted p-3 text-xs text-text-secondary">Sem autorização para consultar chamados.</p> : tickets.isLoading ? <p role="status" className="text-xs text-text-secondary">Carregando chamados…</p> : tickets.isError ? <p role="alert" className="rounded-control bg-status-warning-soft p-3 text-xs text-text-secondary">{stateLabel[(tickets.error as any)?.code] || ((tickets.error as any)?.status === 403 ? 'Sem autorização para consultar o CRM.' : (tickets.error as any)?.status === 401 ? 'Credencial inválida.' : 'CRM indisponível. A conversa e o contexto continuam disponíveis.')}</p> : tickets.data?.state !== 'ok' ? <p role="status" className="rounded-control bg-status-warning-soft p-3 text-xs text-text-secondary">{stateLabel[tickets.data?.state || ''] || 'CRM indisponível.'}</p> : <>
+            {tickets.data.stale && <p role="status" className="rounded-control bg-status-warning-soft px-2 py-1.5 text-[11px] text-text-secondary">Dados desatualizados · consulta de {tickets.data.fetched_at ? new Date(tickets.data.fetched_at).toLocaleString('pt-BR') : 'horário não informado'}.</p>}
+            <p className="text-[10px] text-text-tertiary">Busca por número/título dentro da página consultada pelo CRM.</p>
+            {tickets.data.items.length === 0 ? <p className="rounded-control bg-surface-muted p-3 text-xs text-text-secondary">Nenhum chamado nesta página.</p> : <ul className="divide-y divide-border-subtle">{tickets.data.items.map((item) => <li key={item.external_id}><button type="button" onClick={() => void openTicket(item)} className="w-full py-2 text-left hover:bg-surface-hover"><div className="flex items-center justify-between gap-2"><span className="truncate text-xs font-medium text-text-primary">#{item.number} · {item.title}</span><span className="shrink-0 text-[10px] text-text-secondary">{item.status_label}</span></div><div className="mt-1 flex justify-between gap-2 text-[10px] text-text-tertiary"><span className="truncate">{item.assignee || 'Sem responsável'}</span><span>{item.linked ? 'Vinculado' : item.active ? 'Ativo da empresa' : 'Histórico'}</span></div></button></li>)}</ul>}
+          </>}
+          {tickets.data?.state === 'ok' && <div className="flex items-center justify-between text-xs text-text-secondary"><button type="button" disabled={ticketPage <= 1} onClick={() => setTicketPage((p) => Math.max(1, p - 1))} className="disabled:opacity-40">Anterior</button><span>Página {ticketPage}{tickets.data.has_more ? '' : ' · fim'}</span><button type="button" disabled={!tickets.data.has_more} onClick={() => setTicketPage((p) => p + 1)} className="disabled:opacity-40">Próxima</button></div>}
+        </>}
+      </div>}
+
+      {tab === 'Copiloto' && <div className="space-y-3 p-3">
+        {copilotState === 'loading' ? <p role="status" className="text-xs text-text-secondary">Carregando sessão privada…</p> : copilotState !== 'ok' ? <div role="status" className="rounded-control bg-surface-muted p-3 text-xs text-text-secondary">{copilotState === 'disabled' ? 'Assistência de IA desabilitada para esta operação.' : copilotState === 'no_budget' ? 'Orçamento de IA indisponível. Contexto e chamados seguem disponíveis.' : copilotState === 'not_permitted' ? 'Você não tem autorização para usar o Copiloto.' : 'Assistência de IA indisponível. Contexto e chamados seguem disponíveis.'}</div> : <>
+          <div className="rounded-control bg-surface-muted px-2 py-1.5 text-[10px] text-text-tertiary">Assistência privada ao agente · sessão deste atendimento</div>
+          {messages.length === 0 && <div><p className="mb-2 text-xs text-text-secondary">Perguntas rápidas para este contexto</p><div className="flex flex-wrap gap-1.5">{['O que o cliente pede?', 'Quais pendências existem?', 'Há chamado aberto?', 'Sugira uma resposta'].map((suggestion) => <button key={suggestion} type="button" onClick={() => void sendQuestion(suggestion)} className="rounded-full border border-border-subtle px-2 py-1 text-[10px] text-text-secondary hover:bg-surface-hover">{suggestion}</button>)}</div></div>}
+          {messages.map((message) => <article key={message.id} className={clsx('max-w-[95%] rounded-control px-2.5 py-2 text-xs leading-5', message.role === 'user' ? 'ml-auto bg-accent-primary text-white' : 'mr-auto border border-border-subtle bg-surface text-text-primary')}><p className="whitespace-pre-wrap">{message.text}</p>{message.sources?.length > 0 && <div className="mt-2 flex flex-wrap gap-1">{message.sources.map((source) => <button key={`${source.kind}:${source.ref}`} type="button" onClick={() => { if (source.kind === 'ticket') setTab('Chamados'); else if (source.kind === 'message') document.getElementById(`message-${source.ref}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }} className="rounded-full border border-border-subtle px-1.5 py-0.5 text-[9px] text-text-secondary">{source.label} · {source.trust === 'reported' ? 'Relatado' : source.trust === 'proven' ? 'Comprovado' : source.trust === 'inference' ? 'Inferência' : source.trust === 'suggestion' ? 'Sugestão' : 'Indisponível'}</button>)}</div>}</article>)}
+          {sending && <p role="status" className="text-xs text-text-tertiary">Consultando fontes autorizadas…</p>}
+          {proposals.map((proposal) => <section key={proposal.id} className="rounded-control border border-border-subtle p-2.5" aria-label="Proposta de ação"><div className="text-[10px] font-semibold text-text-secondary">{proposalLabel[proposal.kind] || proposal.kind} · {companyName}</div><p className="mt-1 text-xs font-medium text-text-primary">{proposal.summary}</p><dl className="mt-1 space-y-1">{proposalBody(proposal).map(([k, v]) => <div key={k}><dt className="text-[10px] font-semibold text-text-secondary">{k}</dt><dd className={`whitespace-pre-wrap break-words text-xs ${k === 'Visibilidade' && v.startsWith('PÚBLICO') ? 'font-semibold text-status-warning' : 'text-text-primary'}`}>{v}</dd></div>)}</dl>{(proposal.attachments?.length ?? 0) > 0 && <p className="mt-1 text-[10px] text-text-tertiary">Anexos: {(proposal.attachments ?? []).map((a) => a.name).join(', ')}</p>}<div className="mt-2 flex flex-wrap gap-1">{proposal.kind === 'reply_draft' && <button type="button" onClick={() => useProposalDraft(proposal)} className="rounded-control border border-border-subtle px-2 py-1 text-[10px]">Usar como rascunho</button>}{proposal.state === 'proposed' && <><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'edit')} className="rounded-control border border-border-subtle px-2 py-1 text-[10px]">Editar</button><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'confirm')} className="rounded-control bg-accent-primary px-2 py-1 text-[10px] text-white">Confirmar</button><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'cancel')} className="rounded-control px-2 py-1 text-[10px] text-text-secondary">Cancelar</button></>}</div><p className="mt-1 text-[9px] text-text-tertiary">Hash de confirmação: {proposal.payload_hash.slice(0, 12)}… · {proposalStateLabel[proposal.state] || proposal.state}</p></section>)}
+          {ticketActionState && <p role="status" className="text-[11px] text-text-secondary">{ticketActionState}</p>}
+        </>}
+      </div>}
+    </div>
+
+    {confirmReplace && <div className="shrink-0 border-t border-border-subtle bg-surface-muted p-2" role="alertdialog" aria-label="Substituir rascunho do compositor"><p className="text-xs font-medium text-text-primary">Já existe um rascunho para esta conversa.</p><textarea aria-label="Texto sugerido" value={draftText} onChange={(e) => setDraftText(e.target.value)} rows={3} className="mt-1 w-full rounded-control border border-border-subtle bg-surface p-2 text-xs" /><div className="mt-1 flex justify-end gap-2"><button type="button" onClick={() => applyDraft(false)} className="text-xs text-text-secondary">Cancelar</button><button type="button" onClick={() => applyDraft(true)} className="rounded-control bg-accent-primary px-2 py-1 text-xs text-white">Substituir rascunho</button></div></div>}
+    <form onSubmit={(e) => { e.preventDefault(); void sendQuestion() }} className="shrink-0 border-t border-border-subtle bg-surface px-3 py-2">
+      <label className="mb-1 block text-[10px] font-medium text-text-secondary" htmlFor="copilot-question">Assistência privada ao agente</label>
+      <div className="flex items-end gap-2"><textarea id="copilot-question" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Pergunte sobre este cliente, atendimento ou chamado..." rows={2} className="min-h-10 min-w-0 flex-1 resize-y rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary" /><button type="submit" disabled={!question.trim() || sending || copilotState !== 'ok'} aria-label="Enviar pergunta ao Copiloto" className="rounded-control bg-accent-primary p-2 text-white disabled:opacity-40"><Icon name="arrow-up" size={16} /></button></div>
+    </form>
+    {ticket && <TicketFollowupDialog open={followupOpen} onClose={() => setFollowupOpen(false)} conversationId={conversationId} customerName={ticketDetail?.ticket.company.name} />}
+    <UnsavedChangesGuard dirty={contextDirty} />
+  </aside>
+}

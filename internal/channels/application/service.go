@@ -106,8 +106,9 @@ func (r *MapProviderRegistry) Descriptors() []ports.ProviderDescriptor {
 
 // ChannelService — orquestra resolução de conexão + delegação ao provider.
 type ChannelService struct {
-	connRepo ports.ChannelConnectionRepository
-	registry ProviderRegistry
+	connRepo  ports.ChannelConnectionRepository
+	registry  ProviderRegistry
+	allowlist *RecipientAllowlist // homologation recipient guard (recipient_guard.go); nil = none
 }
 
 func NewChannelService(connRepo ports.ChannelConnectionRepository, registry ProviderRegistry) *ChannelService {
@@ -153,6 +154,9 @@ func (s *ChannelService) ResolveWahaConnection(ctx context.Context, connectionTo
 // connection antes de chegar aqui (a autorização não é responsabilidade
 // deste serviço — ver internal/tenancy).
 func (s *ChannelService) SendText(ctx context.Context, connID uuid.UUID, msg domain.OutboundTextMessage) (*domain.SendResult, error) {
+	if err := s.allowlist.check(ctx, "send_text", connID.String(), msg.ToE164, msg.ProviderChatID); err != nil {
+		return nil, err
+	}
 	conn, err := s.connRepo.FindByID(ctx, connID)
 	if err != nil {
 		return nil, fmt.Errorf("channel: falha ao buscar conexão: %w", err)
@@ -176,6 +180,9 @@ func (s *ChannelService) SendText(ctx context.Context, connID uuid.UUID, msg dom
 // SendInteractive sends buttons/list when the connection's provider supports them; otherwise ports.ErrCapabilityNotSupported
 // so the caller can fall back to plain text.
 func (s *ChannelService) SendInteractive(ctx context.Context, connID uuid.UUID, msg domain.OutboundInteractiveMessage) (*domain.SendResult, error) {
+	if err := s.allowlist.check(ctx, "send_interactive", connID.String(), msg.ToE164, ""); err != nil {
+		return nil, err
+	}
 	conn, err := s.connRepo.FindByID(ctx, connID)
 	if err != nil {
 		return nil, fmt.Errorf("channel: falha ao buscar conexão: %w", err)
@@ -199,6 +206,9 @@ func (s *ChannelService) SendInteractive(ctx context.Context, connID uuid.UUID, 
 
 // SendMedia sends a file (already classified, cleaned and cleared by the antivirus) through the connection's provider.
 func (s *ChannelService) SendMedia(ctx context.Context, connID uuid.UUID, msg domain.OutboundMediaMessage) (*domain.SendResult, error) {
+	if err := s.allowlist.check(ctx, "send_media", connID.String(), msg.ToE164, msg.ProviderChatID); err != nil {
+		return nil, err
+	}
 	conn, err := s.connRepo.FindByID(ctx, connID)
 	if err != nil {
 		return nil, fmt.Errorf("channel: falha ao buscar conexão: %w", err)
@@ -218,6 +228,9 @@ func (s *ChannelService) SendMedia(ctx context.Context, connID uuid.UUID, msg do
 
 // SendTemplate sends an approved template through the connection's provider (Meta Cloud API).
 func (s *ChannelService) SendTemplate(ctx context.Context, connID uuid.UUID, msg domain.OutboundTemplateMessage) (*domain.SendResult, error) {
+	if err := s.allowlist.check(ctx, "send_template", connID.String(), msg.ToE164, ""); err != nil {
+		return nil, err
+	}
 	conn, err := s.connRepo.FindByID(ctx, connID)
 	if err != nil {
 		return nil, fmt.Errorf("channel: falha ao buscar conexão: %w", err)

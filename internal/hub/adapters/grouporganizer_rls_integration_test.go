@@ -214,8 +214,8 @@ func TestHubGroupOrganizerRLS_CrossHubLinkIsRejectedByForeignKey(t *testing.T) {
 
 	otherHub := uuid.New()
 	w.exec(`INSERT INTO service_hubs (id, name) VALUES ($1, $2)`, otherHub, "Other Hub "+otherHub.String()[:8])
-	w.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from, management_scopes)
-	        VALUES ($1, $2, $3, now() - interval '1 day', ARRAY['groups'])`, uuid.New(), otherHub, w.tenant["A"])
+	w.exec(`INSERT INTO hub_tenant_service_contracts (id, hub_id, tenant_id, valid_from, management_scopes, service_scope)
+	        VALUES ($1, $2, $3, now() - interval '1 day', ARRAY['groups'], '{"queues":"all"}')`, uuid.New(), otherHub, w.tenant["A"])
 
 	owner := w.hubAgent("owner")
 	w.canManage(w.grant(owner, "A"))

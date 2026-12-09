@@ -38,3 +38,22 @@ Efeito prático: quem erra a senha 5 vezes espera um minuto; um atacante deixa d
 ## Ainda em aberto (recomendações, não feitas)
 - **Eventos de login** do realm: estão em log, mas não há painel; considere guardar `LOGIN_ERROR`, `RESET_PASSWORD` e os bloqueios.
 - **Admin do Keycloak** (`/admin/` e `/realms/master/` no nginx público): continua alcançável de fora (item do dono; o realm `master` também está sem brute force).
+  Snippet versionado e procedimento (2026-12-08, não aplicado): `KEYCLOAK-2FA.md`, seção "Console e realm `master` fora do nginx público".
+
+## Senha só no Keycloak (2026-12-08)
+- Removidas as rotas locais `POST /api/v1/auth/password-reset-request`, `/password-reset` e `/password-change` (respondem 404). Só
+  existiam no modo sem OIDC, gravavam `users.password_hash`, que o login nunca lê, e o reset não tinha remetente. Chamadores
+  conferidos: `web/src/lib/api.ts` (removidos), `PasswordChangePage` (trocada), `Login.tsx` (desvio por `password_expires_at` removido),
+  `web/tests/e2e/agent-onboarding.spec.ts` (fora de qualquer config do Playwright; cenários marcados `skip`), docs de deploy antigos.
+  Nenhum script, app nativo ou serviço chama essas rotas.
+- **Trocar senha** (`/settings/password`) leva a `GET /api/v1/auth/oidc/start?action=password`: o mesmo login OIDC com
+  `kc_action=UPDATE_PASSWORD` (ação iniciada pela aplicação, ligada por padrão no Keycloak 25). A pessoa confirma quem é, define a senha
+  no Keycloak e volta logada. Sem OIDC (dev) a tela diz que não há senha para trocar.
+- O aceite de convite com senha não grava mais `password_expires_at`, e a sessão não o devolve mais (a troca obrigatória é o
+  `UPDATE_PASSWORD` da conta criada pelo convite). Colunas e dados antigos ficaram como estão.
+
+## Desligar pessoa da plataforma (2026-12-08)
+Console `/admin/plataforma` > aba **Pessoas** (operador de plataforma), ou `omnira-hubctl --operator NOME person deactivate --email E`.
+Encerra todas as sessões e apps da pessoa na hora, marca `users.status=inactive` e desliga a conta no Keycloak (atributo
+`omnira_deactivated`). O hubctl só desliga no Keycloak se `OMNIRA_KEYCLOAK_PROVISIONER_SECRET` e `OMNIRA_AUTH_ISSUER` estiverem no
+ambiente; senão avisa para fazer no console do Keycloak. Reativar (`person reactivate`) religa só a conta que o OMNIRA desligou.

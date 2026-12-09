@@ -190,20 +190,25 @@ func TestRetrigger_ClosedConversation_IsNeverRetriggered(t *testing.T) {
 	}
 }
 
-func TestRetrigger_ManualQueue_IsNeverRetriggered(t *testing.T) {
+// A manual queue opened before the engine (routing_retry_at NULL: no producer asked the engine for it) is never pulled in by the sweep
+// (owner's order 2026-10-13: windows already open stay as they are served); it enters the engine on its next routing event.
+func TestRetrigger_ManualQueue_FromBeforeTheEngine_IsNeverRetriggered(t *testing.T) {
 	f := newLivenessFixture(t)
 	repo := NewPostgresLivenessRepository(f.app)
-	conv := f.conversation(t, &f.manualQ, nil, "open", past())
+	conv := f.conversation(t, &f.manualQ, nil, "open", nil)
+	if _, err := f.seed.Exec(context.Background(), `UPDATE conversations SET created_at = now() - interval '60 days' WHERE id=$1`, conv); err != nil {
+		t.Fatal(err)
+	}
 
 	n, err := repo.Retrigger(context.Background(), &f.tenantID, nil, 10, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {
-		t.Fatalf("expected 0 retriggered for a manual-mode queue, got %d", n)
+		t.Fatalf("expected 0 retriggered for a manual conversation from before the engine, got %d", n)
 	}
 	if got := f.pendingJobCount(t, conv); got != 0 {
-		t.Fatalf("expected no job for a manual-mode queue conversation, got %d", got)
+		t.Fatalf("expected no job for it, got %d", got)
 	}
 }
 
@@ -437,50 +442,34 @@ func TestRetrigger_ASuspensionInFlightIsNotRaced(t *testing.T) {
 	}
 }
 
-// ADR-0044: with the central engine on, the safety sweep also recovers a MANUAL conversation the engine has never seen (its first routing job was lost
-// or terminated) - once. After the first decision it has a routing state and the sweep leaves it alone: a manual queue costs no periodic churn.
-func TestRetrigger_ManualQueue_WithTheEngine_IsRecoveredOnlyWhileTheEngineHasNeverSeenIt(t *testing.T) {
+// ADR-0044: the safety sweep also recovers a MANUAL conversation the engine has never seen (its first routing job was lost or terminated) - once.
+// After the first decision it has a routing state and the sweep leaves it alone: a manual queue costs no periodic churn. Only conversations a
+// producer handed to the engine (routing_retry_at set) qualify; one from before the engine (NULL) never does, whatever its age.
+func TestRetrigger_ManualQueue_IsRecoveredOnlyWhileTheEngineHasNeverSeenIt(t *testing.T) {
 	f := newLivenessFixture(t)
-	off := NewPostgresLivenessRepository(f.app)
-	on := NewPostgresLivenessRepository(f.app).WithEngineRouting(true).WithEngineSince(time.Now().Add(-time.Hour))
+	repo := NewPostgresLivenessRepository(f.app)
 	unseen := f.conversation(t, &f.manualQ, nil, "open", past())
 	seen := f.conversation(t, &f.manualQ, nil, "open", past())
+	before := f.conversation(t, &f.manualQ, nil, "open", nil)
 	if _, err := f.seed.Exec(context.Background(), `INSERT INTO routing_engine_state (tenant_id, conversation_id, state, queue_id, origin_queue_id) VALUES ($1,$2,'queued',$3,$3)`, f.tenantID, seen, f.manualQ); err != nil {
 		t.Fatal(err)
 	}
 
-	if n, err := off.Retrigger(context.Background(), &f.tenantID, nil, 10, time.Minute); err != nil || n != 0 {
-		t.Fatalf("engine off: a manual queue is never swept: %d %v", n, err)
-	}
-	n, err := on.Retrigger(context.Background(), &f.tenantID, nil, 10, time.Minute)
+	n, err := repo.Retrigger(context.Background(), &f.tenantID, nil, 10, time.Minute)
 	if err != nil || n != 1 {
-		t.Fatalf("engine on: exactly the manual conversation the engine never saw: %d %v", n, err)
+		t.Fatalf("exactly the manual conversation the engine never saw: %d %v", n, err)
 	}
-	if f.pendingJobCount(t, unseen) != 1 || f.pendingJobCount(t, seen) != 0 {
-		t.Fatalf("the unseen one is re-queued, the one with a routing state is not: %d %d", f.pendingJobCount(t, unseen), f.pendingJobCount(t, seen))
+	if f.pendingJobCount(t, unseen) != 1 || f.pendingJobCount(t, seen) != 0 || f.pendingJobCount(t, before) != 0 {
+		t.Fatalf("unseen re-queued, seen and pre-engine left alone: %d %d %d", f.pendingJobCount(t, unseen), f.pendingJobCount(t, seen), f.pendingJobCount(t, before))
 	}
-}
-
-// Owner's order (2026-10-13): windows that were already open when the engine was switched on do NOT enter it; only the new ones do. The recovery
-// of never-seen manual conversations therefore needs a creation-date floor, and without one it is off.
-func TestRetrigger_ManualQueue_WithTheEngine_NeverPullsInConversationsOlderThanTheFloor(t *testing.T) {
-	f := newLivenessFixture(t)
-	old := f.conversation(t, &f.manualQ, nil, "open", past())
-	fresh := f.conversation(t, &f.manualQ, nil, "open", past())
-	if _, err := f.seed.Exec(context.Background(), `UPDATE conversations SET created_at = now() - interval '3 days' WHERE tenant_id=$1 AND id=$2`, f.tenantID, old); err != nil {
+	// once: the bump puts it out of the window, and once the engine records it the sweep never takes it again
+	if _, err := f.seed.Exec(context.Background(), `INSERT INTO routing_engine_state (tenant_id, conversation_id, state, queue_id, origin_queue_id) VALUES ($1,$2,'queued',$3,$3)`, f.tenantID, unseen, f.manualQ); err != nil {
 		t.Fatal(err)
 	}
-
-	noFloor := NewPostgresLivenessRepository(f.app).WithEngineRouting(true)
-	if n, err := noFloor.Retrigger(context.Background(), &f.tenantID, nil, 10, time.Minute); err != nil || n != 0 {
-		t.Fatalf("engine on without a floor: no manual recovery at all, got %d %v", n, err)
+	if _, err := f.seed.Exec(context.Background(), `UPDATE conversations SET routing_retry_at = now() - interval '1 minute' WHERE id=$1`, unseen); err != nil {
+		t.Fatal(err)
 	}
-	floored := NewPostgresLivenessRepository(f.app).WithEngineRouting(true).WithEngineSince(time.Now().Add(-time.Hour))
-	n, err := floored.Retrigger(context.Background(), &f.tenantID, nil, 10, time.Minute)
-	if err != nil || n != 1 {
-		t.Fatalf("with a floor only the conversation created after it is recovered: %d %v", n, err)
-	}
-	if f.pendingJobCount(t, old) != 0 || f.pendingJobCount(t, fresh) != 1 {
-		t.Fatalf("the old window must stay out and the fresh one in: old=%d fresh=%d", f.pendingJobCount(t, old), f.pendingJobCount(t, fresh))
+	if n, err := repo.Retrigger(context.Background(), &f.tenantID, nil, 10, time.Minute); err != nil || n != 0 {
+		t.Fatalf("after the engine saw it: %d %v", n, err)
 	}
 }

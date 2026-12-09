@@ -24,7 +24,9 @@ channels:
     description: |
       Deliver one queued outbound text through the conversation's channel (stream OMNIRA_JOBS, durable consumer
       `worker-channel-send`, MaxDeliver 10; the handler marks the message `failed` after 8 attempts of a retryable
-      error). `aggregate_id` is the **message id**; the payload is empty.
+      error). `aggregate_id` is the **message id**; the payload is empty. ADR-0062 G2b: the same job delivers a person's message to a
+      WhatsApp group (addressed by the group's chat id, with the quoted message when there is one); a line that cannot send to groups
+      marks it `failed` with reason `group_send_unsupported`.
     subscribe:
       operationId: consumeChannelSendText
       message: { $ref: '#/components/messages/OutboxEnvelope' }
@@ -101,3 +103,4 @@ components:
           id: { type: string, format: uuid, description: conversation id }
           timestamp: { type: string, format: date-time }
           data: { type: object, description: 'References only: message_id, direction, status, reason, assigned_to_user_id' }
+          group: { type: boolean, description: 'ADR-0062 G2: true on an event of a WhatsApp group''s conversation, set by the realtime bridge from the database (never by a producer). The SSE endpoint forwards it only to a person whose role holds group.read; never to a Hub agent.' }

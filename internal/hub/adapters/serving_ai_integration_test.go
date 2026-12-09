@@ -137,7 +137,7 @@ func TestDelegatedAISummaryNeedsTheKeyAndOnlyReadsWhatTheAgentSees(t *testing.T)
 		before := provider.calls()
 		w.queueScope("A", w.queue1["A"])
 		t.Cleanup(func() {
-			w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{}'::jsonb WHERE id = $1`, w.contract["A"])
+			w.exec(`UPDATE hub_tenant_service_contracts SET service_scope = '{"queues":"all"}'::jsonb WHERE id = $1`, w.contract["A"])
 		})
 		if code, _ := post(agent, "A", "A2", hub); code != 404 {
 			t.Errorf("a conversation outside the queues: %d, want 404", code)

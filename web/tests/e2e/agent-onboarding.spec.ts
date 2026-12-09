@@ -6,7 +6,9 @@ test.describe('Agent Onboarding Flow', () => {
   const NEW_AGENT_EMAIL = `agent-${Date.now()}@omnira.local`
   const TEMP_PASSWORD_REGEX = /[A-Za-z0-9!@#$%^&*]{12}/
 
-  test('complete onboarding: invite → temp password → forced change → agent online', async ({
+  // Stale since the password moved to Keycloak only (docs/product/AUDIT-AUTH-ONBOARDING-ADMIN.md): there is no local forced change
+  // (/settings/password sends to Keycloak) and password_expires_at is no longer written. Not in any Playwright config (web/e2e is).
+  test.skip('complete onboarding: invite → temp password → forced change → agent online', async ({
     page,
     context,
   }) => {
@@ -184,7 +186,7 @@ test.describe('Agent Onboarding Flow', () => {
     console.log('  ✓ Audit trail complete')
   })
 
-  test('password expires after 72 hours (validation only)', async ({ page }) => {
+  test.skip('password expires after 72 hours (validation only)', async ({ page }) => {
     // This test validates the 72h expiration is set in DB
     // Actual timeout testing would require time-travel or background jobs
 

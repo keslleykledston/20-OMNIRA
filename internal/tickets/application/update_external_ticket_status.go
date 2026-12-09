@@ -88,6 +88,8 @@ type UpdateExternalTicketStatusCommand struct {
 	ActorUserID    uuid.UUID
 	TargetStatus   string
 	IdempotencyKey string
+	// ExpectedExternalTicketID (optional): see AddFollowupCommand; a mismatch is ErrActiveTicketChanged and nothing is sent.
+	ExpectedExternalTicketID string
 }
 
 // StatusResult is returned for every non-error outcome.
@@ -240,6 +242,9 @@ func (s *UpdateExternalTicketStatusService) UpdateExternalTicketStatus(ctx conte
 	}
 	if !hasProvider {
 		return nil, ErrTicketNotLinked
+	}
+	if cmd.ExpectedExternalTicketID != "" && cmd.ExpectedExternalTicketID != *ticket.ExternalTicketID {
+		return nil, ErrActiveTicketChanged
 	}
 
 	// PRODUCT.6-L: resolve THIS tenant's TicketingConnector fresh for this

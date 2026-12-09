@@ -19,7 +19,15 @@ func TestParse(t *testing.T) {
 		{"member add defaults to agent", []string{"--operator", "ana", "member", "add", "--hub", hub.String(), "--user", user.String()}, func(c command) bool { return c.role == "hub_agent" && c.user == user }},
 		{"member add by e-mail", []string{"--operator", "ana", "member", "add", "--hub", hub.String(), "--email", "a@b.c", "--role", "hub_admin"}, func(c command) bool { return c.email == "a@b.c" && c.role == "hub_admin" }},
 		{"contract create with scope and end", []string{"--operator", "ana", "contract", "create", "--hub", hub.String(), "--tenant", tenant.String(), "--queues", q1.String() + "," + q2.String(), "--valid-until", "2030-01-02T03:04:05Z"},
-			func(c command) bool { return len(c.queues) == 2 && c.validUntil != nil && c.tenant == tenant }},
+			func(c command) bool {
+				return len(c.queues) == 2 && c.queueMode == "listed" && c.validUntil != nil && c.tenant == tenant
+			}},
+		{"contract create without queues is none (not all)", []string{"--operator", "ana", "contract", "create", "--hub", hub.String(), "--tenant", tenant.String()},
+			func(c command) bool { return c.queueMode == "" && len(c.queues) == 0 }},
+		{"contract create for every queue, explicitly", []string{"--operator", "ana", "contract", "create", "--hub", hub.String(), "--tenant", tenant.String(), "--queues", "all"},
+			func(c command) bool { return c.queueMode == "all" && len(c.queues) == 0 }},
+		{"contract scope none", []string{"--operator", "ana", "contract", "scope", "--hub", hub.String(), "--tenant", tenant.String(), "--queues", "none"},
+			func(c command) bool { return c.action == "scope" && c.queueMode == "none" }},
 		{"grant add read-only by default", []string{"--operator", "ana", "grant", "add", "--hub", hub.String(), "--tenant", tenant.String(), "--user", user.String()}, func(c command) bool { return !c.reply }},
 		{"grant add with reply", []string{"--operator", "ana", "grant", "add", "--hub", hub.String(), "--tenant", tenant.String(), "--user", user.String(), "--reply"}, func(c command) bool { return c.reply }},
 		{"grant revoke", []string{"--operator", "ana", "grant", "revoke", "--hub", hub.String(), "--tenant", tenant.String(), "--user", user.String()}, func(c command) bool { return c.action == "revoke" }},
@@ -27,6 +35,10 @@ func TestParse(t *testing.T) {
 			return c.group == "platform-operator" && c.action == "add" && c.email == "a@b.c" && c.hub == uuid.Nil
 		}},
 		{"platform operator list needs nothing", []string{"--operator", "ana", "platform-operator", "list"}, func(c command) bool { return c.action == "list" }},
+		{"person deactivate by e-mail", []string{"--operator", "ana", "person", "deactivate", "--email", "a@b.c"}, func(c command) bool {
+			return c.group == "person" && c.action == "deactivate" && c.email == "a@b.c" && c.hub == uuid.Nil
+		}},
+		{"person reactivate by id", []string{"--operator", "ana", "person", "reactivate", "--user", user.String()}, func(c command) bool { return c.action == "reactivate" && c.user == user }},
 		{"serving ceiling by preset", []string{"--operator", "ana", "serving", "ceiling", "--hub", hub.String(), "--tenant", tenant.String(), "--preset", "atendimento"},
 			func(c command) bool {
 				return c.group == "serving" && c.action == "ceiling" && len(c.servingKeys()) == 5 && c.tenant == tenant
@@ -58,10 +70,13 @@ func TestParse(t *testing.T) {
 		"grant without tenant":       {"--operator", "ana", "grant", "add", "--hub", hub.String(), "--user", user.String()},
 		"operator add without user":  {"--operator", "ana", "platform-operator", "add"},
 		"operator unknown action":    {"--operator", "ana", "platform-operator", "promote", "--user", user.String()},
+		"person without user":        {"--operator", "ana", "person", "deactivate"},
+		"person unknown action":      {"--operator", "ana", "person", "delete", "--user", user.String()},
 		"bad uuid":                   {"--operator", "ana", "show", "--hub", "not-a-uuid"},
 		"nil uuid":                   {"--operator", "ana", "show", "--hub", uuid.Nil.String()},
 		"bad date":                   {"--operator", "ana", "grant", "add", "--hub", hub.String(), "--tenant", tenant.String(), "--user", user.String(), "--valid-until", "tomorrow"},
 		"bad queue list":             {"--operator", "ana", "contract", "create", "--hub", hub.String(), "--tenant", tenant.String(), "--queues", "x,y"},
+		"scope without queues":       {"--operator", "ana", "contract", "scope", "--hub", hub.String(), "--tenant", tenant.String()},
 		"status without value":       {"--operator", "ana", "contract", "status", "--hub", hub.String(), "--tenant", tenant.String()},
 		"serving without keys":       {"--operator", "ana", "serving", "ceiling", "--hub", hub.String(), "--tenant", tenant.String()},
 		"serving keys and preset":    {"--operator", "ana", "serving", "ceiling", "--hub", hub.String(), "--tenant", tenant.String(), "--keys", "media.read", "--preset", "leitura"},

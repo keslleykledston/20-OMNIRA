@@ -90,8 +90,10 @@ func TestAcceptWithTheTemporaryPasswordSetsTheCredential(t *testing.T) {
 		`SELECT password_hash, password_expires_at IS NOT NULL FROM users WHERE id=$1`, invitee).Scan(&stored, &mustChange); err != nil {
 		t.Fatal(err)
 	}
-	if stored == nil || !password.Verify(*stored, temp) || !mustChange {
-		t.Fatalf("the temporary password must become the first credential with a forced change (stored=%v mustChange=%v)", stored != nil, mustChange)
+	// Senha só no Keycloak: a troca obrigatória é o UPDATE_PASSWORD que o Keycloak já exige da conta criada pelo convite (ADR-0046);
+	// OMNIRA não marca mais password_expires_at (que mandava a pessoa a uma tela de troca local que não existe mais).
+	if stored == nil || !password.Verify(*stored, temp) || mustChange {
+		t.Fatalf("the temporary password is checked and kept, with no local forced change (stored=%v mustChange=%v)", stored != nil, mustChange)
 	}
 }
 

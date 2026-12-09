@@ -129,11 +129,14 @@ func (c *ControlPlane) CheckDefinition(ctx context.Context, def *domain.Definiti
 func (c *ControlPlane) check(ctx context.Context, slug string, def *domain.Definition, allowPlaceholders bool) ([]domain.Issue, map[string]uuid.UUID, error) {
 	issues := domain.Validate(def, domain.ValidateOptions{AllowPlaceholders: allowPlaceholders})
 	if refs := domain.ExtractRefs(def); len(refs) > 0 && c.resources != nil {
-		var queueIDs, sectorIDs []uuid.UUID
+		var queueIDs, sectorIDs, destIDs []uuid.UUID
 		for _, r := range refs {
-			if r.Kind == "sector" {
+			switch r.Kind {
+			case "sector":
 				sectorIDs = append(sectorIDs, r.ID)
-			} else {
+			case "http_destination":
+				destIDs = append(destIDs, r.ID)
+			default:
 				queueIDs = append(queueIDs, r.ID)
 			}
 		}
@@ -158,7 +161,30 @@ func (c *ControlPlane) check(ctx context.Context, slug string, def *domain.Defin
 				}
 			}
 		}
+		if len(destIDs) > 0 {
+			if dc, ok := c.resources.(ports.HTTPDestinationChecker); ok {
+				f, err := dc.ExistingHTTPDestinations(ctx, destIDs)
+				if err != nil {
+					return nil, nil, err
+				}
+				for k, v := range f {
+					found[k] = v
+				}
+			}
+		}
 		for _, r := range refs {
+			if r.Kind == "http_destination" {
+				if _, ok := c.resources.(ports.HTTPDestinationChecker); !ok {
+					issues = append(issues, domain.Issue{Severity: domain.SeverityError, Code: "resource_unverifiable", NodeID: r.NodeID,
+						Message: fmt.Sprintf("%q references an HTTP destination that cannot be verified in this environment", r.NodeID)})
+					continue
+				}
+				if !found[r.ID] {
+					issues = append(issues, domain.Issue{Severity: domain.SeverityError, Code: "resource_not_found", NodeID: r.NodeID,
+						Message: fmt.Sprintf("%q references an HTTP destination that is not an active destination of this company (only the administrator registers destinations)", r.NodeID)})
+				}
+				continue
+			}
 			if r.Kind == "sector" && !hasSectorChecker(c.resources) {
 				// fail closed: a wiring that cannot verify sectors must not publish a flow that names one
 				issues = append(issues, domain.Issue{Severity: domain.SeverityError, Code: "resource_unverifiable", NodeID: r.NodeID,

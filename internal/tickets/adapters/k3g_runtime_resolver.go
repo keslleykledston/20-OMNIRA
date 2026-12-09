@@ -35,10 +35,18 @@ type K3GTicketingRuntimeResolver struct {
 	pool  *pgxpool.Pool
 	conns channelports.ChannelConnectionRepository
 	creds channelports.CredentialStore
+	net   connectors.CRMNet
 }
 
 func NewK3GTicketingRuntimeResolver(pool *pgxpool.Pool, conns channelports.ChannelConnectionRepository, creds channelports.CredentialStore) *K3GTicketingRuntimeResolver {
 	return &K3GTicketingRuntimeResolver{pool: pool, conns: conns, creds: creds}
+}
+
+// WithNet sets the network policy the connectors are built with (the operator's private releases; http/any port only in dev and tests). The zero
+// value is the strict production policy: https, a public address, ports 443/8443, no redirect, no proxy.
+func (r *K3GTicketingRuntimeResolver) WithNet(n connectors.CRMNet) *K3GTicketingRuntimeResolver {
+	r.net = n
+	return r
 }
 
 // Resolve implements PRODUCT.6-L sections 4-8. It never falls back to
@@ -117,7 +125,7 @@ func (r *K3GTicketingRuntimeResolver) Resolve(ctx context.Context, tenantID uuid
 		// never returns secret material inside its own error.
 		return nil, &ports.ResolutionError{Code: ports.ResolutionCredentialInvalid, Message: "credential could not be decrypted"}
 	}
-	return buildTicketingRuntime(conn.ID, credential)
+	return buildTicketingRuntime(r.net, tenantID, conn.ID, credential)
 }
 
 // resolveDelegated is Resolve for a Hub agent attending the instance (ADR-0040 phase 04b). The agent cannot read channel_connections or
@@ -168,22 +176,31 @@ func (r *K3GTicketingRuntimeResolver) resolveDelegated(ctx context.Context, tena
 	if err != nil {
 		return nil, &ports.ResolutionError{Code: ports.ResolutionCredentialInvalid, Message: "credential could not be decrypted"}
 	}
-	return buildTicketingRuntime(c.id, credential)
+	return buildTicketingRuntime(r.net, tenantID, c.id, credential)
 }
 
 // buildTicketingRuntime turns a decrypted credential into the CompanyDirectory/TicketingConnector pair (shared by the member and delegated paths).
-func buildTicketingRuntime(connectionID uuid.UUID, credential channelports.Credential) (*ports.TicketingRuntime, error) {
+func buildTicketingRuntime(net connectors.CRMNet, tenantID, connectionID uuid.UUID, credential channelports.Credential) (*ports.TicketingRuntime, error) {
 	baseURL := strings.TrimSpace(credential.Fields["base_url"])
 	token := strings.TrimSpace(credential.Fields["token"])
 	if baseURL == "" || token == "" {
 		return nil, &ports.ResolutionError{Code: ports.ResolutionCredentialInvalid, Message: "credential payload is missing base_url or token"}
 	}
 
-	crmClient, err := connectors.NewK3GCRMClient(connectors.K3GCRMConfig{BaseURL: baseURL, Token: token})
+	// The token goes only where the tenant's network policy allows (Codex review HIGH): checked here at every build, and again by the client at
+	// every connection (resolved address, no redirect, no proxy).
+	if err := net.ValidateBaseURL(tenantID.String(), baseURL); err != nil {
+		return nil, &ports.ResolutionError{Code: ports.ResolutionCredentialInvalid, Message: "credential base_url is not an allowed destination"}
+	}
+	httpClient, err := net.Client(tenantID.String(), 0)
+	if err != nil {
+		return nil, &ports.ResolutionError{Code: ports.ResolutionCredentialInvalid, Message: "network policy"}
+	}
+	crmClient, err := connectors.NewK3GCRMClient(connectors.K3GCRMConfig{BaseURL: baseURL, Token: token, Client: httpClient})
 	if err != nil {
 		return nil, &ports.ResolutionError{Code: ports.ResolutionCredentialInvalid, Message: "credential is not usable to construct the CRM client"}
 	}
-	ticketingConnector, err := connectors.NewK3GTicketingConnector(connectors.K3GTicketingConfig{BaseURL: baseURL, Token: token})
+	ticketingConnector, err := connectors.NewK3GTicketingConnector(connectors.K3GTicketingConfig{BaseURL: baseURL, Token: token, Client: httpClient})
 	if err != nil {
 		return nil, &ports.ResolutionError{Code: ports.ResolutionCredentialInvalid, Message: "credential is not usable to construct the ticketing connector"}
 	}

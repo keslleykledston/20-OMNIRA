@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import Login from '../pages/Login';
 import { authAPI } from '../lib/api';
@@ -112,6 +114,26 @@ describe('Login — entrada automática (OIDC)', () => {
     expect(authAPI.startOIDC).not.toHaveBeenCalled();
     expect(localStorage.getItem('sessionActive')).toBe('true');
     expect(localStorage.getItem('tenantId')).toBe('tenant-a-uuid');
+  });
+
+  // Senha só no Keycloak: um password_expires_at antigo (gravado pelo aceite de convite de antes) não manda mais a pessoa a uma troca
+  // de senha local — a troca obrigatória é a do próprio Keycloak (UPDATE_PASSWORD), antes de voltar para cá.
+  it('um password_expires_at antigo não desvia para a troca de senha', async () => {
+    mode({ mode: 'oidc' });
+    vi.mocked(authAPI.session).mockResolvedValue({ data: { user: { id: 'u', email: 'a@b.c', name: 'A', password_expires_at: new Date(Date.now() + 3600e3).toISOString() }, tenant: { id: 'tenant-a-uuid' } } } as any);
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={['/login']}>
+          <Routes>
+            <Route path="/login" element={<Login />} />
+            <Route path="/settings/password" element={<div data-testid="password-page" />} />
+            <Route path="*" element={<div data-testid="elsewhere" />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByTestId('elsewhere');
+    expect(screen.queryByTestId('password-page')).toBeNull();
   });
 
   it('acabou de sair: não refaz a entrada sozinha e avisa', async () => {
