@@ -1946,5 +1946,11 @@ func (h *Handler) Media(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", "attachment")
 	}
+	// the file is open and authorized: the rest is a stream to the client, which must not keep a database connection idle in transaction for as long as
+	// the client takes to read it (commit gate LAB, docs/ops/TXGATE-HOMOLOGACAO.md)
+	if err := platformdb.ReleaseSession(r.Context(), w); err != nil {
+		http.Error(w, "failed to retrieve media", http.StatusInternalServerError)
+		return
+	}
 	http.ServeContent(w, r, "", time.Time{}, io.ReadSeeker(media.File))
 }

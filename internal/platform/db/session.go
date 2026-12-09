@@ -13,6 +13,7 @@ package db
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -63,7 +64,7 @@ func WithTenantSession(ctx context.Context, pool *pgxpool.Pool, userID uuid.UUID
 	if err != nil {
 		return err
 	}
-	defer conn.Release()
+	defer conn.Release() // safe to call twice: ReleaseSession may already have returned the connection
 
 	tx, err := conn.Begin(ctx)
 	if err != nil {
@@ -83,8 +84,14 @@ func WithTenantSession(ctx context.Context, pool *pgxpool.Pool, userID uuid.UUID
 
 	// the callbacks of AfterCommit belong to THIS session's transaction (a nested session has its own)
 	q := &afterCommitQueue{}
-	if err := fn(WithQuerier(context.WithValue(ctx, afterCommitKey{}, q), tx)); err != nil {
+	st := &sessionState{tx: tx, conn: conn}
+	fctx := context.WithValue(context.WithValue(ctx, afterCommitKey{}, q), sessionStateKey{}, st)
+	if err := fn(WithQuerier(fctx, tx)); err != nil {
 		return err
+	}
+	if st.released { // the handler committed and returned the connection already (ReleaseSession)
+		q.run(context.WithoutCancel(ctx))
+		return nil
 	}
 
 	// The work is done: the commit is not cancelled because the client hung up in the meantime (that rolled back writes the handler
@@ -123,4 +130,47 @@ func WithSystemTenantSession(ctx context.Context, pool *pgxpool.Pool, tenantID u
 		}
 		return fn(tenancydomain.WithTenantContext(scoped, tc))
 	})
+}
+
+// sessionState is what ReleaseSession needs of the request session it is called in.
+type sessionState struct {
+	tx       pgx.Tx
+	conn     *pgxpool.Conn
+	released bool
+}
+
+type sessionStateKey struct{}
+
+// ReleaseSession ends the request transaction NOW: it commits (the same bounded commit as the end of the session), gives the connection back to the pool and
+// tells the response gate to stop holding, so a handler that is done with the database can stream a long body without keeping a connection
+// "idle in transaction" for as long as the client takes to read it (LAB, scripts/homologation/txgate-lab-checks.sh: 15.0 s per stalled download of a file
+// over the gate limit, and every connection of the pool with 8 of them). It is for READ handlers that have already opened what they will send (the media
+// download opens the file under the caller's authorization, then streams it): after it the handler MUST NOT touch the database through its context.
+//
+// An error means the commit was refused: nothing was sent yet, answer with an error status. Outside a request session (tests, tools) it does nothing.
+func ReleaseSession(ctx context.Context, w http.ResponseWriter) error {
+	st, _ := ctx.Value(sessionStateKey{}).(*sessionState)
+	if st == nil || st.released {
+		return nil
+	}
+	cctx, stop := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
+	err := st.tx.Commit(cctx)
+	stop()
+	if err != nil {
+		return err
+	}
+	st.released = true
+	st.conn.Release()
+	for w != nil {
+		if g, ok := w.(*ResponseGate); ok {
+			g.Passthrough()
+			break
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			break
+		}
+		w = u.Unwrap()
+	}
+	return nil
 }
