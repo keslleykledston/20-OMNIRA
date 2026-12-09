@@ -78,7 +78,7 @@ sai pela borda; seed/Mailpit só existem no perfil `dev`; não existe chave "pul
 
 | Etapa | Quando | O que recusa |
 |---|---|---|
-| `--static` (só `docker compose config`, lido dentro do processo) | sempre, antes de recriar qualquer coisa | em staging/production: `POSTGRES_PASSWORD`, `OMNIRA_APP_DB_PASSWORD`, `KEYCLOAK_DB_PASSWORD`, `KEYCLOAK_ADMIN_PASSWORD` ausentes, iguais aos padrões de desenvolvimento do compose (`omnira`, `omnira_app`, `keycloak`, `admin`), com valor de exemplo ou com menos de 16 caracteres; `KEYCLOAK_ADMIN` vazio. Desenvolvimento mantém os padrões `:-`. Teste: `scripts/test-production-preflight.sh` |
+| `--static` (só `docker compose config`, lido dentro do processo) | sempre, antes de recriar qualquer coisa | em staging/production: `POSTGRES_PASSWORD`, `OMNIRA_APP_DB_PASSWORD`, `KEYCLOAK_DB_PASSWORD`, `KEYCLOAK_ADMIN_PASSWORD` ausentes, iguais aos padrões de desenvolvimento do compose (`omnira`, `omnira_app`, `keycloak`, `admin`), com valor de exemplo ou com menos de 16 caracteres; `KEYCLOAK_ADMIN` vazio. Também recusa (mensagem aponta o §5.1): arquivo do host fora do `COMPOSE_FILE` (`OMNIRA_HOST_COMPOSE_FILE`, padrão `deploy/compose/k3g-production.yml`); `api`/`worker` sem rota para o host do `OMNIRA_AUTH_ISSUER` (`extra_hosts` ou alias de rede); `api`/`worker` sem a mídia esperada em `/var/lib/omnira/media` (`OMNIRA_MEDIA_SOURCE`, padrão `/opt/omnira-media`); perfil `edge` ativo. Desenvolvimento mantém os padrões `:-`. Teste: `scripts/test-production-preflight.sh` |
 | sem flag = `--static` + `-check-config` de api e worker (imagens novas) | depois do `docker load`, antes do `migrate` | a tabela acima |
 | `--db` (`omnira-api -check-db`: conecta com `OMNIRA_DATABASE_URL` e usa o `RequireUnprivilegedRole`) | atualização: antes do `migrate`; instalação nova: logo após o primeiro `migrate` (é ele que cria `omnira_app`) | papel superuser ou `BYPASSRLS` (sem exceção, mesmo com `OMNIRA_ALLOW_PRIVILEGED_DB`) |
 
@@ -150,6 +150,9 @@ override carregado sozinho. Sem estes passos o `api` perde a rota do Keycloak vi
    `deploy/compose/k3g-production.yml`, levar as diferenças sem segredo para lá (ou para um arquivo privado listado no `COMPOSE_FILE`).
 3. `printf 'COMPOSE_FILE=docker-compose.yml:deploy/compose/k3g-production.yml\n' >> .env` (append preserva inode e ACL).
 4. `docker compose config --quiet` (nunca imprimir o `config`: ele mostra segredos).
+   O preflight (passo 5) recusa se o arquivo do host não estiver no `COMPOSE_FILE`, se `api`/`worker` não tiverem a rota do
+   Keycloak pelo NPM (`extra_hosts`) ou a mídia `/opt/omnira-media`: é este passo que está faltando.
+   Perfil `edge`: publica 80/443 em todas as interfaces; em staging/production o preflight o recusa, a menos que `OMNIRA_ALLOW_EDGE_PROFILE=true` esteja explícito no `.env`.
 5. Carregar as imagens novas e rodar o preflight **já em modo produção**, sem trocar o `.env` ainda:
    `OMNIRA_ENV=production scripts/production-preflight.sh` (a variável do ambiente vence o `.env`) e `scripts/production-preflight.sh --db`.
    Prováveis pendências que só o preflight responde sem expor valor: senha padrão do `omnira_app`, `OMNIRA_SESSION_CTX_KEY`/enforce,

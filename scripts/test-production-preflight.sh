@@ -12,6 +12,8 @@ base_env() {   # a production .env whose infrastructure passwords are strong
   cat <<EOF
 OMNIRA_ENV=production
 OMNIRA_AUTH_MODE=oidc
+OMNIRA_AUTH_ISSUER=https://auth.omnira.k3gsolutions.com.br/realms/omnira
+COMPOSE_FILE=docker-compose.yml:deploy/compose/k3g-production.yml
 POSTGRES_PASSWORD=$(strong)
 OMNIRA_APP_DB_PASSWORD=$(strong)
 KEYCLOAK_ADMIN=platform-admin
@@ -45,6 +47,25 @@ done
 expect_fail "refuses KEYCLOAK_ADMIN_PASSWORD unset (compose default admin)" "$T/unset.env" "KEYCLOAK_ADMIN_PASSWORD"
 { base_env | sed 's/^OMNIRA_ENV=production/OMNIRA_ENV=staging/' | grep -v '^POSTGRES_PASSWORD='; } >"$T/staging.env"
 expect_fail "staging refuses the default owner password too" "$T/staging.env" "POSTGRES_PASSWORD"
+echo "== production-preflight --static: host compose file, Keycloak route, media, edge profile (§5.1)"
+{ base_env | grep -v '^COMPOSE_FILE='; } >"$T/nohost.env"
+expect_fail "refuses without COMPOSE_FILE (host file missing)" "$T/nohost.env" "deploy/compose/k3g-production.yml"
+expect_fail "the refusal points to §5.1" "$T/nohost.env" "§5.1"
+{ base_env | grep -v '^COMPOSE_FILE='; echo "COMPOSE_FILE=docker-compose.yml"; } >"$T/baseonly.env"
+expect_fail "refuses COMPOSE_FILE with only docker-compose.yml" "$T/baseonly.env" "não está em COMPOSE_FILE"
+{ base_env | grep -v '^OMNIRA_AUTH_ISSUER='; echo "OMNIRA_AUTH_ISSUER=https://auth.elsewhere.example/realms/omnira"; } >"$T/noroute.env"
+expect_fail "refuses an issuer host api/worker cannot reach (no extra_hosts/alias)" "$T/noroute.env" "rota interna"
+cat >"$T/host-nomedia.yml" <<'YML'
+services:
+  api:    { extra_hosts: ["auth.omnira.k3gsolutions.com.br:172.30.0.107"] }
+  worker: { extra_hosts: ["auth.omnira.k3gsolutions.com.br:172.30.0.107"] }
+YML
+{ base_env | grep -v '^COMPOSE_FILE='; echo "COMPOSE_FILE=docker-compose.yml:$T/host-nomedia.yml"; echo "OMNIRA_HOST_COMPOSE_FILE=$T/host-nomedia.yml"; } >"$T/nomedia.env"
+expect_fail "refuses a declared host file without the media bind" "$T/nomedia.env" "mídia"
+{ base_env; echo "COMPOSE_PROFILES=edge"; } >"$T/edge.env"
+expect_fail "refuses COMPOSE_PROFILES=edge (80/443 on every interface)" "$T/edge.env" "OMNIRA_ALLOW_EDGE_PROFILE"
+{ base_env; echo "COMPOSE_PROFILES=edge"; echo "OMNIRA_ALLOW_EDGE_PROFILE=true"; } >"$T/edge-ok.env"
+expect_ok "COMPOSE_PROFILES=edge with explicit OMNIRA_ALLOW_EDGE_PROFILE=true passes" "$T/edge-ok.env"
 printf 'OMNIRA_ENV=development\nOMNIRA_AUTH_MODE=mock\n' >"$T/dev.env"
 expect_ok "development keeps the compose defaults" "$T/dev.env"
 [ "$FAILS" -eq 0 ] && echo "PASS" || { echo "FAILED: $FAILS"; exit 1; }

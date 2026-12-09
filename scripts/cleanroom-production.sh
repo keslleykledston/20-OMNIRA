@@ -250,7 +250,7 @@ step "3. upgrade to HEAD ($TO_SHA): preflight, migrate, recreate"
 TREE=v2; write_override v2
 dc config --quiet || die "v2 compose config"
 # the deploy's own preflight (scripts/production-preflight.sh of the new tree), pointed at this isolated project
-pf() { COMPOSE_PROJECT_NAME=$P COMPOSE_FILE="$WORK/v2/docker-compose.yml:$WORK/pv.yml" "$WORK/v2/scripts/production-preflight.sh" --env-file "$WORK/prod.env" "$@" 2>&1; }
+pf() { COMPOSE_PROJECT_NAME=$P COMPOSE_FILE="$WORK/v2/docker-compose.yml:$WORK/pv.yml" OMNIRA_HOST_COMPOSE_FILE="$WORK/pv.yml" OMNIRA_MEDIA_SOURCE=media_data "$WORK/v2/scripts/production-preflight.sh" --env-file "$WORK/prod.env" "$@" 2>&1; }
 out=$(pf) || die "preflight: $out"
 echo "$out" | grep -E 'static preflight|config OK' | sed 's/^.*\(static preflight\|config OK\)/   \1/'
 out=$(pf --db) || die "preflight --db: $out"
