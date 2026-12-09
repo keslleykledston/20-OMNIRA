@@ -28,7 +28,7 @@ func unexpectedTimeline(msg string, err error) error {
 //   - a root array, or an object whose "items" or "timeline" is an array (exactly one of them); anything else is TicketingUnexpectedFormat;
 //   - every entry must be an object; an entry with neither id nor eventId cannot be matched and is only counted (Skipped); a non-empty list in which NO entry
 //     has an id is not a timeline this connector understands (TicketingUnexpectedFormat);
-//   - no key beyond id, eventId, content, isPrivate, attachments (+ date when RFC 3339; inside an attachment: id, name, eventId) is read;
+//   - no key beyond id, eventId, content, isPrivate, attachments (+ date when RFC 3339; inside an attachment: id, name, eventId) is read for MATCHING; type and author (and an attachment's mime/size) are read for DISPLAY only;
 //   - there is no paging in the OpenAPI: only the first page is read, and Truncated is set when the answer itself says there is more (nextCursor, hasMore, or a
 //     total above the number of entries).
 func (c *K3GTicketingConnector) GetTicketTimeline(ctx context.Context, externalTicketID string) (*TicketTimeline, error) {
@@ -49,6 +49,8 @@ type k3gTimelineWire struct {
 	IsPrivate   json.RawMessage `json:"isPrivate"`
 	Date        json.RawMessage `json:"date"`
 	Attachments json.RawMessage `json:"attachments"`
+	Type        json.RawMessage `json:"type"`
+	Author      json.RawMessage `json:"author"`
 }
 
 func parseK3GTimeline(body []byte) (*TicketTimeline, error) {
@@ -121,6 +123,12 @@ func parseK3GTimeline(body []byte) (*TicketTimeline, error) {
 		if s, ok := jsonStringOrEmpty(w.Content); ok {
 			it.Content, it.HasContent = s, true
 		}
+		if s, ok := jsonStringOrEmpty(w.Type); ok {
+			it.Type = strings.TrimSpace(s)
+		}
+		if s, ok := jsonStringOrEmpty(w.Author); ok {
+			it.Author = strings.TrimSpace(s)
+		}
 		var priv bool
 		if len(w.IsPrivate) > 0 && json.Unmarshal(w.IsPrivate, &priv) == nil {
 			it.Private = &priv
@@ -157,12 +165,19 @@ func readTimelineAttachment(raw json.RawMessage) TimelineAttachment {
 		ID      json.RawMessage `json:"id"`
 		Name    json.RawMessage `json:"name"`
 		EventID json.RawMessage `json:"eventId"`
+		MIME    json.RawMessage `json:"mime"`
+		Size    json.RawMessage `json:"size"`
 	}
 	if json.Unmarshal(raw, &o) != nil {
 		return TimelineAttachment{}
 	}
 	name, _ := jsonStringOrEmpty(o.Name)
-	return TimelineAttachment{ID: jsonIDText(o.ID), Name: strings.TrimSpace(name), EventID: jsonIDText(o.EventID)}
+	mime, _ := jsonStringOrEmpty(o.MIME)
+	var size int64
+	if n, err := json.Number(strings.TrimSpace(string(o.Size))).Int64(); err == nil && n > 0 {
+		size = n
+	}
+	return TimelineAttachment{ID: jsonIDText(o.ID), Name: strings.TrimSpace(name), EventID: jsonIDText(o.EventID), MIME: strings.TrimSpace(mime), Size: size}
 }
 
 // jsonHasValue: a JSON value that says something (not null, "", false or 0).

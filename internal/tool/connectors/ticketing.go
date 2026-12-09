@@ -271,7 +271,11 @@ type TimelineItem struct {
 	Content string
 	// HasContent / Private: false / nil when the entry did not carry them (not a bool, absent): a match never assumes either.
 	HasContent bool
-	Private    *bool
+	// Type and Author are display-only (the agent's reading of the timeline): "ticket.created", "ITILFollowup"... and the author's name. They never
+	// take part in matching a follow-up.
+	Type    string
+	Author  string
+	Private *bool
 	// Date is zero when the entry has none or it is not RFC 3339.
 	Date time.Time
 	// AttachmentsListed: the entry had an "attachments" array (possibly empty). Without it, the absence of a file in this entry proves nothing.
@@ -283,6 +287,9 @@ type TimelineItem struct {
 type TimelineAttachment struct {
 	ID   string
 	Name string
+	// MIME and Size: display-only, as the CRM states them (0 / "" when it does not).
+	MIME string
+	Size int64
 	// EventID: the follow-up the CRM ties the attachment to, when the entry says so (the upload answer's own key). "" when it does not.
 	EventID string
 }

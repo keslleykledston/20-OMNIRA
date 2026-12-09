@@ -83,7 +83,8 @@ func newFakeK3G(t *testing.T) *fakeK3G {
 		}
 		ticket := func(id string) map[string]any {
 			s := f.status[id]
-			return map[string]any{"id": id, "statusId": s, "status": strconv.Itoa(s), "statusLabel": label[s], "companyId": f.company[id], "name": "chamado " + id}
+			return map[string]any{"id": id, "statusId": s, "status": strconv.Itoa(s), "statusLabel": label[s], "companyId": f.company[id], "name": "chamado " + id,
+				"crmCompany": map[string]any{"id": f.company[id], "name": "Empresa " + f.company[id]}, "technicianName": "Técnico Teste", "date_mod": "2026-12-01T10:00:00Z", "date": "2026-11-30T09:00:00Z", "content": "descrição de " + id}
 		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/companies":
@@ -113,11 +114,17 @@ func newFakeK3G(t *testing.T) *fakeK3G {
 			want, _ := strconv.Atoi(q.Get("status"))
 			items := []map[string]any{}
 			for id, s := range f.status {
-				if f.company[id] == q.Get("companyId") && s == want {
+				if f.company[id] == q.Get("companyId") && (s == want || q.Get("status") == "") {
 					items = append(items, ticket(id))
 				}
 			}
 			_ = json.NewEncoder(rw).Encode(map[string]any{"tickets": items, "page": 1, "pageSize": 50, "total": len(items), "totalPages": 1})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/support/tickets/") && strings.HasSuffix(r.URL.Path, "/timeline"):
+			_ = json.NewEncoder(rw).Encode(map[string]any{"source": "crm", "timeline": []map[string]any{
+				{"id": "ev-1", "eventId": "ev-1", "type": "ticket.created", "author": "Sistema", "date": "2026-11-30T09:00:00Z", "content": "aberto", "isPrivate": false, "attachments": []any{}},
+				{"id": "ev-2", "eventId": "ev-2", "type": "ITILFollowup", "author": "Técnico Teste", "date": "2026-12-01T10:00:00Z", "content": "em análise", "isPrivate": true,
+					"attachments": []map[string]any{{"id": "a1", "name": "print.png", "mime": "image/png", "size": 1234}}},
+			}})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/support/tickets/"):
 			id := strings.TrimPrefix(r.URL.Path, "/api/support/tickets/")
 			if _, ok := f.status[id]; !ok {
@@ -218,6 +225,9 @@ func (w *world) crmAPIWith(t *testing.T, net connectors.CRMNet) (*crmAPI, *ticke
 	mux := http.NewServeMux()
 	mux.Handle("POST "+t0+"/conversations/{conversation_id}/ticket", tenancyadapters.Delegable("ticket.create", who(session(http.HandlerFunc(crm.CreateTicket)))))
 	mux.Handle("GET "+t0+"/conversations/{conversation_id}/crm/context", tenancyadapters.DelegableAny(who(session(http.HandlerFunc(crm.GetCRMContext))), "ticket.read", "ticket.create"))
+	crm.SetCRMBrowseService(ticketsapplication.NewCRMBrowseService(perms, authorizer, local, resolver))
+	mux.Handle("GET "+t0+"/conversations/{conversation_id}/crm/tickets", tenancyadapters.DelegableAny(who(session(http.HandlerFunc(crm.ListCRMTickets))), "ticket.read", "ticket.create"))
+	mux.Handle("GET "+t0+"/conversations/{conversation_id}/crm/tickets/{external_id}", tenancyadapters.DelegableAny(who(session(http.HandlerFunc(crm.GetCRMTicket))), "ticket.read", "ticket.create"))
 	mux.Handle("GET "+t0+"/conversations/{conversation_id}/timeline", who(session(http.HandlerFunc(inboxadapters.NewInboxAPIHandler(w.app).ListTimeline))))
 	return &crmAPI{w: w, h: mux}, resolver
 }

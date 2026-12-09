@@ -654,6 +654,12 @@ func main() {
 			ticketsadapters.NewLocalTicketStore(dbPool),
 			ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet),
 		))
+		crmHandler.SetCRMBrowseService(ticketsapplication.NewCRMBrowseService(
+			channeladapters.NewPostgresPermissionChecker(dbPool),
+			ticketsadapters.NewConversationAuthorizer(dbPool),
+			ticketsadapters.NewLocalTicketStore(dbPool),
+			ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet),
+		))
 		// ADR-0013 addendum: the reconciliation action of a stuck create attempt names the provider from the SAME tenant-scoped
 		// resolver (and may verify with one GetTicket read). Never CreateTicket.
 		if th := srv.Tickets(); th != nil {

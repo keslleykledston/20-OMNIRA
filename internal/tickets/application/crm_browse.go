@@ -1,0 +1,265 @@
+package application
+
+import (
+	"context"
+	"errors"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
+	"github.com/omnira/omnira/internal/tickets/ports"
+	"github.com/omnira/omnira/internal/tool/connectors"
+)
+
+// Scopes of the agent's ticket list (Copilot "Chamados" tab). K3G vocabulary: 1-4 open, 5 resolved, 6 closed.
+const (
+	BrowseScopeActive  = "active"
+	BrowseScopeHistory = "history"
+	BrowseScopeAll     = "all"
+)
+
+// Browse states, what the tab shows when the CRM part cannot be served. The attendance never depends on it.
+const (
+	BrowseStateOK              = "ok"
+	BrowseStateNotConfigured   = "not_configured"
+	BrowseStateUnavailable     = "crm_unavailable"
+	BrowseStateCredentialError = "credential_invalid"
+	BrowseStateUnauthorized    = "unauthorized"
+	BrowseStateNoCompany       = "no_company"
+)
+
+var (
+	// ErrCompanyNotAllowed: the company asked for is not one of the conversation's companies (never an authorization by itself).
+	ErrCompanyNotAllowed = errors.New("company is not one of this conversation's companies")
+	// ErrBrowseUnsupported: the provider cannot browse (a connector without TicketBrowser).
+	// ErrInvalidBrowseScope: the scope asked is not active, history or all.
+	ErrInvalidBrowseScope = errors.New("invalid scope")
+	ErrBrowseUnsupported  = errors.New("ticketing provider cannot browse tickets")
+	// ErrTicketNotInCompany: the ticket exists but belongs to another company than the one selected: shown as not found.
+	ErrTicketNotInCompany = errors.New("ticket does not belong to the selected company")
+)
+
+// BrowseQuery is one list request.
+type BrowseQuery struct {
+	CompanyID string // "" = the conversation's company
+	Scope     string
+	Page      int
+	PageSize  int
+	Text      string // matched against number and title WITHIN the page read (the CRM has no text search)
+}
+
+// BrowseRow is a list row with the link to the conversation.
+type BrowseRow struct {
+	connectors.BrowsedTicket
+	Linked bool
+	Active bool
+}
+
+// BrowseResult is a list answer. State != ok means Items is empty and the reason is in State.
+type BrowseResult struct {
+	State     string
+	Company   *CRMContextCompany
+	Items     []BrowseRow
+	Page      int
+	PageSize  int
+	HasMore   bool
+	Total     int
+	FetchedAt time.Time
+}
+
+// DetailResult is one ticket for display, with the CRM company check already done.
+type DetailResult struct {
+	State     string
+	Detail    *connectors.TicketDetail
+	Linked    bool
+	FetchedAt time.Time
+}
+
+// CRMBrowseService lists and reads a company's tickets in the CRM for the agent working a conversation. READ-ONLY: writes stay in the existing
+// note/follow-up/status services. The company is authorized by the conversation (its candidates), never by the request.
+type CRMBrowseService struct {
+	perms        ports.PermissionChecker
+	conversation ports.ConversationAuthorizer
+	store        ports.CRMContextStore
+	runtime      ports.TicketingRuntimeResolver
+}
+
+func NewCRMBrowseService(perms ports.PermissionChecker, conversation ports.ConversationAuthorizer, store ports.CRMContextStore, runtime ports.TicketingRuntimeResolver) *CRMBrowseService {
+	return &CRMBrowseService{perms: perms, conversation: conversation, store: store, runtime: runtime}
+}
+
+func statusCodesFor(scope string) ([]string, bool) {
+	switch scope {
+	case "", BrowseScopeActive:
+		return []string{"1", "2", "3", "4"}, true
+	case BrowseScopeHistory:
+		return []string{"5", "6"}, true
+	case BrowseScopeAll:
+		return nil, true
+	}
+	return nil, false
+}
+
+func isActiveStatus(code string) bool {
+	switch code {
+	case "1", "2", "3", "4":
+		return true
+	}
+	return false
+}
+
+// begin: the caller is a member serving tickets with ticket.read (or create), the conversation exists, the CRM is configured and the company is one of
+// the conversation's. A non-ok state (not an error) says why the CRM part cannot be served.
+func (s *CRMBrowseService) begin(ctx context.Context, tenantID, conversationID uuid.UUID, companyID string) (*ports.TicketingRuntime, string, []ports.LinkedTicket, string, error) {
+	var zero *ports.TicketingRuntime
+	tc, err := tenancydomain.FromContext(ctx)
+	if err != nil || tc.TenantID != tenantID || tc.ActorID == uuid.Nil || !servesTickets(tc) {
+		return zero, "", nil, "", ErrForbidden
+	}
+	ok := false
+	for _, key := range []string{PermissionTicketRead, PermissionTicketCreate} {
+		has, err := s.perms.HasPermission(ctx, tc.ActorID, key)
+		if err != nil {
+			return zero, "", nil, "", err
+		}
+		ok = ok || has
+	}
+	if !ok {
+		return zero, "", nil, "", ErrForbidden
+	}
+	if _, found, err := s.conversation.LoadAssignment(ctx, conversationID); err != nil {
+		return zero, "", nil, "", err
+	} else if !found {
+		return zero, "", nil, "", ErrConversationNotFound
+	}
+	linked, err := s.store.ConversationTickets(ctx, conversationID, 100)
+	if err != nil {
+		return zero, "", nil, "", err
+	}
+	rt, err := s.runtime.Resolve(ctx, tenantID)
+	if err != nil {
+		var re *ports.ResolutionError
+		if errors.As(err, &re) {
+			if re.Code == ports.ResolutionNoConfiguration {
+				return zero, "", linked, BrowseStateNotConfigured, nil
+			}
+			return zero, "", linked, BrowseStateCredentialError, nil
+		}
+		return zero, "", nil, "", err
+	}
+	cands, err := s.store.CompanyCandidates(ctx, conversationID, rt.ConnectionID)
+	if err != nil {
+		return zero, "", nil, "", err
+	}
+	chosen := strings.TrimSpace(companyID)
+	if chosen == "" {
+		for _, c := range cands {
+			if c.Primary || len(cands) == 1 {
+				chosen = c.ExternalID
+				break
+			}
+		}
+		if chosen == "" {
+			return rt, "", linked, BrowseStateNoCompany, nil
+		}
+	} else {
+		in := false
+		for _, c := range cands {
+			in = in || c.ExternalID == chosen
+		}
+		if !in {
+			return zero, "", nil, "", ErrCompanyNotAllowed
+		}
+	}
+	return rt, chosen, linked, BrowseStateOK, nil
+}
+
+func stateOfError(err error) string {
+	switch connectors.TicketingErrorCodeOf(err) {
+	case connectors.TicketingUnauthorized:
+		return BrowseStateCredentialError
+	default:
+		return BrowseStateUnavailable
+	}
+}
+
+func linkedSet(linked []ports.LinkedTicket) map[string]bool {
+	m := map[string]bool{}
+	for _, l := range linked {
+		if l.Ticket.ExternalTicketID != nil && *l.Ticket.ExternalTicketID != "" {
+			m[*l.Ticket.ExternalTicketID] = true
+		}
+	}
+	return m
+}
+
+// List returns one page of the company's tickets.
+func (s *CRMBrowseService) List(ctx context.Context, tenantID, conversationID uuid.UUID, q BrowseQuery) (*BrowseResult, error) {
+	codes, okScope := statusCodesFor(q.Scope)
+	if !okScope {
+		return nil, ErrInvalidBrowseScope
+	}
+	rt, company, linked, state, err := s.begin(ctx, tenantID, conversationID, q.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	out := &BrowseResult{State: state, Page: q.Page, PageSize: q.PageSize, Items: []BrowseRow{}}
+	if state != BrowseStateOK {
+		return out, nil
+	}
+	browser, ok := rt.TicketingConnector.(connectors.TicketBrowser)
+	if !ok {
+		return nil, ErrBrowseUnsupported
+	}
+	page, err := browser.BrowseTickets(ctx, connectors.BrowseFilter{CompanyID: company, StatusCodes: codes, Page: q.Page, PageSize: q.PageSize})
+	if err != nil {
+		out.State = stateOfError(err)
+		log.Printf("crm browse: list unavailable (tenant=%s conversation=%s): %s", tenantID, conversationID, errorCode(err))
+		return out, nil
+	}
+	out.FetchedAt = time.Now().UTC()
+	out.HasMore, out.Total = page.HasMore, page.Total
+	out.Company = &CRMContextCompany{ExternalID: company, Source: "conversation"}
+	mine := linkedSet(linked)
+	needle := strings.ToLower(strings.TrimSpace(q.Text))
+	for _, t := range page.Items {
+		if needle != "" && !strings.Contains(strings.ToLower(t.Title), needle) && !strings.Contains(t.ExternalID, needle) {
+			continue
+		}
+		out.Items = append(out.Items, BrowseRow{BrowsedTicket: t, Linked: mine[t.ExternalID], Active: isActiveStatus(t.StatusCode)})
+	}
+	return out, nil
+}
+
+// Detail returns one ticket and its timeline, only when it belongs to the selected company (otherwise ErrTicketNotInCompany: shown as not found).
+func (s *CRMBrowseService) Detail(ctx context.Context, tenantID, conversationID uuid.UUID, companyID, externalTicketID string) (*DetailResult, error) {
+	rt, company, linked, state, err := s.begin(ctx, tenantID, conversationID, companyID)
+	if err != nil {
+		return nil, err
+	}
+	out := &DetailResult{State: state}
+	if state != BrowseStateOK {
+		return out, nil
+	}
+	browser, ok := rt.TicketingConnector.(connectors.TicketBrowser)
+	if !ok {
+		return nil, ErrBrowseUnsupported
+	}
+	d, err := browser.GetTicketDetail(ctx, externalTicketID)
+	if err != nil {
+		if connectors.TicketingErrorCodeOf(err) == connectors.TicketingNotFound {
+			return nil, ErrTicketNotInCompany
+		}
+		out.State = stateOfError(err)
+		log.Printf("crm browse: detail unavailable (tenant=%s conversation=%s): %s", tenantID, conversationID, errorCode(err))
+		return out, nil
+	}
+	if d.CompanyID != company {
+		return nil, ErrTicketNotInCompany
+	}
+	out.Detail, out.FetchedAt = d, time.Now().UTC()
+	out.Linked = linkedSet(linked)[d.ExternalID]
+	return out, nil
+}

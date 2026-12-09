@@ -98,6 +98,7 @@ type CRMHandlers struct {
 	// Result/HTTP response — see CreateTicket's best-effort hook.
 	evidenceStore crmevidenceports.EvidenceStore
 	crmContext    crmContextReader
+	crmBrowse     crmBrowser
 }
 
 // NewCRMHandlers — cria novo CRM handler.
