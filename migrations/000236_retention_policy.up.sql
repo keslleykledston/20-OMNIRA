@@ -157,6 +157,7 @@ SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
   ids UUID[];
+  days INTEGER;
   tenant_hold BOOLEAN;
   held UUID[];
   ns BIGINT; nm BIGINT; np BIGINT;
@@ -168,9 +169,13 @@ BEGIN
   -- Serialize with the creation of a legal hold and with a change of the policy (triggers below): either waits for this batch, and a batch that starts
   -- after such a transaction began waits for it to finish, so the switch and the holds read next are never stale.
   PERFORM pg_advisory_xact_lock(hashtextextended('omnira.retention.' || p_tenant::text, 0));
-  IF NOT EXISTS (SELECT 1 FROM tenant_retention_policies WHERE tenant_id = p_tenant AND enforcement_enabled) THEN
+  SELECT copilot_private_days INTO days FROM tenant_retention_policies WHERE tenant_id = p_tenant AND enforcement_enabled;
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'enforcement is not enabled for this tenant' USING ERRCODE = '55000';
   END IF;
+  -- The caller computed c_copilot from the policy it read BEFORE the lock. Under the lock the policy is current: never erase anything that is not past the
+  -- older of the two cutoffs (a longer retention set meanwhile wins; a shorter one never erases more than the caller asked).
+  c_copilot := LEAST(c_copilot, now() - make_interval(days => days));
   SELECT EXISTS (SELECT 1 FROM retention_legal_holds WHERE tenant_id = p_tenant AND released_at IS NULL AND scope = 'tenant') INTO tenant_hold;
   IF tenant_hold THEN RETURN jsonb_build_object('sessions', 0, 'messages', 0, 'proposals', 0, 'blocked_by', 'tenant_hold'); END IF;
   SELECT COALESCE(array_agg(conversation_id), '{}') INTO held FROM retention_legal_holds WHERE tenant_id = p_tenant AND released_at IS NULL AND scope = 'conversation';

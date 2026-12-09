@@ -40,7 +40,7 @@ O apagamento remove a sessão e, em cascata, mensagens e propostas dela. Auditor
 
 ## Retenção legal (legal hold)
 
-Escopo `tenant` (bloqueia todo apagamento) ou `conversation`. Registrada, liberada, **nunca excluída** (o papel da aplicação não tem DELETE). Um por escopo ativo (índice único). **Concorrência (achado do Codex, corrigido):** criar uma retenção e executar o apagamento se serializam por um lock consultivo por tenant (gatilho `retention_legal_holds_serialize` + `pg_advisory_xact_lock` em `retention_copilot_purge`); o apagamento pega o lock primeiro, depois lê a chave `enforcement_enabled` e as retenções; criar retenção **e** alterar a política (gatilho `tenant_retention_policies_serialize`) esperam um lote em andamento, e um lote que começa depois delas espera que terminem. Assim desligar o apagamento vale antes do próximo lote. Testes: `TestRetentionErasureWaitsForAHoldBeingCreated` e `TestRetentionErasureWaitsForTheEnforcementSwitchBeingTurnedOff` (ambos falham sem a correção e passam com ela).
+Escopo `tenant` (bloqueia todo apagamento) ou `conversation`. Registrada, liberada, **nunca excluída** (o papel da aplicação não tem DELETE). Um por escopo ativo (índice único). **Concorrência (achado do Codex, corrigido):** criar uma retenção e executar o apagamento se serializam por um lock consultivo por tenant (gatilho `retention_legal_holds_serialize` + `pg_advisory_xact_lock` em `retention_copilot_purge`); o apagamento pega o lock primeiro, depois lê a chave `enforcement_enabled` e as retenções; criar retenção **e** alterar a política (gatilho `tenant_retention_policies_serialize`) esperam um lote em andamento, e um lote que começa depois delas espera que terminem. Sob o lock a função relê o prazo vigente e usa o **mais antigo** entre o corte recebido e o da política atual (um prazo mais longo definido no meio do caminho vence; um mais curto nunca apaga mais do que o chamador pediu). Assim desligar o apagamento ou alongar o prazo vale antes do próximo lote. Testes: `TestRetentionErasureWaitsForAHoldBeingCreated` e `TestRetentionErasureWaitsForTheEnforcementSwitchBeingTurnedOff` e `TestRetentionErasureUsesThePolicyCurrentUnderTheLock` (todos falham sem a correção e passam com ela).
 
 ## API (tenant.manage)
 
@@ -48,6 +48,7 @@ Escopo `tenant` (bloqueia todo apagamento) ou `conversation`. Registrada, libera
 
 ## Divergências e limites conhecidos
 
+- **A simulação é um retrato, não é serializada:** `retention_report` não pega o lock; uma retenção legal criada logo depois de uma simulação a deixa desatualizada (como qualquer relatório). Só o **apagamento** é serializado e relê holds/política/chave sob o lock (o Codex apontou o relatório na rodada 3; decisão: aceito e documentado).
 - **Varredura de mídia (60 dias) × política (180 dias):** a varredura existente apaga arquivos de mídia com prazo próprio de 60 dias, anterior a esta política. A política só **relata** mídia; ligar a varredura à política é decisão do dono (não alterada aqui).
 - O cache de IA não tem armazenamento próprio hoje (24 h é configuração para quando existir).
 - Resumos/análises derivados de mensagens não são apagados por aqui; a erradicação segura de dados derivados além do Copiloto depende de decisão sobre o histórico de origem.

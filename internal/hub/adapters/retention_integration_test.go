@@ -422,3 +422,60 @@ func TestRetentionErasureWaitsForTheEnforcementSwitchBeingTurnedOff(t *testing.T
 		t.Fatal("the session was erased after enforcement was turned off")
 	}
 }
+
+// Codex review round 3: the cutoff the caller computed before the lock must not outlive a longer retention set meanwhile.
+func TestRetentionErasureUsesThePolicyCurrentUnderTheLock(t *testing.T) {
+	w := newWorld(t)
+	admin := w.tenantMember("A", "tenant_admin", "active")
+	w.exec(`INSERT INTO tenant_retention_policies (tenant_id, copilot_private_days, enforcement_enabled) VALUES ($1, 90, true)`, w.tenant["A"])
+	sess := uuid.New()
+	w.exec(`INSERT INTO copilot_sessions (id, tenant_id, user_id, conversation_id, created_at, updated_at) VALUES ($1,$2,$3,$4, now() - interval '120 days', now() - interval '120 days')`,
+		sess, w.tenant["A"], admin, w.conv["A"])
+
+	updated, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- platformdb.WithTenantSession(w.ctx, w.app, admin, false, func(c context.Context) error {
+			q := platformdb.QuerierFromContext(c, w.app)
+			if _, err := q.Exec(c, `UPDATE tenant_retention_policies SET copilot_private_days = 365 WHERE tenant_id = $1`, w.tenant["A"]); err != nil {
+				return err
+			}
+			close(updated)
+			<-release
+			return nil
+		})
+	}()
+	<-updated
+	var once sync.Once
+	releasePolicy := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(releasePolicy)
+
+	purged := make(chan string, 1)
+	go func() {
+		var raw string
+		// the cutoff of the OLD policy (90 days), as a caller that read the policy before the change would pass it
+		err := platformdb.WithTenantSession(w.ctx, w.app, admin, false, func(c context.Context) error {
+			q := platformdb.QuerierFromContext(c, w.app)
+			return q.QueryRow(c, `SELECT retention_copilot_purge($1, now() - interval '90 days', 200)::text`, w.tenant["A"]).Scan(&raw)
+		})
+		if err != nil {
+			raw = "error: " + err.Error()
+		}
+		purged <- raw
+	}()
+	time.Sleep(500 * time.Millisecond)
+	releasePolicy()
+	if err := <-done; err != nil {
+		t.Fatalf("policy change: %v", err)
+	}
+	select {
+	case r := <-purged:
+		if !strings.Contains(r, `"sessions": 0`) {
+			t.Fatalf("a session idle 120 days is inside the new 365-day retention and must not be erased: %s", r)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the erasure never resumed")
+	}
+	if w.count(`SELECT count(*) FROM copilot_sessions WHERE id=$1`, sess) != 1 {
+		t.Fatal("the session was erased with a stale cutoff")
+	}
+}
