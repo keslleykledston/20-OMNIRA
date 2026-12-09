@@ -18,6 +18,7 @@ package adapters_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -150,7 +151,7 @@ func (w *world) crmAPI(t *testing.T) (*crmAPI, *ticketsadapters.K3GTicketingRunt
 }
 
 // testCRMNet is the network policy of these tests: the fake CRMs listen on plain http, loopback, an ephemeral port, so the operator release is
-// "127.0.0.1/32 for each tenant of this world". Production uses connectors.CRMNetFromEnv (https, public, 443/8443).
+// "127.0.0.1/32 for each tenant of this world". Production uses connectors.NewCRMNet from the config (https, public, 443/8443).
 func (w *world) testCRMNet() connectors.CRMNet {
 	private := map[string][]string{}
 	for _, id := range w.tenant {
@@ -586,5 +587,43 @@ func TestK3GPollerFailuresBackOffAndDoNotStarveTheOthers(t *testing.T) {
 	}
 	if n := w.count(`SELECT count(*) FROM tickets WHERE tenant_id = $1 AND external_ticket_id LIKE 'gone-%' AND external_poll_next_at > now()`, w.tenant["A"]); n != 50 {
 		t.Errorf("failing tickets with a future next attempt: %d, want 50", n)
+	}
+}
+
+// Codex review round 2 (MEDIUM), on a real database: when one tenant's session cannot be opened, its tickets back off through the platform session
+// (RLS lets the platform write that, nobody else) and the other tenant is read.
+func TestK3GPollerATenantWhoseSessionFailsBacksOffAndTheOtherIsRead(t *testing.T) {
+	w := newWorld(t)
+	crm := newFakeK3G(t)
+	_, resolver := w.crmAPI(t)
+	w.k3gFor(t, "A", crm)
+	w.k3gFor(t, "B", crm)
+	crm.set(func(f *fakeK3G) { f.status["50001"] = 5; f.company["50001"] = "co-1" })
+	for i := 0; i < 5; i++ {
+		w.exec(`INSERT INTO tickets (tenant_id, conversation_id, status, subject, topic_scoped, provider, external_ticket_id, external_status, sync_status)
+		        VALUES ($1,$2,'open','x',true,'k3g',$3,'1','synced')`, w.tenant["B"], w.conv["B"], "b-"+strconv.Itoa(i))
+	}
+	good := uuid.New()
+	w.exec(`INSERT INTO tickets (id, tenant_id, conversation_id, status, subject, topic_scoped, provider, external_ticket_id, external_status, sync_status, last_synced_at)
+	        VALUES ($1,$2,$3,'open','bom',true,'k3g','50001','1','synced', now() - interval '1 hour')`, good, w.tenant["A"], w.conv["A"])
+	poller := ticketsapplication.NewStatusPoller(ticketsadapters.NewLocalTicketStore(w.app), resolver,
+		func(ctx context.Context, fn func(context.Context) error) error {
+			return platformdb.WithTenantSession(ctx, w.app, uuid.Nil, true, fn)
+		},
+		func(ctx context.Context, tenant uuid.UUID, fn func(context.Context) error) error {
+			if tenant == w.tenant["B"] {
+				return errors.New("tenant session could not be opened")
+			}
+			return platformdb.WithSystemTenantSession(ctx, w.app, tenant, fn)
+		})
+	poller.MinAge, poller.Batch = 0, 5
+	for i := 0; i < 4; i++ {
+		poller.Tick(context.Background())
+	}
+	if got := w.ownerOne(`SELECT external_status FROM tickets WHERE id = $1`, good); got != "5" {
+		t.Fatalf("tenant A's ticket was never read behind tenant B: %q", got)
+	}
+	if n := w.count(`SELECT count(*) FROM tickets WHERE tenant_id = $1 AND external_ticket_id LIKE 'b-%' AND external_poll_next_at > now()`, w.tenant["B"]); n != 5 {
+		t.Errorf("tenant B's tickets backing off: %d, want 5", n)
 	}
 }

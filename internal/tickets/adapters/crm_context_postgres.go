@@ -63,6 +63,16 @@ func (s *LocalTicketStore) TouchSynced(ctx context.Context, ticketID uuid.UUID, 
 	return err
 }
 
+// BackOffTickets implements ports.StatusPollStore in the platform session (the tenant's own session could not be opened): the same backoff as
+// MarkPollFailed, for the given tickets of that tenant only.
+func (s *LocalTicketStore) BackOffTickets(ctx context.Context, tenantID uuid.UUID, ticketIDs []uuid.UUID, at time.Time) error {
+	_, err := platformdb.QuerierFromContext(ctx, s.pool).Exec(ctx, `
+		UPDATE tickets SET external_poll_failures = external_poll_failures + 1,
+		       external_poll_next_at = $3::timestamptz + LEAST(interval '6 hours', interval '5 minutes' * power(2, LEAST(external_poll_failures, 10)))
+		 WHERE tenant_id = $1 AND id = ANY($2) AND external_ticket_id IS NOT NULL`, tenantID, ticketIDs, at)
+	return err
+}
+
 // MarkPollFailed implements ports.StatusPollStore: exponential backoff per ticket (5 min x 2^failures, capped at 6 h).
 func (s *LocalTicketStore) MarkPollFailed(ctx context.Context, ticketID uuid.UUID, at time.Time) error {
 	tenantID, err := attemptTenantOf(ctx)

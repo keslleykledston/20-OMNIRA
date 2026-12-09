@@ -104,7 +104,7 @@ diretório). O telefone de participante nunca entra na decisão. Um delegado do 
 vinculados ainda abertos e não sincronizados há 5 min (lote 50); por tenant, em sessão de sistema **daquele** tenant, resolve **a credencial do
 próprio tenant** e faz só `GET /api/support/tickets/{id}`. Sem mudança: só `last_synced_at`. Com mudança: projeção atualizada + linha em
 `ticket_external_status_events` (`source='poll'`), que a timeline da conversa mostra como `ticket_status_changed` ("Chamado X mudou para Y no CRM").
-O refresh manual registra o mesmo evento com `source='refresh'`. Falha de leitura (CRM fora, 404, credencial inválida) **adia** o ticket
+O refresh manual registra o mesmo evento com `source='refresh'`. Falha de leitura (CRM fora, 404, credencial inválida, sessão do tenant que não abre) **adia** o ticket
 (`tickets.external_poll_next_at`, 5 min × 2^falhas, teto 6 h; zerado na próxima leitura boa) e o lote é ordenado pela próxima tentativa: tickets que
 sempre falham não ocupam todos os lotes (revisão Codex MEDIUM). Logs levam só o código do erro, nunca o texto da resposta do CRM. Nada disso toca
 mensagens/atendimento.
@@ -121,7 +121,7 @@ redirect (um 3xx é erro, o token nunca segue), sem proxy, portas 443/8443. A po
 (`ERPConnectionService.WithBaseURLPolicy`, só para `k3g_crm`), **ao testar** (sonda), **a cada montagem do runtime** (resolvedor: base_url recusada =
 `503`, nenhum conector é criado) e **a cada conexão**. Só https; IP privado/loopback/link-local/metadados e nomes `localhost`/`.internal`/`.local`
 recusados. Exceção: o **operador** libera um CIDR privado para um tenant em `OMNIRA_CRM_PRIVATE_ALLOW="<tenant_id>=<cidr>,..."`.
-`OMNIRA_CRM_ALLOW_HTTP=true` é só para desenvolvimento. Um conector criado sem cliente explícito usa a política estrita de produção.
+`OMNIRA_CRM_ALLOW_HTTP=true` é só para desenvolvimento: em staging/production a config recusa subir (`config.Validate`) e a política recusa de novo (`NewCRMNet`). Um conector criado sem cliente explícito usa a política estrita de produção.
 
 ## 5. Lacunas reais
 

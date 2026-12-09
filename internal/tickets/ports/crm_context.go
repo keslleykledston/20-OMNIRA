@@ -31,6 +31,8 @@ type StatusPollStore interface {
 	TouchSynced(ctx context.Context, ticketID uuid.UUID, at time.Time) error
 	// MarkPollFailed pushes the ticket's next attempt back (5 min x 2^failures, at most 6 h): failing tickets never take every batch.
 	MarkPollFailed(ctx context.Context, ticketID uuid.UUID, at time.Time) error
+	// BackOffTickets (platform session) is MarkPollFailed for tickets of a tenant whose own session could not be opened.
+	BackOffTickets(ctx context.Context, tenantID uuid.UUID, ticketIDs []uuid.UUID, at time.Time) error
 	EnrichExternalProjection(ctx context.Context, ticketID uuid.UUID, provider, externalTicketID, externalStatus, externalStatusLabel string, syncedAt time.Time) error
 	StatusEventRecorder
 }

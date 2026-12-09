@@ -86,7 +86,15 @@ func (p *StatusPoller) Tick(ctx context.Context) PollResult {
 			return nil
 		})
 		if err != nil {
+			// the tenant's session could not be opened: its tickets back off too (in the platform session), so they never take every batch
+			// (Codex review round 2 MEDIUM)
 			log.Printf("ticket status poll: tenant=%s: %s", tenantID, errorCode(err))
+			res.Failed += len(byTenant[tenantID])
+			if berr := p.platform(ctx, func(c context.Context) error {
+				return p.store.BackOffTickets(c, tenantID, byTenant[tenantID], p.now())
+			}); berr != nil {
+				log.Printf("ticket status poll: tenant=%s: backoff not recorded: %s", tenantID, errorCode(berr))
+			}
 		}
 	}
 	return res
