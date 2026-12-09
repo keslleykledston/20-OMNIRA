@@ -110,14 +110,28 @@ func (h *Handler) GetConversationRouting(w http.ResponseWriter, r *http.Request)
 	switch err := q.QueryRow(r.Context(), `SELECT state, COALESCE(last_decision,''), episode, step_index, hops, entered_queue_at, visited
 		FROM routing_engine_state WHERE tenant_id=$1 AND conversation_id=$2`, tc.TenantID, id).Scan(&state, &lastDecision, &episode, &step, &hops, &enteredQueue, &visited); {
 	case err == nil:
-		st := map[string]any{"state": state, "last_decision": lastDecision, "episode": episode, "step": step, "hops": hops, "entered_queue_at": enteredQueue}
+		// The engine row is only rewritten by the engine's own triggers (route, wake-up, step wait, SLA): a person who takes the conversation in the
+		// meantime (claim, assign, takeover, Hub claim) leaves it at queued / waiting_open / manual_required until a timer fires. The conversation row is
+		// the truth about who owns it, so an open conversation WITH a responsible is reported as assigned (and has no next attempt), never as waiting.
+		heldByPerson := status == "open" && assigned != nil && (state == "queued" || state == "waiting_open" || state == "manual_required")
+		reported := state
+		if heldByPerson {
+			reported = "assigned"
+		}
+		st := map[string]any{"state": reported, "last_decision": lastDecision, "episode": episode, "step": step, "hops": hops, "entered_queue_at": enteredQueue}
+		if reported != state {
+			st["state_recorded"] = state
+		}
 		if status == "open" && assigned == nil {
 			st["waiting_seconds"] = int(time.Since(enteredQueue).Seconds())
 		}
 		var wake *time.Time
-		if err := q.QueryRow(r.Context(), `SELECT min(due_at) FROM routing_engine_timers WHERE tenant_id=$1 AND conversation_id=$2 AND episode=$3 AND state IN ('pending','leased') AND kind IN ('open_wakeup','step_wait')`,
-			tc.TenantID, id, episode).Scan(&wake); err == nil && wake != nil {
-			st["next_attempt_at"] = wake
+		if !heldByPerson {
+			err = q.QueryRow(r.Context(), `SELECT min(due_at) FROM routing_engine_timers WHERE tenant_id=$1 AND conversation_id=$2 AND episode=$3 AND state IN ('pending','leased') AND kind IN ('open_wakeup','step_wait')`,
+			tc.TenantID, id, episode).Scan(&wake)
+			if err == nil && wake != nil {
+				st["next_attempt_at"] = wake
+			}
 		}
 		out["engine"] = st
 	case !errors.Is(err, pgx.ErrNoRows):

@@ -1,6 +1,7 @@
 package adapters_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -142,5 +143,49 @@ func TestConversationRoutingViewFollowsTheDelegatedConversationRead(t *testing.T
 	stranger := w.user("stranger")
 	if code, _ := get(stranger, "A", "A", hub); code != http.StatusNotFound {
 		t.Errorf("a stranger acting for the hub: %d, want 404", code)
+	}
+}
+
+// A conversation somebody already holds is not "waiting for an attendant": the engine row is only rewritten by the engine's own triggers, so the read
+// model reports the conversation's real owner (state assigned, no next attempt) and keeps what the engine recorded in state_recorded.
+func TestConversationRoutingViewReportsAHeldConversationAsAssigned(t *testing.T) {
+	w := newWorld(t)
+	authz := tenancyapplication.NewAuthorizationService(tenancyadapters.NewPostgresMembershipRepository(w.app), tenancyadapters.NewPostgresTenantRepository(w.app))
+	tenantSession := tenancyadapters.AuthorizationMiddleware(w.app, authz)
+	h := sectorsadapters.NewHandler(w.app, nil)
+	mux := http.NewServeMux()
+	mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/routing", tenancyadapters.Delegable("conversation.read", tenantSession(http.HandlerFunc(h.GetConversationRouting))))
+	member := w.tenantMember("A", "tenant_agent", "active")
+	get := func() map[string]any {
+		req := httptest.NewRequest("GET", "/api/v1/tenants/"+w.tenant["A"].String()+"/inbox/conversations/"+w.conv["A"].String()+"/routing", nil)
+		req = req.WithContext(authn.WithPrincipal(req.Context(), &authn.Principal{UserID: member}))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("routing: %d %s", rec.Code, rec.Body.String())
+		}
+		var m map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	engine := func() map[string]any { e, _ := get()["engine"].(map[string]any); return e }
+
+	w.exec(`INSERT INTO routing_engine_state (tenant_id, conversation_id, state, queue_id, origin_queue_id) VALUES ($1,$2,'manual_required',$3,$3)`, w.tenant["A"], w.conv["A"], w.queue1["A"])
+	w.exec(`UPDATE conversations SET assigned_to_user_id = NULL, status = 'open' WHERE id = $1`, w.conv["A"])
+	if e := engine(); e["state"] != "manual_required" {
+		t.Fatalf("nobody holds it: the engine's state is reported as is, got %v", e)
+	}
+	w.exec(`UPDATE conversations SET assigned_to_user_id = $2, assigned_at = now() WHERE id = $1`, w.conv["A"], member)
+	e := engine()
+	if e["state"] != "assigned" || e["state_recorded"] != "manual_required" {
+		t.Fatalf("held by a person: state must be assigned (recorded manual_required), got %v", e)
+	}
+	if _, has := e["next_attempt_at"]; has {
+		t.Errorf("a held conversation has no pending attempt: %v", e)
+	}
+	if _, has := e["waiting_seconds"]; has {
+		t.Errorf("a held conversation is not waiting: %v", e)
 	}
 }
