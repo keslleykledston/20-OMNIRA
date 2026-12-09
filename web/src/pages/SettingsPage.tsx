@@ -13,6 +13,7 @@ import { useAccess } from '../lib/useAccess'
 import AIIntegrationCard from '../components/settings/AIIntegrationCard'
 import AIBudgetCard from '../components/settings/AIBudgetCard'
 import ProtocolPrefixCard from '../components/settings/ProtocolPrefixCard'
+import RetentionCard from '../components/settings/RetentionCard'
 import { SettingsTabs } from '../components/settings/SettingsTabs'
 
 // "30 min", "2 h", "3 d": the same compact units the conversation list uses.
@@ -204,6 +205,11 @@ export default function SettingsPage() {
         {accessReady && canManage && (
           <div className="mt-6">
             <AIBudgetCard />
+          </div>
+        )}
+        {accessReady && canManage && (
+          <div className="mt-6">
+            <RetentionCard />
           </div>
         )}
       </div>
