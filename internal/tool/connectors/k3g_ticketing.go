@@ -9,9 +9,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // K3GTicketingConnector talks to K3G's ticket/service-desk namespace
@@ -426,3 +428,75 @@ func bodyErr(status int, msg string) error {
 	}
 	return fmt.Errorf("status %d: %s", status, msg)
 }
+
+// K3GNoteMaxRunes bounds the text of a note sent to the CRM. The contract documents no limit; this is OMNIRA's own, chosen well under any
+// body limit, so a pasted conversation cannot become one giant follow-up.
+const K3GNoteMaxRunes = 8000
+
+var k3gTicketIDPattern = regexp.MustCompile(`^[0-9A-Za-z._-]{1,64}$`)
+
+// ValidateTicketNote is the check made BEFORE any request (and by the application, before it records an attempt): the text is trimmed, must not be
+// empty, must be valid UTF-8 without control characters other than line breaks and tabs, and has at most K3GNoteMaxRunes characters.
+func ValidateTicketNote(content string) (string, error) {
+	c := strings.TrimSpace(content)
+	if c == "" {
+		return "", &TicketingError{Code: TicketingValidationError, Message: "the note is empty"}
+	}
+	if !utf8.ValidString(c) {
+		return "", &TicketingError{Code: TicketingValidationError, Message: "the note is not valid text"}
+	}
+	for _, r := range c {
+		if r < 0x20 && r != '\n' && r != '\r' && r != '\t' || r == 0x7f {
+			return "", &TicketingError{Code: TicketingValidationError, Message: "the note has control characters"}
+		}
+	}
+	if utf8.RuneCountInString(c) > K3GNoteMaxRunes {
+		return "", &TicketingError{Code: TicketingValidationError, Message: fmt.Sprintf("the note is longer than %d characters", K3GNoteMaxRunes)}
+	}
+	return c, nil
+}
+
+// k3gNoteResponse is the documented success answer of POST /api/support/tickets/{id}/timeline (CRM team's contract, CRM-TICKET-ANEXOS-API.md):
+// {"ok":true,"followup":{"id","eventId","content","attachments":[],"source":"crm"},"source":"crm"}.
+type k3gNoteResponse struct {
+	OK       bool `json:"ok"`
+	Followup struct {
+		ID      string `json:"id"`
+		EventID string `json:"eventId"`
+	} `json:"followup"`
+}
+
+// AddTicketNote implements TicketNoter on POST /api/support/tickets/{id}/timeline, body {"content": "...", "isPrivate": bool}. Exactly one HTTP
+// attempt (the provider documents no idempotency: a repeat could post the same note twice). Any outcome that does not prove the note was NOT written
+// (transport error, timeout, 5xx, 429, a 2xx that is not the documented answer) is TicketingWriteOutcomeUnknown. Attachments are NOT sent here.
+func (c *K3GTicketingConnector) AddTicketNote(ctx context.Context, externalTicketID string, content string, private bool) (*TicketNoteResult, error) {
+	if !k3gTicketIDPattern.MatchString(externalTicketID) {
+		return nil, &TicketingError{Code: TicketingValidationError, Message: "externalTicketID is required and must be a plain identifier"}
+	}
+	text, err := ValidateTicketNote(content)
+	if err != nil {
+		return nil, err
+	}
+	body, err := c.doOnce(ctx, http.MethodPost, "/api/support/tickets/"+url.PathEscape(externalTicketID)+"/timeline",
+		map[string]any{"content": text, "isPrivate": private}, true)
+	if err != nil {
+		return nil, err
+	}
+	var resp k3gNoteResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, &TicketingError{Code: TicketingWriteOutcomeUnknown, Message: "malformed note response on a successful status", Err: err}
+	}
+	if !resp.OK {
+		return nil, &TicketingError{Code: TicketingWriteOutcomeUnknown, Message: "provider returned ok=false for a 2xx note response"}
+	}
+	id := strings.TrimSpace(resp.Followup.ID)
+	if id == "" {
+		id = strings.TrimSpace(resp.Followup.EventID)
+	}
+	if id == "" || len(id) > 128 {
+		return nil, &TicketingError{Code: TicketingWriteOutcomeUnknown, Message: "successful note response is missing a usable followup id"}
+	}
+	return &TicketNoteResult{ExternalTicketID: externalTicketID, FollowupID: id}, nil
+}
+
+var _ TicketNoter = (*K3GTicketingConnector)(nil)
