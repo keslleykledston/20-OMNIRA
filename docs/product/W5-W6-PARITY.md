@@ -140,3 +140,53 @@ espera, por operação; a lista agregada voltou sem o Hub, ver "Todas as operaç
 
 Links ativos (`/inbox?instancia=`, `/inbox?…&hub=`, `/inbox?conversation_id=`) já caem no Workspace; `/hub` → `/inbox` fica. O Go não gera
 link de UI para o inbox do Hub (grep em `internal/`).
+
+## Transição segura do inbox legado (branch `simp/legacy-inbox-transition`, 2026-12-09)
+Nada foi removido. Entrou: contador de uso, chave de desligamento reversível e aviso no lugar da lista. Estado: IMPLEMENTED + UNIT/POSTGRES VERIFIED
+(testes abaixo); sem E2E de navegador, sem produção, NOT DEPLOYED.
+
+**Contador:** `omnira_hub_legacy_inbox_requests_total{route}` em `/metrics` da API (rotas fechadas: `list`, `list_probe`, `open`, `claim`, `reply`,
+`channel`, `attachment_upload`, `attachment_remove`, `transfer_candidates`, `transfer`, `events`; sem id, empresa, hub ou pessoa). Conta depois da
+autenticação, também as recusadas com a chave em `false`. `list_probe` é a leitura de `GET /hubs/{h}/inbox` que o próprio Workspace faz
+(`limit=1` sem filtro, ou `include=company_counts`) para descobrir as instâncias da pessoa: é contada à parte e **nunca** é bloqueada; ver uso zero
+do legado = todas as rotas acima com `increase(...[7d]) == 0`, exceto `list_probe`.
+**Chave:** `OMNIRA_HUB_LEGACY_INBOX_ENABLED` (padrão `true` = igual a antes; só o texto `false` desliga). Desligada: as rotas por item e `/hubs/{h}/events`
+respondem 410 (`{"error":"legacy_inbox_disabled","message":…,"workspace_path":"/inbox"}`) sem abrir sessão de banco; `GET /hubs` anuncia
+`legacy_inbox_enabled:false` e `ConversationsEntry` mostra "Seu acesso a esta empresa não inclui atendimento completo. Peça ao administrador na tela de
+Acessos." no lugar de `HubInboxPage` (só o caso de instância pelo Hub sem `full_context`; o resto do Workspace não muda). Ligar de volta = `true` + recriar a API.
+
+### Equivalência legado → Workspace (teste real que a comprova)
+| Operação legada | Substituto no Workspace (modo delegado, `X-Omnira-Acting-As: hub:<id>`) | Prova (Postgres real, salvo indicação) |
+|---|---|---|
+| Listar `GET /hubs/{h}/inbox` | `GET /tenants/{t}/inbox/conversations` + `GET /me/operations?include=waiting,limited`; "Todas as operações" por fan-out | `legacy_transition_integration_test.go` `TestLegacyGrantsMoveToTheWorkspaceWithExactlyTheLegacyCapability` ("ler: list, open and read…", "what it must not see…"); `serving_reads_integration_test.go` `TestDelegatedPilotRoutesThroughTheRealHandlers`; `workspace_aggregate_integration_test.go` `TestWorkspaceAggregateShowsOnlyWhatEachOperationAuthorizes`; web `workspaceAggregate.test.tsx` |
+| Abrir item + mensagens | `GET …/inbox/conversations/{id}` e `…/messages` | os mesmos (`TestDelegatedPilotRoutesThroughTheRealHandlers` "the five routes answer"); contato interno: `TestADelegateWithoutContactKeysNeverSeesInternalContacts` |
+| Assumir `POST …/claim` | `POST …/inbox/conversations/{id}/assign` | `serving_writes_integration_test.go` `TestDelegatedClaimAndReplyThroughTheInstanceRoutes`; `legacy_transition…` ("responder: claim, reply, hand over…") |
+| Responder `POST …/messages` | `POST …/messages` da conversa | idem; idempotência no mesmo subteste de `serving_writes` |
+| Candidatos `GET …/transfer-candidates` | `GET …/inbox/conversations/{id}/transfer-candidates` | `serving_transfer_notes_integration_test.go` `TestDelegatedTransferAndReleaseThroughTheInstanceRoutes` ("only the holder asks for the directory…") |
+| Transferir / devolver à fila `POST …/transfer` | `POST …/transfer` e `…/release` da conversa | mesmo teste ("handing over…", "giving back…", "the walls…", "revoked meanwhile") |
+| Mídia (enviar/remover anexo, canal) | `POST|DELETE …/attachments` da conversa; mídia recebida por `…/media` (`media.read`) | `serving_media_integration_test.go` `TestAHubAgentSendsAFileThroughTheInstanceRoutes` (legado: `…ThroughTheHubsOwnRoutes`); `serving_reads_integration_test.go` `TestDelegatedContactAndMediaReadsFollowTheirDomain` |
+| Acesso cruzado / revogação (todas) | idem, em cada rota | `serving_integration_test.go` `TestDelegatedServingThroughTheRealMiddleware`, `TestDelegatedAccessIsEvaluatedLiveAtEveryLink`; jornadas Playwright reais J19 e J20 (`web/e2e-journeys/journeys.spec.ts`); J07 (duas operações no painel) |
+| Chave desligada / contador | — | `internal/hub/adapters/legacy_inbox_test.go` (410 JSON, passa quando ligada, sonda do Workspace preservada, rótulos fechados); `config_test.go` `TestHubLegacyInboxDefaultsOnAndOnlyFalseTurnsItOff`; Vitest `ConversationsTabs.test.tsx` ("legacy Hub inbox switch"), `HubAccessPage.test.tsx` |
+
+**Lacunas (honestas):**
+- NÃO COBERTO: corrida de transferência/assumir **pelo caminho delegado** (o legado tem `TestHubTransfer_RacesAreResolvedByTheLocks`; os dois caminhos chamam o
+  mesmo `replying.Service`, então a trava é a mesma, mas não há teste que a exercite pelas rotas do Workspace).
+- NÃO COBERTO: "tela velha" (`expected_tenant_id` errado → 409) não existe no Workspace (contexto fixo numa instância: `TestTheDelegatedContextIsPinnedToOneInstance`); é equivalência por desenho, não por teste idêntico.
+- NÃO COBERTO: navegador real com a chave em `false` (só Vitest e Go de handler); e E2E real do anexo pelo legado vs Workspace (só Go).
+- Grant só com `conversation.read` mostra o nome vazio (item 4 acima do plano); aceito ou o administrador libera `contact.read`.
+- O contador é por processo (reinicia com a API) e não separa o legado do uso por `curl`; leia como "houve chamada".
+
+### Quem precisa de confirmação administrativa
+A tela de Acessos (`HubAccessPage`, aba Agentes) já mostra, na célula de cada pessoa × instância, a nota amarela "Revisar: acesso antigo, mantido só com o
+que já fazia (…). Não liberado: …" com "Manter como está" (auditado) e "Liberar o modo completo"; e, no cabeçalho da instância, o aviso quando o teto do
+contrato não tem `conversation.read` (`ceiling_missing`). Esta fatia só acrescentou à nota uma linha dizendo o que acontece com a chave: ligada, "se o
+inbox legado for desligado, esta pessoa atenderá só pelo que está liberado acima"; desligada, "o inbox legado está desligado: atende só pelo que está
+liberado". Quem **não** é marcado e fica sem chave nenhuma (teto sem `conversation.read`, ou grant do `hubctl grant add` sem `serving grant`) não tem nota na célula:
+a contagem fica em `docs/ops/HUB-GRANTS-PROD-COUNT.sql` (medida 1, `teto_do_contrato_sem_conversation_read`; rodar em produção, só leitura).
+
+### Procedimento de transição (5 passos; a remoção do código fica fora desta missão)
+1. **Contar:** rodar `docs/ops/HUB-GRANTS-PROD-COUNT.sql` e acompanhar `omnira_hub_legacy_inbox_requests_total` (todas as rotas menos `list_probe`) por uma semana útil.
+2. **Revisar:** o administrador responde às notas na tela de Acessos e o dono decide os contratos sem `conversation.read` (`hubctl serving ceiling`) e os grants do `hubctl` sem chave.
+3. **Desligar em homologação:** `OMNIRA_HUB_LEGACY_INBOX_ENABLED=false` só na API de homologação; conferir 410 nas rotas e o aviso na tela, `list_probe` seguindo normal.
+4. **Pilotar:** uma semana com agentes reais atendendo só pelo Workspace; qualquer incremento do contador com a chave em `false` é cliente ainda dependente; reverter = `true` + recriar a API.
+5. **Remover só depois** (passos 3–4 do plano acima), com ordem do dono e o gate completo; nada disso foi feito aqui.
