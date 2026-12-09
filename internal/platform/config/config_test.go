@@ -126,19 +126,8 @@ func TestValidateOIDCConfig(t *testing.T) {
 
 // Codex review round 2 (HIGH): OMNIRA_CRM_ALLOW_HTTP sends a tenant's CRM token over plain http; staging/production refuse to start with it.
 func TestValidateRefusesCRMAllowHTTPOutsideDevelopment(t *testing.T) {
-	base := Config{
-		Env:              "production",
-		DatabaseURL:      "postgres://test",
-		CredentialsKey:   make([]byte, 32),
-		AuthMode:         "oidc",
-		AuthIssuer:       "https://idp.example.com",
-		AuthAudience:     "omnira",
-		AuthClientID:     "client-id",
-		AuthClientSecret: "runtime-secret",
-		AuthRedirectURL:  "https://app.example.com/api/v1/auth/oidc/callback",
-		AuthPostLoginURL: "/login?oidc=complete",
-		AuthCookieSecure: true,
-	}
+	// Start from a complete, valid production config so the ONLY problem is the CRM http switch (the old partial base failed on unrelated variables).
+	base := *validProduction()
 	t.Setenv("OMNIRA_CRM_ALLOW_HTTP", "true")
 	for _, env := range []string{"production", "staging"} {
 		c := base
