@@ -614,8 +614,8 @@ func (c *Config) productionProblems() []string {
 		add("%s", c.credentialsKeyErr.Error())
 	case len(c.CredentialsKey) != 32:
 		add("OMNIRA_CREDENTIALS_KEY deve decodificar para 32 bytes (AES-256, ADR-0009)")
-	case allSameByte(c.CredentialsKey):
-		add("OMNIRA_CREDENTIALS_KEY é trivial (todos os bytes iguais); gere com: head -c 32 /dev/urandom | base64")
+	case weakKey(c.CredentialsKey):
+		add("OMNIRA_CREDENTIALS_KEY é previsível (bytes repetidos, sequência ou pouca variedade); gere com: head -c 32 /dev/urandom | base64")
 	case sha256Hex(c.CredentialsKey) == publishedCredentialsKeySHA256:
 		add("OMNIRA_CREDENTIALS_KEY é a chave publicada no histórico do Git (compose do lab); use outra chave e siga o plano de rotação")
 	}
@@ -624,6 +624,8 @@ func (c *Config) productionProblems() []string {
 			add("OMNIRA_SESSION_CTX_KEY deve ser hexadecimal (scripts/session-ctx.sh gen-key)")
 		} else if len(b) < 32 {
 			add("OMNIRA_SESSION_CTX_KEY deve ter pelo menos 32 bytes (64 caracteres hex)")
+		} else if weakKey(b) {
+			add("OMNIRA_SESSION_CTX_KEY é previsível (bytes repetidos, sequência ou pouca variedade); gere com: scripts/session-ctx.sh gen-key")
 		}
 	}
 	if !c.SessionCtxRequireEnforce {
@@ -675,13 +677,30 @@ func (c *Config) productionProblems() []string {
 	return p
 }
 
-func allSameByte(b []byte) bool {
-	for _, x := range b {
-		if x != b[0] {
-			return false
+// weakKey: a key someone typed or a test fixture, not random bytes. All bytes equal (zeros, "c5c5..."), any repeating block up to half the
+// length ("0123456789abcdef" x4, a 16-byte key written twice), or fewer than 16 distinct byte values (32 random bytes have ~30).
+// Used for both OMNIRA_CREDENTIALS_KEY (AES-256-GCM) and OMNIRA_SESSION_CTX_KEY (HMAC of the session context).
+func weakKey(b []byte) bool {
+	if len(b) == 0 {
+		return true
+	}
+	for period := 1; period <= len(b)/2; period++ {
+		repeating := true
+		for i := period; i < len(b); i++ {
+			if b[i] != b[i-period] {
+				repeating = false
+				break
+			}
+		}
+		if repeating {
+			return true
 		}
 	}
-	return len(b) > 0
+	distinct := map[byte]struct{}{}
+	for _, x := range b {
+		distinct[x] = struct{}{}
+	}
+	return len(distinct) < 16
 }
 
 func sha256Hex(b []byte) string {

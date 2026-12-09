@@ -1,16 +1,41 @@
 package config
 
 import (
+	"bufio"
 	"encoding/base64"
+	"os"
 	"strings"
 	"testing"
 )
+
+// envExampleValue reads a key of the repository's .env.example (the template people copy).
+func envExampleValue(key string) string {
+	f, err := os.Open("../../../.env.example")
+	if err != nil {
+		panic(err)
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		if v, ok := strings.CutPrefix(sc.Text(), key+"="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// errFromExample loads .env.example's OMNIRA_CREDENTIALS_KEY the way Load does.
+func errFromExample() error {
+	os.Setenv("OMNIRA_CREDENTIALS_KEY", envExampleValue("OMNIRA_CREDENTIALS_KEY"))
+	defer os.Unsetenv("OMNIRA_CREDENTIALS_KEY")
+	return Load().credentialsKeyErr
+}
 
 // Secrets used only to build test configurations. None of them is a real key.
 const (
 	testClientSecret = "kc-client-secret-for-tests-0123456789"
 	testDBPassword   = "app-db-password-for-tests"
-	testSessionKey   = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+	testSessionKey   = "3f9a0c71e84b26d5a1c7f03e9b6d2847c51ea093f6b8d2e4170c9a5b3e8f6d12"
 )
 
 func testCredentialsKey() []byte {
@@ -94,6 +119,21 @@ func TestProductionRefusals(t *testing.T) {
 		{"session ctx key missing", func(c *Config) { c.SessionCtxKey = "" }, "OMNIRA_SESSION_CTX_KEY"},
 		{"session ctx key not hex", func(c *Config) { c.SessionCtxKey = strings.Repeat("zz", 32) }, "OMNIRA_SESSION_CTX_KEY"},
 		{"session ctx key too short", func(c *Config) { c.SessionCtxKey = "a1b2c3d4" }, "OMNIRA_SESSION_CTX_KEY"},
+		{"session ctx key all zero", func(c *Config) { c.SessionCtxKey = strings.Repeat("0", 64) }, "OMNIRA_SESSION_CTX_KEY"},
+		{"session ctx key of the e2e scripts (repeated byte)", func(c *Config) { c.SessionCtxKey = strings.Repeat("c5", 32) }, "OMNIRA_SESSION_CTX_KEY"},
+		{"session ctx key repeating sequence", func(c *Config) { c.SessionCtxKey = strings.Repeat("0123456789abcdef", 4) }, "OMNIRA_SESSION_CTX_KEY"},
+		{"session ctx key repeating half", func(c *Config) { c.SessionCtxKey = strings.Repeat("a1b2c3d4e5f60718293a4b5c6d7e8f90", 2) }, "OMNIRA_SESSION_CTX_KEY"},
+		{"session ctx key placeholder of .env.example", func(c *Config) { c.SessionCtxKey = envExampleValue("OMNIRA_SESSION_CTX_KEY") }, "OMNIRA_SESSION_CTX_KEY"},
+		{"credentials key repeating sequence", func(c *Config) {
+			k := make([]byte, 32)
+			for i := range k {
+				k[i] = byte(i % 4)
+			}
+			c.CredentialsKey = k
+		}, "OMNIRA_CREDENTIALS_KEY"},
+		{"credentials key placeholder of .env.example", func(c *Config) {
+			c.CredentialsKey, c.credentialsKeyErr = nil, errFromExample()
+		}, "OMNIRA_CREDENTIALS_KEY"},
 		{"session ctx enforcement off", func(c *Config) { c.SessionCtxRequireEnforce = false }, "OMNIRA_SESSION_CTX_REQUIRE_ENFORCE"},
 		{"cookie without Secure", func(c *Config) { c.AuthCookieSecure = false }, "OMNIRA_AUTH_COOKIE_SECURE"},
 		{"origin check off", func(c *Config) { c.OriginCheck = false }, "OMNIRA_ORIGIN_CHECK"},

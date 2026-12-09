@@ -61,6 +61,7 @@ import (
 
 func main() {
 	checkConfig := flag.Bool("check-config", false, "validate the configuration from the environment and exit (0 = would start); connects to nothing")
+	checkDB := flag.Bool("check-db", false, "validate the configuration, connect with OMNIRA_DATABASE_URL and refuse a superuser/BYPASSRLS role, then exit (deploy preflight)")
 	flag.Parse()
 
 	cfg := config.Load()
@@ -69,6 +70,21 @@ func main() {
 	}
 	if *checkConfig {
 		log.Printf("config OK: OMNIRA_ENV=%s OMNIRA_AUTH_MODE=%s", cfg.Env, cfg.AuthMode)
+		return
+	}
+	if *checkDB {
+		// fail closed, and OMNIRA_ALLOW_PRIVILEGED_DB does not apply here: the preflight answers "is this the application role?"
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+		if err == nil {
+			err = platformdb.RequireUnprivilegedRole(ctx, pool)
+			pool.Close()
+		}
+		cancel()
+		if err != nil {
+			log.Fatalf("database role check failed: %v", err)
+		}
+		log.Printf("database role OK: not superuser, no BYPASSRLS (OMNIRA_ENV=%s)", cfg.Env)
 		return
 	}
 
