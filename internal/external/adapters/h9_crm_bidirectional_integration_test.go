@@ -295,3 +295,42 @@ func TestCRMBidirKnownGapStartReusesAConversationOutsideTheInstallationsView(t *
 		t.Errorf("a job was queued: %d", n)
 	}
 }
+
+// ADR-0053 §4 says a private note is intercalated in the feed WITH its flag. The list preview (OMNIRA_API_PENDENCIAS_CRM.md §3.3) is the same
+// message seen through another door, so it must carry the same flag: a CRM that renders last_message as "the last thing said to the customer" would
+// otherwise show an internal note as if it had been sent.
+func TestCRMBidirListPreviewFlagsAPrivateNoteAsPrivate(t *testing.T) {
+	e := newEnv(t)
+	tn, _, app, conv, _ := e.writeEnv() // writeEnv leaves one inbound "oi" a minute ago
+	tok := app.Credential.Token
+	claim := e.cmd(tok, conv, "claim", "bidir-prev-claim1", "", nil)
+	if n := e.cmd(tok, conv, "notes", "bidir-prev-note01", match(claim.Doc.Control.Version), map[string]any{"text": "cliente pediu retorno amanhã"}); n.Code != http.StatusCreated {
+		t.Fatalf("note = %d %s", n.Code, n.Raw)
+	}
+	_, raw, _ := e.callExt(http.MethodGet, "/api/v1/external/conversations?status=open", tok, nil)
+	var l struct {
+		Items []struct {
+			ID          uuid.UUID `json:"id"`
+			LastMessage *struct {
+				Body    string `json:"body"`
+				Private bool   `json:"private"`
+			} `json:"last_message"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &l); err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range l.Items {
+		if it.ID != conv {
+			continue
+		}
+		if it.LastMessage == nil || it.LastMessage.Body != "cliente pediu retorno amanhã" {
+			t.Fatalf("preview = %+v, want the note", it.LastMessage)
+		}
+		if !it.LastMessage.Private {
+			t.Errorf("the preview shows an internal note without saying it is private: %s", raw)
+		}
+		return
+	}
+	t.Fatalf("conversation %s (tenant %s) not listed: %s", conv, tn, raw)
+}
