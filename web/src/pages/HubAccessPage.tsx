@@ -138,7 +138,7 @@ export default function HubAccessPage() {
         {overview.isLoading && <LoadingState message="Carregando acessos…" />}
         {overview.isError && !isUnauthorized(overview.error) && <ErrorState message={describeHubAccessError(overview.error)} action={{ label: 'Tentar novamente', onClick: () => void overview.refetch() }} />}
         {data && tab === 'agents' && (
-          <AgentsTab data={data} busy={setAccess.isPending || setManage.isPending || keepReviewed.isPending} adding={invite.isPending}
+          <AgentsTab legacyOff={hub?.legacy_inbox_enabled === false} data={data} busy={setAccess.isPending || setManage.isPending || keepReviewed.isPending} adding={invite.isPending}
             onSet={(user, tenant, mode) => setAccess.mutate({ user, tenant, mode })}
             onKeep={(user, tenant) => keepReviewed.mutate({ user, tenant })}
             onManage={(user, tenant, can) => setManage.mutate({ user, tenant, can })}
@@ -285,10 +285,11 @@ export function queueScopeText(i: AccessInstance): string {
 }
 
 // A grant marked by migration 000226: what it can do now, what it did not get, and the two answers.
-function ReviewNote({ grant, name, busy, onKeep, onApply }: { grant: AccessGrant; name: string; busy: boolean; onKeep: () => void; onApply: () => void }) {
+function ReviewNote({ grant, name, busy, legacyOff, onKeep, onApply }: { grant: AccessGrant; name: string; busy: boolean; legacyOff?: boolean; onKeep: () => void; onApply: () => void }) {
   return (
     <div role="status" className="mt-1 rounded-control border border-status-warning-border bg-status-warning-soft px-2 py-1 text-xs text-status-warning" aria-label={`Revisão pendente — ${name}`}>
       <p>Revisar: acesso antigo, mantido só com o que já fazia ({servingKeyLabels(grant.keys) || 'nada no Workspace'}). Não liberado: {servingKeyLabels(grant.review_withheld)}.</p>
+      <p>{legacyOff ? 'O inbox legado do Hub está desligado: esta pessoa atende só pelo que está liberado acima.' : 'Se o inbox legado do Hub for desligado, esta pessoa atenderá só pelo que está liberado acima.'}</p>
       <div className="mt-1 flex flex-wrap gap-2">
         <button type="button" disabled={busy} onClick={onKeep} className="font-medium underline-offset-2 hover:underline">Manter como está</button>
         <button type="button" disabled={busy} onClick={onApply} className="font-medium underline-offset-2 hover:underline">Liberar o modo completo</button>
@@ -297,8 +298,8 @@ function ReviewNote({ grant, name, busy, onKeep, onApply }: { grant: AccessGrant
   );
 }
 
-function AgentsTab({ data, busy, adding, onSet, onKeep, onManage, onInvite, onCancelInvite, onRemove, onOpen }: {
-  data: AccessOverview; busy: boolean; adding: boolean;
+function AgentsTab({ data, busy, adding, legacyOff, onSet, onKeep, onManage, onInvite, onCancelInvite, onRemove, onOpen }: {
+  data: AccessOverview; busy: boolean; adding: boolean; legacyOff?: boolean;
   onSet: (user: string, tenant: string, mode: AccessMode) => void;
   onKeep: (user: string, tenant: string) => void;
   onManage: (user: string, tenant: string, can: boolean) => void;
@@ -371,7 +372,7 @@ function AgentsTab({ data, busy, adding, onSet, onKeep, onManage, onInvite, onCa
                           {(() => {
                             const g = grantOf.get(i.tenant_id);
                             return g?.review_pending && !locked ? (
-                              <ReviewNote grant={g} name={`${a.email || a.name} em ${i.name}`} busy={busy}
+                              <ReviewNote grant={g} name={`${a.email || a.name} em ${i.name}`} busy={busy} legacyOff={legacyOff}
                                 onKeep={() => onKeep(a.user_id, i.tenant_id)} onApply={() => onSet(a.user_id, i.tenant_id, g.mode)} />
                             ) : null;
                           })()}
