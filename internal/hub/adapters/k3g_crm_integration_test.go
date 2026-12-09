@@ -54,6 +54,12 @@ type fakeK3G struct {
 	creates []map[string]any
 	lists   []string
 	auths   []string
+	paths   []string // method + path of every request, in arrival order (a read of one ticket is "GET /api/support/tickets/<id>")
+
+	// gate runs before a request is handled, outside the lock (set it before any request is made): lets a test widen a race or slow the CRM.
+	gate func()
+	// echoAuth: an unavailable CRM answers with the Authorization header it received in the body (a provider that echoes what it was sent).
+	echoAuth bool
 }
 
 func newFakeK3G(t *testing.T) *fakeK3G {
@@ -61,11 +67,18 @@ func newFakeK3G(t *testing.T) *fakeK3G {
 	f := &fakeK3G{nextID: 30000, status: map[string]int{}, company: map[string]string{}}
 	label := map[int]string{1: "Novo", 2: "Em atendimento", 3: "Planejado", 4: "Pendente", 5: "Resolvido", 6: "Encerrado"}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if f.gate != nil {
+			f.gate()
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.auths = append(f.auths, r.Header.Get("Authorization"))
+		f.paths = append(f.paths, r.Method+" "+r.URL.Path)
 		if f.down {
 			rw.WriteHeader(http.StatusServiceUnavailable)
+			if f.echoAuth {
+				_, _ = rw.Write([]byte(`{"error":"unavailable for ` + r.Header.Get("Authorization") + `"}`))
+			}
 			return
 		}
 		ticket := func(id string) map[string]any {
@@ -119,6 +132,19 @@ func newFakeK3G(t *testing.T) *fakeK3G {
 	}))
 	t.Cleanup(f.srv.Close)
 	return f
+}
+
+// reads counts the GETs of one ticket.
+func (f *fakeK3G) reads(external string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, p := range f.paths {
+		if p == "GET /api/support/tickets/"+external {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *fakeK3G) createCount() int {

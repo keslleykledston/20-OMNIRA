@@ -18,16 +18,27 @@ var (
 	_ ports.StatusEventRecorder = (*LocalTicketStore)(nil)
 )
 
-// DueLinkedTickets runs in a PLATFORM session (it lists every tenant): ids only, nothing else leaves this query.
+// pollLease is how long a claimed ticket is kept away from other poller instances. A claim that is never finished (the instance died) is due again
+// when the lease runs out; a finished read clears it (TouchSynced) and a failed one replaces it with the backoff (MarkPollFailed / BackOffTickets).
+const pollLease = 10 * time.Minute
+
+// DueLinkedTickets runs in a PLATFORM session (it lists every tenant): ids only, nothing else leaves this query. It also CLAIMS what it returns:
+// the rows are chosen FOR UPDATE SKIP LOCKED and their next attempt is pushed pollLease ahead in the same statement, so two instances of the poller
+// (two workers, an overlapping restart) never get the same ticket: each ticket is read once and records one status event.
 func (s *LocalTicketStore) DueLinkedTickets(ctx context.Context, closedCodes []string, minAge time.Duration, limit int) ([]ports.DueLinkedTicket, error) {
 	rows, err := platformdb.QuerierFromContext(ctx, s.pool).Query(ctx, `
-		SELECT tenant_id, id FROM tickets
-		WHERE external_ticket_id IS NOT NULL AND provider IS NOT NULL
-		  AND status IN ('open', 'in_progress', 'waiting')
-		  AND NOT (COALESCE(external_status, '') = ANY($1))
-		  AND (last_synced_at IS NULL OR last_synced_at < now() - make_interval(secs => $2))
-		  AND (external_poll_next_at IS NULL OR external_poll_next_at <= now())
-		ORDER BY COALESCE(external_poll_next_at, last_synced_at) NULLS FIRST, id LIMIT $3`, closedCodes, minAge.Seconds(), limit)
+		WITH due AS (
+		  SELECT id FROM tickets
+		  WHERE external_ticket_id IS NOT NULL AND provider IS NOT NULL
+		    AND status IN ('open', 'in_progress', 'waiting')
+		    AND NOT (COALESCE(external_status, '') = ANY($1))
+		    AND (last_synced_at IS NULL OR last_synced_at < now() - make_interval(secs => $2))
+		    AND (external_poll_next_at IS NULL OR external_poll_next_at <= now())
+		  ORDER BY COALESCE(external_poll_next_at, last_synced_at) NULLS FIRST, id LIMIT $3
+		  FOR UPDATE SKIP LOCKED)
+		UPDATE tickets t SET external_poll_next_at = now() + make_interval(secs => $4)
+		FROM due WHERE t.id = due.id
+		RETURNING t.tenant_id, t.id`, closedCodes, minAge.Seconds(), limit, pollLease.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("tickets: due linked tickets: %w", err)
 	}
@@ -99,9 +110,12 @@ func (s *LocalTicketStore) RecordExternalStatusChange(ctx context.Context, t *do
 	if toLabel != "" {
 		label = &toLabel
 	}
+	// The same move seen by two readers (the poller and an agent's refresh, a retried write) is one event: the newest event of the ticket already says
+	// "to toStatus" (a real reopening and resolving again records the moves in between, so it is never swallowed).
 	_, err = platformdb.QuerierFromContext(ctx, s.pool).Exec(ctx, `
 		INSERT INTO ticket_external_status_events (tenant_id, ticket_id, conversation_id, provider, external_ticket_id, from_status, to_status, to_status_label, source, observed_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		SELECT $1::uuid, $2::uuid, $3::uuid, $4::text, $5::text, $6::text, $7::text, $8::text, $9::text, $10::timestamptz
+		WHERE COALESCE((SELECT to_status FROM ticket_external_status_events WHERE tenant_id = $1 AND ticket_id = $2 ORDER BY observed_at DESC, id DESC LIMIT 1), '') <> $7::text`,
 		tenantID, t.ID, t.ConversationID, *t.Provider, *t.ExternalTicketID, t.ExternalStatus, toStatus, label, source, at)
 	if err != nil {
 		return fmt.Errorf("tickets: record status change: %w", err)
