@@ -479,3 +479,53 @@ func TestRetentionErasureUsesThePolicyCurrentUnderTheLock(t *testing.T) {
 		t.Fatal("the session was erased with a stale cutoff")
 	}
 }
+
+// Codex review round 4: a proposal that starts to execute while an erasure batch selects its session must keep the session (and the record needed to
+// reconcile an uncertain write): the transition takes a share lock on the session, which the erasure skips.
+func TestRetentionErasureSkipsASessionWhoseProposalIsStartingToExecute(t *testing.T) {
+	w := newWorld(t)
+	admin := w.tenantMember("A", "tenant_admin", "active")
+	w.exec(`INSERT INTO tenant_retention_policies (tenant_id, enforcement_enabled) VALUES ($1, true)`, w.tenant["A"])
+	sess := uuid.New()
+	w.exec(`INSERT INTO copilot_sessions (id, tenant_id, user_id, conversation_id, created_at, updated_at) VALUES ($1,$2,$3,$4, now() - interval '200 days', now() - interval '200 days')`,
+		sess, w.tenant["A"], admin, w.conv["A"])
+	prop := uuid.New()
+	w.exec(`INSERT INTO copilot_proposals (id, tenant_id, user_id, session_id, kind, state, payload_hash, expires_at) VALUES ($1,$2,$3,$4,'ticket_followup','proposed',repeat('a',64), now() + interval '1 hour')`,
+		prop, w.tenant["A"], admin, sess)
+
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- platformdb.WithTenantSession(w.ctx, w.app, admin, false, func(c context.Context) error {
+			q := platformdb.QuerierFromContext(c, w.app)
+			if _, err := q.Exec(c, `UPDATE copilot_proposals SET state = 'executing' WHERE id = $1`, prop); err != nil {
+				return err
+			}
+			close(started)
+			<-release // the execution's transaction is still open when the erasure selects
+			return nil
+		})
+	}()
+	<-started
+	var once sync.Once
+	releaseExec := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(releaseExec)
+
+	var raw string
+	err := platformdb.WithTenantSession(w.ctx, w.app, admin, false, func(c context.Context) error {
+		q := platformdb.QuerierFromContext(c, w.app)
+		return q.QueryRow(c, `SELECT retention_copilot_purge($1, now() - interval '90 days', 200)::text`, w.tenant["A"]).Scan(&raw)
+	})
+	if err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+	if !strings.Contains(raw, `"sessions": 0`) {
+		t.Fatalf("the session whose proposal is starting to execute must be skipped: %s", raw)
+	}
+	releaseExec()
+	if err := <-done; err != nil {
+		t.Fatalf("execution: %v", err)
+	}
+	if w.count(`SELECT count(*) FROM copilot_proposals WHERE id=$1 AND state='executing'`, prop) != 1 || w.count(`SELECT count(*) FROM copilot_sessions WHERE id=$1`, sess) != 1 {
+		t.Fatal("the executing proposal and its session must survive")
+	}
+}

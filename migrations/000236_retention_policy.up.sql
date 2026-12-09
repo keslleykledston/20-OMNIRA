@@ -179,12 +179,17 @@ BEGIN
   SELECT EXISTS (SELECT 1 FROM retention_legal_holds WHERE tenant_id = p_tenant AND released_at IS NULL AND scope = 'tenant') INTO tenant_hold;
   IF tenant_hold THEN RETURN jsonb_build_object('sessions', 0, 'messages', 0, 'proposals', 0, 'blocked_by', 'tenant_hold'); END IF;
   SELECT COALESCE(array_agg(conversation_id), '{}') INTO held FROM retention_legal_holds WHERE tenant_id = p_tenant AND released_at IS NULL AND scope = 'conversation';
+  -- Step 1: lock the candidate sessions (rows another transaction holds are skipped, never waited for). Step 2, a NEW statement with a fresh snapshot taken
+  -- AFTER the locks: drop those with a proposal being decided/executed/reconciled. A proposal moving into such a state needs a share lock on its session
+  -- (trigger copilot_proposals_guard_session), so it either committed before step 2 (and is seen) or waits for this transaction (and finds the session gone).
   SELECT COALESCE(array_agg(id), '{}') INTO ids FROM (
     SELECT cs.id FROM copilot_sessions cs
      WHERE cs.tenant_id = p_tenant AND NOT (cs.conversation_id = ANY(held))
        AND (cs.updated_at < c_copilot OR NOT EXISTS (SELECT 1 FROM memberships mb WHERE mb.tenant_id = cs.tenant_id AND mb.user_id = cs.user_id AND mb.status = 'active'))
        AND NOT EXISTS (SELECT 1 FROM copilot_proposals p WHERE p.tenant_id = cs.tenant_id AND p.session_id = cs.id AND p.state IN ('confirmed','executing','uncertain'))
      ORDER BY cs.updated_at LIMIT p_batch FOR UPDATE SKIP LOCKED) x;
+  SELECT COALESCE(array_agg(i), '{}') INTO ids FROM unnest(ids) AS i
+   WHERE NOT EXISTS (SELECT 1 FROM copilot_proposals p WHERE p.tenant_id = p_tenant AND p.session_id = i AND p.state IN ('confirmed','executing','uncertain'));
   SELECT count(*) INTO nm FROM copilot_messages WHERE tenant_id = p_tenant AND session_id = ANY(ids);
   SELECT count(*) INTO np FROM copilot_proposals WHERE tenant_id = p_tenant AND session_id = ANY(ids);
   DELETE FROM copilot_sessions WHERE tenant_id = p_tenant AND id = ANY(ids);
@@ -205,6 +210,22 @@ CREATE TRIGGER retention_legal_holds_serialize BEFORE INSERT ON retention_legal_
   FOR EACH ROW EXECUTE FUNCTION retention_hold_serialize();
 CREATE TRIGGER tenant_retention_policies_serialize BEFORE INSERT OR UPDATE ON tenant_retention_policies
   FOR EACH ROW EXECUTE FUNCTION retention_hold_serialize();
+
+-- A proposal entering a state that needs its record (confirmed/executing/uncertain) takes a share lock on its session, which the erasure's row lock
+-- conflicts with: the two cannot interleave in a way that erases a session whose proposal just started to execute. SECURITY DEFINER only so that the
+-- lock is not subject to the row policies (the caller already owns the row; nothing is read or returned).
+CREATE FUNCTION copilot_proposals_guard_session() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+  PERFORM 1 FROM copilot_sessions WHERE tenant_id = NEW.tenant_id AND id = NEW.session_id FOR SHARE;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER copilot_proposals_guard_session BEFORE UPDATE OF state ON copilot_proposals
+  FOR EACH ROW WHEN (NEW.state IN ('confirmed','executing','uncertain') AND OLD.state IS DISTINCT FROM NEW.state)
+  EXECUTE FUNCTION copilot_proposals_guard_session();
+REVOKE ALL ON FUNCTION copilot_proposals_guard_session() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION retention_report(UUID, TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ), retention_copilot_purge(UUID, TIMESTAMPTZ, INTEGER) FROM PUBLIC, omnira_app;
 GRANT EXECUTE ON FUNCTION retention_report(UUID, TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ), retention_copilot_purge(UUID, TIMESTAMPTZ, INTEGER) TO omnira_app;
