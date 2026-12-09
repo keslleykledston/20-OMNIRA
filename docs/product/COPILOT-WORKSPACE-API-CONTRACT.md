@@ -51,3 +51,13 @@ Reusar: `context-view`, `topics`, `crm/context`, `service-session`, `routing`, `
 
 ## Regras de teste do frontend
 Dados sintéticos rotulados; sem mock como implementação final; Vitest com axios mockado segue o padrão existente; validação visual em navegador via Playwright contra o stack de homologação/dev (`scripts/e2e-journeys.sh` / `docs/ops/DEV-DEVOPS.md`).
+
+
+## Apêndice — como ficou implementado (vale sobre o texto acima onde divergir)
+
+- `Proposal` usa `company_id` (string), não `company{id,name}`; `payload` é o conteúdo exato e `summary` é um TÍTULO montado pelo servidor a partir dele. `attachments` e `visibility` são opcionais (`visibility` só em follow-up).
+- `GET …/copilot/session?company_id=` devolve só as mensagens/propostas daquela empresa e ecoa `company_id`. `POST …/copilot/messages` devolve `{state, session_id, conversation_id, company_id, message, proposals, replayed}`.
+- `edit` e `confirm` respondem `{proposal}`; `cancel` responde 204. `confirm` recebe `{payload_hash, client_request_id (≥8), company_id}`. Erros: 403 `not_permitted`, 409 `context_changed|proposal_state`, 429 `rate_limited|busy`, 501 `not_enabled`, 503 `disabled|no_budget|ai_unavailable`.
+- `GET …/crm/tickets/{id}`: `capabilities.add_note|add_followup|attach|change_status` só são `true` para o **chamado ativo** do atendimento; `link` é sempre `false`; `timeline_state` = `ok|partial|unavailable`.
+- Rotas do Copiloto e do navegador de chamados **não são delegáveis**.
+- Estado `copilot/status`: `ok|disabled|unavailable` (`no_budget` aparece como 503 na pergunta).

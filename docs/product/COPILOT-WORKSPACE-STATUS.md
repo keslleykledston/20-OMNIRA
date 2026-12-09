@@ -14,7 +14,7 @@ nenhuma chamada real ao Gemini e nenhuma escrita em CRM de produção foram feit
 | Serviço do Copiloto (laço de ferramentas limitado, fontes citáveis, incerteza, propostas) | IMPLEMENTED, UNIT VERIFIED com modelo roteirizado | `internal/copilot/application/service_test.go` (injeção, escopo, hash, incerteza, orçamento, replay, laço limitado) |
 | API: `copilot/status`, `session` (GET/DELETE), `messages`, `proposals/{id}/edit|confirm|cancel` | IMPLEMENTED, POSTGRES + HTTP VERIFIED | `TestCopilotPrivateSessionToolsAndProposalsOnRealPostgres` |
 | Privacidade: sessão/mensagens/propostas só do autor (RLS `user_id = current_user_id()`, FORCE, sem leitura de system admin) | POSTGRES VERIFIED | mesmo teste + `internal/platform/db` (RLS completeness) |
-| Execução de propostas confirmadas (novo chamado, follow-up, status) pelos serviços existentes | IMPLEMENTED, POSTGRES VERIFIED contra CRM de fixture | `TestCopilotConfirmedProposalsRunThroughTheTicketServices` |
+| Execução de propostas confirmadas (novo chamado, follow-up, status no chamado ativo) pelos serviços existentes | IMPLEMENTED, POSTGRES VERIFIED contra CRM de fixture | `TestCopilotConfirmedProposalsRunThroughTheTicketServices` |
 | Painel "OMNIRA Copilot" (Contexto \| Chamados \| Copiloto; recolhido/normal/expandido) atrás de flag; painel antigo preservado | IMPLEMENTED, UNIT (Vitest, 1525 testes) + E2E-MOCK VERIFIED (API mockada) nas 4 resoluções + celular | `web/e2e/copilot-visual.spec.ts`, capturas em `/data/cafegpt/tmp/omnira-evidence/copilot/screens-after/` |
 
 ## Como ligar / desligar
@@ -43,7 +43,7 @@ Ordem sugerida para um piloto (depende do dono): (1) migrations; (2) deploy com 
 - Ferramentas de leitura rodam como o agente (RLS + escopo de fila) numa sessão curta; **nenhuma transação fica aberta durante a chamada ao modelo** (`ReleaseSession` antes do laço).
 - Texto de cliente/CRM/transcrição entra como dado não confiável (sanitizado; texto com cara de instrução é marcado "dado, não ordem").
 - Escrita só por **proposta**: `propose_*` apenas grava uma proposta; confirmação humana ligada ao hash do conteúdo exato e à empresa; editar recalcula o hash; `uncertain` nunca é reexecutado; chave de idempotência derivada da proposta (segunda confirmação não escreve de novo).
-- O executor só age no chamado **vinculado ao atendimento** (os serviços de nota/follow-up/status não aceitam outro). Para qualquer outro chamado da empresa o painel é somente leitura (`capabilities` = `linked`).
+- O executor só age no chamado **ativo do atendimento** (o mesmo que os serviços de nota/follow-up/status escolhem; o id esperado também vai no comando e é conferido dentro do serviço). Qualquer outro chamado da empresa — inclusive um vinculado e já encerrado — fica somente leitura (`capabilities` = chamado ativo).
 - Auditoria guarda só contagens e ids (nunca texto da pergunta/resposta).
 - Rotas do Copiloto e do navegador de chamados **não são delegáveis** (Hub atuando não as alcança).
 
@@ -60,4 +60,19 @@ Ordem sugerida para um piloto (depende do dono): (1) migrations; (2) deploy com 
 
 ## Revisão independente
 
-(preencher com o resultado e o que foi corrigido)
+Codex indisponível (`CODEX_PLUGIN_NOT_EXECUTED`, sem créditos). Revisão de segurança/autorização/IA feita por um agente Claude separado, somente leitura, sobre o diff da branch. Achados e destino:
+
+| # | Achado | Destino |
+|---|---|---|
+| H1 | O executor aceitava qualquer chamado vinculado (até fechado/antigo), mas os serviços escrevem no chamado **ativo**: a confirmação podia cair em outro chamado; o painel oferecia ações em chamados que não são o ativo | **Corrigido**: executor e `capabilities` usam o chamado ativo; `ExpectedExternalTicketID` nos comandos de follow-up e status, conferido no serviço (`ErrActiveTicketChanged`). Teste: chamado vinculado e encerrado → falha sem enviar nada. |
+| H2 | A confirmação mostrava só o título (280 caracteres, vindo do modelo, não refeito na edição) e não a visibilidade do follow-up | **Corrigido**: o título é feito pelo servidor a partir do payload (também na edição); o cartão e o diálogo mostram o conteúdo inteiro e a visibilidade (PÚBLICO destacado); a instrução proíbe copiar conteúdo interno/privado e prefere `private=true`. |
+| M1 | `company_id` não era validado contra as empresas da conversa no Ask nem no novo chamado | **Corrigido**: `CompanyAllowed` no Ask e na confirmação (409 `context_changed`). Teste: empresa de outro cliente do tenant → 409. |
+| M2 | Confirmação não amarrava o hash na transição; execução usava o contexto do cliente; `executing` podia ficar preso | **Corrigido**: `BeginExecution` exige o hash confirmado; a execução e o registro do resultado usam contexto desligado do cliente (timeout 2 min); `executing` antigo vira `uncertain`; erro de tempo vira `uncertain`. |
+| M3 | Conexões aninhadas (sessão da request + sessão curta) e transação aberta durante chamadas ao CRM; sem limite de perguntas simultâneas | **Corrigido em parte**: a sessão da request é liberada logo após a autorização em todo handler; uma pergunta por pessoa por vez (`ErrBusy`→429). **Residual:** as ferramentas de CRM e o executor ainda mantêm uma transação curta aberta durante o HTTP ao CRM (igual às rotas de chamado existentes); o limite de uma pergunta por pessoa e o orçamento seguram o uso do pool. |
+| LOW | FK composta; `safeText` em strings do CRM; auditoria de edição e hash; `Clear` preservava rastro de escrita incerta; mensagens de erro cruas | **Corrigido** (migration 234 ajustada, ainda não aplicada em lugar nenhum). |
+| LOW | Sem retenção (TTL) das mensagens do Copiloto (LGPD) | **Aberto** — decisão do dono (prazo). |
+| LOW | `ctx` ainda carrega o querier já liberado | **Aberto** (nenhum caminho o usa; verificado pelo revisor). |
+| LOW | Limite de taxa por processo | **Aberto/documentado** (limite real: uma pergunta por pessoa + orçamento fail-closed). |
+| LOW (web) | Estado de rascunho/envio não era zerado ao trocar de contexto | **Corrigido** (estado transitório zerado no efeito de troca; 429/409 tratados). |
+
+Sem achado de isolamento/RLS, segredos, adaptador Gemini nem "Usar como rascunho" (nunca envia).
