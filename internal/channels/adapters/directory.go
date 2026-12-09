@@ -18,6 +18,16 @@ import (
 type DirectoryHandler struct {
 	conns       ports.ChannelConnectionRepository
 	credentials ports.CredentialStore
+	// deliveryReady: this server delivers through that provider (its feature flag is on). nil = every provider.
+	deliveryReady func(provider string) bool
+}
+
+// WithDeliveryReady makes the directory offer a line for new conversations only when this server can actually send through its
+// provider: a connection that stays in the database after its provider was switched off (e.g. the WhatsApp Cloud API in a
+// development stack) is still listed, because its history stays readable, but it is not offered.
+func (h *DirectoryHandler) WithDeliveryReady(f func(provider string) bool) *DirectoryHandler {
+	h.deliveryReady = f
+	return h
 }
 
 func NewDirectoryHandler(conns ports.ChannelConnectionRepository, credentials ports.CredentialStore) *DirectoryHandler {
@@ -92,7 +102,7 @@ func (h *DirectoryHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, directoryItem{
 			ID: c.ID, Provider: c.Provider, ProviderKind: string(c.ProviderKind), Label: label, Number: number,
-			Status: string(c.Status), CanSendText: c.Status == domain.ConnectionStatusActive,
+			Status: string(c.Status), CanSendText: c.Status == domain.ConnectionStatusActive && (h.deliveryReady == nil || h.deliveryReady(c.Provider)),
 			WindowRequired: c.Provider == domain.ProviderMetaCloud,
 		})
 	}

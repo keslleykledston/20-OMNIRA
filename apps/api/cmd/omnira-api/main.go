@@ -421,7 +421,9 @@ func main() {
 		log.Fatalf("WAHA provider descriptor error: %v", err)
 	}
 	srv.RegisterChannelManagementHandlers(dbPool, channeladapters.NewManagementHandler(management), cfg.HubAPIEnabled && cfg.HubAdminAPIEnabled)
-	srv.RegisterChannelDirectory(dbPool, channeladapters.NewDirectoryHandler(erpConnections, erpCredentials))
+	srv.RegisterChannelDirectory(dbPool, channeladapters.NewDirectoryHandler(erpConnections, erpCredentials).WithDeliveryReady(func(provider string) bool {
+		return (provider == "waha" && cfg.WahaEnabled) || (provider == "meta_cloud" && cfg.MetaEnabled)
+	}))
 	// ADR-0020: finalize an attendance, and the contact's attendance history and pending items. Always on: it is an explicit
 	// action behind the existing conversation.claim / conversation.manage permissions. Built first because the copilot's
 	// contact memory (flagged off by default) reads from it.

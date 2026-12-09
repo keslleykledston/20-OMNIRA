@@ -55,6 +55,11 @@ describe('MessageBubble — failed delivery', () => {
     render(<MessageBubble message={{ id: 'm', conversation_id: 'c', direction: 'outbound', status: 'failed', body: 'oi', created_at: '2026-10-07T06:43:00Z', failure_reason: 'provider:131026: Message undeliverable' }} />)
     expect(screen.getByRole('status')).toHaveTextContent('Não foi entregue: Mensagem não entregável')
   })
+
+  it('keeps the failure notice clear of the absolute-positioned time (it must not run under it)', () => {
+    render(<MessageBubble message={{ id: 'm', conversation_id: 'c', direction: 'outbound', status: 'failed', body: 'oi', created_at: '2026-10-07T06:43:00Z', failure_reason: 'recipient_not_allowlisted' } as never} />)
+    expect(screen.getByRole('status').className).toMatch(/\bpr-14\b/)
+  })
 })
 
 describe('explainFailure', () => {
