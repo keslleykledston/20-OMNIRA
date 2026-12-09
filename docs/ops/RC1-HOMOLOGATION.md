@@ -4,10 +4,23 @@ Lista única do que depende do responsável pelo produto e do projeto K3G CRM. D
 
 Rótulos: **REAL** (componentes reais nesta máquina) · **SIMULADO** (WAHA, Meta, antivírus ou CRM simulados) · **FIXTURE** (servidor HTTP falso) · **NÃO EXECUTADO**. Evidência persistente em `/data/cafegpt/tmp/omnira-evidence/` e bundle da branch em `rc1-bundle/`; cada resultado é ligado ao commit testado.
 
-## 0. Gate final (commit `58dab29e`, execução real nesta máquina; harness corrigido em `1fa85d77`)
+## 0. Evidência de validação, por tipo (resultados reais nesta máquina; cada um ligado ao commit testado)
 
-`go build ./... && go vet ./...` PASS · migrations 207→232 PASS · integração Go/Postgres/NATS completa PASS · `tsc` PASS · Vitest 139 arquivos / 1.514 testes PASS · jornadas J00–J20 e **J23** 22/22 PASS (WAHA, CRM e antivírus **simulados**) · **J22** instalação limpa por compose 41/41 PASS (WAHA `gows-2026.11.1`) · provas do commit-gate (`rc1-txgate/proofs.txt`) PASS. Pasta: `rc1-gate-58dab29e/`.
-Ocorrências **não explicadas** mantidas: 11 falhas intermediárias do Vitest (2026-12-08) e a falha da J22 dentro do harness com carga ~54 (`3d46badb`). Nesta rodada, 2 incidentes de **infraestrutura** (não de código): na 1ª execução completa a J23 falhou por cache de 60 s do diretório de grupos (corrigido no harness); na repetição seguinte o contêiner Postgres descartável morreu e o Docker ficou sem faixas de rede (redes de testes antigos), com carga do host ~20 por processos de outro projeto. A repetição limpa passou 22/22.
+| Tipo | Resultado | Commit | Pasta (`/data/cafegpt/tmp/omnira-evidence/`) |
+|---|---|---|---|
+| **Código de produto** (Go: build, vet, migrations 207→233, integração Postgres/NATS) | `build/vet` PASS · migrations PASS · integração COMPLETA PASS (gate); regressão direcionada PASS em `platform/db`, `tenancy`, `hub`, `inbox`, `groups`, `tickets`, `servicectx`, `external`, `aiusage` | `58dab29e` (completo) · `c4b6f8f4` (direcionado) | `rc1-gate-58dab29e/`, `rc1-final-c4b6f8f4/` |
+| **Código de produto** (web) | `tsc` PASS · Vitest completo 139 arquivos/1.514 testes PASS (gate) · Vitest direcionado 8 arquivos/173 testes PASS | `58dab29e` · `c4b6f8f4` | idem |
+| **Jornadas com simuladores** (WAHA, CRM, antivírus SIMULADOS; Postgres, NATS, Keycloak, api, worker, Chromium reais) | J00–J20 e **J23: 22/22 PASS, J23 aprovada explicitamente** | `94c4ef4a` e `c4b6f8f4` (árvore limpa, `--ref`) | `rc1-final-94c4ef4a/`, `rc1-final-c4b6f8f4/` |
+| **Instalação isolada por compose** (J22) | 41/41 PASS | `1fa85d77` | `rc1-gate-58dab29e/` |
+| **Testes de harness** | a falha da J23 no gate completo foi do harness (cache de 60 s do diretório de grupos; corrigido em `1fa85d77`); a falha seguinte foi infraestrutura (Postgres descartável morreu, Docker sem faixas de rede, host com carga ~20 de outro projeto) | `1fa85d77` | idem |
+| **FIXTURE** (CRM falso: nota, follow-up, anexos, reconciliação, poller) | PASS | `c4b6f8f4` | testes em `internal/tool`, `tickets`, `hub`, `inbox` |
+| **Mocks** (Playwright com mocks) | PASS em `3d46badb`; NÃO reexecutado nesta rodada | `3d46badb` | `final-3d46badb/` |
+| **Jornadas REAIS** (WAHA real, CRM real, MFA com pessoas) | **NÃO EXECUTADAS** | — | — |
+
+Ocorrências **não explicadas** (não classificar como resolvidas só porque não voltaram): 11 falhas intermediárias do Vitest (2026-12-08) e a falha da J22 dentro do harness com carga ~54 (`3d46badb`).
+Código validado = commit final: entre `58dab29e` e `c4b6f8f4` mudaram o spec da J23, docs e as fatias integradas depois (reconciliação, erros da API externa, poller/mídia, ambiente de homologação), cada uma testada e coberta pela regressão direcionada de `c4b6f8f4`.
+Varredura de segredos do histórico completo (1.414 commits, por regex): `rc1-final-94c4ef4a/history-secret-scan.txt` — só fixtures de teste; **não substitui** gitleaks/trufflehog antes de qualquer publicação.
+Bundle da branch: `rc1-bundle/` (verificado: clone limpo + `git fetch` do bundle chega ao commit).
 
 ## 1. Já funcional
 
