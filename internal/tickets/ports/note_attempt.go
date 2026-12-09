@@ -18,6 +18,9 @@ type AcquireNoteAttemptCommand struct {
 	Private          bool
 	Provider         string
 	ExternalTicketID string
+	// MessageCount / AttachmentCount: 0 for a plain note (follow-up with files: ports.FollowupFileStore).
+	MessageCount    int
+	AttachmentCount int
 }
 
 // NoteAttemptStore is the durable record of the notes sent to external tickets. The note is NOT idempotent at the provider, so Acquire is what keeps one click

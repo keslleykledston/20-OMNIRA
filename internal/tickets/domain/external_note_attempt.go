@@ -26,6 +26,14 @@ type ExternalNoteAttempt struct {
 	State            AttemptState
 	FailureCode      *string
 	FollowupID       *string
+	// MessageCount / AttachmentCount (migration 000232): how many conversation messages the text was built from and how many files travel with the follow-up.
+	// Sizes only, never content. Both 0 for a plain note.
+	MessageCount    int
+	AttachmentCount int
+	// ManualResolution: the person's decision after checking the CRM (the CRM has no documented read-back). A record, never a send.
+	ManualResolution *ManualResolution
+	ResolvedByUserID *uuid.UUID
+	ResolvedAt       *time.Time
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
 }

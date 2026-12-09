@@ -31,12 +31,14 @@ type NoteAttemptStore struct{ pool *pgxpool.Pool }
 func NewNoteAttemptStore(pool *pgxpool.Pool) *NoteAttemptStore { return &NoteAttemptStore{pool: pool} }
 
 const noteAttemptColumns = `id, tenant_id, local_ticket_id, conversation_id, actor_user_id, idempotency_key, request_hash, content_chars, is_private,
-	provider, external_ticket_id, state, failure_code, external_followup_id, created_at, updated_at`
+	provider, external_ticket_id, state, failure_code, external_followup_id,
+	message_count, attachment_count, manual_resolution, resolved_by_user_id, resolved_at, created_at, updated_at`
 
 func scanNoteAttempt(row pgx.Row) (*domain.ExternalNoteAttempt, error) {
 	a := &domain.ExternalNoteAttempt{}
 	if err := row.Scan(&a.ID, &a.TenantID, &a.LocalTicketID, &a.ConversationID, &a.ActorUserID, &a.IdempotencyKey, &a.RequestHash, &a.ContentChars, &a.Private,
-		&a.Provider, &a.ExternalTicketID, &a.State, &a.FailureCode, &a.FollowupID, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		&a.Provider, &a.ExternalTicketID, &a.State, &a.FailureCode, &a.FollowupID, &a.MessageCount, &a.AttachmentCount, &a.ManualResolution, &a.ResolvedByUserID, &a.ResolvedAt,
+		&a.CreatedAt, &a.UpdatedAt); err != nil {
 		return nil, err
 	}
 	return a, nil
@@ -83,11 +85,12 @@ func (s *NoteAttemptStore) Acquire(ctx context.Context, cmd ports.AcquireNoteAtt
 	}
 	a, err := scanNoteAttempt(q.QueryRow(ctx, `
 		INSERT INTO ticket_external_note_attempts
-		  (id, tenant_id, local_ticket_id, conversation_id, actor_user_id, idempotency_key, request_hash, content_chars, is_private, provider, external_ticket_id, state)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'in_flight')
+		  (id, tenant_id, local_ticket_id, conversation_id, actor_user_id, idempotency_key, request_hash, content_chars, is_private, provider, external_ticket_id, state,
+		   message_count, attachment_count)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'in_flight', $12, $13)
 		RETURNING `+noteAttemptColumns,
 		uuid.New(), tenantID, cmd.LocalTicketID, cmd.ConversationID, cmd.ActorUserID, cmd.IdempotencyKey, cmd.RequestHash, cmd.ContentChars, cmd.Private,
-		cmd.Provider, cmd.ExternalTicketID))
+		cmd.Provider, cmd.ExternalTicketID, cmd.MessageCount, cmd.AttachmentCount))
 	if err != nil {
 		return nil, "", fmt.Errorf("tickets: acquire external note attempt: %w", err)
 	}
