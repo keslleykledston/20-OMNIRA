@@ -70,23 +70,38 @@ aprovado depois de executado de verdade, com evidência anexada na tabela do fim
   como WORKING.
 - Grupo: Grupos → adicionar o grupo de teste e deixá-lo `enabled` (nunca `pending`/`excluded`). Com
   `OMNIRA_GROUP_CONVERSATIONS_ENABLED` a primeira mensagem de participante abre a conversa do grupo na fila da linha/padrão.
+- Marcador de homologação do banco (uma vez, como dono do banco de homologação; **nunca** em produção). Prova para o preflight que api,
+  worker e scripts usam o banco de homologação, e não produção nem uma réplica dela:
+
+  ```sql
+  CREATE SCHEMA omnira_homolog;
+  CREATE TABLE omnira_homolog.marker (id uuid PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now());
+  INSERT INTO omnira_homolog.marker (id) VALUES (gen_random_uuid()) RETURNING id;   -- copiar o id para HOMOLOG_DB_MARKER
+  GRANT USAGE ON SCHEMA omnira_homolog TO omnira_app;                             -- usuário da OMNIRA_DATABASE_URL dos serviços
+  GRANT SELECT ON omnira_homolog.marker TO omnira_app;
+  GRANT USAGE ON SCHEMA omnira_homolog TO <usuário PGUSER dos scripts>;            -- se for outro
+  GRANT SELECT ON omnira_homolog.marker TO <usuário PGUSER dos scripts>;
+  ```
+
+  O schema fica fora do schema da aplicação (as migrations não o tocam). O valor vai para `HOMOLOG_DB_MARKER` no arquivo de homologação.
 - Registrar antes de começar: commit, versão do WAHA, engine; `HOMOLOG_SINCE` = horário de início no arquivo de homologação.
 
 ## Scripts (`scripts/waha-homologation/`)
 
 | Script | O que faz | Escreve? |
 |---|---|---|
-| `preflight.sh` | aborta se faltar algo: arquivo seguro (caminho canônico, symlink resolvido); alvos não-produção; flags de api/worker; `OMNIRA_DATABASE_URL` da api e do worker leva ao mesmo banco que os scripts leem: o `dbident` (mesmo parser `pgxpool` dos serviços) **conecta** somente leitura com a URL do serviço — no modo docker de um container efêmero na rede do serviço, URL por stdin — e compara `pg_control_system().system_identifier` + `current_database()` com a conexão de homologação (`PG*`); diferente ou erro = FAIL (falha fechada); host de produção conhecido = FAIL; a URL nunca é impressa nem vai para argv; cada variável conferida aparece uma única vez no ambiente do serviço; commit implantado = `HOMOLOG_EXPECTED_COMMIT`; WAHA alcançável e sessão WORKING (só `GET /api/sessions/{nome}`); número da sessão = número de teste; webhook = `HOMOLOG_EXPECTED_WEBHOOK_PREFIX/<conexão>`; grupo registrado, `enabled`, na conexão certa; allowlist definida, numa linha, cada entrada válida pelas mesmas regras do worker e exatamente o grupo + 2 participantes distintos após normalização (falta de qualquer um = FAIL); grant vivo do agente do Hub com `group.read`, teto com `group.read`, escopo `listed` | não |
+| `preflight.sh` | aborta se faltar algo: arquivo seguro (caminho canônico, symlink resolvido); alvos não-produção; flags de api/worker; `OMNIRA_DATABASE_URL` da api e do worker leva ao mesmo banco que os scripts leem: o `dbident` (mesmo parser `pgxpool` dos serviços, compilado sempre do fonte do repo) **conecta** somente leitura com a URL do serviço — no modo docker de um container efêmero na rede do serviço, URL por stdin — e exige, nela e na conexão dos scripts (`PG*`), `omnira_homolog.marker` = `HOMOLOG_DB_MARKER` (uma linha) e `pg_is_in_recovery()` = false (réplica recusada); sem marcador, outro marcador ou erro = FAIL (falha fechada — produção não tem o schema); host de produção conhecido = FAIL; a URL nunca é impressa nem vai para argv; cada variável conferida aparece uma única vez no ambiente do serviço; commit implantado = `HOMOLOG_EXPECTED_COMMIT` (docker: tag `sha-<commit>` **e** id da imagem em execução = id atual dessa tag); WAHA alcançável e sessão WORKING (só `GET /api/sessions/{nome}`); número da sessão = número de teste; webhook = `HOMOLOG_EXPECTED_WEBHOOK_PREFIX/<conexão>`; grupo registrado, `enabled`, na conexão certa; allowlist definida, numa linha, cada entrada válida pelas mesmas regras do worker e exatamente o grupo + 2 participantes distintos após normalização (falta de qualquer um = FAIL); grant vivo do agente do Hub com `group.read`, teto com `group.read`, escopo `listed` | não |
 | `evidence.sh <passo>` | contagens por passo: conversas do grupo, contatos (total e criados desde T0), mensagens por direção/estado, por pessoa × device, motivos de falha, tipos, citações, **duplicatas por `provider_message_id`**, presas em `queued`, captura, webhooks por tipo, sessões de serviço, tarefas, `audit_events` do agente do Hub | não (só o arquivo de evidência) |
 | `reconnect-check.sh` | depois de cada passo (obrigatório nos 8–10): sessão WORKING, 0 duplicata, 0 mensagem gravada na captura e na conversa, 0 presa em `queued` > 2 min; mostra `uncertain`/`failed` | não |
 | `sim/stack.sh`, `sim/run-roteiro.py`, `sim/fake-waha.py`, `sim/fake-clamd.py` | **só simulação local**: stack descartável e o roteiro contra o WAHA/clamd simulados | só no stack descartável |
 
 Origem das flags/versão no preflight: `HOMOLOG_SERVICE_ENV=docker` (lê `docker inspect` em JSON dos containers, valor inteiro; versão pela
-tag `sha-<commit>` da imagem) ou `file` (arquivos KEY=VALUE com as mesmas regras do arquivo de homologação — 600, dono, fora do git —, recusados
+tag `sha-<commit>` da imagem e pelo id imutável da imagem em execução, `docker inspect -f '{{.Image}}'`, igual a `docker image inspect -f '{{.Id}}' <repo>:sha-<commit>`) ou `file` (arquivos KEY=VALUE com as mesmas regras do arquivo de homologação — 600, dono, fora do git —, recusados
 se alguma linha não for KEY=VALUE ou tiver aspas desbalanceadas; versão = `git rev-parse` de `HOMOLOG_DEPLOYED_TREE`, recusando árvore com
 alteração). Testes: `scripts/waha-homologation/test-scripts.sh` (bash puro, sem rede/banco; temporário em `TEST_TMPDIR`/`TMPDIR`/`/tmp`) e
 `scripts/waha-homologation/test-service-db.sh` (dois clusters Postgres descartáveis + modo docker; precisa de docker e go). O preflight
-precisa de `go` para compilar o `dbident`, ou de `HOMOLOG_DBIDENT_BIN` apontando para o binário já compilado. A api
+precisa de `go`: compila o `dbident` do fonte do repo a cada execução (sem binário externo); sem `go` = FAIL. A réplica
+(`pg_is_in_recovery()` = true) é testada só com um dbident falso em `test-scripts.sh`; não subimos réplica física nos testes. A api
 não expõe o commit em HTTP.
 
 ## Roteiro (executar em ordem; `evidence.sh <passo>` e `reconnect-check.sh` depois de cada um; parar no primeiro "abortar")

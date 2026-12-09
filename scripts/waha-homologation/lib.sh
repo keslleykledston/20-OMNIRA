@@ -144,29 +144,40 @@ allowlist_check() {
   ok "allowlist parsed: $n entries"
 }
 
-# dbident_bin: path of the dbident helper (scripts/waha-homologation/dbident): HOMOLOG_DBIDENT_BIN, or built once (static) with go.
+# dbident_bin: the dbident helper, always built (static) from THIS repo's source with go into the evidence dir; no go = no helper.
 dbident_bin() {
-  if [ -n "${HOMOLOG_DBIDENT_BIN:-}" ]; then [ -x "$HOMOLOG_DBIDENT_BIN" ] && printf '%s' "$HOMOLOG_DBIDENT_BIN"; return; fi
-  if [ -z "${_DBIDENT_BUILT:-}" ]; then
-    local root out; root=$(cd "$HOMOLOG_LIB_DIR/../.." && pwd); out="$(evidence_dir)/bin"; mkdir -p "$out"; chmod 700 "$out"
-    command -v go >/dev/null || return 1
-    (cd "$root" && CGO_ENABLED=0 go build -o "$out/dbident" ./scripts/waha-homologation/dbident) >&2 || return 1
-    _DBIDENT_BUILT=$out/dbident
-  fi
-  printf '%s' "$_DBIDENT_BUILT"
+  local root out; root=$(cd "$HOMOLOG_LIB_DIR/../.." && pwd); out="$(evidence_dir)/bin"
+  mkdir -p "$out"; chmod 700 "$out"
+  command -v go >/dev/null || return 1
+  (cd "$root" && CGO_ENABLED=0 go build -o "$out/dbident" ./scripts/waha-homologation/dbident) >&2 || return 1
+  printf '%s' "$out/dbident"
 }
 
-# service_db_check api|worker URL: decided by CONNECTING, not by comparing strings. dbident (pgxpool.ParseConfig, the services' own
-# parser) connects read-only with the service's URL — from inside the service's network namespace in docker mode (ephemeral container,
-# URL on stdin), from this machine in file mode — and reports system_identifier + current_database(); they must equal what the scripts'
-# homologation connection (PG*) reports. Any error = FAIL (fail closed). Known production hosts are refused on top. The URL is never
+# marker_check LABEL IDENT: IDENT is dbident's "marker<TAB>recovery<TAB>db". The marker must be exactly HOMOLOG_DB_MARKER (one row)
+# and the database must not be in recovery (a replica, e.g. of production, could carry anything else). Records OK/FAIL.
+marker_check() {
+  local label=$1 marker recovery db; IFS=$'\t' read -r marker recovery db <<<"$2"
+  if [ "$marker" != "$HOMOLOG_DB_MARKER" ]; then bad "$label database ($db) does not carry the homologation marker HOMOLOG_DB_MARKER"; return 1; fi
+  if [ "$recovery" != "false" ]; then bad "$label database ($db) is in recovery (a replica): refused"; return 1; fi
+  ok "$label database ($db) carries the homologation marker and is a primary"
+}
+
+# service_db_check api|worker URL: decided by CONNECTING with the service's own URL, never by comparing strings. dbident
+# (pgxpool.ParseConfig, the services' parser) connects read-only — from inside the service's network namespace in docker mode (ephemeral
+# container, URL on stdin), from this machine with a clean environment in file mode — and reads omnira_homolog.marker,
+# pg_is_in_recovery() and current_database(). Both the scripts' connection (PG*) and the service's must carry HOMOLOG_DB_MARKER and be
+# primaries. Any error = FAIL (fail closed: production has no marker). Known production hosts are refused on top. The URL is never
 # printed, logged or passed in argv.
 service_db_check() {
-  local svc=$1 url=$2 bin want got rc line h c img hosts="" ident=""
+  local svc=$1 url=$2 bin mine got rc line h c img hosts="" ident=""
   if [ -z "$url" ]; then bad "$svc OMNIRA_DATABASE_URL unset"; return 0; fi
-  bin=$(dbident_bin) || { bad "$svc database: dbident helper unavailable (set HOMOLOG_DBIDENT_BIN or install go): fail closed"; return 0; }
-  want=$(: | "$bin" 2>/dev/null | sed -n 's/^ident\t//p')
-  [ -n "$want" ] || { bad "cannot identify the homologation database (PG*): fail closed"; return 0; }
+  if ! [[ ${HOMOLOG_DB_MARKER:-} =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+    bad "HOMOLOG_DB_MARKER is not set to the marker UUID (lowercase) of the homologation database: fail closed"; return 0
+  fi
+  bin=$(dbident_bin) || { bad "$svc database: cannot build dbident (go required): fail closed"; return 0; }
+  mine=$(: | "$bin" 2>/dev/null | sed -n 's/^ident\t//p')
+  [ -n "$mine" ] || { bad "cannot read the homologation marker through the scripts' connection (PG*): fail closed"; return 0; }
+  marker_check "scripts' (PG*)" "$mine" || return 0
   case ${HOMOLOG_SERVICE_ENV:-} in
     docker)
       c=$([ "$svc" = api ] && echo "${HOMOLOG_API_CONTAINER:-}" || echo "${HOMOLOG_WORKER_CONTAINER:-}")
@@ -184,9 +195,23 @@ service_db_check() {
       dbident:*) say "      $svc: $line" ;;
     esac
   done <<<"$got"
-  if [ $rc -ne 0 ] || [ -z "$ident" ]; then bad "$svc database: cannot connect/identify with the service's own URL (host:$hosts): fail closed"; return 0; fi
-  if [ "$ident" = "$want" ]; then ok "$svc database is the homologation database (same cluster and database: ${ident#*$'\t'}; host:$hosts)"
-  else bad "$svc database (host:$hosts, database ${ident#*$'\t'}) is not the homologation database the scripts read (cluster or database differs)"; fi
+  if [ $rc -ne 0 ] || [ -z "$ident" ]; then bad "$svc database: cannot read the homologation marker with the service's own URL (host:$hosts): fail closed"; return 0; fi
+  marker_check "$svc" "$ident" || return 0
+}
+
+# image_check SVC CONTAINER WANT_COMMIT: the container was created from <repo>:sha-<commit> with that commit a prefix of WANT_COMMIT
+# (or vice versa, >= 7 chars), AND the image it actually runs (immutable id) is the image that tag names now. A moved tag or a container
+# started from an older build fails. Records OK/FAIL.
+image_check() {
+  local svc=$1 c=$2 want=$3 cfg tag repo short running expected
+  cfg=$(docker inspect -f '{{.Config.Image}}' "$c" 2>/dev/null) || { bad "$svc: cannot inspect container $c"; return 0; }
+  tag=${cfg##*:}; repo=${cfg%:*}
+  if [ "$tag" = "$cfg" ] || [[ $tag == */* ]] || ! [[ $tag =~ ^sha-([0-9a-f]{7,40})$ ]]; then bad "$svc image '$cfg' has no sha-<commit> tag"; return 0; fi
+  short=${BASH_REMATCH[1]}
+  if [[ $want != "$short"* && $short != "$want"* ]] || [ ${#want} -lt 7 ]; then bad "$svc image tag $tag does not match HOMOLOG_EXPECTED_COMMIT ${want:0:12}"; return 0; fi
+  running=$(docker inspect -f '{{.Image}}' "$c" 2>/dev/null); expected=$(docker image inspect -f '{{.Id}}' "$repo:$tag" 2>/dev/null)
+  if [ -n "$running" ] && [ "$running" = "$expected" ]; then ok "$svc runs $repo:$tag (image id ${running:7:12})"
+  else bad "$svc runs image ${running:7:12} but $repo:$tag is ${expected:7:12}: not the expected build"; fi
 }
 
 require_vars() {

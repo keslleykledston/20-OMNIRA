@@ -7,9 +7,9 @@
 # Checks:
 #   1. env file safe (600, own user, outside git) and complete; no target is a production host (HOMOLOG_PRODUCTION_HOSTS)
 #   2. flags of the running api/worker (OMNIRA_GROUP_CONVERSATIONS_ENABLED, OMNIRA_WORKSPACE_OPS_ENABLED, OMNIRA_WAHA_ENABLED, ...)
-#      and their OMNIRA_DATABASE_URL: dbident connects read-only with it and requires the same system_identifier + current_database()
-#      as the scripts' PG* connection (fail closed); a known production host is refused
-#   3. version: the deployed commit equals HOMOLOG_EXPECTED_COMMIT
+#      and their OMNIRA_DATABASE_URL: dbident connects read-only with it and requires, through both connections, the
+#      homologation marker HOMOLOG_DB_MARKER (omnira_homolog.marker) and a primary (not in recovery); fail closed; production hosts refused
+#   3. version: the deployed commit equals HOMOLOG_EXPECTED_COMMIT; docker: tag sha-<commit> AND running image id == that tag's id
 #   4. WAHA reachable and the session WORKING (GET /api/sessions/{name} only)
 #   5. the session's webhook points to the homologation API (HOMOLOG_EXPECTED_WEBHOOK_PREFIX + connection id), not production
 #   6. the test group is registered and `enabled` (wa_groups), on the expected connection
@@ -26,7 +26,7 @@ load_env
 
 say "== 1. env file and targets"
 require_vars HOMOLOG_WAHA_URL HOMOLOG_WAHA_API_KEY HOMOLOG_WAHA_SESSION HOMOLOG_CONNECTION_ID HOMOLOG_TENANT_ID HOMOLOG_GROUP_JID \
-  HOMOLOG_PARTICIPANTS HOMOLOG_EXPECTED_WEBHOOK_PREFIX HOMOLOG_EXPECTED_COMMIT HOMOLOG_SERVICE_ENV PGHOST PGDATABASE PGUSER || true
+  HOMOLOG_PARTICIPANTS HOMOLOG_EXPECTED_WEBHOOK_PREFIX HOMOLOG_EXPECTED_COMMIT HOMOLOG_SERVICE_ENV HOMOLOG_DB_MARKER PGHOST PGDATABASE PGUSER || true
 [ "$HOMOLOG_FAILS" -eq 0 ] || die "env file $HOMOLOG_ENV_FILE incomplete ($HOMOLOG_FAILS missing)"
 ok "env file $HOMOLOG_ENV_FILE: mode 600, own user, outside git"
 for target in "$HOMOLOG_WAHA_URL" "$HOMOLOG_EXPECTED_WEBHOOK_PREFIX"; do
@@ -63,21 +63,18 @@ wbase=$(svc_env worker OMNIRA_WAHA_BASE_URL || true)
 if [ -n "$wbase" ] && ! is_production_host "$(host_of "$wbase")"; then ok "worker OMNIRA_WAHA_BASE_URL host $(host_of "$wbase") (not production)"; else bad "worker OMNIRA_WAHA_BASE_URL unset or production"; fi
 
 say "== 3. version"
-deployed=""
+want=$HOMOLOG_EXPECTED_COMMIT
 case $HOMOLOG_SERVICE_ENV in
-  docker) for c in "${HOMOLOG_API_CONTAINER:-}" "${HOMOLOG_WORKER_CONTAINER:-}"; do
-            img=$(docker inspect -f '{{.Config.Image}}' "$c" 2>/dev/null || true)
-            deployed="$deployed ${img##*:}"
-          done ;;
-  file)   [ -n "${HOMOLOG_DEPLOYED_TREE:-}" ] && deployed=$(git -C "$HOMOLOG_DEPLOYED_TREE" rev-parse HEAD 2>/dev/null || true)
+  docker) image_check api "${HOMOLOG_API_CONTAINER:-}" "$want"
+          image_check worker "${HOMOLOG_WORKER_CONTAINER:-}" "$want" ;;
+  file)   deployed=""
+          [ -n "${HOMOLOG_DEPLOYED_TREE:-}" ] && deployed=$(git -C "$HOMOLOG_DEPLOYED_TREE" rev-parse HEAD 2>/dev/null || true)
           if [ -n "$deployed" ] && [ -n "$(git -C "$HOMOLOG_DEPLOYED_TREE" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
             bad "deployed tree has uncommitted changes (the binaries are not exactly $deployed)"
-          fi ;;
+          fi
+          if [ -n "$deployed" ] && [ ${#want} -ge 7 ] && [[ $deployed == "$want"* ]]; then ok "deployed tree is at ${want:0:12}"
+          else bad "deployed tree '${deployed:-unknown}' does not match HOMOLOG_EXPECTED_COMMIT ${want:0:12}"; fi ;;
 esac
-want=$HOMOLOG_EXPECTED_COMMIT
-match=1
-for d in $deployed; do case $d in "$want"*|sha-"$want"*|*"${want:0:7}"*) ;; *) match=0 ;; esac; done
-if [ -n "${deployed// /}" ] && [ $match -eq 1 ]; then ok "deployed version matches ${want:0:12}"; else bad "deployed version '${deployed:-unknown}' does not match HOMOLOG_EXPECTED_COMMIT ${want:0:12}"; fi
 
 say "== 4. WAHA session"
 session=""

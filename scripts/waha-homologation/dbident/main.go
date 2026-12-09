@@ -5,7 +5,11 @@
 // connects read-only (default_transaction_read_only=on, short statement_timeout) and prints, tab separated:
 //
 //	host	<each host the config targets, fallbacks included>   (printed before connecting, also when the connection fails)
-//	ident	<pg_control_system().system_identifier>	<current_database()>
+//	ident	<omnira_homolog.marker ids, comma separated>	<pg_is_in_recovery(): true|false>	<current_database()>
+//
+// The marker is a random UUID the operator stores once in the homologation database (see the doc); production never has the
+// omnira_homolog schema, so the query fails there and the preflight fails closed. A physical replica of production can share a
+// cluster's system identifier, which is why the identity is the marker, and why a database in recovery (a replica) is reported.
 //
 // Exit 1 on any parse/connect/query error; the error text never carries the password. An empty stdin means "use the PG*
 // environment" (the homologation connection of the scripts).
@@ -50,11 +54,14 @@ func main() {
 		fail("cannot connect", redact(err, pw))
 	}
 	defer pool.Close()
-	var sysid, db string
-	if err := pool.QueryRow(ctx, `SELECT system_identifier::text, current_database() FROM pg_control_system()`).Scan(&sysid, &db); err != nil {
-		fail("cannot identify the database", redact(err, pw))
+	var marker, db string
+	var recovery bool
+	err = pool.QueryRow(ctx, `SELECT coalesce((SELECT string_agg(id::text, ',' ORDER BY id) FROM omnira_homolog.marker), ''),
+	                                 pg_is_in_recovery(), current_database()`).Scan(&marker, &recovery, &db)
+	if err != nil {
+		fail("cannot read the homologation marker (omnira_homolog.marker)", redact(err, pw))
 	}
-	fmt.Printf("ident\t%s\t%s\n", sysid, db)
+	fmt.Printf("ident\t%s\t%t\t%s\n", marker, recovery, db)
 }
 
 func redact(err error, pw string) string {

@@ -37,31 +37,53 @@ out=$(run "allowlist_check '$G,$A,$B,abc' '$G' '$A,$B'"); check "allowlist inval
 out=$(run "allowlist_check '' '$G' '$A,$B'"); check "allowlist empty is refused" 1 $? "$out" "NOT set"
 out=$(run "allowlist_check '$G,$A' '$G' '$A,5511988880001@c.us'"); check "participants repeated after normalization are refused" 1 $? "$out" "2 DISTINCT"
 
-# ---- services' database: decided by CONNECTING (dbident, same parser as the services), never by comparing strings. Here a fake
-#      dbident stands in to test the decision logic; test-service-db.sh runs the real one against real Postgres clusters.
-cat >"$T/fake-dbident" <<'FAKE'
+# ---- services' database: decided by CONNECTING (dbident) and reading the homologation marker. Here dbident_bin is replaced, inside the
+#      test shell only, by a fake to test the decision logic (incl. a replica: pg_is_in_recovery()=true, not reproduced with a real
+#      replica here); test-service-db.sh runs the real dbident against real Postgres.
+M=11111111-2222-4333-8444-555555555555
+cat >"$T/fake-dbident" <<FAKE
 #!/usr/bin/env bash
-in=$(cat)
-case $in in
-  "")            printf 'host\tdb-homolog\nident\t7000000000000000001\tomnira_h\n' ;;
-  *same*)        printf 'host\tdb-homolog\nident\t7000000000000000001\tomnira_h\n' ;;
-  *otherdb*)     printf 'host\tdb-homolog\nident\t7000000000000000001\tomnira_other\n' ;;
-  *othercluster*)printf 'host\tpostgres\nident\t7999999999999999999\tomnira_h\n' ;;
-  *prod*)        printf 'host\tomnira.k3gsolutions.com.br\nident\t7000000000000000001\tomnira_h\n' ;;
-  *down*)        printf 'host\tdb-homolog\n'; echo "dbident: cannot connect: failed to connect to user=u database=omnira_h" >&2; exit 1 ;;
+in=\$(cat)
+case \$in in
+  "")         printf 'host\tdb-homolog\nident\t$M\tfalse\tomnira_h\n' ;;
+  *same*)     printf 'host\tdb-homolog\nident\t$M\tfalse\tomnira_h\n' ;;
+  *nomarker*) printf 'host\tdb-homolog\n'; echo 'dbident: cannot read the homologation marker (omnira_homolog.marker): ERROR: relation "omnira_homolog.marker" does not exist' >&2; exit 1 ;;
+  *othermark*)printf 'host\tdb-homolog\nident\t99999999-2222-4333-8444-555555555555\tfalse\tomnira_h\n' ;;
+  *tworows*)  printf 'host\tdb-homolog\nident\t$M,99999999-2222-4333-8444-555555555555\tfalse\tomnira_h\n' ;;
+  *replica*)  printf 'host\tdb-replica\nident\t$M\ttrue\tomnira_h\n' ;;
+  *prod*)     printf 'host\tomnira.k3gsolutions.com.br\nident\t$M\tfalse\tomnira_h\n' ;;
+  *down*)     printf 'host\tdb-homolog\n'; echo "dbident: cannot connect: failed to connect to user=u database=omnira_h" >&2; exit 1 ;;
 esac
 FAKE
 chmod 700 "$T/fake-dbident"
-export HOMOLOG_DBIDENT_BIN="$T/fake-dbident" HOMOLOG_SERVICE_ENV=file
-out=$(run "service_db_check api 'postgres://u:S3cretPw@same/x'"); check "service db = same cluster and database passes" 0 $? "$out"
+export HOMOLOG_SERVICE_ENV=file HOMOLOG_DB_MARKER=$M
+fk="dbident_bin() { printf %s '$T/fake-dbident'; };"
+out=$(run "$fk service_db_check api 'postgres://u:S3cretPw@same/x'"); check "service db with the homologation marker passes" 0 $? "$out" "carries the homologation marker"
 grep -q S3cretPw <<<"$out"; check "service db password never printed" 1 $? "$out"
-out=$(run "service_db_check api 'postgres://u:S3cretPw@h/omnira_h?otherdb'"); check "service db with another database (e.g. ?dbname=) is refused" 1 $? "$out" "not the homologation database"
-out=$(run "service_db_check worker 'postgres://u:p@postgres/omnira_h?othercluster'"); check "service db on another cluster (alias/host=) is refused" 1 $? "$out" "not the homologation database"
-out=$(run "service_db_check api 'postgres://u:S3cretPw@prod/omnira_h'"); check "service db on a production host is refused" 1 $? "$out" "PRODUCTION"
+out=$(run "$fk service_db_check api 'postgres://u:S3cretPw@h/omnira_h?nomarker'"); check "service db without the marker (e.g. production) fails closed" 1 $? "$out" "fail closed"
+out=$(run "$fk service_db_check worker 'postgres://u:p@h/omnira_h?othermark'"); check "service db with another marker is refused" 1 $? "$out" "does not carry the homologation marker"
+out=$(run "$fk service_db_check worker 'postgres://u:p@h/omnira_h?tworows'"); check "service db with two marker rows is refused" 1 $? "$out" "does not carry the homologation marker"
+out=$(run "$fk service_db_check api 'postgres://u:p@h/omnira_h?replica'"); check "service db in recovery (replica, simulated) is refused" 1 $? "$out" "in recovery"
+out=$(run "$fk service_db_check api 'postgres://u:S3cretPw@prod/omnira_h'"); check "service db on a production host is refused" 1 $? "$out" "PRODUCTION"
 grep -q S3cretPw <<<"$out"; check "service db password never printed (prod case)" 1 $? "$out"
-out=$(run "service_db_check api 'postgres://u:p@down/omnira_h'"); check "service db unreachable fails closed" 1 $? "$out" "fail closed"
-out=$(run "service_db_check api ''"); check "service db unset is refused" 1 $? "$out" "unset"
-unset HOMOLOG_DBIDENT_BIN HOMOLOG_SERVICE_ENV
+out=$(run "$fk service_db_check api 'postgres://u:p@down/omnira_h'"); check "service db unreachable fails closed" 1 $? "$out" "fail closed"
+out=$(run "$fk service_db_check api ''"); check "service db unset is refused" 1 $? "$out" "unset"
+out=$(HOMOLOG_DB_MARKER= run "$fk service_db_check api 'postgres://u:p@same/x'"); check "HOMOLOG_DB_MARKER unset fails closed" 1 $? "$out" "HOMOLOG_DB_MARKER"
+out=$(HOMOLOG_DB_MARKER=99999999-2222-4333-8444-555555555555 run "$fk service_db_check api 'postgres://u:p@same/x'"); check "scripts' own connection without the expected marker is refused" 1 $? "$out" "scripts' (PG*)"
+out=$(HOMOLOG_DBIDENT_BIN="$T/fake-dbident" run "service_db_check api 'postgres://u:p@same/x'" | grep -c "fake" ); [ "$out" = 0 ]; check "HOMOLOG_DBIDENT_BIN override is ignored" 0 $? "$out"
+grep -q 'HOMOLOG_DBIDENT_BIN' "$HERE/lib.sh"; check "lib.sh has no dbident override" 1 $? ""
+unset HOMOLOG_SERVICE_ENV HOMOLOG_DB_MARKER
+
+# ---- docker image: tag sha-<commit> AND the running image id equals what the tag names now
+fd='docker() { case "$1 $2 $3" in
+  "inspect -f {{.Config.Image}}") printf "%s\n" "${FAKE_CFG:-20-omnira-api:sha-abcdef1}" ;;
+  "inspect -f {{.Image}}") printf "%s\n" "${FAKE_RUN:-sha256:aaaa111122223333}" ;;
+  "image inspect -f") printf "%s\n" "${FAKE_TAGID:-sha256:aaaa111122223333}" ;;
+  esac; };'
+out=$(run "$fd image_check api c abcdef1234567890"); check "image: tag and running id match" 0 $? "$out"
+out=$(FAKE_TAGID=sha256:bbbb999988887777 run "$fd image_check api c abcdef1234567890"); check "image: running id differs from the tag's id (moved tag/old container) is refused" 1 $? "$out" "not the expected build"
+out=$(FAKE_CFG=20-omnira-api:sha-1234567 run "$fd image_check api c abcdef1234567890"); check "image: tag of another commit is refused" 1 $? "$out" "does not match"
+out=$(FAKE_CFG=20-omnira-api:latest run "$fd image_check api c abcdef1234567890"); check "image: non sha tag is refused" 1 $? "$out" "no sha-<commit>"
 
 # ---- env file safety: mode, owner, canonical location outside git (symlinks resolved)
 mkdir -p "$T/safe" "$T/repo"; git -C "$T/repo" init -q

@@ -40,6 +40,15 @@ up() {
     postgres:16-alpine sh /tools/migrate-sql.sh up | tail -1
   docker exec "$PG" psql -U omnira -d postgres -X -q -c "GRANT CONNECT ON DATABASE omnira_sim TO omnira_app" >/dev/null
   docker exec -i "$PG" psql -U omnira -d omnira_sim -X -q -v ON_ERROR_STOP=1 <"$REPO/tools/seed-dev.sql" >/dev/null
+  # the homologation marker, exactly as the doc's one-time setup (the preflight requires it through both connections)
+  marker=$(python3 -c 'import uuid; print(uuid.uuid4())')
+  docker exec -i "$PG" psql -U omnira -d omnira_sim -X -q -v ON_ERROR_STOP=1 >/dev/null <<SQL
+CREATE SCHEMA omnira_homolog;
+CREATE TABLE omnira_homolog.marker (id uuid PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now());
+INSERT INTO omnira_homolog.marker (id) VALUES ('$marker');
+GRANT USAGE ON SCHEMA omnira_homolog TO omnira_app;
+GRANT SELECT ON omnira_homolog.marker TO omnira_app;
+SQL
 
   local apiport wahaport clamport wahakey ctl credkey
   apiport=$(free_port); wahaport=$(free_port); clamport=$(free_port)
@@ -93,6 +102,7 @@ SIM_RUN=$RUN
 SIM_PG=$PG
 SIM_NATS=$NATS
 SIM_PG_PORT=$pgport
+SIM_DB_MARKER=$marker
 SIM_API=http://127.0.0.1:$apiport
 SIM_WAHA=http://127.0.0.1:$wahaport
 SIM_WAHA_KEY=$wahakey
