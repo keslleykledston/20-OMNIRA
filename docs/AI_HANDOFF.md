@@ -56,7 +56,7 @@ do roteamento antigo após paridade, Compose de produção, teto de custo de IA,
 `ixc` (P2), `aggregate` (Todas as operações), `routing` (motor único, flags `OMNIRA_ROUTING_ENGINE_*` removidas), `mig-locks` (medição 218/219 e janela, só docs/scripts), `flow-http` (mig 229, flag OFF), `waha-prep` (preparação; homologação real NÃO executada), `access-perms` (mig 226), `k3gcrm` (P0; mig 230; poller de status OFF), `ai-cost` (mig 228), `keycloak-2fa` (mig 227; produção NÃO alterada).
 Validado na árvore integrada após cada merge: `go build`, `go vet ./...`, testes unitários dos pacotes tocados, `tsc` e `scripts/test-migration-sequence.sh` 207→230 (PASS).
 
-**Ainda não mescladas:** `compose-prod` (Codex bloqueou: credenciais padrão de infra, chave de sessão previsível, papel do banco antes das migrations, corrida do volume de mídia; correções em andamento) e `journeys` (J00–J21 passaram; J22 depende da atualização da suíte `web/e2e` e do compose).
+**Também mescladas:** `journeys` (J00–J21 passaram; J22 = classe 4: imagem WAHA fixada recusada pelo WhatsApp, `Client outdated (405)`) e `compose-prod` (Codex rodada 2; clean room de produção PASS).
 Pendente na integradora: retirar o inbox legado do Hub só depois da prova de equivalência e das decisões do dono abaixo; gate final completo (`scripts/test-integration.sh`, Vitest, Playwright mock, `scripts/e2e-journeys.sh`) na árvore final; revisão item 16 (matriz e benchmark).
 
 Migrations da rodada: 226 access, 227 device second factor (2FA), 228 ai-cost, 229 flow-http, 230 k3gcrm. 231–233 não usadas.
@@ -71,8 +71,6 @@ Migrations da rodada: 226 access, 227 device second factor (2FA), 228 ai-cost, 2
   nginx público (configuração em produção). (5) Leitura em produção para contar grants sem `conversation.read`.
 - Desempenho aberto (medido, não corrigido): sessões de serviço vistas pelo delegado custam ~5 ms/linha (`service_conversation_visible`, 000154); lista de 50 ok (281 ms), contagem total 12–14 s (nenhuma rota faz).
 - Remoção final do inbox legado do Hub e da autorização Go duplicada (`queueAllowed`) depende do item (1) do dono.
-- Escopo original restante (em andamento em fatias `simp/*`): K3G CRM (P0), OS externa → chamados; nó HTTP no Flow
-  Builder; IXC = P2; dois caminhos de roteamento (aposentar o antigo após prova); `docker-compose.prod.yml` sobe em modo mock (renomear para lab,
-  com ordem); teto global de custo da IA da plataforma; 22 jornadas e medições antes/depois.
-- Chave de criptografia do Compose lab no histórico: rotação só com plano de recriptografia e ordem do dono.
+- Escopo restante da missão: ver "Rodada 2" acima. `docker-compose.prod.yml` (mock) foi removido: um compose e um `.env` por ambiente, `scripts/production-preflight.sh`; `docs/architecture/DEPLOYMENT-NGINX.md` §5.1 (arquivo do host em `COMPOSE_FILE`) pendente do dono antes de qualquer deploy desta branch. Falta: gate final, matriz/benchmark (item 16), remoção do inbox legado do Hub após decisões do dono.
+- Chave de criptografia do Compose lab no histórico (plano em `DEPLOYMENT-NGINX.md` §8; produção a recusa por SHA-256): rotação só com plano de recriptografia e ordem do dono.
 - Publicar a branch só após revisão de segredos e com destino autorizado pelo dono.

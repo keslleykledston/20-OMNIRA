@@ -1,3 +1,7 @@
+# ONE compose file for every environment; what changes is the .env (and, on a given host, a small host file listed in COMPOSE_FILE).
+# development: .env from .env.example (+ --profile dev for seed and Mailpit). staging/production: .env with the keys listed in
+# docs/architecture/DEPLOYMENT-NGINX.md. There is no auto-loaded docker-compose.override.yml in the repository on purpose.
+#
 # Runtime environment shared by api and worker. The application connects as
 # omnira_app (NOT the owner): the owner is a superuser and would bypass RLS; the
 # services refuse to start with a privileged role. Migrations run as the owner in the
@@ -7,11 +11,13 @@ x-omnira-runtime: &omnira-runtime
   OMNIRA_NATS_URL: nats://nats:4222
   OMNIRA_VALKEY_URL: redis://valkey:6379/0
   OMNIRA_OTEL_ENDPOINT: http://otel-collector:4317
-  OMNIRA_ENV: ${OMNIRA_ENV-development}
-  OMNIRA_AUTH_MODE: ${OMNIRA_AUTH_MODE-mock}
-  # Sem isto não existe rota de login de desenvolvimento: a API a registra
-  # apenas com a flag ligada num ambiente permitido.
-  OMNIRA_DEV_AUTH_ENABLED: ${OMNIRA_DEV_AUTH_ENABLED-true}
+  # No default on purpose: every installation says what it is (development | test | lab | staging | production) and how people sign in
+  # (mock only in development/test/lab; oidc everywhere else). staging/production refuse to start with mock, a missing credential, an invalid key
+  # or an insecure switch (internal/platform/config). Table of environments: docs/architecture/DEPLOYMENT-NGINX.md.
+  OMNIRA_ENV: ${OMNIRA_ENV:?set OMNIRA_ENV in .env (development, test, lab, staging or production) - see docs/architecture/DEPLOYMENT-NGINX.md}
+  OMNIRA_AUTH_MODE: ${OMNIRA_AUTH_MODE:?set OMNIRA_AUTH_MODE in .env (oidc; mock only for development/test/lab) - see docs/architecture/DEPLOYMENT-NGINX.md}
+  # Passwordless development login. Off unless the .env turns it on; the API refuses it outside development/test/lab.
+  OMNIRA_DEV_AUTH_ENABLED: ${OMNIRA_DEV_AUTH_ENABLED-false}
   OMNIRA_AUTH_ISSUER: ${OMNIRA_AUTH_ISSUER-http://keycloak:8080/realms/omnira}
   OMNIRA_AUTH_AUDIENCE: ${OMNIRA_AUTH_AUDIENCE-omnira-web}
   OMNIRA_AUTH_CLIENT_ID: ${OMNIRA_AUTH_CLIENT_ID-omnira-web}
@@ -370,6 +376,8 @@ services:
       PGDATABASE: ${OMNIRA_DB_NAME:-omnira_dev}
       APP_DB_PASSWORD: ${OMNIRA_APP_DB_PASSWORD-}
       OMNIRA_SESSION_CTX_KEY: ${OMNIRA_SESSION_CTX_KEY-}
+      # ADR-0042: a NEW installation sets enforce here once (no legacy sessions exist yet); an existing one follows scripts/session-ctx.sh. Empty = unchanged.
+      SESSION_CTX_MODE: ${OMNIRA_SESSION_CTX_MODE-}
       BASELINE_UP_TO: ${OMNIRA_MIGRATE_BASELINE-}
     volumes:
       - ./migrations:/migrations:ro

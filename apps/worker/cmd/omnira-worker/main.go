@@ -79,11 +79,16 @@ import (
 )
 
 func main() {
+	checkConfig := flag.Bool("check-config", false, "validate the configuration from the environment and exit (0 = would start); connects to nothing")
 	flag.Parse()
 
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
 		log.Fatalf("config error: %v", err)
+	}
+	if *checkConfig {
+		log.Printf("config OK: OMNIRA_ENV=%s OMNIRA_AUTH_MODE=%s", cfg.Env, cfg.AuthMode)
+		return
 	}
 	// Where a tenant's CRM token may be sent (K3G-CRM-INTEGRATION.md §4.5): https to a public address, or a private CIDR the operator released for
 	// that tenant in OMNIRA_CRM_PRIVATE_ALLOW ("<tenant>=<cidr>,..."). OMNIRA_CRM_ALLOW_HTTP=true is for development only (refused in staging/production).

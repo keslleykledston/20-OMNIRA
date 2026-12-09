@@ -10,7 +10,7 @@ mesmo instante absoluto. **Texto escrito para uma pessoa** (e-mail, log legível
 | Onde | Como | Reverter |
 |---|---|---|
 | Servidor (cron, journal, `date`) | `timedatectl set-timezone America/Manaus`; `cron` reiniciado | `sudo timedatectl set-timezone Etc/UTC && sudo systemctl restart cron` |
-| Contêineres `api`, `worker`, `web` | `TZ: America/Manaus` em `docker-compose.override.yml` (arquivo local, não versionado) | remover as linhas `TZ` e `docker compose up -d --no-deps --force-recreate api worker web` |
+| Contêineres `api`, `worker`, `web` | `TZ: America/Manaus` em `deploy/compose/k3g-production.yml` (arquivo do host, via `COMPOSE_FILE`) | remover as linhas `TZ` e `docker compose up -d --no-deps --force-recreate api worker web` |
 | Banco (sessões novas) | `ALTER DATABASE omnira_dev SET timezone TO 'America/Manaus'` | `ALTER DATABASE omnira_dev RESET timezone` |
 | E-mail de convite | "dd/mm/aaaa hh:mm (horário de Manaus)" | - |
 | Log do job de arquivamento de grupos | horário local com deslocamento (`-0400`) | - |

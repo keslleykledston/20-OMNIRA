@@ -42,3 +42,6 @@ backups/
 /omnira-worker
 __pycache__/
 *.pyc
+
+# Host-specific compose files are explicit (COMPOSE_FILE in .env), never an auto-loaded override in the repository.
+docker-compose.override.yml

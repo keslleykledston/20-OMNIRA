@@ -25,7 +25,7 @@ Instala o daemon `omnira-update-agent` numa instalação que nunca o teve rodand
    OMNIRA_AGENT_COMPOSE_BASE_FILES=<a MESMA lista ordenada de compose files que este host usa para subir o stack real>
    OMNIRA_AGENT_COMPOSE_SUDO=true
    ```
-   **Nunca copie `docker-compose.yml:docker-compose.prod.yml` como exemplo genérico.** Neste host, `docker-compose.prod.yml` define `OMNIRA_AUTH_MODE=mock` (só para lab) e `docker-compose.override.yml` é quem de fato fornece o bind real da API (`127.0.0.1:28080`) e os mounts de mídia (`/opt/omnira-media`) desta instalação. Usar a lista errada faz o agente aplicar/reverter releases contra uma configuração de autenticação/rede/mídia **diferente** da que está rodando de verdade — identifique e preserve exatamente os compose files (e a ordem) que este host usa hoje antes de preencher esta variável.
+   **Use exatamente o `COMPOSE_FILE` do `.env` desta instalação** (K3G: `docker-compose.yml:deploy/compose/k3g-production.yml`, ver `docs/architecture/DEPLOYMENT-NGINX.md` §2). O antigo `docker-compose.prod.yml` (lab com login mock) foi removido e o antigo `docker-compose.override.yml` virou `deploy/compose/k3g-production.yml`, que fornece a rota do Keycloak via NPM e os mounts de mídia (`/opt/omnira-media`). Usar a lista errada faz o agente aplicar/reverter releases contra uma configuração de autenticação/rede/mídia **diferente** da que está rodando de verdade — identifique e preserve exatamente os compose files (e a ordem) que este host usa hoje antes de preencher esta variável.
    Se esta instalação nunca terá a Update Manager API sincronizando revogações, adicione `OMNIRA_AGENT_STANDALONE=true` — ver a nota de risco em `03-rollback-e-recovery.md` antes de decidir isto.
 
 ## Instalação

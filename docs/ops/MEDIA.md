@@ -25,7 +25,7 @@ com marcação de script embutida, bomba de pixels (> 12 MP), > 25 MiB, tipo dec
 ## Onde fica
 - Diretório: `/opt/omnira-media` (host) = `/var/lib/omnira/media` nos contêineres `api` (somente leitura) e `worker`.
   `quarantine/<tenant>/<id>` e `clean/<tenant>/<id>`; nome = UUID, nunca o nome do remetente. Modo 0700/0600.
-- Mapeamento: `docker-compose.override.yml` (local). O padrão do repositório é o volume nomeado `media_data`.
+- Mapeamento: `deploy/compose/k3g-production.yml` (carregado via `COMPOSE_FILE`). O padrão do repositório é o volume nomeado `media_data`.
 - Fora do dump do banco: o backup do banco guarda estado e hashes, **não** os arquivos. Backup dos arquivos: pendente (M8).
 - Retenção: arquivo 60 dias (`Retention`); depois o arquivo some e a linha fica (`file_purged_at`). O texto extraído
   (M2+) permanece na conversa.

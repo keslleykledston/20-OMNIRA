@@ -16,7 +16,7 @@ Somente leitura em `b6d73f50`. Testes Postgres citados existem; não foram rodad
 | Templates ISP | 12 ISP/NOC + K3G; sem varejo (2ª via, desbloqueio) | KEEP |
 | Roteamento | caminho antigo e flag `OMNIRA_ROUTING_ENGINE_*` retirados na branch `simp/routing` (paridade em Postgres real, ADR-0044 §11.12); não implantado; piloto na K3G pendente | DONE (branch) |
 | Respostas rápidas | implementadas na branch `simp/quick-replies` (migration 000225, `/quick-replies`, `/` no composer, Configurações > Respostas rápidas); não implantado | DONE (branch) |
-| Instalação | `docker-compose.prod.yml` sobe em modo mock (é lab); override versionado | SIMPLIFY |
+| Instalação | ~~`docker-compose.prod.yml` sobe em modo mock (é lab); override versionado~~ branch `simp/compose-prod`: um compose + `.env` por ambiente, arquivo do host via `COMPOSE_FILE`, produção recusa mock/credencial ausente/chave inválida (`docs/architecture/DEPLOYMENT-NGINX.md`); não implantado | DONE (branch) |
 | Migrations, backup/restore, rollback, health | ok | KEEP |
 | Update Manager | assinatura/CI/registry BLOCKED_EXTERNAL | DEFER; `deploy.sh` + backup verificado é o caminho oficial |
 | Higiene | binários `omnira-api`/`omnira-worker` e arquivos `Empresa`, `Ltda}` versionados | REMOVE |

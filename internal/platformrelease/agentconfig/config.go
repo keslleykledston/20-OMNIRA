@@ -96,9 +96,9 @@ func FlagSet(fs *flag.FlagSet) *Config {
 		"confirma EXPLICITAMENTE que esta instalação nunca terá uma Update Manager API sincronizando revogações (ADR-0054) — nunca habilitar numa instalação gerenciada")
 
 	c.ComposeBaseFiles = colonSeparatedList(strings.Split(
-		envStr("OMNIRA_AGENT_COMPOSE_BASE_FILES", "docker-compose.yml:docker-compose.override.yml"), ":"))
+		envStr("OMNIRA_AGENT_COMPOSE_BASE_FILES", "docker-compose.yml"), ":"))
 	fs.Var(&c.ComposeBaseFiles, "compose-base-files",
-		"lista ORDENADA de compose files reais desta instalação, separados por ':' (nunca omitir o override machine-local)")
+		"lista ORDENADA de compose files reais desta instalação, separados por ':' (a mesma do COMPOSE_FILE do .env; ex. docker-compose.yml:deploy/compose/k3g-production.yml)")
 	fs.StringVar(&c.ComposeOverrideDir, "compose-override-dir", envStr("OMNIRA_AGENT_COMPOSE_OVERRIDE_DIR", "/var/lib/omnira-update-agent/overrides"),
 		"diretório onde o agente escreve os overrides de digest gerados por release")
 	fs.StringVar(&c.ComposeProject, "compose-project", envStr("OMNIRA_AGENT_COMPOSE_PROJECT", "omnira"),

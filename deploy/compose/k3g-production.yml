@@ -1,3 +1,8 @@
+# Host file of the K3G production installation (it was docker-compose.override.yml, auto-loaded by every `docker compose` in the
+# repository, development included). It is now loaded ONLY where the .env says so:
+#   COMPOSE_FILE=docker-compose.yml:deploy/compose/k3g-production.yml
+# Holds only what is specific to that host: name resolution of the public Keycloak through the NPM, the media directory on the host,
+# the time zone and the loopback port of WAHA. Secrets never go here (they live in the .env). See docs/architecture/DEPLOYMENT-NGINX.md.
 services:
   api:
     # auth.devops.k3gsolutions.com.br não existe no DNS interno do Docker; sem

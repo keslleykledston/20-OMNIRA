@@ -54,6 +54,8 @@ func TestValidateValidConfig(t *testing.T) {
 }
 
 func TestLoadRejectsMalformedCredentialKey(t *testing.T) {
+	t.Setenv("OMNIRA_ENV", "test")
+	t.Setenv("OMNIRA_AUTH_MODE", "mock")
 	t.Setenv("OMNIRA_DATABASE_URL", "postgres://test")
 	t.Setenv("OMNIRA_CREDENTIALS_KEY", "bad-base64")
 	if err := Load().Validate(); err == nil {
@@ -98,19 +100,7 @@ func TestValidateWAHAConfig(t *testing.T) {
 }
 
 func TestValidateOIDCConfig(t *testing.T) {
-	base := Config{
-		Env:              "production",
-		DatabaseURL:      "postgres://test",
-		CredentialsKey:   make([]byte, 32),
-		AuthMode:         "oidc",
-		AuthIssuer:       "https://idp.example.com",
-		AuthAudience:     "omnira",
-		AuthClientID:     "client-id",
-		AuthClientSecret: "runtime-secret",
-		AuthRedirectURL:  "https://app.example.com/api/v1/auth/oidc/callback",
-		AuthPostLoginURL: "/login?oidc=complete",
-		AuthCookieSecure: true,
-	}
+	base := *validProduction() // production also needs NATS, a real key, the session-context key... (config_production_test.go)
 	if err := base.Validate(); err != nil {
 		t.Fatalf("valid OIDC config rejected: %v", err)
 	}

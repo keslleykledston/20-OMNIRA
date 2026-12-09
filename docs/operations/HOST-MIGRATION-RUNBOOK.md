@@ -10,7 +10,7 @@ A origem principal foi pausada para cópia final; os serviços `api`, `worker`, 
 
 No destino, API, web, worker, WAHA, Postgres, NATS, Valkey, Keycloak, Keycloak-Postgres e ClamAV estão `healthy`; migration saiu com sucesso sem mudanças. O stream NATS principal possui quatro consumers duráveis e nenhum item pendente. WAHA responde com uma sessão `WORKING`. API/web/Auth foram validados internamente; Nginx/TLS privado atende app e auth, com certificado válido e issuer OIDC coerente. Nginx `-t` passa. Não foi executada suíte geral nem tráfego de mensagem real.
 
-Foi necessário adicionar no `docker-compose.override.yml` privado do destino a variável WAHA do provider, mapeada da variável existente usada pela integração OMNIRA. Isso corrige uma configuração vazia sem revelar o `.env`; o override é local, não versionado e com permissão restrita.
+Foi necessário adicionar no `docker-compose.override.yml` privado do destino a variável WAHA do provider, mapeada da variável existente usada pela integração OMNIRA. Isso corrige uma configuração vazia sem revelar o `.env`; o override é local, não versionado e com permissão restrita. (2026-12-08: o override versionado virou `deploy/compose/k3g-production.yml`, carregado via `COMPOSE_FILE`; ver `docs/architecture/DEPLOYMENT-NGINX.md` §5.1.)
 
 Conforme orientação do usuário, o DNS HostGator permaneceu apontado para a origem. Os vhosts app/auth da origem foram atualizados para proxy reverso sobre HTTPS ao endereço IPv6 do Nginx remoto, com SNI e validação da CA; backups dos vhosts anteriores foram mantidos. O destino escuta essa porta também no IPv6 e restringe o acesso HTTP à origem por ACL (`allow` do IPv6 `/128` da origem; `deny all`). Não é necessário alterar NAT nem HostGator para esta topologia.
 

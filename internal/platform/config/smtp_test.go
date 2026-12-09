@@ -4,14 +4,8 @@ import "testing"
 
 func TestSMTPConfigValidation(t *testing.T) {
 	base := func(mut func(*Config)) *Config {
-		c := &Config{
-			Env: "production", DatabaseURL: "postgres://x", CredentialsKey: make([]byte, 32),
-			AuthMode: "oidc", AuthIssuer: "https://idp.test", AuthAudience: "omnira",
-			AuthClientID: "id", AuthClientSecret: "secret",
-			AuthRedirectURL: "https://app.test/cb", AuthPostLoginURL: "/login", AuthCookieSecure: true,
-			SMTPHost: "smtp.test", SMTPPort: 587, SMTPFrom: "OMNIRA <no-reply@app.test>", SMTPTLS: "starttls",
-			WebBaseURL: "https://app.test",
-		}
+		c := validProduction()
+		c.SMTPHost, c.SMTPPort, c.SMTPFrom, c.SMTPTLS, c.WebBaseURL = "smtp.test", 587, "OMNIRA <no-reply@app.test>", "starttls", "https://app.test"
 		if mut != nil {
 			mut(c)
 		}
