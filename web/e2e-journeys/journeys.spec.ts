@@ -32,8 +32,8 @@ const convOf = (api: Api, tenantPath: string, phone = `+${CUSTOMER}`) =>
 
 test.afterAll(async () => { for (const c of ctxs) await c.close().catch(() => {}); });
 
-test('J00 preparação: o administrador da empresa A conecta uma linha WhatsApp (WAHA simulado) pela API real', async ({ browser }) => {
-  cls(2);
+/** The WhatsApp line (WAHA simulated) of company A: shared by J00 and by the journeys that can also run alone (-g). */
+async function prepareLine(browser: Browser) {
   if (s.conn && sql(`SELECT status FROM channel_connections WHERE id='${s.conn}'`) === 'active') return; // --keep re-run: the line already exists
   const admin = await open(browser, 'ADMINA');
   const created = await admin.api.post(`${A}/channels/waha/connections`, { risk_acknowledged: true });
@@ -47,6 +47,11 @@ test('J00 preparação: o administrador da empresa A conecta uma linha WhatsApp 
   expect(mine?.hasKey).toBe(true);
   s.session = mine.name;
   expect(sql(`SELECT status FROM channel_connections WHERE id='${s.conn}'`)).toBe('active');
+}
+
+test('J00 preparação: o administrador da empresa A conecta uma linha WhatsApp (WAHA simulado) pela API real', async ({ browser }) => {
+  cls(2);
+  await prepareLine(browser);
 });
 
 test('J01 cliente inicia conversa privada: webhook assinado -> contato, conversa e mensagem na caixa do agente (navegador)', async ({ browser }) => {
@@ -154,7 +159,7 @@ test('J05 grupo pendente autorizado: com captura de pendentes ligada pela operad
 });
 
 test('J06 contato de duas empresas: o mesmo contato vinculado a duas empresas (sem escolha de empresa no atendimento)', async ({ browser }) => {
-  cls(3, 'falta escolher a empresa no atendimento (não existe na tela)');
+  cls(3, 'só o vínculo pela API; a escolha da empresa no atendimento (navegador) é a J23');
   const admin = await open(browser, 'ADMINA');
   const conv = (await admin.api.get(`${A}/inbox/conversations/${s.conv}`)).body;
   const contact = conv.contact_id;
@@ -389,4 +394,219 @@ test('J20 concessão delegada revogada: o agente do Hub lê A; o administrador d
   expect(w.status).toBeGreaterThanOrEqual(403);
   const ops = (await hub.api.get('/me/operations')).body.map((o: any) => o.tenant_id);
   expect(ops).not.toContain(env.ta);
+});
+
+// ---- J23: empresa do atendimento (seleção explícita, fora dos vínculos, demanda de grupo, outra operação) --------------------------------------------------
+const GROUP3 = '120363000000000003@g.us';
+const J23_PHONES = { a: '5595991230001', b: '5595991230002', c: '5595991230003', d: '5595991230004' };
+
+test('J23 empresa do atendimento: escolher a empresa na tela (1, 2, nenhuma vínculo e fora dos vínculos), demanda de grupo com outra empresa e outra operação sem acesso (navegador)', async ({ browser }) => {
+  cls(2); // the conversations arrive through the simulated WAHA; everything else (API, worker, RLS, browser) is real
+  test.setTimeout(420_000);
+  await prepareLine(browser);
+  const admin = await open(browser, 'ADMINA');
+  const agent1 = await open(browser, 'AGENT1');
+  const agent2 = await open(browser, 'AGENT2');
+  const adminB = await open(browser, 'ADMINB');
+  const run = env.run.replace(/\W/g, '');
+  const account = async (api: Api, tenantPath: string, name: string) => {
+    const r = await api.post(`${tenantPath}/accounts`, { name: `${name} ${run}`, account_type: 'customer' });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    return { id: r.body.id as string, name: `${name} ${run}` };
+  };
+  const link = async (contact: string, acc: { id: string }, primary: boolean) => {
+    const l = await admin.api.post(`${A}/contacts/${contact}/accounts`, { account_id: acc.id, relationship_type: 'owner', primary });
+    expect(l.status, JSON.stringify(l.body)).toBe(200);
+  };
+  /** A customer writes (simulated WAHA); returns the conversation and the contact the platform made of it. */
+  const customerWrites = async (phone: string, name: string) => {
+    expect((await say(`Oi, aqui é ${name}`, { from: `${phone}@c.us`, pushName: name })).status).toBe(200);
+    const conv = await convOf(agent1.api, A, `+${phone}`);
+    const contact = (await admin.api.get(`${A}/inbox/conversations/${conv.id}`)).body.contact_id as string;
+    return { conv: conv.id as string, contact };
+  };
+  /** The attendant holds the conversation and opens its protocol (a real session of the real module). */
+  const openSession = async (who: typeof agent1, conv: string, whoId: Parameters<typeof person>[0]) => {
+    await hold(who.api, conv, whoId);
+    const r = await who.api.post(`${A}/service-sessions`, { conversation_id: conv });
+    expect([200, 201], JSON.stringify(r.body)).toContain(r.status);
+    return r.body as { id: string; customer_id: string | null; version: number };
+  };
+  const sessionCompany = (id: string) => sql(`SELECT coalesce(customer_id::text,'') FROM service_sessions WHERE id='${id}'`);
+  const linksOf = (contact: string) => sql(`SELECT coalesce(string_agg(account_id::text || ':' || is_primary::text, ',' ORDER BY account_id), '') FROM contact_account_links WHERE contact_id='${contact}'`);
+  const lastClassified = (id: string) => sql(`SELECT coalesce(metadata->>'customer_id_from','') || '|' || coalesce(metadata->>'customer_id_to','') || '|' || coalesce(metadata->>'outside_contact_links','') FROM audit_events
+    WHERE tenant_id='${env.ta}' AND resource_id='${id}' AND action='service_session.classified' ORDER BY created_at DESC LIMIT 1`);
+  const details = async (page: Page, conv: string) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.goto(`/inbox?conversation_id=${conv}`);
+    const opener = page.getByRole('button', { name: 'Abrir detalhes do atendimento' });
+    if (await opener.isVisible({ timeout: 4000 }).catch(() => false)) await opener.click();
+    await expect(page.getByTestId('service-protocol').first()).toBeVisible({ timeout: 30_000 });
+    return page.locator('div[aria-label="Empresa do atendimento"]');
+  };
+  const patched = (page: Page) => page.waitForResponse((r) => r.request().method() === 'PATCH' && /\/service-sessions\//.test(r.url()) && r.status() === 200);
+
+  // ---- seed: companies of A, a company of B, and four customers
+  const alfa = await account(admin.api, A, 'J23 Alfa Telecom');
+  const beta = await account(admin.api, A, 'J23 Beta Redes');
+  const gama = await account(admin.api, A, 'J23 Gama Fibra');
+  const zeta = await account(admin.api, A, 'J23 Zeta Provedor');
+  const outra = await account(admin.api, A, 'J23 Outra Autorizada');
+  const deB = await account(adminB.api, B, 'J23 Empresa da NorteNet');
+
+  await test.step('A: contato com UMA empresa abre o atendimento já com ela selecionada', async () => {
+    const c = await customerWrites(J23_PHONES.a, 'Cliente J23 A');
+    await link(c.contact, alfa, true);
+    const sess = await openSession(agent1, c.conv, 'AGENT1');
+    expect(sess.customer_id).toBe(alfa.id);
+    const box = await details(agent1.page, c.conv);
+    await expect(box.getByText(alfa.name)).toBeVisible();
+    await expect(agent1.page.getByText('Escolha a empresa deste atendimento.')).toHaveCount(0);
+    await expect(box.getByRole('combobox')).toHaveCount(0);
+    expect(sessionCompany(sess.id)).toBe(alfa.id);
+  });
+
+  await test.step('B: contato com DUAS empresas: aviso, escolhe uma, recarrega e permanece', async () => {
+    const c = await customerWrites(J23_PHONES.b, 'Cliente J23 B');
+    await link(c.contact, alfa, true);
+    await link(c.contact, beta, false);
+    const sess = await openSession(agent1, c.conv, 'AGENT1');
+    expect(sess.customer_id, 'with two companies nothing is guessed').toBeNull();
+    const box = await details(agent1.page, c.conv);
+    await expect(agent1.page.getByText('Escolha a empresa deste atendimento.')).toBeVisible();
+    const options = await box.getByRole('combobox').locator('option').allTextContents();
+    expect(options.slice(0, 3)).toEqual(['Escolha a empresa', `${alfa.name} (principal)`, beta.name]); // the primary company comes first
+    const done = patched(agent1.page);
+    await box.getByRole('combobox').selectOption({ label: beta.name });
+    await done;
+    expect(sessionCompany(sess.id)).toBe(beta.id);
+    await agent1.page.reload();
+    const again = agent1.page.locator('div[aria-label="Empresa do atendimento"]');
+    await expect(again.getByRole('combobox')).toHaveValue(beta.id);
+    await expect(agent1.page.getByText('Escolha a empresa deste atendimento.')).toHaveCount(0);
+  });
+
+  await test.step('C: contato sem vínculo: busca pelo nome (limite 10) entre as empresas autorizadas e seleciona', async () => {
+    const c = await customerWrites(J23_PHONES.c, 'Cliente J23 C');
+    const sess = await openSession(agent2, c.conv, 'AGENT2');
+    expect(sess.customer_id).toBeNull();
+    const box = await details(agent2.page, c.conv);
+    const searched = agent2.page.waitForRequest((r) => r.method() === 'GET' && /\/accounts\?/.test(r.url()) && r.url().includes('limit=10'));
+    await box.getByLabel('Empresa do atendimento: buscar pelo nome').fill('J23 Zeta');
+    await searched;
+    const done = patched(agent2.page);
+    await box.getByRole('button', { name: zeta.name }).click();
+    await done;
+    expect(sessionCompany(sess.id)).toBe(zeta.id);
+    expect(linksOf(c.contact), 'choosing a company never links it to the contact').toBe('');
+  });
+
+  let dContact = '';
+  let dSession = '';
+  await test.step('D: contato COM vínculos + "Selecionar outra empresa autorizada": vínculos permanentes idênticos, histórico preservado, auditoria com de/para e fora dos vínculos', async () => {
+    const c = await customerWrites(J23_PHONES.d, 'Cliente J23 D');
+    await link(c.contact, alfa, true);
+    await link(c.contact, gama, false);
+    dContact = c.contact;
+    const sess = await openSession(agent2, c.conv, 'AGENT2');
+    dSession = sess.id;
+    const box = await details(agent2.page, c.conv);
+    let done = patched(agent2.page);
+    await box.getByRole('combobox').selectOption({ label: gama.name });
+    await done;
+    // a case opened under the linked company: its history must survive the correction
+    const cs = await agent2.api.post(`${A}/service-cases`, { title: `Ocorrência J23 ${run}`, session_id: sess.id }, { 'Idempotency-Key': `j23-case-${run}` });
+    expect(cs.status, JSON.stringify(cs.body)).toBe(201);
+    expect(cs.body.customer_id).toBe(gama.id);
+    const linksBefore = linksOf(c.contact);
+    expect(linksBefore).toContain(alfa.id);
+    expect(lastClassified(sess.id)).toBe(`|${gama.id}|`); // a linked company is not flagged
+
+    await box.getByRole('button', { name: 'Selecionar outra empresa autorizada' }).click();
+    await box.getByLabel('Empresa do atendimento: buscar pelo nome').fill('J23 Outra');
+    done = patched(agent2.page);
+    await box.getByRole('button', { name: outra.name }).click();
+    await done;
+    expect(sessionCompany(sess.id)).toBe(outra.id);
+    expect(linksOf(c.contact), 'contact_account_links identical').toBe(linksBefore);
+    expect(lastClassified(sess.id)).toBe(`${gama.id}|${outra.id}|true`);
+    expect(sql(`SELECT customer_id::text FROM service_cases WHERE id='${cs.body.id}'`), 'the case keeps the company it was opened with').toBe(gama.id);
+    // the event of the timeline carries ids only (no name of anyone)
+    const ev = sql(`SELECT payload::text FROM context_events WHERE session_id='${sess.id}' AND event_type='service_session.classified' ORDER BY occurred_at DESC, id DESC LIMIT 1`);
+    expect(ev).toContain('"outside_contact_links": true');
+    expect(ev).not.toContain(outra.name);
+    await agent2.page.reload();
+    await expect(agent2.page.locator('div[aria-label="Empresa do atendimento"]').getByRole('combobox')).toHaveValue(outra.id);
+  });
+
+  let groupConv = '';
+  let groupSession = '';
+  let groupId = '';
+  await test.step('E: grupo com empresa: seletor da sessão somente leitura; a demanda aceita outra empresa e nem a sessão nem o grupo mudam', async () => {
+    await ctl('/waha/groups', { session: s.session, groups: [{ id: GROUP, subject: 'Condomínio Sol - Suporte' }, { id: GROUP2, subject: 'Loja Centro - TI' }, { id: GROUP3, subject: `Grupo J23 ${run}` }] });
+    const en = await admin.api.post(`${A}/groups`, { provider_group_id: GROUP3 });
+    expect([200, 201], JSON.stringify(en.body)).toContain(en.status);
+    groupId = en.body.id;
+    const ln = await admin.api.put(`${A}/groups/${groupId}/account`, { account_id: alfa.id });
+    expect(ln.status, JSON.stringify(ln.body)).toBeLessThan(300);
+    const att = await admin.api.post(`${A}/groups/${groupId}/attendance`, {});
+    expect([200, 201], JSON.stringify(att.body)).toContain(att.status);
+    groupConv = att.body.conversation_id;
+    expect((await groupSay(GROUP3, 'Preciso de ajuda com o portal')).status).toBe(200);
+    await eventually('group message', () => msgs(admin.api, groupConv), (m: any[]) => m.some((x) => x.body === 'Preciso de ajuda com o portal'));
+    const sess = await openSession(agent1, groupConv, 'AGENT1');
+    groupSession = sess.id;
+    expect(sess.customer_id, "the group's company is the session's").toBe(alfa.id);
+    const box = await details(agent1.page, groupConv);
+    await expect(box.getByText(alfa.name)).toBeVisible();
+    await expect(box.getByRole('combobox')).toHaveCount(0);
+    await expect(box.getByRole('textbox')).toHaveCount(0);
+    await expect(box.getByRole('button')).toHaveCount(0); // read-only: nothing to change here
+    // the server refuses to swap the group's session company, whatever the screen shows
+    const swap = await agent1.api.patch(`${A}/service-sessions/${sess.id}`, { customer_id: outra.id }, { 'If-Match': `"${sess.version}"` });
+    expect(swap.status, JSON.stringify(swap.body)).toBe(400);
+
+    // a DEMAND of the group with another authorized company
+    const groupBefore = sql(`SELECT account_id::text FROM wa_groups WHERE id='${groupId}'`);
+    expect(groupBefore).toBe(alfa.id);
+    await agent1.page.getByRole('button', { name: 'Adicionar ocorrência' }).click();
+    await agent1.page.getByLabel('Nova ocorrência', { exact: true }).fill(`Demanda de outra empresa ${run}`);
+    const picker = agent1.page.locator('form').filter({ has: agent1.page.getByLabel('Nova ocorrência', { exact: true }) });
+    await expect(picker.getByText(alfa.name)).toBeVisible(); // starts with the group's company
+    await picker.getByRole('button', { name: 'Trocar' }).click();
+    await picker.getByLabel('Empresa da ocorrência: buscar pelo nome').fill('J23 Outra');
+    await picker.getByRole('button', { name: outra.name }).click();
+    const created = agent1.page.waitForResponse((r) => r.request().method() === 'POST' && /\/service-cases$/.test(r.url()) && r.status() === 201);
+    await picker.getByRole('button', { name: 'Abrir ocorrência' }).click();
+    const cs = await (await created).json();
+    expect(cs.customer_id).toBe(outra.id);
+    expect(sessionCompany(sess.id), "the group's session keeps its company").toBe(alfa.id);
+    expect(sql(`SELECT account_id::text FROM wa_groups WHERE id='${groupId}'`), 'wa_groups.account_id never moves').toBe(alfa.id);
+    expect(sql(`SELECT coalesce(metadata->>'customer_id_from','') || '|' || coalesce(metadata->>'customer_id_to','') || '|' || coalesce(metadata->>'outside_group_company','') FROM audit_events
+      WHERE tenant_id='${env.ta}' AND resource_id='${cs.id}' AND action='service_case.opened'`)).toBe(`${alfa.id}|${outra.id}|true`);
+  });
+
+  await test.step('F: agente de outra operação/organização não vê nem seleciona', async () => {
+    // tenant B (administrator of NorteNet): the sessions and the companies of A are not there, and a company of A cannot be named in B
+    for (const id of [dSession, groupSession]) {
+      expect((await adminB.api.get(`${B}/service-sessions/${id}`)).status).toBe(404);
+      expect((await adminB.api.get(`${A}/service-sessions/${id}`)).status).toBeGreaterThanOrEqual(403);
+      expect((await adminB.api.patch(`${A}/service-sessions/${id}`, { customer_id: outra.id }, { 'If-Match': '"1"' })).status).toBeGreaterThanOrEqual(403);
+    }
+    const seenByB = JSON.stringify((await adminB.api.get(`${B}/accounts?q=J23&limit=10`)).body);
+    expect(seenByB).toContain(deB.name);
+    for (const a of [alfa, beta, gama, zeta, outra]) expect(seenByB).not.toContain(a.name);
+    await adminB.page.setViewportSize({ width: 1600, height: 900 });
+    await adminB.page.goto(`/inbox?conversation_id=${groupConv}`);
+    await expect(adminB.page.getByText(alfa.name)).toHaveCount(0);
+    await expect(adminB.page.getByText(outra.name)).toHaveCount(0);
+    // an attendant of A cannot name B's company on A's session (it does not exist for A)
+    const d = await agent2.api.get(`${A}/service-sessions/${dSession}`);
+    const bad = await agent2.api.patch(`${A}/service-sessions/${dSession}`, { customer_id: deB.id }, { 'If-Match': `"${d.body.version}"` });
+    expect(bad.status, JSON.stringify(bad.body)).toBe(400);
+    expect(sessionCompany(dSession)).toBe(outra.id);
+    // and the attendant of A is nobody in B
+    expect((await agent2.api.get(`${B}/accounts?q=J23`)).status).toBeGreaterThanOrEqual(403);
+    expect(linksOf(dContact)).toContain(alfa.id);
+  });
 });
