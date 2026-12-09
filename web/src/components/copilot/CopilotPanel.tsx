@@ -50,11 +50,13 @@ function pendingLabel(kind: string, status: string) {
   return 'Pendente'
 }
 
-interface Props { conversationId: string; onOpenConversation?: (id: string) => void; onSentToQueue?: () => void; draftKey: string; onSizeChange?: (size: Size) => void }
-export default function CopilotPanel({ conversationId, onOpenConversation, onSentToQueue, draftKey, onSizeChange }: Props) {
+interface Props { conversationId: string; onOpenConversation?: (id: string) => void; onSentToQueue?: () => void; draftKey: string; onSizeChange?: (size: Size) => void; inDrawer?: boolean }
+export default function CopilotPanel({ conversationId, onOpenConversation, onSentToQueue, draftKey, onSizeChange, inDrawer = false }: Props) {
   const tenantId = getTenantId()
   const { can } = useAccess()
-  const [size, setSize] = useState<Size>(() => (localStorage.getItem(SIZE_KEY) as Size) || 'normal')
+  const [storedSize, setSize] = useState<Size>(() => (localStorage.getItem(SIZE_KEY) as Size) || 'normal')
+  // inside the drawer (narrow screens) the size controls make no sense and would sit under the drawer's own close button
+  const size: Size = inDrawer ? 'normal' : storedSize
   const [tab, setTab] = useState<Tab>('Contexto')
   const [details, setDetails] = useState(false)
   const [ticketFilter, setTicketFilter] = useState<'all' | 'active' | 'history'>('all')
@@ -124,7 +126,8 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
     return () => { requestVersion.current++ }
   }, [tenantId, conversationId, companyId])
 
-  useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight }, [messages, proposals])
+  // the conversation scrolls to its newest message; Contexto and Chamados always open at the top
+  useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = tab === 'Copiloto' ? scrollRef.current.scrollHeight : 0 }, [messages, proposals, tab])
   useEffect(() => { setTicketPage(1) }, [ticketFilter, ticketSearch, companyId])
   const companyName = service.data?.customer_id
     ? conversation.data?.conversation_kind === 'group'
@@ -228,10 +231,11 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
     <header className="shrink-0 border-b border-border-subtle px-3 pt-2.5">
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0"><h2 className="truncate text-sm font-semibold text-text-primary">OMNIRA Copilot</h2><p className="truncate text-[11px] text-text-secondary">{displayName} · {companyName}</p></div>
-        <div className="flex shrink-0 items-center gap-1">
+        {!inDrawer && <div className="flex shrink-0 items-center gap-1">
           <button type="button" aria-label="Expandir painel" title="Expandir painel" onClick={() => setPanelSize(size === 'expanded' ? 'normal' : 'expanded')} className="rounded-control p-1.5 text-text-secondary hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent-primary"><Icon name="sparkles" size={16} /></button>
           <button type="button" aria-label="Recolher painel" title="Recolher painel" onClick={() => setPanelSize('collapsed')} className="rounded-control p-1.5 text-text-secondary hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent-primary"><Icon name="arrow-left" size={16} /></button>
-        </div>
+        </div>}
+        {inDrawer && <span className="w-8 shrink-0" aria-hidden="true" />}
       </div>
       <div className="mt-2 text-[11px] text-text-secondary">{service.data?.protocol || 'Sem protocolo'} · {service.data?.status ? SESSION_STATUS_LABEL[service.data.status] : conversation.data?.status || 'Atendimento'}</div>
       <div role="tablist" aria-label="OMNIRA Copilot" className="mt-2 grid grid-cols-3">

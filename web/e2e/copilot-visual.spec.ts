@@ -9,7 +9,7 @@ const SCREEN_DIR = process.env.COPILOT_SCREENSHOT_DIR || '/tmp/omnira-copilot-sc
 const now = '2026-12-01T12:00:00Z'
 const ticket = { external_id: 'crm-28677', number: '28677', title: '[SINTÉTICO] Internet indisponível', status_code: '2', status_label: 'Em atendimento', assignee: '[SINTÉTICO] Atendente', updated_at: now, linked: true, active: true }
 
-async function installApi(page: Page, scenario: 'contact' | 'group' = 'contact', copilotFlag = true) {
+async function installApi(page: Page, scenario: 'contact' | 'group' = 'contact', copilotFlag = true, failing = false) {
   await page.addInitScript(([tenant, flag]) => {
     localStorage.setItem('token', 'fixture-token'); localStorage.setItem('tenantId', tenant); localStorage.setItem('sessionActive', 'true')
     localStorage.setItem('user', JSON.stringify({ id: 'agent-synthetic', name: '[SINTÉTICO] Agente' }))
@@ -33,12 +33,14 @@ async function installApi(page: Page, scenario: 'contact' | 'group' = 'contact',
     if (method === 'GET' && endpoint === '/service-tasks') return response({ items: [{ id: 'task-synthetic', title: '[SINTÉTICO] Verificar roteador', status: 'in_progress', priority: 'normal', overdue: false }] })
     if (method === 'GET' && endpoint === `/inbox/conversations/${CONV}/context-view`) return response({ analysis_state: 'ok', summary: '[SINTÉTICO] O contato relata falha de conexão. A equipe registrou uma verificação do roteador como próximo passo.', stale: false, coverage: { analyzed_message_count: 3, total_inbound_message_count: 3 }, topics: [{ topic_id: 'topic-synthetic', title: '[SINTÉTICO] Conexão instável', status: 'open', facts: [{ id: 'fact-synthetic', kind: 'need', text: '[SINTÉTICO] Cliente relata quedas desde ontem.', truth_level: 'ai_inferred', status: 'open', evidence_message_ids: ['message-synthetic-1'], created_at: now }] }], pending_actions: [], suggestions: [] })
     if (method === 'GET' && endpoint === `/inbox/conversations/${CONV}/topics`) return response({ items: [{ id: 'topic-synthetic', title: '[SINTÉTICO] Conexão instável', status: 'open', privacy_policy: 'public', source: 'agent', last_activity_at: now, ticket_count: 1 }] })
+    if (failing && endpoint.startsWith(`/conversations/${CONV}/crm/tickets`)) return response({ code: 'crm_unavailable', error: 'crm_unavailable' }, 503)
+    if (failing && method === 'GET' && endpoint === `/conversations/${CONV}/copilot/status`) return response({ state: 'disabled', modalities: [], video_on_demand: false })
     if (method === 'GET' && endpoint === `/conversations/${CONV}/crm/tickets`) return response({ state: 'ok', company: { id: 'company-a', name: '[SINTÉTICO] Empresa Alfa' }, items: [ticket, { ...ticket, external_id: 'crm-28678', number: '28678', linked: false, title: '[SINTÉTICO] Ajuste de cobrança', active: false, status_code: '5', status_label: 'Resolvido' }], page: Number(url.searchParams.get('page') || 1), page_size: 20, has_more: false, total: 2, q_scope: 'page', fetched_at: now, stale: false })
     if (method === 'GET' && endpoint === `/conversations/${CONV}/crm/tickets/${ticket.external_id}`) return response({ state: 'ok', ticket: { ...ticket, company: { id: 'company-a', name: '[SINTÉTICO] Empresa Alfa' }, description: '[SINTÉTICO] Cliente informa perda intermitente de conexão.', created_at: now, crm_url: null }, timeline: [{ id: 'event-synthetic', event_id: 'event-synthetic', type: 'ticket.created', author: '[SINTÉTICO] Agente', date: now, content: '[SINTÉTICO] Chamado criado após diagnóstico inicial.', is_private: true, attachments: [{ id: 'attachment-synthetic', name: '[SINTÉTICO] teste-conexao.pdf', mime: 'application/pdf', size: 2048 }] }], capabilities: { add_note: true, add_followup: true, attach: true, change_status: true, link: true }, fetched_at: now })
     if (method === 'GET' && endpoint === `/conversations/${CONV}/copilot/status`) return response({ state: 'ok', modalities: ['text'], video_on_demand: false })
     if (method === 'GET' && endpoint === `/conversations/${CONV}/copilot/session`) return response({ session_id: 'session-copilot-synthetic', company_id: 'company-a', messages: [], proposals: [] })
     if (method === 'POST' && endpoint === `/conversations/${CONV}/copilot/messages`) return response({ state: 'ok', message: { id: 'answer-synthetic', role: 'assistant', text: '[SINTÉTICO] Há um relato de falha e um chamado em atendimento. Próximo passo registrado: verificar o roteador.', created_at: now, uncertainty: 'partial', sources: [{ kind: 'message', ref: 'message-synthetic-1', label: '[SINTÉTICO] Mensagem de ontem', consulted_at: now, trust: 'reported' }, { kind: 'ticket', ref: ticket.external_id, label: '[SINTÉTICO] Chamado #28677', consulted_at: now, trust: 'proven' }] }, proposals: [{ id: 'proposal-synthetic', kind: 'reply_draft', state: 'proposed', company: { id: 'company-a', name: '[SINTÉTICO] Empresa Alfa' }, summary: '[SINTÉTICO] Informar que a equipe está verificando a conexão.', payload: { text: '[SINTÉTICO] Nossa equipe está verificando sua conexão e retornaremos com uma atualização.' }, payload_hash: 'synthetic-hash-1234567890', attachments: [], visibility: null, expires_at: '2026-12-01T13:00:00Z' }] })
-    if (method === 'POST' && endpoint.endsWith('/proposals/proposal-synthetic/confirm')) return response({ proposal: { id: 'proposal-synthetic', state: 'done' } })
+    if (method === 'POST' && endpoint.endsWith('/proposals/proposal-synthetic/confirm')) return response({ proposal: { id: 'proposal-synthetic', kind: 'reply_draft', state: 'done', company: { id: 'company-a', name: '[SINTÉTICO] Empresa Alfa' }, summary: '[SINTÉTICO] Informar que a equipe está verificando a conexão.', payload: { text: '[SINTÉTICO] Nossa equipe está verificando sua conexão e retornaremos com uma atualização.' }, payload_hash: 'synthetic-hash-1234567890', attachments: [], visibility: null, expires_at: '2026-12-01T13:00:00Z' } })
     if (method === 'POST' || method === 'PATCH' || method === 'DELETE') return response({})
     return response({ items: [], has_more: false })
   })
@@ -112,3 +114,39 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768
     await shot(page, `before-${viewport.width}x${viewport.height}-painel-legado.png`)
   })
 }
+
+// Error and secondary states (a reviewer could not see them in the first set): CRM down, Copilot disabled, company selector open, proposal confirmed.
+test('Copilot workspace error states: CRM unavailable and Copilot disabled (synthetic fixtures)', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await installApi(page, 'contact', true, true)
+  await page.goto('/inbox')
+  await expect(page.getByTestId('copilot-panel')).toBeVisible({ timeout: 20_000 })
+  await page.getByRole('tab', { name: 'Chamados' }).click()
+  await expect(page.getByText(/CRM indisponível/)).toBeVisible()
+  await shot(page, '1440x900-erro-crm-indisponivel.png')
+  await page.getByRole('tab', { name: 'Copiloto' }).click()
+  await expect(page.getByText(/IA desabilitada/)).toBeVisible()
+  await shot(page, '1440x900-erro-copiloto-desabilitado.png')
+})
+
+test('Copilot workspace: company selector open, and a confirmed proposal (synthetic fixtures)', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await installApi(page)
+  await page.goto('/inbox')
+  await expect(page.getByTestId('copilot-panel')).toBeVisible({ timeout: 20_000 })
+  await page.getByRole('button', { name: 'Trocar' }).click()
+  await expect(page.getByRole('button', { name: 'Trocar' })).toHaveCount(0) // the selected-company line gave way to the company search
+  await shot(page, '1440x900-seletor-de-empresa.png')
+  await page.getByRole('tab', { name: 'Copiloto' }).click()
+  await page.getByLabel('Assistência privada ao agente').fill('[SINTÉTICO] O que devo informar?')
+  await page.getByRole('button', { name: 'Enviar pergunta ao Copiloto' }).click()
+  await expect(page.getByRole('region', { name: 'Proposta de ação' })).toBeVisible()
+  // the human confirmation is a native dialog that shows the whole content before anything runs
+  let dialogText = ''
+  page.once('dialog', (dialog) => { dialogText = dialog.message(); void dialog.accept() })
+  await page.getByRole('button', { name: 'Confirmar' }).click()
+  await expect(page.getByText('Concluída').first()).toBeVisible()
+  expect(dialogText).toContain('[SINTÉTICO] Nossa equipe está verificando sua conexão')
+  expect(dialogText).toContain('[SINTÉTICO] Empresa Alfa')
+  await shot(page, '1440x900-proposta-confirmada.png')
+})

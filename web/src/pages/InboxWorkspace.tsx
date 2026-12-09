@@ -296,7 +296,7 @@ export default function InboxWorkspace() {
         <Drawer open={drawerOpen && !!selectedConversationId} title={copilotEnabled ? 'OMNIRA Copilot' : 'Detalhes do atendimento'} onClose={() => setDrawerOpen(false)} size={copilotEnabled ? 'lg' : 'sm'}>
           {selectedConversationId && (
             copilotEnabled ? (
-              <CopilotPanel conversationId={selectedConversationId} draftKey={`${tenantId}:${getActingHub() || 'member'}:${selectedConversationId}`} onSizeChange={setCopilotSize} onSentToQueue={() => { setSelectedConversationId(null); setDrawerOpen(false); }} onOpenConversation={(id) => { setSelectedConversationId(id); setDrawerOpen(false); }} />
+              <CopilotPanel inDrawer conversationId={selectedConversationId} draftKey={`${tenantId}:${getActingHub() || 'member'}:${selectedConversationId}`} onSizeChange={setCopilotSize} onSentToQueue={() => { setSelectedConversationId(null); setDrawerOpen(false); }} onOpenConversation={(id) => { setSelectedConversationId(id); setDrawerOpen(false); }} />
             ) : (
               <Context conversationId={selectedConversationId} onSentToQueue={() => { setSelectedConversationId(null); setDrawerOpen(false); }} onOpenConversation={(id) => { setSelectedConversationId(id); setDrawerOpen(false); }} />
             )
