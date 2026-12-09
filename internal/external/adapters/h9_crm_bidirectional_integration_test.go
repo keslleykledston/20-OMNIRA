@@ -90,6 +90,13 @@ func TestCRMBidirGroupConversationIsInvisibleAndUnwritableToAnApplication(t *tes
 		t.Errorf("an application wrote %d message(s) into a group conversation", n)
 	}
 
+	// second barrier, in the database (000209/000212): even a write that skipped the handler is refused for an application's row
+	_, err := e.seed.Exec(e.ctx, `INSERT INTO messages (tenant_id, conversation_id, channel_connection_id, direction, body, status, sent_by_installation_id)
+	        VALUES ($1,$2,$3,'outbound','forjada','queued',$4)`, tn, gconv, conn, app.Installation.ID)
+	if err == nil || !strings.Contains(err.Error(), "42501") {
+		t.Errorf("an application's outbound row in a group conversation was accepted by the database: %v", err)
+	}
+
 	// the journal tells nothing about it
 	e.sequence()
 	for _, ev := range e.allEvents(tok, 0) {
