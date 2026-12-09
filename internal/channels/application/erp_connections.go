@@ -46,6 +46,8 @@ type ERPConnectionService struct {
 	perms       ports.PermissionChecker
 	audit       ports.ChannelAudit
 	probe       CredentialProbe
+	// baseURLPolicy: optional network check of base_url at save time (per provider; nil = only the generic https check).
+	baseURLPolicy func(tenantID uuid.UUID, baseURL string) error
 }
 
 func NewERPConnectionService(
@@ -57,6 +59,13 @@ func NewERPConnectionService(
 	probe CredentialProbe,
 ) *ERPConnectionService {
 	return &ERPConnectionService{descriptor: descriptor, conns: conns, credentials: credentials, perms: perms, audit: audit, probe: probe}
+}
+
+// WithBaseURLPolicy adds the provider's network check of base_url when the credential is saved (the K3G CRM: https, a public address, or a
+// private one the operator released for this tenant; revisão Codex HIGH). A refused address is ErrInvalidCredentials and nothing is stored.
+func (s *ERPConnectionService) WithBaseURLPolicy(check func(tenantID uuid.UUID, baseURL string) error) *ERPConnectionService {
+	s.baseURLPolicy = check
+	return s
 }
 
 // TestConnection verifica a credencial guardada e persiste o resultado.
@@ -138,6 +147,11 @@ func (s *ERPConnectionService) CreateConnection(ctx context.Context, req Connect
 	fields, err := s.validate(req.Inputs)
 	if err != nil {
 		return ConnectionView{}, err
+	}
+	if s.baseURLPolicy != nil {
+		if err := s.baseURLPolicy(tc.TenantID, fields["base_url"]); err != nil {
+			return ConnectionView{}, fmt.Errorf("%w: %v", ErrInvalidCredentials, err)
+		}
 	}
 
 	now := time.Now().UTC()

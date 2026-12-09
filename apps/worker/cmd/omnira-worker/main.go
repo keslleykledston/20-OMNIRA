@@ -15,6 +15,7 @@ import (
 	servicectxadapters "github.com/omnira/omnira/internal/servicectx/adapters"
 	ticketsadapters "github.com/omnira/omnira/internal/tickets/adapters"
 	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
+	toolconnectors "github.com/omnira/omnira/internal/tool/connectors"
 	headlessworker "github.com/omnira/omnira/internal/worker/headless"
 	"log"
 	"net/http"
@@ -82,6 +83,12 @@ func main() {
 
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
+		log.Fatalf("config error: %v", err)
+	}
+	// Where a tenant's CRM token may be sent (K3G-CRM-INTEGRATION.md §4.5): https to a public address, or a private CIDR the operator released for
+	// that tenant in OMNIRA_CRM_PRIVATE_ALLOW ("<tenant>=<cidr>,..."). OMNIRA_CRM_ALLOW_HTTP=true is for development only.
+	crmNet, err := toolconnectors.CRMNetFromEnv()
+	if err != nil {
 		log.Fatalf("config error: %v", err)
 	}
 
@@ -416,7 +423,7 @@ func main() {
 		} else {
 			store := ticketsadapters.NewLocalTicketStore(dbPool)
 			resolver := ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, channeladapters.NewPostgresChannelConnectionRepository(dbPool),
-				channeladapters.NewPostgresCredentialStore(dbPool, pollCipher))
+				channeladapters.NewPostgresCredentialStore(dbPool, pollCipher)).WithNet(crmNet)
 			poller := ticketsapplication.NewStatusPoller(store, resolver,
 				func(ctx context.Context, fn func(context.Context) error) error {
 					return platformdb.WithTenantSession(ctx, dbPool, uuid.Nil, true, fn)

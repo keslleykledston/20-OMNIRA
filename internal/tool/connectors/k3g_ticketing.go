@@ -41,6 +41,9 @@ type K3GTicketingConfig struct {
 	BaseURL string
 	Token   string
 	Timeout time.Duration
+	// Client is the HTTP client built by the caller's CRMNet for this tenant (base_url already validated against it). Nil = the strict production
+	// policy: https, a public address, ports 443/8443, no redirect, no proxy (Codex review HIGH: the token never goes anywhere else).
+	Client *http.Client
 }
 
 func NewK3GTicketingConnector(cfg K3GTicketingConfig) (*K3GTicketingConnector, error) {
@@ -55,7 +58,11 @@ func NewK3GTicketingConnector(cfg K3GTicketingConfig) (*K3GTicketingConnector, e
 	if timeout <= 0 {
 		timeout = 20 * time.Second
 	}
-	return &K3GTicketingConnector{baseURL: base, token: cfg.Token, client: &http.Client{Timeout: timeout}}, nil
+	client, err := crmHTTPClient(base, cfg.Client, timeout)
+	if err != nil {
+		return nil, &TicketingError{Code: TicketingUnknownProviderError, Message: "base url is not an allowed destination", Err: err}
+	}
+	return &K3GTicketingConnector{baseURL: base, token: cfg.Token, client: client}, nil
 }
 
 func (c *K3GTicketingConnector) Name() string { return "k3g" }

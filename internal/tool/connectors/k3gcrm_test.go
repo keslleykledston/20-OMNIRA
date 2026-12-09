@@ -14,7 +14,7 @@ func crmServer(t *testing.T, handler http.HandlerFunc) *K3GCRMClient {
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	c, err := NewK3GCRMClient(K3GCRMConfig{BaseURL: srv.URL, Token: "tok"})
+	c, err := NewK3GCRMClient(K3GCRMConfig{BaseURL: srv.URL, Token: "tok", Client: testCRMClient})
 	if err != nil {
 		t.Fatal(err)
 	}

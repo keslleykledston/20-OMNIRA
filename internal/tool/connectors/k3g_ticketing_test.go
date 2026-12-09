@@ -13,7 +13,7 @@ func newTestK3GTicketingConnector(t *testing.T, handler http.HandlerFunc) (*K3GT
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	conn, err := NewK3GTicketingConnector(K3GTicketingConfig{BaseURL: server.URL, Token: "test-token-do-not-log"})
+	conn, err := NewK3GTicketingConnector(K3GTicketingConfig{BaseURL: server.URL, Token: "test-token-do-not-log", Client: testCRMClient})
 	if err != nil {
 		t.Fatalf("NewK3GTicketingConnector: %v", err)
 	}
@@ -163,7 +163,7 @@ func TestK3GTicketingErrorClassification(t *testing.T) {
 // K (transport variant): a network/transport failure classifies as
 // PROVIDER_UNAVAILABLE, same as 503.
 func TestK3GTicketingTransportErrorClassifiesAsProviderUnavailable(t *testing.T) {
-	conn, err := NewK3GTicketingConnector(K3GTicketingConfig{BaseURL: "http://127.0.0.1:1", Token: "t"})
+	conn, err := NewK3GTicketingConnector(K3GTicketingConfig{BaseURL: "http://127.0.0.1:1", Token: "t", Client: testCRMClient})
 	if err != nil {
 		t.Fatalf("NewK3GTicketingConnector: %v", err)
 	}
@@ -219,7 +219,7 @@ func TestK3GTicketingCreateTicketNeverRetriesOnTransportFailure(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	conn, err := NewK3GTicketingConnector(K3GTicketingConfig{BaseURL: server.URL, Token: "t"})
+	conn, err := NewK3GTicketingConnector(K3GTicketingConfig{BaseURL: server.URL, Token: "t", Client: testCRMClient})
 	if err != nil {
 		t.Fatalf("NewK3GTicketingConnector: %v", err)
 	}
@@ -292,7 +292,7 @@ func TestK3GTicketingGetTicketKeepsProviderUnavailableOnTransportAndServerErrors
 		t.Fatalf("GetTicket 503 code = %q, want PROVIDER_UNAVAILABLE", got)
 	}
 
-	transport, err := NewK3GTicketingConnector(K3GTicketingConfig{BaseURL: "http://127.0.0.1:1", Token: "t"})
+	transport, err := NewK3GTicketingConnector(K3GTicketingConfig{BaseURL: "http://127.0.0.1:1", Token: "t", Client: testCRMClient})
 	if err != nil {
 		t.Fatalf("NewK3GTicketingConnector: %v", err)
 	}

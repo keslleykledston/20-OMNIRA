@@ -11,6 +11,7 @@ import (
 	"github.com/omnira/omnira/internal/channels/domain"
 	"github.com/omnira/omnira/internal/channels/ports"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
+	"github.com/omnira/omnira/internal/tool/connectors"
 )
 
 type erpConnRepo struct {
@@ -289,5 +290,28 @@ func TestERPTestConnectionRejectsForeignConnection(t *testing.T) {
 	svc, _, _, _ := newERP(t, true)
 	if _, err := svc.TestConnection(ctx, uuid.New()); !errors.Is(err, application.ErrConnNotFound) {
 		t.Fatalf("testou conexão inexistente: %v", err)
+	}
+}
+
+// Revisão Codex HIGH: com a política de rede do K3G, salvar uma base_url que aponta para a rede da própria plataforma (metadados, loopback, privada
+// não liberada) ou http puro é recusado e nada é guardado nem testado.
+func TestERPCreateRefusesABaseURLOutsideTheNetworkPolicy(t *testing.T) {
+	ctx, tenant := erpCtx(t)
+	net := connectors.CRMNet{Private: map[string][]string{tenant.String(): {"10.9.0.0/16"}}}
+	for _, base := range []string{"https://169.254.169.254", "https://127.0.0.1", "https://10.1.2.3", "https://localhost", "http://localhost:8080"} {
+		svc, repo, creds, _, probe := newERPWithProbe(t, true, &erpProbe{})
+		svc.WithBaseURLPolicy(func(tid uuid.UUID, u string) error { return net.ValidateBaseURL(tid.String(), u) })
+		_, err := svc.CreateConnection(ctx, application.ConnectionCreateRequest{Provider: "k3g_crm", Inputs: map[string]string{"base_url": base, "token": "t"}})
+		if !errors.Is(err, application.ErrInvalidCredentials) {
+			t.Errorf("%s: err = %v, want ErrInvalidCredentials", base, err)
+		}
+		if len(repo.stored) != 0 || creds.saved != nil || probe.calls != 0 {
+			t.Errorf("%s: something was stored or probed", base)
+		}
+	}
+	svc, repo, _, _, _ := newERPWithProbe(t, true, &erpProbe{})
+	svc.WithBaseURLPolicy(func(tid uuid.UUID, u string) error { return net.ValidateBaseURL(tid.String(), u) })
+	if _, err := svc.CreateConnection(ctx, application.ConnectionCreateRequest{Provider: "k3g_crm", Inputs: map[string]string{"base_url": "https://10.9.0.7", "token": "t"}}); err != nil || len(repo.stored) != 1 {
+		t.Fatalf("a private address the operator released for this tenant: %v", err)
 	}
 }
