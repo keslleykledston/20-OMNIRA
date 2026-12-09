@@ -23,7 +23,7 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/omnira-pv.XXXXXX"); chmod 700 "$WORK"
 LOG=$WORK/run.log
 step() { echo; echo "== $*"; }
 ok()   { echo "   OK  $*"; }
-die()  { echo "   FAIL $*" >&2; dc logs --tail 30 api worker migrate keycloak edge 2>&1 | tail -60 >&2 || true; exit 1; }
+die()  { echo "   FAIL $*" >&2; [ -f "$LOG" ] && tail -15 "$LOG" | sed 's/^/   log: /' >&2; dc logs --tail 30 api worker migrate keycloak edge 2>&1 | tail -60 >&2 || true; exit 1; }
 
 [ -z "$(git status --porcelain)" ] || { echo "commit first: the upgrade target is git archive HEAD" >&2; exit 2; }
 TO_SHA=$(git rev-parse --short HEAD); FROM_SHA=$(git rev-parse --short "$FROM_REF")
@@ -199,7 +199,7 @@ api_first omnira-pv-api:v2 && ok "$TO_SHA: api starts first on new volumes, outb
 
 step "1. clean install of $FROM_REF in production mode"
 TREE=v1; write_override v1
-dc up -d --no-build postgres nats valkey >>"$LOG" 2>&1
+dc up -d --no-build postgres nats valkey >>"$LOG" 2>&1 || die "postgres/nats/valkey"
 dc up --no-build migrate >>"$LOG" 2>&1 || die "migrate v1"
 PGC=$(dc ps -q postgres); q() { docker exec "$PGC" psql -U omnira -d omnira_pv -tAX -c "$1"; }
 echo "   schema_migrations: $(q 'select count(*) from schema_migrations') rows, last $(q 'select max(version) from schema_migrations')"
