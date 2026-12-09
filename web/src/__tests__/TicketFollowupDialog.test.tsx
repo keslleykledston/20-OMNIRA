@@ -25,14 +25,18 @@ const answer = (files: unknown[], extra: Record<string, unknown> = {}) => ({
 type Post = { status: number; data?: unknown } | 'network_error';
 const calls = (suffix: string) => vi.mocked(axios.post).mock.calls.filter((c) => String(c[0]).endsWith(suffix));
 
-function mockApi(handlers: { followup?: Post; retry?: Post; reconcile?: Post }) {
+// reconcile may be a list: one answer per call, the last one repeats (the automatic read first, then the person's decision)
+function mockApi(handlers: { followup?: Post; retry?: Post; reconcile?: Post | Post[] }) {
+  let reconcileCalls = 0;
   vi.mocked(axios.get).mockImplementation(async (url: string) => {
     if (url.endsWith('/ticket')) return { data: LINKED };
     if (url.endsWith('/messages')) return { data: { items: [...MESSAGES].reverse(), has_more: false } };
     return Promise.reject({ response: { status: 404 } });
   });
   vi.mocked(axios.post).mockImplementation(async (url: string) => {
-    const pick = url.endsWith('/retry-files') ? handlers.retry : url.endsWith('/reconcile') ? handlers.reconcile : url.endsWith('/ticket/followup') ? handlers.followup : undefined;
+    const rec = Array.isArray(handlers.reconcile) ? handlers.reconcile[Math.min(reconcileCalls, handlers.reconcile.length - 1)] : handlers.reconcile;
+    if (url.endsWith('/reconcile')) reconcileCalls += 1;
+    const pick = url.endsWith('/retry-files') ? handlers.retry : url.endsWith('/reconcile') ? rec : url.endsWith('/ticket/followup') ? handlers.followup : undefined;
     if (!pick) return Promise.reject({ response: { status: 404 } });
     if (pick === 'network_error') return Promise.reject({ message: 'Network Error' });
     if (pick.status === 200) return { data: pick.data };
@@ -126,7 +130,10 @@ describe('TicketPanel - Adicionar ao chamado (mensagens e arquivos)', () => {
   it('an uncertain file is INCERTO, is never sent again by itself, and "Conferir no CRM" records the person\'s decision', async () => {
     mockApi({
       followup: { status: 200, data: answer([file('f1', 'uncertain', { failure_code: 'TRANSPORT_ERROR' })]) },
-      reconcile: { status: 200, data: answer([file('f1', 'rejected', { failure_code: 'MANUAL_NOT_FOUND' })]) },
+      reconcile: [
+        { status: 200, data: answer([file('f1', 'uncertain', { failure_code: 'TRANSPORT_ERROR' })], { read: { scope: 'files', result: 'unreadable', reason: 'PROVIDER_UNAVAILABLE', truncated: false, candidates: 0, files: [] } }) },
+        { status: 200, data: answer([file('f1', 'rejected', { failure_code: 'MANUAL_NOT_FOUND' })]) },
+      ],
     });
     renderAt(<TicketPanel conversationId={CONV} />);
     await openDialog();
@@ -136,9 +143,14 @@ describe('TicketPanel - Adicionar ao chamado (mensagens e arquivos)', () => {
     expect(within(result).getByText(/INCERTO/, { selector: 'span' })).toBeInTheDocument();
     expect(within(result).queryByRole('button', { name: /Tentar de novo/ })).toBeNull(); // not offered for an uncertain file
     fireEvent.click(within(result).getByRole('button', { name: 'Conferir no CRM' }));
-    fireEvent.click(within(result).getByRole('button', { name: 'Não estão no CRM' }));
+    // the CRM is read FIRST, with no decision of the person
     await waitFor(() => expect(calls('/reconcile')).toHaveLength(1));
-    expect((calls('/reconcile')[0] as [string, any])[1]).toEqual({ scope: 'files', decision: 'missing', file_ids: ['f1'] });
+    expect((calls('/reconcile')[0] as [string, any])[1]).toEqual({ decision: 'auto' });
+    expect(await within(result).findByTestId('read-verdict')).toHaveTextContent(/Não foi possível ler o chamado no CRM: o CRM não respondeu/);
+    // the read settled nothing: the person's own decision is still there
+    fireEvent.click(await within(result).findByRole('button', { name: 'Não estão no CRM' }));
+    await waitFor(() => expect(calls('/reconcile')).toHaveLength(2));
+    expect((calls('/reconcile')[1] as [string, any])[1]).toEqual({ scope: 'files', decision: 'missing', file_ids: ['f1'] });
     // now it is a rejected file the person may send again
     expect(await within(screen.getByTestId('followup-result')).findByRole('button', { name: /Tentar de novo estes arquivos \(1\)/ })).toBeInTheDocument();
     expect(calls('/retry-files')).toHaveLength(0);
@@ -163,7 +175,10 @@ describe('TicketPanel - Adicionar ao chamado (mensagens e arquivos)', () => {
   it('a 409 uncertain answer carries the attempt: "Não está no CRM" is recorded, then a new attempt may be started', async () => {
     mockApi({
       followup: { status: 409, data: answer([file('f1', 'rejected', { failure_code: 'NOT_SENT' })], { outcome: 'outcome_unknown', code: 'NOTE_OUTCOME_UNCERTAIN', followup_id: undefined }) },
-      reconcile: { status: 200, data: answer([file('f1', 'rejected', { failure_code: 'NOT_SENT' })], { followup_id: undefined, manual_resolution: 'missing' }) },
+      reconcile: [
+        { status: 200, data: answer([file('f1', 'rejected', { failure_code: 'NOT_SENT' })], { outcome: 'outcome_unknown', followup_id: undefined, read: { scope: 'followup', result: 'not_found', reason: 'CONTENT_NOT_VERIFIED_VERBATIM', truncated: false, candidates: 0, files: [] } }) },
+        { status: 200, data: answer([file('f1', 'rejected', { failure_code: 'NOT_SENT' })], { followup_id: undefined, manual_resolution: 'missing' }) },
+      ],
     });
     renderAt(<TicketPanel conversationId={CONV} />);
     await openDialog();
@@ -172,9 +187,13 @@ describe('TicketPanel - Adicionar ao chamado (mensagens e arquivos)', () => {
     const result = await screen.findByTestId('followup-result');
     expect(within(result).queryByRole('button', { name: /Tentar de novo/ })).toBeNull(); // no follow-up id: nothing to attach files to
     fireEvent.click(within(result).getByRole('button', { name: 'Conferir no CRM' }));
+    // "not found" is only a hint (it compares the exact text): it says so and the person still confirms; sending again is not offered yet
+    expect(await within(result).findByTestId('read-verdict')).toHaveTextContent(/Não encontrei este registro no chamado do CRM.*só vale se o CRM guarda o texto como foi enviado/);
+    expect(within(result).queryByRole('button', { name: 'Já conferi, enviar de novo' })).toBeNull();
     fireEvent.click(within(result).getByRole('button', { name: 'Não está no CRM' }));
-    await waitFor(() => expect(calls('/reconcile')).toHaveLength(1));
-    expect((calls('/reconcile')[0] as [string, any])[1]).toEqual({ scope: 'followup', decision: 'missing' });
+    await waitFor(() => expect(calls('/reconcile')).toHaveLength(2));
+    expect((calls('/reconcile')[0] as [string, any])[1]).toEqual({ decision: 'auto' });
+    expect((calls('/reconcile')[1] as [string, any])[1]).toEqual({ scope: 'followup', decision: 'missing' });
     expect(await screen.findByRole('button', { name: 'Já conferi, enviar de novo' })).toBeInTheDocument();
   });
 
@@ -187,5 +206,90 @@ describe('TicketPanel - Adicionar ao chamado (mensagens e arquivos)', () => {
     confirm();
     expect(await screen.findByText(/este tipo de arquivo não é aceito. Nada foi enviado/)).toBeInTheDocument();
     expect(screen.queryByTestId('followup-result')).toBeNull();
+  });
+
+  it('the read finds the follow-up the answer of which was lost: it becomes "Enviado", nothing is sent, no manual decision is asked', async () => {
+    mockApi({
+      followup: { status: 409, data: answer([file('f1', 'rejected', { failure_code: 'NOT_SENT' })], { outcome: 'outcome_unknown', code: 'NOTE_OUTCOME_UNCERTAIN', followup_id: undefined }) },
+      reconcile: { status: 200, data: answer([file('f1', 'rejected', { failure_code: 'NOT_SENT' })], { followup_id: 'fu-77', read: { scope: 'followup', result: 'confirmed', truncated: false, candidates: 1, files: [] } }) },
+    });
+    renderAt(<TicketPanel conversationId={CONV} />);
+    await openDialog();
+    fireEvent.click(await screen.findByLabelText(/Imagem \(image\/png\)/));
+    confirm();
+    const result = await screen.findByTestId('followup-result');
+    fireEvent.click(within(result).getByRole('button', { name: 'Conferir no CRM' }));
+    expect(await within(screen.getByTestId('followup-result')).findByText(/Registro interno criado no chamado/)).toBeInTheDocument();
+    expect(screen.getByTestId('read-verdict')).toHaveTextContent(/Conferido: o registro está no chamado. Nada foi enviado de novo./);
+    expect(screen.queryByRole('button', { name: 'Já conferi, enviar de novo' })).toBeNull();
+    expect(screen.queryByText('Resultado incerto')).toBeNull();
+    // the files were never sent (there was no id): now that there is one, only an explicit click sends them, to that follow-up
+    expect(calls('/ticket/followup')).toHaveLength(1);
+    expect(calls('/retry-files')).toHaveLength(0);
+    expect(within(screen.getByTestId('followup-result')).getByRole('button', { name: /Tentar de novo estes arquivos \(1\)/ })).toBeInTheDocument();
+  });
+
+  it('the read confirms uncertain files by name ("provável") and marks the absent one as not found, which may be sent again on request', async () => {
+    mockApi({
+      followup: { status: 200, data: answer([file('f1', 'uncertain', { failure_code: 'TRANSPORT_ERROR' }), file('f2', 'uncertain', { failure_code: 'TRANSPORT_ERROR' })]) },
+      retry: { status: 200, data: answer([file('f1', 'confirmed'), file('f2', 'confirmed', { send_count: 2 })]) },
+      reconcile: {
+        status: 200,
+        data: answer([file('f1', 'confirmed'), file('f2', 'rejected', { failure_code: 'NOT_FOUND_IN_CRM' })], {
+          read: { scope: 'files', result: 'partial', truncated: false, candidates: 1, files: [{ id: 'f1', result: 'confirmed', match: 'name' }, { id: 'f2', result: 'not_found' }] },
+        }),
+      },
+    });
+    renderAt(<TicketPanel conversationId={CONV} />);
+    await openDialog();
+    fireEvent.click(await screen.findByLabelText(/Imagem \(image\/png\)/));
+    confirm();
+    const result = await screen.findByTestId('followup-result');
+    fireEvent.click(within(result).getByRole('button', { name: 'Conferir no CRM' }));
+    expect(await screen.findByTestId('read-verdict')).toHaveTextContent(/Alguns arquivos estão no CRM e outros não/);
+    expect(screen.getByText(/\(conferido no CRM pelo nome\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Rejeitado — conferido no CRM: não está no registro/)).toBeInTheDocument();
+    // nothing was sent by the read; the absent file is offered, on request
+    expect(calls('/retry-files')).toHaveLength(0);
+    expect(calls('/ticket/followup')).toHaveLength(1);
+    fireEvent.click(within(screen.getByTestId('followup-result')).getByRole('button', { name: /Tentar de novo estes arquivos \(1\)/ }));
+    await waitFor(() => expect(calls('/retry-files')).toHaveLength(1));
+    expect((calls('/retry-files')[0] as [string, any])[1]).toEqual({ file_ids: ['f2'] }); // only the absent file, to the same follow-up
+  });
+
+  it('a file found only by name without an id of its own is "provável" and stays uncertain: the person decides', async () => {
+    mockApi({
+      followup: { status: 200, data: answer([file('f1', 'uncertain', { failure_code: 'TRANSPORT_ERROR' })]) },
+      reconcile: {
+        status: 200,
+        data: answer([file('f1', 'uncertain', { failure_code: 'TRANSPORT_ERROR' })], {
+          read: { scope: 'files', result: 'ambiguous', truncated: false, candidates: 1, files: [{ id: 'f1', result: 'probable', match: 'name' }] },
+        }),
+      },
+    });
+    renderAt(<TicketPanel conversationId={CONV} />);
+    await openDialog();
+    fireEvent.click(await screen.findByLabelText(/Imagem \(image\/png\)/));
+    confirm();
+    fireEvent.click(within(await screen.findByTestId('followup-result')).getByRole('button', { name: 'Conferir no CRM' }));
+    expect(await screen.findByText(/provável: só o nome confere/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Estão no CRM' })).toBeInTheDocument(); // the manual decision is still offered
+    expect(screen.queryByRole('button', { name: /Tentar de novo/ })).toBeNull();
+  });
+
+  it('when the read itself fails (no HTTP answer) nothing is concluded: a notice, and the person\'s decision is still there', async () => {
+    mockApi({
+      followup: { status: 200, data: answer([file('f1', 'uncertain', { failure_code: 'TRANSPORT_ERROR' })]) },
+      reconcile: 'network_error',
+    });
+    renderAt(<TicketPanel conversationId={CONV} />);
+    await openDialog();
+    fireEvent.click(await screen.findByLabelText(/Imagem \(image\/png\)/));
+    confirm();
+    fireEvent.click(within(await screen.findByTestId('followup-result')).getByRole('button', { name: 'Conferir no CRM' }));
+    expect(await screen.findByText(/Não foi possível concluir agora/)).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Estão no CRM' })).toBeInTheDocument();
+    expect(calls('/ticket/followup')).toHaveLength(1);
+    expect(calls('/retry-files')).toHaveLength(0);
   });
 });

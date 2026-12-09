@@ -25,6 +25,17 @@ export interface FollowupFile {
   send_count: number;
 }
 
+/** What reading the CRM ticket's timeline concluded ("Conferir no CRM", automatic). Ids, classes and counts; never the text. */
+export type FollowupReadResult = 'confirmed' | 'not_found' | 'partial' | 'ambiguous' | 'unreadable';
+export interface FollowupRead {
+  scope: 'followup' | 'files';
+  result: FollowupReadResult;
+  reason?: string;
+  truncated: boolean;
+  candidates: number;
+  files: { id: string; result: 'confirmed' | 'probable' | 'not_found' | 'ambiguous' | 'unknown'; match?: 'name' }[];
+}
+
 export interface FollowupResponse {
   outcome: string;
   code?: string;
@@ -38,6 +49,7 @@ export interface FollowupResponse {
   failure_code?: string;
   replayed: boolean;
   files: FollowupFile[];
+  read?: FollowupRead;
 }
 
 export type AddFollowupResult =
@@ -146,6 +158,15 @@ export const retryConversationFollowupFiles = (p: { conversationId: string; atte
     axios.post(url(p.conversationId, p.target, `/${p.attemptId}/retry-files`), { file_ids: p.fileIds }, { headers: { ...scopedHeaders(p.target), 'Content-Type': 'application/json' } }),
   );
 
+/**
+ * "Conferir no CRM", automatic: the server READS the CRM ticket's timeline and settles only what it can prove (the answer's `read` says what it concluded).
+ * Nothing is sent. What it cannot prove stays as it was, for the person's own decision (reconcileConversationFollowup).
+ */
+export const checkConversationFollowupInCRM = (p: { conversationId: string; attemptId: string; target?: DelegatedTarget }) =>
+  stateCall(() =>
+    axios.post(url(p.conversationId, p.target, `/${p.attemptId}/reconcile`), { decision: 'auto' }, { headers: { ...scopedHeaders(p.target), 'Content-Type': 'application/json' } }),
+  );
+
 /** The person's decision after looking at the ticket in the CRM. Nothing is sent: it only records what they found. */
 export const reconcileConversationFollowup = (p: {
   conversationId: string;
@@ -221,7 +242,46 @@ export const FAILURE_TEXT: Record<string, string> = {
   MANUAL_NOT_FOUND: 'conferido no CRM: não está lá',
   EVENT_ID_NULL: 'o CRM não associou o arquivo ao registro',
   EVENT_ID_MISMATCH: 'o CRM associou o arquivo a outro registro',
+  NOT_FOUND_IN_CRM: 'conferido no CRM: não está no registro',
 };
+
+/** Why a reading of the CRM settled nothing (a stable code from the server, worded here; never the CRM's own words). */
+export const READ_REASON_TEXT: Record<string, string> = {
+  NOT_SUPPORTED: 'este CRM não permite ler o chamado',
+  PROVIDER_UNAVAILABLE: 'o CRM não respondeu',
+  UNAUTHORIZED: 'o CRM recusou a credencial',
+  NOT_FOUND: 'o CRM não achou o chamado',
+  UNEXPECTED_FORMAT: 'o CRM respondeu em um formato que o OMNIRA não reconhece',
+  TRUNCATED: 'a lista que o CRM devolveu veio cortada',
+  INCONCLUSIVE: 'havia registros que não deu para comparar',
+  FOLLOWUP_NOT_IN_TIMELINE: 'o registro não apareceu na lista lida',
+  ATTACHMENTS_NOT_LISTED: 'o CRM não listou os anexos do registro',
+  SEVERAL_CANDIDATES: 'há mais de um registro igual no CRM',
+  ID_HELD_BY_ANOTHER_ATTEMPT: 'o registro achado já pertence a outro envio',
+  CONTENT_NOT_VERIFIED_VERBATIM: 'só vale se o CRM guarda o texto exatamente como foi enviado',
+  NETWORK: 'não houve resposta',
+};
+
+/** The sentence the person reads for a reading's verdict. */
+export function readVerdictText(read: FollowupRead): string {
+  const why = read.reason ? READ_REASON_TEXT[read.reason] ?? read.reason : '';
+  switch (read.result) {
+    case 'confirmed':
+      return read.scope === 'followup'
+        ? 'Conferido: o registro está no chamado. Nada foi enviado de novo.'
+        : 'Conferido: os arquivos estão no registro do chamado. Nada foi enviado de novo.';
+    case 'not_found':
+      return read.scope === 'followup'
+        ? 'Não encontrei este registro no chamado do CRM. A comparação é pelo texto exato, então só vale se o CRM guarda o texto como foi enviado: confirme abaixo antes de enviar de novo.'
+        : 'Estes arquivos não estão no registro do CRM. Você pode enviar de novo só eles, ao mesmo registro.';
+    case 'partial':
+      return 'Alguns arquivos estão no CRM e outros não (veja a lista). Nada foi enviado de novo.';
+    case 'ambiguous':
+      return `Não deu para decidir sozinho${why ? `: ${why}` : ''}. Confira no CRM.`;
+    default:
+      return `Não foi possível ler o chamado no CRM${why ? `: ${why}` : ''}. Confira no CRM.`;
+  }
+}
 
 export const REFUSAL_TEXT: Record<string, string> = {
   no_file: 'a mensagem não tem arquivo',
