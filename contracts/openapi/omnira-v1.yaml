@@ -648,6 +648,58 @@ paths:
         '409': { description: 'TICKET_RECONCILIATION_REQUIRED or TICKET_ALREADY_LINKED; or the conversation is unassigned', content: { application/json: { schema: { type: object } } } }
         '422': { description: 'TICKET_DEFINITIVE_FAILURE, COMPANY_NOT_LINKED_TO_GROUP, or the key was used with another body', content: { application/json: { schema: { type: object } } } }
         '503': { description: No CRM/ERP configured for the tenant, content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/conversations/{conversation_id}/ticket/note:
+    post:
+      operationId: addExternalTicketNote
+      tags: [Tickets]
+      summary: Add a note to the CRM ticket the conversation is linked to (K3G-CRM-INTEGRATION.md; docs/ops/K3G-CRM-HOMOLOGATION.md)
+      description: |
+        Writes a follow-up on the CRM ticket's timeline (CRM contract `POST /api/support/tickets/{id}/timeline`, FIXTURE until homologated). The ticket is
+        the conversation's own linked ticket, never named by the caller. Same door as the status change: `ticket.update` (a Hub delegate needs it in the
+        grant), the assignee of the conversation or `conversation.manage`. The CRM documents NO idempotency, so one attempt is recorded before the request
+        leaves and exactly one request is made, never repeated: a timeout, a transport error after sending, a 5xx/429, an unreadable 2xx or a redirect is
+        `NOTE_OUTCOME_UNCERTAIN` (409): the person checks the ticket in the CRM before sending again, with a NEW Idempotency-Key. The same key replays the
+        recorded answer and never sends. The same text to the same ticket under another key within seconds is `NOTE_DUPLICATE`. `private` is required
+        (true: only the team; false: public). The text is at most 8000 characters and is never stored by OMNIRA or written to the audit (ids, size and
+        visibility only). Attachments are not part of this operation.
+      parameters:
+        - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: conversation_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, pattern: '^[A-Za-z0-9._:-]{8,128}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [content, private]
+              properties:
+                content: { type: string, minLength: 1, maxLength: 8000 }
+                private: { type: boolean, description: 'true: internal (only the team); false: public' }
+      responses:
+        '200':
+          description: Sent and confirmed by the CRM (`outcome` sent), or the replay of the same key (`replay_sent`, Idempotent-Replayed true)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  outcome: { type: string, enum: [sent, replay_sent] }
+                  attempt_id: { type: string, format: uuid }
+                  local_ticket_id: { type: string, format: uuid }
+                  provider: { type: string }
+                  external_ticket_id: { type: string }
+                  followup_id: { type: string }
+                  private: { type: boolean }
+                  content_chars: { type: integer }
+                  replayed: { type: boolean }
+        '400': { description: 'Missing Idempotency-Key, `private` missing, unknown field, or NOTE_INVALID (empty, too long, control characters)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '403': { description: No ticket.update, or the conversation is another agent's, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '404': { description: Conversation not found or no active ticket, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '409': { description: 'NOTE_OUTCOME_UNCERTAIN (check the CRM before sending again), NOTE_IN_PROGRESS, NOTE_DUPLICATE, TICKET_NOT_LINKED, UNASSIGNED, RECONCILIATION_REQUIRED, NOTE_NOT_SUPPORTED', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '422': { description: 'NOTE_REJECTED (the CRM refused it; nothing written) or IDEMPOTENCY_KEY_REUSED (the key was used for another note)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '503': { description: No CRM/ERP configured for the tenant, content: { text/plain: { schema: { type: string } } } }
   /tenants/{tenant_id}/conversations/{conversation_id}/crm/context:
     get:
       operationId: getConversationCRMContext
@@ -6860,6 +6912,13 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ChannelConnection' }
   schemas:
+    NoteProblem:
+      type: object
+      properties:
+        error: { type: string, description: Never carries the note, the CRM's own words or a credential }
+        code: { type: string }
+        attempt_id: { type: string, format: uuid }
+        failure_code: { type: string }
     QuickReply:
       type: object
       required: [id, shortcut, title, body, queue_id, active, updated_at]
