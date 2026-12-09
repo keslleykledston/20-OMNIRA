@@ -25,7 +25,12 @@ done
 dc() { docker compose "${ENVF[@]}" "$@"; }
 
 static() {
-  dc config --format json 2>/dev/null | python3 -c '
+  local cfg err
+  err=$(mktemp); trap 'rm -f "$err"' RETURN
+  if ! cfg=$(dc config --format json 2>"$err"); then
+    echo "static preflight: docker compose config failed: $(head -1 "$err" | cut -c1-200)"; return 1
+  fi
+  printf '%s' "$cfg" | python3 -c '
 import json, sys
 c = json.load(sys.stdin)["services"]
 def env(svc, key):
@@ -52,7 +57,7 @@ if not (env("keycloak", "KEYCLOAK_ADMIN") or "").strip():
 if problems:
     print(f"static preflight: OMNIRA_ENV={mode} recusado ({len(problems)}): " + "; ".join(problems)); sys.exit(1)
 print(f"static preflight: OMNIRA_ENV={mode}: infrastructure passwords OK")
-' || { rc=$?; [ $rc -eq 1 ] || echo "static preflight: docker compose config failed (OMNIRA_ENV/OMNIRA_AUTH_MODE set? COMPOSE_FILE files present?)"; return 1; }
+'
 }
 
 case "$MODE" in

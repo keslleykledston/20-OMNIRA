@@ -175,7 +175,8 @@ echo "$out" | grep -q "OMNIRA_AUTH_MODE não foi definido" && ok "mock by defaul
 echo "$out$(chk --env-file "$WORK/prod.env" "${RT[@]}" -e OMNIRA_AUTH_MODE=mock)" | grep -Eq "$SECRETS_RE" && die "an error message printed a secret" || ok "no error message carries a secret value"
 out=$(chk --env-file "$WORK/prod.env" "${RT[@]}") || die "valid production config refused: $out"
 ok "complete production .env accepted: $(echo "$out" | grep -o 'config OK.*')"
-out=$(cd "$WORK/v2" && COMPOSE_PROJECT_NAME=$P COMPOSE_FILE="$WORK/v2/docker-compose.yml" scripts/production-preflight.sh --static --env-file <(grep -v '^KEYCLOAK_ADMIN_PASSWORD=' "$WORK/prod.env") 2>&1) && die "default Keycloak admin password accepted" || true
+grep -v '^KEYCLOAK_ADMIN_PASSWORD=' "$WORK/prod.env" >"$WORK/noadmin.env"; chmod 600 "$WORK/noadmin.env"
+out=$(cd "$WORK/v2" && COMPOSE_PROJECT_NAME=$P COMPOSE_FILE="$WORK/v2/docker-compose.yml" scripts/production-preflight.sh --static --env-file "$WORK/noadmin.env" 2>&1) && die "default Keycloak admin password accepted" || true
 echo "$out" | grep -q KEYCLOAK_ADMIN_PASSWORD && ok "static preflight refuses the compose default Keycloak admin password" || die "static: $out"
 out=$(cd "$WORK/v2" && env -u OMNIRA_ENV -u OMNIRA_AUTH_MODE docker compose -f docker-compose.yml --env-file /dev/null config 2>&1) && die "compose ran without OMNIRA_ENV" || true
 echo "$out" | grep -q "OMNIRA_ENV" && ok "compose refuses to run without OMNIRA_ENV: $(echo "$out" | grep -o 'required variable OMNIRA_ENV.*' | cut -c1-70)" || die "compose: $out"
