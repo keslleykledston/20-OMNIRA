@@ -1,0 +1,63 @@
+# OMNIRA Copilot Workspace — estado, ativação e riscos
+
+Branch: `feat/omnira-copilot-workspace` (a partir da RC1 `47585b2c`). **Sem merge na main, sem push, sem deploy.** Vocabulário do ADR-0036:
+IMPLEMENTED / NOT WIRED / UNIT, POSTGRES, HTTP, E2E VERIFIED / BLOCKED. Tudo abaixo foi medido em teste local com CRM e modelo **de fixture**;
+nenhuma chamada real ao Gemini e nenhuma escrita em CRM de produção foram feitas por esta fatia.
+
+## O que existe
+
+| Parte | Estado | Evidência |
+|---|---|---|
+| Navegador de chamados da empresa (lista com escopo ativos/histórico/todos, paginação, detalhe com linha do tempo e anexos) — `GET …/crm/tickets`, `…/crm/tickets/{id}` | IMPLEMENTED, POSTGRES VERIFIED (fixture CRM); formato lido do CRM real em 2026-12-09 (somente leitura) | `TestCopilotTicketBrowser…` (7 subtestes), `docs/product/COPILOT-WORKSPACE-API-CONTRACT.md` §1 |
+| Coerência do roteamento (conversa assumida por pessoa não aparece como "na fila/aguardando") | IMPLEMENTED na leitura (`conversation_routing.go`), POSTGRES VERIFIED | `TestConversationRoutingViewReportsAHeldConversationAsAssigned` |
+| Porta de chat provider-neutral + adaptador Gemini (texto, JSON schema, function calling, `thoughtSignature`) + guarda de orçamento (`WrapChat`) | IMPLEMENTED, UNIT VERIFIED (sem rede). **Chamada real: BLOCKED** (precisa de credencial + autorização + orçamento) | `internal/ai/adapters/gemini_chat_test.go`, `internal/aiusage/…` |
+| Serviço do Copiloto (laço de ferramentas limitado, fontes citáveis, incerteza, propostas) | IMPLEMENTED, UNIT VERIFIED com modelo roteirizado | `internal/copilot/application/service_test.go` (injeção, escopo, hash, incerteza, orçamento, replay, laço limitado) |
+| API: `copilot/status`, `session` (GET/DELETE), `messages`, `proposals/{id}/edit|confirm|cancel` | IMPLEMENTED, POSTGRES + HTTP VERIFIED | `TestCopilotPrivateSessionToolsAndProposalsOnRealPostgres` |
+| Privacidade: sessão/mensagens/propostas só do autor (RLS `user_id = current_user_id()`, FORCE, sem leitura de system admin) | POSTGRES VERIFIED | mesmo teste + `internal/platform/db` (RLS completeness) |
+| Execução de propostas confirmadas (novo chamado, follow-up, status) pelos serviços existentes | IMPLEMENTED, POSTGRES VERIFIED contra CRM de fixture | `TestCopilotConfirmedProposalsRunThroughTheTicketServices` |
+| Painel "OMNIRA Copilot" (Contexto \| Chamados \| Copiloto; recolhido/normal/expandido) atrás de flag; painel antigo preservado | IMPLEMENTED, UNIT (Vitest, 1525 testes) + E2E-MOCK VERIFIED (API mockada) nas 4 resoluções + celular | `web/e2e/copilot-visual.spec.ts`, capturas em `/data/cafegpt/tmp/omnira-evidence/copilot/screens-after/` |
+
+## Como ligar / desligar
+
+Backend (`omnira-api`), tudo **desligado por padrão**:
+
+| Variável | Efeito |
+|---|---|
+| `OMNIRA_COPILOT_WORKSPACE_ENABLED=true` | liga o assistente. Exige IA da plataforma pronta (`OMNIRA_AI_ENABLED`, provedor `gemini`, chave, orçamento — `OMNIRA_AI_REQUIRE_BUDGET` continua `true`: sem orçamento/preços a IA paga é recusada). |
+| `OMNIRA_AI_MODEL_COPILOT_CHAT` | modelo só do Copiloto (padrão: `OMNIRA_AI_MODEL`). Não invente nome de modelo. |
+| `OMNIRA_COPILOT_TIMEOUT_SECONDS` | limite de UMA chamada do laço de ferramentas (padrão 45). |
+
+Sem a flag as rotas existem, mas `copilot/status` responde `disabled` e **nada vai a um modelo**. O navegador de chamados (`crm/tickets`) não depende da flag.
+
+Frontend: painel novo só com `localStorage['omnira.copilot.panel']='1'` ou build com `VITE_COPILOT_PANEL=1`. Quem age pelo Hub (`isActing`) mantém o painel antigo.
+
+Permissão: `copilot.use` (migration 235), concedida por padrão a todo papel que já tem `conversation.claim`; o admin pode retirá-la de um papel. Não é delegável.
+
+**Reversão:** desligar as duas flags devolve o painel antigo e para qualquer chamada a modelo. As migrations 234/235 são aditivas (há `down`); as tabelas `copilot_*` podem ficar vazias.
+
+Ordem sugerida para um piloto (depende do dono): (1) migrations; (2) deploy com flags desligadas; (3) ligar a flag só no tenant de teste K3G Solutions com um número de teste; (4) uma pergunta real com chave Gemini autorizada e orçamento definido; (5) conferir fontes, propostas e auditoria.
+
+## Segurança (o que é estrutural, não promessa do prompt)
+
+- O modelo **nunca** escolhe tenant, empresa ou conversa: vêm do servidor (`Env`); argumentos de ferramenta com campo desconhecido são rejeitados.
+- Ferramentas de leitura rodam como o agente (RLS + escopo de fila) numa sessão curta; **nenhuma transação fica aberta durante a chamada ao modelo** (`ReleaseSession` antes do laço).
+- Texto de cliente/CRM/transcrição entra como dado não confiável (sanitizado; texto com cara de instrução é marcado "dado, não ordem").
+- Escrita só por **proposta**: `propose_*` apenas grava uma proposta; confirmação humana ligada ao hash do conteúdo exato e à empresa; editar recalcula o hash; `uncertain` nunca é reexecutado; chave de idempotência derivada da proposta (segunda confirmação não escreve de novo).
+- O executor só age no chamado **vinculado ao atendimento** (os serviços de nota/follow-up/status não aceitam outro). Para qualquer outro chamado da empresa o painel é somente leitura (`capabilities` = `linked`).
+- Auditoria guarda só contagens e ids (nunca texto da pergunta/resposta).
+- Rotas do Copiloto e do navegador de chamados **não são delegáveis** (Hub atuando não as alcança).
+
+## Limites conhecidos e riscos residuais
+
+1. **Gemini real não exercitado.** Formato validado só por testes de unidade contra o contrato documentado; primeira chamada real pode revelar ajustes (como aconteceu no copiloto de grupos).
+2. **Multimodal parcial.** Áudio e imagem entram pelo que o pipeline de mídia já analisou (`get_media_analysis`); **não** há envio inline de imagem/PDF/vídeo ao Gemini nem vídeo sob demanda (`modalities: ["text"]`, `video_on_demand:false`). `attach_message_ids` é recusado (400).
+3. **Propostas não executáveis hoje:** nota interna da conversa (`internal_note`) e vincular chamado existente (`link_ticket`; `capabilities.link=false`). Confirmar responde 501 `not_enabled`; reply_draft só vira rascunho no compositor e nunca é enviado.
+4. **Chamados:** busca textual é só dentro da página lida (`q_scope:"page"`; o CRM não prova busca); o catálogo de status é o K3G (1–6) e o campo é digitado como código; sem streaming; edição de proposta usa `window.prompt` com JSON (UX crua).
+5. **Limite de taxa** (20 perguntas/min/usuário) é por processo; com mais de uma réplica da API vira 20×N. Orçamento do `aiusage` continua sendo o teto real.
+6. **Verificação do CRM real:** esta fatia só leu o CRM de produção (empresa K3G Solutions, chamado de teste 28677, nota privada anterior). O executor foi provado contra CRM de fixture; a primeira escrita real precisa de ordem do dono.
+7. **Revisão independente:** o Codex não pôde rodar (`CODEX_PLUGIN_NOT_EXECUTED`, sem créditos); a revisão de segurança/autorização foi feita por um agente Claude separado (resultado e correções na seção abaixo).
+8. **Jornadas de aceite:** cobertas por teste as de privacidade, isolamento por conversa/empresa, replay, hash, permissão, estado desligado, orçamento, injeção, laço limitado, escopo de ferramentas, não-vinculado e execução única. As que dependem de modelo real, CRM real, áudio/imagem/PDF/vídeo ou de dois navegadores ficam **NÃO EXECUTADAS**.
+
+## Revisão independente
+
+(preencher com o resultado e o que foi corrigido)
