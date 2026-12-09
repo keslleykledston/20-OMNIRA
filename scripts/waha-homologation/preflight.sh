@@ -26,7 +26,7 @@ load_env
 
 say "== 1. env file and targets"
 require_vars HOMOLOG_WAHA_URL HOMOLOG_WAHA_API_KEY HOMOLOG_WAHA_SESSION HOMOLOG_CONNECTION_ID HOMOLOG_TENANT_ID HOMOLOG_GROUP_JID \
-  HOMOLOG_PARTICIPANTS HOMOLOG_EXPECTED_WEBHOOK_PREFIX HOMOLOG_EXPECTED_COMMIT HOMOLOG_SERVICE_ENV HOMOLOG_DB_MARKER PGHOST PGDATABASE PGUSER || true
+  HOMOLOG_PARTICIPANTS HOMOLOG_EXPECTED_WEBHOOK_PREFIX HOMOLOG_EXPECTED_COMMIT HOMOLOG_SERVICE_ENV HOMOLOG_DB_MARKER HOMOLOG_DB_NAME HOMOLOG_HUB_AGENT_USER_ID PGHOST PGDATABASE PGUSER || true
 [ "$HOMOLOG_FAILS" -eq 0 ] || die "env file $HOMOLOG_ENV_FILE incomplete ($HOMOLOG_FAILS missing)"
 ok "env file $HOMOLOG_ENV_FILE: mode 600, own user, outside git"
 for target in "$HOMOLOG_WAHA_URL" "$HOMOLOG_EXPECTED_WEBHOOK_PREFIX"; do
@@ -150,7 +150,7 @@ SQL
   [ "${hlisted:-0}" -ge 1 ] 2>/dev/null && ok "contract queue scope is 'listed'" || bad "contract queue scope is not 'listed'"
   [ "${hqueue:-0}" -ge 1 ] 2>/dev/null && ok "contract covers the queue of the group's conversation" || warn "contract does not (yet) cover the queue of a group conversation (no conversation yet, or queue missing)"
 else
-  warn "HOMOLOG_HUB_AGENT_USER_ID not set: step 11/13 cannot be checked"
+  bad "HOMOLOG_HUB_AGENT_USER_ID not set: steps 11 and 13 are part of the roteiro"
 fi
 
 echo

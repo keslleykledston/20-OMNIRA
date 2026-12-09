@@ -56,7 +56,7 @@ case \$in in
 esac
 FAKE
 chmod 700 "$T/fake-dbident"
-export HOMOLOG_SERVICE_ENV=file HOMOLOG_DB_MARKER=$M
+export HOMOLOG_SERVICE_ENV=file HOMOLOG_DB_MARKER=$M HOMOLOG_DB_NAME=omnira_h
 fk="dbident_bin() { printf %s '$T/fake-dbident'; };"
 out=$(run "$fk service_db_check api 'postgres://u:S3cretPw@same/x'"); check "service db with the homologation marker passes" 0 $? "$out" "carries the homologation marker"
 grep -q S3cretPw <<<"$out"; check "service db password never printed" 1 $? "$out"
@@ -72,7 +72,13 @@ out=$(HOMOLOG_DB_MARKER= run "$fk service_db_check api 'postgres://u:p@same/x'")
 out=$(HOMOLOG_DB_MARKER=99999999-2222-4333-8444-555555555555 run "$fk service_db_check api 'postgres://u:p@same/x'"); check "scripts' own connection without the expected marker is refused" 1 $? "$out" "scripts' (PG*)"
 out=$(HOMOLOG_DBIDENT_BIN="$T/fake-dbident" run "service_db_check api 'postgres://u:p@same/x'" | grep -c "fake" ); [ "$out" = 0 ]; check "HOMOLOG_DBIDENT_BIN override is ignored" 0 $? "$out"
 grep -q 'HOMOLOG_DBIDENT_BIN' "$HERE/lib.sh"; check "lib.sh has no dbident override" 1 $? ""
-unset HOMOLOG_SERVICE_ENV HOMOLOG_DB_MARKER
+out=$(HOMOLOG_DB_NAME= run "$fk service_db_check api 'postgres://u:p@same/x'"); check "HOMOLOG_DB_NAME unset fails closed" 1 $? "$out" "HOMOLOG_DB_NAME"
+out=$(HOMOLOG_DB_NAME=omnira_other run "$fk service_db_check api 'postgres://u:p@same/x'"); check "database name different from HOMOLOG_DB_NAME is refused" 1 $? "$out" "is not HOMOLOG_DB_NAME"
+out=$(HOMOLOG_DB_NAME=omnira_dev run "$fk service_db_check api 'postgres://u:p@same/x'"); check "HOMOLOG_DB_NAME = production default (omnira_dev) is refused" 1 $? "$out" "HOMOLOG_FORBIDDEN_DB_NAMES"
+out=$(HOMOLOG_FORBIDDEN_DB_NAMES=omnira_h run "$fk service_db_check api 'postgres://u:p@same/x'"); check "HOMOLOG_DB_NAME in a custom forbidden list is refused" 1 $? "$out" "HOMOLOG_FORBIDDEN_DB_NAMES"
+grep -q 'HOMOLOG_DB_NAME' "$HERE/preflight.sh"; check "preflight requires HOMOLOG_DB_NAME" 0 $? ""
+grep -Eq 'require_vars[^#]*HOMOLOG_HUB_AGENT_USER_ID|HOMOLOG_HUB_AGENT_USER_ID[^#]*\|\| true' "$HERE/preflight.sh" && ! grep -q 'warn "HOMOLOG_HUB_AGENT_USER_ID' "$HERE/preflight.sh"; check "preflight: HOMOLOG_HUB_AGENT_USER_ID required (FAIL, not WARN)" 0 $? ""
+unset HOMOLOG_SERVICE_ENV HOMOLOG_DB_MARKER HOMOLOG_DB_NAME
 
 # ---- docker image: tag sha-<commit> AND the running image id equals what the tag names now
 fd='docker() { case "$1 $2 $3" in

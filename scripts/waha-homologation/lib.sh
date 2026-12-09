@@ -153,13 +153,29 @@ dbident_bin() {
   printf '%s' "$out/dbident"
 }
 
-# marker_check LABEL IDENT: IDENT is dbident's "marker<TAB>recovery<TAB>db". The marker must be exactly HOMOLOG_DB_MARKER (one row)
-# and the database must not be in recovery (a replica, e.g. of production, could carry anything else). Records OK/FAIL.
+# marker_check LABEL IDENT: IDENT is dbident's "marker<TAB>recovery<TAB>db". The marker must be exactly HOMOLOG_DB_MARKER (one row),
+# the database must not be in recovery (a replica, e.g. of production, could carry anything else) and its name must be HOMOLOG_DB_NAME
+# (a second, independent defence: a logical copy of the marker into production still lands in a production-named database).
+
+# db_name_check: HOMOLOG_DB_NAME is set and is none of HOMOLOG_FORBIDDEN_DB_NAMES (default: the compose production name omnira_dev and
+# other non-homologation names). Records FAIL and returns 1 otherwise.
+db_name_check() {
+  local n f
+  if [ -z "${HOMOLOG_DB_NAME:-}" ]; then bad "HOMOLOG_DB_NAME is not set (the homologation database name): fail closed"; return 1; fi
+  IFS=', ' read -r -a forb <<<"${HOMOLOG_FORBIDDEN_DB_NAMES:-omnira_dev,omnira,omnira_prod,omnira_production,postgres}"
+  for f in "${forb[@]}"; do
+    [ -n "$f" ] || continue
+    if [ "$HOMOLOG_DB_NAME" = "$f" ]; then bad "HOMOLOG_DB_NAME '$HOMOLOG_DB_NAME' is in HOMOLOG_FORBIDDEN_DB_NAMES (a production name): fail closed"; return 1; fi
+  done
+  return 0
+}
+
 marker_check() {
   local label=$1 marker recovery db; IFS=$'\t' read -r marker recovery db <<<"$2"
   if [ "$marker" != "$HOMOLOG_DB_MARKER" ]; then bad "$label database ($db) does not carry the homologation marker HOMOLOG_DB_MARKER"; return 1; fi
   if [ "$recovery" != "false" ]; then bad "$label database ($db) is in recovery (a replica): refused"; return 1; fi
-  ok "$label database ($db) carries the homologation marker and is a primary"
+  if [ "$db" != "$HOMOLOG_DB_NAME" ]; then bad "$label database name '$db' is not HOMOLOG_DB_NAME"; return 1; fi
+  ok "$label database ($db) carries the homologation marker, is a primary and is named HOMOLOG_DB_NAME"
 }
 
 # service_db_check api|worker URL: decided by CONNECTING with the service's own URL, never by comparing strings. dbident
@@ -174,6 +190,7 @@ service_db_check() {
   if ! [[ ${HOMOLOG_DB_MARKER:-} =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
     bad "HOMOLOG_DB_MARKER is not set to the marker UUID (lowercase) of the homologation database: fail closed"; return 0
   fi
+  db_name_check || return 0
   bin=$(dbident_bin) || { bad "$svc database: cannot build dbident (go required): fail closed"; return 0; }
   mine=$(: | "$bin" 2>/dev/null | sed -n 's/^ident\t//p')
   [ -n "$mine" ] || { bad "cannot read the homologation marker through the scripts' connection (PG*): fail closed"; return 0; }

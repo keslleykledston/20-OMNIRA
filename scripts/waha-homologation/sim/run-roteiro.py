@@ -211,6 +211,7 @@ PGDATABASE=omnira_sim
 PGUSER=omnira
 PGPASSWORD=pw
 HOMOLOG_DB_MARKER=%s
+HOMOLOG_DB_NAME=omnira_sim
 HOMOLOG_SINCE=%s
 %s""" % (WAHA, S["SIM_WAHA_KEY"], CONN, TENANT, CONN, API, subprocess.check_output(["git", "-C", S["SIM_REPO"], "rev-parse", "HEAD"], text=True).strip(),
          GROUP, S["SIM_PART_A"], S["SIM_PART_B"], SUPERVISOR, SIM_DIR, os.environ.get("SIM_WORKER_ENV", SIM_DIR + "/worker.env"), S["SIM_REPO"],
