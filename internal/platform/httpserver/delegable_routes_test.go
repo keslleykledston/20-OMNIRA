@@ -101,6 +101,8 @@ func TestTheDelegableRoutesAndTheirKeysAreExactlyTheReviewedOnes(t *testing.T) {
 		// refreshing the ERP projection of the ticket: the same key as opening it (the service asks the database for the person of the context). Changing the ERP status is NOT here on purpose.
 		"POST " + tn + "/conversations/{conversation_id}/ticket/refresh": "ticket.create",
 		"POST " + tn + "/conversations/{conversation_id}/ticket/status":  "ticket.update", // the company's switch hub_ticket_status (on by default) decides on top of the key
+		// a note on the CRM ticket: the same key as the status, no new key, no company switch (a note changes no status)
+		"POST " + tn + "/conversations/{conversation_id}/ticket/note": "ticket.update",
 		// phase 05: the realtime streams (admitted in a short transaction, rechecked every 15 s)
 		"GET " + tn + "/inbox/events":                                    "conversation.read",
 		"GET " + tn + "/inbox/conversations/{conversation_id}/events":    "conversation.read",
