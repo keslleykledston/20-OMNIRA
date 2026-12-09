@@ -54,6 +54,9 @@ func (g *GeminiGenerator) Chat(ctx context.Context, req ports.ChatRequest) (port
 	if err != nil {
 		return ports.ChatResponse{}, fmt.Errorf("%w: encode request", ErrChatInvalidRequest)
 	}
+	if len(body) > geminiMaxRequestBytes {
+		return ports.ChatResponse{}, chatInvalid("request exceeds %d MB once encoded", geminiMaxRequestBytes/1_000_000)
+	}
 	respBody, err := g.post(ctx, body)
 	if err != nil {
 		return ports.ChatResponse{}, err
@@ -68,8 +71,10 @@ var _ ports.ChatGenerator = (*GeminiGenerator)(nil)
 var ErrChatInvalidRequest = errors.New("gemini chat: invalid request")
 
 const (
-	// geminiMaxMediaBytes bounds the raw media of one request (inline data limit of the API is 20 MB for the whole request; base64 grows it).
-	geminiMaxMediaBytes = 18 << 20
+	// geminiMaxMediaBytes bounds the raw media of one request. The API limits the WHOLE serialized request to 20 MB and base64 grows media by 4/3,
+	// so 13 MiB of media (~18.2 MB encoded) leaves room for the text and the JSON structure; geminiMaxRequestBytes is the hard cap on the body.
+	geminiMaxMediaBytes   = 13 << 20
+	geminiMaxRequestBytes = 19_500_000
 	// generatedCallIDPrefix marks ToolCall IDs made here because the provider sent none; they are never sent back to the provider.
 	generatedCallIDPrefix = "gemini-call-"
 )

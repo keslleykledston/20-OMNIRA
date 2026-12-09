@@ -1,16 +1,20 @@
 package adapters_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	auditadapters "github.com/omnira/omnira/internal/audit/adapters"
 	"github.com/omnira/omnira/internal/platform/authn"
+	platformdb "github.com/omnira/omnira/internal/platform/db"
 	retentionadapters "github.com/omnira/omnira/internal/retention/adapters"
 	retentionapp "github.com/omnira/omnira/internal/retention/application"
 	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
@@ -295,4 +299,65 @@ func TestRetentionPolicySimulationHoldsAndGuardedErasureOnRealPostgres(t *testin
 			t.Fatal("rows disappeared")
 		}
 	})
+}
+
+// Codex review finding: a legal hold created while an erasure is running must not be ignored. Creating a hold and the erasure serialize on a per-tenant
+// lock: the erasure waits for a hold whose transaction is already open, and reads the holds only after it commits.
+func TestRetentionErasureWaitsForAHoldBeingCreated(t *testing.T) {
+	w := newWorld(t)
+	admin := w.tenantMember("A", "tenant_admin", "active")
+	w.exec(`INSERT INTO tenant_retention_policies (tenant_id, enforcement_enabled) VALUES ($1, true)`, w.tenant["A"])
+	sess := uuid.New()
+	w.exec(`INSERT INTO copilot_sessions (id, tenant_id, user_id, conversation_id, created_at, updated_at) VALUES ($1,$2,$3,$4, now() - interval '200 days', now() - interval '200 days')`,
+		sess, w.tenant["A"], admin, w.conv["A"])
+
+	inserted, release, holdDone := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		holdDone <- platformdb.WithTenantSession(w.ctx, w.app, admin, false, func(c context.Context) error {
+			q := platformdb.QuerierFromContext(c, w.app)
+			if _, err := q.Exec(c, `INSERT INTO retention_legal_holds (tenant_id, scope, conversation_id, reason, created_by) VALUES ($1,'conversation',$2,'preservar',$3)`, w.tenant["A"], w.conv["A"], admin); err != nil {
+				return err
+			}
+			close(inserted)
+			<-release // the hold's transaction stays open (uncommitted) while the erasure starts
+			return nil
+		})
+	}()
+	<-inserted
+	var once sync.Once
+	releaseHold := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(releaseHold) // a failed assertion must not leave the hold's transaction open
+
+	purged := make(chan string, 1)
+	go func() {
+		var raw string
+		err := platformdb.WithTenantSession(w.ctx, w.app, admin, false, func(c context.Context) error {
+			q := platformdb.QuerierFromContext(c, w.app)
+			return q.QueryRow(c, `SELECT retention_copilot_purge($1, now() - interval '90 days', 200)::text`, w.tenant["A"]).Scan(&raw)
+		})
+		if err != nil {
+			raw = "error: " + err.Error()
+		}
+		purged <- raw
+	}()
+	select {
+	case r := <-purged:
+		t.Fatalf("the erasure must wait for the hold being created, but returned: %s", r)
+	case <-time.After(700 * time.Millisecond):
+	}
+	releaseHold()
+	if err := <-holdDone; err != nil {
+		t.Fatalf("hold: %v", err)
+	}
+	select {
+	case r := <-purged:
+		if !strings.Contains(r, `"sessions": 0`) {
+			t.Fatalf("after the hold committed the erasure must not touch the held conversation: %s", r)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the erasure never resumed")
+	}
+	if w.count(`SELECT count(*) FROM copilot_sessions WHERE id=$1`, sess) != 1 {
+		t.Fatal("the session under the concurrent hold was erased")
+	}
 }

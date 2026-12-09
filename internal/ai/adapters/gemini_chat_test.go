@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -259,5 +260,24 @@ func TestGeminiChatAcceptsAudioAndVideoMedia(t *testing.T) {
 	}
 	if _, err := buildGeminiChatRequest(ports.ChatRequest{Turns: []ports.ChatTurn{{Role: ports.ChatRoleUser, Text: "x", Media: []ports.MediaPart{{MIME: "application/zip", Data: []byte{1}}}}}}, nil, 0); err == nil {
 		t.Fatal("zip must be refused")
+	}
+}
+
+func TestGeminiChatRefusesAnEncodedBodyAboveTheRequestCap(t *testing.T) {
+	// 13 MiB of raw media is within the media cap but, once base64-encoded with the JSON around it, must stay under the 20 MB the API accepts.
+	media := make([]byte, geminiMaxMediaBytes)
+	wire, err := buildGeminiChatRequest(ports.ChatRequest{Turns: []ports.ChatTurn{{Role: ports.ChatRoleUser, Text: "x", Media: []ports.MediaPart{{MIME: "application/pdf", Data: media}}}}}, nil, 0)
+	if err != nil {
+		t.Fatalf("media at the cap must build: %v", err)
+	}
+	body, _ := json.Marshal(wire)
+	if len(body) > geminiMaxRequestBytes {
+		t.Fatalf("a request with the maximum media is %d bytes, above the cap %d: the media cap is too high", len(body), geminiMaxRequestBytes)
+	}
+	// a request that exceeds the cap once encoded (text) is refused before anything is sent
+	g := &GeminiGenerator{client: &http.Client{}}
+	big := strings.Repeat("a", geminiMaxRequestBytes)
+	if _, err := g.Chat(context.Background(), ports.ChatRequest{Turns: []ports.ChatTurn{{Role: ports.ChatRoleUser, Text: big}}}); !errors.Is(err, ErrChatInvalidRequest) {
+		t.Fatalf("an oversized encoded body must be refused as invalid: %v", err)
 	}
 }
