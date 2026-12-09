@@ -7,13 +7,16 @@
 #   omnira-api and omnira-worker built from the tree under test, OIDC sign-in                                   REAL processes
 #   the web app (vite build of the tree under test, served by vite preview, /api proxied to the api)            REAL bundle
 #   Chromium driven by Playwright                                                                               REAL browser
-#   WhatsApp (WAHA), the K3G CRM/service desk and clamd                                                         SIMULATED (web/e2e-journeys/fake-providers.mjs)
+#   WhatsApp (WAHA), the K3G CRM/service desk, clamd and (with --copilot) Gemini                                SIMULATED (web/e2e-journeys/fake-providers.mjs)
 #
 # The WAHA simulator receives the session creation from OMNIRA (webhook URL + HMAC key) and later sends inbound events signed with that key,
 # exactly like WAHA; it records every send. Nothing here reaches WhatsApp, a real CRM, the deployed stack or any omnira-* container.
 # Every container is named jrn-<run>-*, labelled com.omnira.integration-test=true, and removed WITH its volumes at the end (also on failure).
 #
-# Usage: scripts/e2e-journeys.sh [--ref <commit>] [--keep] [--no-scripts] [-g <playwright grep>] [-- <more playwright args>]
+# Usage: scripts/e2e-journeys.sh [--ref <commit>] [--keep] [--no-scripts] [--copilot] [-g <playwright grep>] [-- <more playwright args>]
+#   --copilot       the CP.05 Copilot journeys (web/e2e-copilot) INSTEAD of the 22 operational ones: Copilot + delegated Copilot + media flags ON, platform AI = the SIMULATED
+#                   Gemini (OMNIRA_AI_GEMINI_BASE_URL, honoured only with OMNIRA_ENV=test), a platform token budget, Hub grant with the `copiloto` preset; a second phase
+#                   restarts the api with every Copilot flag OFF (rollback by flags). No real Gemini, CRM or WhatsApp is ever contacted.
 #   --ref <commit>  run against that commit: `git archive` of it into the work dir; only the harness (web/e2e-journeys, the Playwright config)
 #                   is taken from this checkout. Default: the working tree of this checkout.
 #   --keep          leave the stack running and print how to re-run Playwright against it (stop it with: docker rm -fv $(docker ps -aq -f name=jrn-<run>))
@@ -21,12 +24,13 @@
 # Output: the Playwright list, then one line per journey (PASS/FAIL + classification) and the file $E2E_OUT/journeys-summary.txt.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-REF=""; KEEP=0; SCRIPTS=1; PWARGS=()
+REF=""; KEEP=0; SCRIPTS=1; COPILOT=0; PWARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --ref) REF="$2"; shift 2 ;;
     --keep) KEEP=1; shift ;;
     --no-scripts) SCRIPTS=0; shift ;;
+    --copilot) COPILOT=1; SCRIPTS=0; shift ;;
     -g) PWARGS+=(-g "$2"); shift 2 ;;
     --) shift; PWARGS+=("$@"); break ;;
     *) PWARGS+=("$1"); shift ;;
@@ -40,7 +44,7 @@ LBL=(--label com.omnira.integration-test=true --label "com.omnira.integration-te
 free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
 # the CRM network policy only accepts ports 443/8443 (production policy, not relaxable), so the simulated CRM must own 127.0.0.1:8443
 if (exec 3<>/dev/tcp/127.0.0.1/8443) 2>/dev/null; then echo "127.0.0.1:8443 is in use: the simulated CRM needs it (CRM network policy: ports 443/8443 only)"; exit 1; fi
-APIPORT=$(free_port); WEBPORT=$(free_port); KCPORT=$(free_port); WAHAPORT=$(free_port); CRMPORT=8443; AVPORT=$(free_port); CTLPORT=$(free_port)
+APIPORT=$(free_port); WEBPORT=$(free_port); KCPORT=$(free_port); WAHAPORT=$(free_port); CRMPORT=8443; AVPORT=$(free_port); CTLPORT=$(free_port); GEMPORT=$(free_port)
 PIDS=()
 cleanup() {
   local rc=$?
@@ -62,7 +66,7 @@ SRC="$HERE"
 if [ -n "$REF" ]; then
   COMMIT=$(git -C "$HERE" rev-parse --verify "$REF^{commit}")
   mkdir -p "$WORK/src"; git -C "$HERE" archive "$COMMIT" | tar -x -C "$WORK/src"
-  rm -rf "$WORK/src/web/e2e-journeys"; cp -r "$HERE/web/e2e-journeys" "$WORK/src/web/"; cp "$HERE/web/playwright.journeys.config.ts" "$WORK/src/web/"
+  rm -rf "$WORK/src/web/e2e-journeys" "$WORK/src/web/e2e-copilot"; cp -r "$HERE/web/e2e-journeys" "$HERE/web/e2e-copilot" "$WORK/src/web/"; cp "$HERE/web/playwright.journeys.config.ts" "$HERE/web/playwright.copilot.config.ts" "$WORK/src/web/"
   SRC="$WORK/src"
 else
   COMMIT="$(git -C "$HERE" rev-parse HEAD)$(git -C "$HERE" diff --quiet HEAD -- . ':!docs' 2>/dev/null || echo '+dirty')"
@@ -170,13 +174,14 @@ ctl platform-operator add --email "${MAIL_OF[operator]}" >/dev/null
 ctl contract create --hub "$HUB" --tenant "$TA" --queues all >/dev/null 2>&1 || ctl contract create --hub "$HUB" --tenant "$TA" >/dev/null
 ctl grant add --hub "$HUB" --tenant "$TA" --email "${MAIL_OF[hubagent]}" --reply >/dev/null
 # ADR-0040: the delegated serving (the person works INSIDE company A through the Hub: the operation in the Workspace, X-Omnira-Acting-As)
-ctl serving ceiling --hub "$HUB" --tenant "$TA" --preset atendimento >/dev/null
-ctl serving grant --hub "$HUB" --tenant "$TA" --email "${MAIL_OF[hubagent]}" --preset atendimento >/dev/null
+SERVE_PRESET=atendimento; [ "$COPILOT" = 1 ] && SERVE_PRESET=copiloto   # --copilot: the Hub agent also holds copilot.use (the preset adds it, ticket.* included)
+ctl serving ceiling --hub "$HUB" --tenant "$TA" --preset "$SERVE_PRESET" >/dev/null
+ctl serving grant --hub "$HUB" --tenant "$TA" --email "${MAIL_OF[hubagent]}" --preset "$SERVE_PRESET" >/dev/null
 ctl reconcile >/dev/null
 
 echo "== simulated providers (WAHA, CRM, clamd)"
 WAHA_KEY=$(rnd 24); CRM_TOKEN=$(rnd 24)
-FAKE_WAHA_PORT=$WAHAPORT FAKE_CRM_PORT=$CRMPORT FAKE_AV_PORT=$AVPORT FAKE_CTL_PORT=$CTLPORT FAKE_WAHA_KEY=$WAHA_KEY FAKE_CRM_TOKEN=$CRM_TOKEN \
+FAKE_GEMINI_PORT=$([ "$COPILOT" = 1 ] && echo "$GEMPORT" || echo 0) FAKE_WAHA_PORT=$WAHAPORT FAKE_CRM_PORT=$CRMPORT FAKE_AV_PORT=$AVPORT FAKE_CTL_PORT=$CTLPORT FAKE_WAHA_KEY=$WAHA_KEY FAKE_CRM_TOKEN=$CRM_TOKEN \
   FAKE_SESSIONS_FILE="$WORK/fake-sessions.json" node "$SRC/web/e2e-journeys/fake-providers.mjs" >"$OUT/fake-providers.log" 2>&1 &
 PIDS+=($!)
 for i in $(seq 1 40); do curl -sf --max-time 2 "http://127.0.0.1:$CTLPORT/health" >/dev/null 2>&1 && break; sleep 0.25; done
@@ -198,10 +203,21 @@ COMMON=(OMNIRA_DATABASE_URL="$APPDB" OMNIRA_ENV=test OMNIRA_NATS_URL="nats://127
   OMNIRA_AI_ENABLED=false
   # the simulated CRM listens on plain http at loopback: the CRM network policy refuses that unless released (test env only; production refuses OMNIRA_CRM_ALLOW_HTTP)
   OMNIRA_CRM_ALLOW_HTTP=true OMNIRA_CRM_PRIVATE_ALLOW="$TA=127.0.0.0/8,$TB=127.0.0.0/8")
-env "${COMMON[@]}" OMNIRA_AUTH_MODE=oidc OMNIRA_AUTH_ISSUER="$ISSUER" OMNIRA_AUTH_CLIENT_ID=omnira-web OMNIRA_AUTH_AUDIENCE=omnira-web OMNIRA_AUTH_CLIENT_SECRET="$CLIENT_SECRET" \
-  OMNIRA_AUTH_REDIRECT_URL="http://127.0.0.1:$WEBPORT/api/v1/auth/oidc/callback" OMNIRA_HTTP_ADDR="127.0.0.1:$APIPORT" \
-  "$WORK/bin/api" >"$OUT/api.log" 2>&1 &
-PIDS+=($!)
+COPILOT_ON=()
+if [ "$COPILOT" = 1 ]; then
+  # CP.05: platform AI = the simulated Gemini (the base URL override is honoured only with OMNIRA_ENV=test); every Copilot flag ON for the first phase
+  COMMON+=(OMNIRA_AI_ENABLED=true OMNIRA_AI_PROVIDER=gemini OMNIRA_AI_API_KEY=fake-e2e-gemini-key OMNIRA_AI_MODEL=gemini-fake OMNIRA_AI_GEMINI_BASE_URL="http://127.0.0.1:$GEMPORT")
+  COPILOT_ON=(OMNIRA_COPILOT_WORKSPACE_ENABLED=true OMNIRA_COPILOT_DELEGATED_ENABLED=true OMNIRA_COPILOT_MEDIA_ENABLED=true)
+  psql_o -c "INSERT INTO ai_budget_limits (tenant_id, set_by, period, max_tokens) VALUES (NULL, 'operator', 'month', 5000000)" >/dev/null
+fi
+start_api() {
+  env "${COMMON[@]}" "$@" OMNIRA_AUTH_MODE=oidc OMNIRA_AUTH_ISSUER="$ISSUER" OMNIRA_AUTH_CLIENT_ID=omnira-web OMNIRA_AUTH_AUDIENCE=omnira-web OMNIRA_AUTH_CLIENT_SECRET="$CLIENT_SECRET" \
+    OMNIRA_AUTH_REDIRECT_URL="http://127.0.0.1:$WEBPORT/api/v1/auth/oidc/callback" OMNIRA_HTTP_ADDR="127.0.0.1:$APIPORT" \
+    "$WORK/bin/api" >>"$OUT/api.log" 2>&1 &
+  API_PID=$!
+  PIDS+=($API_PID)
+}
+start_api "${COPILOT_ON[@]}"
 # the worker validates the same config as the api (the mock login must be explicit, so the OIDC settings are passed to it too)
 env "${COMMON[@]}" OMNIRA_AUTH_MODE=oidc OMNIRA_AUTH_ISSUER="$ISSUER" OMNIRA_AUTH_CLIENT_ID=omnira-web OMNIRA_AUTH_AUDIENCE=omnira-web OMNIRA_AUTH_CLIENT_SECRET="$CLIENT_SECRET" \
   OMNIRA_AUTH_REDIRECT_URL="http://127.0.0.1:$WEBPORT/api/v1/auth/oidc/callback" "$WORK/bin/worker" >"$OUT/worker.log" 2>&1 &
@@ -227,8 +243,20 @@ sleep 2; kill -0 "${PIDS[2]}" 2>/dev/null || { echo "worker exited"; tail -30 "$
 echo "== browser journeys (Playwright, Chromium)"
 rm -f "$OUT/journeys-state.json" "$OUT/scripts.txt"
 set +e
-(cd "$SRC/web" && npx playwright test -c playwright.journeys.config.ts "${PWARGS[@]}")
-PW=$?
+if [ "$COPILOT" = 1 ]; then
+  (cd "$SRC/web" && COPILOT_PHASE=on npx playwright test -c playwright.copilot.config.ts --grep-invert '@rollback' "${PWARGS[@]}")
+  PW=$?
+  echo "== phase 2: the api restarted with EVERY Copilot flag OFF (rollback by flags)"
+  kill "$API_PID" 2>/dev/null || true; wait "$API_PID" 2>/dev/null || true
+  start_api OMNIRA_COPILOT_WORKSPACE_ENABLED=false OMNIRA_COPILOT_DELEGATED_ENABLED=false OMNIRA_COPILOT_MEDIA_ENABLED=false
+  for i in $(seq 1 90); do curl -sf --max-time 2 "http://127.0.0.1:$APIPORT/internal/health/live" >/dev/null 2>&1 && break; sleep 0.5; done
+  (cd "$SRC/web" && COPILOT_PHASE=off npx playwright test -c playwright.copilot.config.ts --grep '@rollback' "${PWARGS[@]}")
+  PW2=$?
+  [ "$PW2" -ne 0 ] && PW=$PW2
+else
+  (cd "$SRC/web" && npx playwright test -c playwright.journeys.config.ts "${PWARGS[@]}")
+  PW=$?
+fi
 set -e
 [ "$PW" -ne 0 ] && { echo "--- api log (tail)"; tail -25 "$OUT/api.log"; echo "--- worker log (tail)"; grep -v 'published' "$OUT/worker.log" | tail -15; }
 
@@ -266,6 +294,6 @@ if [ "$SCRIPTS" = 1 ] && [ ${#PWARGS[@]} -eq 0 ]; then
 fi
 
 echo "== summary ($COMMIT, load $(cut -d' ' -f1-3 /proc/loadavg))"
-node "$SRC/web/e2e-journeys/summary.mjs" "$OUT/results.json" "$OUT/scripts.txt" | tee "$OUT/journeys-summary.txt"
+node "$SRC/web/e2e-journeys/summary.mjs" "$([ "$COPILOT" = 1 ] && echo "$OUT/results-on.json,$OUT/results-off.json" || echo "$OUT/results.json")" "$OUT/scripts.txt" | tee "$OUT/journeys-summary.txt"
 [ "$KEEP" = 1 ] && echo "re-run: (. $WORK/env.sh; cd $SRC/web && npx playwright test -c playwright.journeys.config.ts)"
 [ "$PW" -eq 0 ] && [ "$SCRIPT_RC" -eq 0 ]

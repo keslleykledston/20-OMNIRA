@@ -4,6 +4,8 @@
 //                                                  groups, /api/files). On session creation it keeps the webhook URL and HMAC key OMNIRA gave it,
 //                                                  exactly like real WAHA, and later sends inbound events SIGNED with that key (HMAC-SHA512 of the body).
 //   K3G CRM / service desk (P0) :FAKE_CRM_PORT    wire shapes of internal/tool/connectors/k3gcrm.go + k3g_ticketing.go: /api/users, /api/companies, /api/crm/contacts, /api/crm/activities, /api/support/tickets (Bearer token)
+//   Gemini (platform AI)         :FAKE_GEMINI_PORT (optional) POST /v1beta/models/<model>:generateContent. Answers from a queue the spec scripts through the control port
+//                                                  (text and/or functionCall parts, usage tokens, failure modes); records every request (inline media is only measured, never kept).
 //   clamd                        :FAKE_AV_PORT     zPING / zINSTREAM over TCP; answers "stream: OK" (or FOUND for the EICAR marker)
 //   control                      :FAKE_CTL_PORT    used ONLY by the test specs: inject inbound events, read what the providers received, switch failure modes
 //
@@ -16,6 +18,7 @@ const WAHA_PORT = Number(process.env.FAKE_WAHA_PORT);
 const CRM_PORT = Number(process.env.FAKE_CRM_PORT);
 const AV_PORT = Number(process.env.FAKE_AV_PORT);
 const CTL_PORT = Number(process.env.FAKE_CTL_PORT);
+const GEMINI_PORT = Number(process.env.FAKE_GEMINI_PORT || 0);
 const WAHA_KEY = process.env.FAKE_WAHA_KEY ?? '';
 const CRM_TOKEN = process.env.FAKE_CRM_TOKEN ?? '';
 if (!WAHA_PORT || !CRM_PORT || !AV_PORT || !CTL_PORT || !WAHA_KEY || !CRM_TOKEN) {
@@ -36,6 +39,8 @@ const state = {
   waha: { failStatus: 0, delayMs: 0, down: false },
   crm: { down: false, delayMs: 0, requests: [], companies: [], contacts: [], tickets: new Map(), nextTicket: 900001 },
   av: { scans: 0 },
+  gemini: { script: [], requests: [], down: false, delayMs: 0, status: 0 },
+  notes: [], // timeline posts the CRM received
   seq: 0,
 };
 
@@ -147,6 +152,25 @@ const crmServer = http.createServer(async (req, res) => {
     state.crm.tickets.set(String(id), t);
     return json(res, 201, { ok: true, ticket: t, source: 'fake-crm' });
   }
+  if (p === '/api/support/tickets' && req.method === 'GET') {
+    const company = url.searchParams.get('companyId') ?? '';
+    const want = url.searchParams.get('status') ?? '';
+    const items = [...state.crm.tickets.values()].filter((t) => (!company || String(t.companyId) === company) && (!want || String(t.statusId) === want));
+    return json(res, 200, { tickets: items, page: 1, pageSize: 50, total: items.length, totalPages: 1 });
+  }
+  if ((m = p.match(/^\/api\/support\/tickets\/(\d+)\/timeline$/))) {
+    const t = state.crm.tickets.get(m[1]);
+    if (!t) return json(res, 404, { error: 'not found', code: 'NOT_FOUND' });
+    if (req.method === 'POST') {
+      const r = JSON.parse(body.toString() || '{}');
+      state.notes.push({ ticket: m[1], ...r, at: Date.now() });
+      const n = state.notes.length;
+      return json(res, 200, { ok: true, source: 'fake-crm', followup: { id: `fake-fu-${n}`, eventId: `fake-fu-${n}` } });
+    }
+    const events = [{ id: 'ev-1', eventId: 'ev-1', type: 'ticket.created', author: 'Sistema', date: '2026-11-30T09:00:00Z', content: 'aberto (fake)', isPrivate: false, attachments: [] },
+      ...state.notes.filter((n) => n.ticket === m[1]).map((n, i) => ({ id: `fake-fu-${i + 1}`, eventId: `fake-fu-${i + 1}`, type: 'ITILFollowup', author: 'OMNIRA (fake)', date: new Date(n.at).toISOString(), content: n.content ?? n.text ?? '', isPrivate: Boolean(n.private ?? n.isPrivate), attachments: [] }))];
+    return json(res, 200, { source: 'fake-crm', timeline: events });
+  }
   if ((m = p.match(/^\/api\/support\/tickets\/(\d+)$/))) {
     const t = state.crm.tickets.get(m[1]);
     return t ? json(res, 200, { ticket: t }) : json(res, 404, { error: 'not found', code: 'NOT_FOUND' });
@@ -159,6 +183,35 @@ const crmServer = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true, ticket: t, source: 'fake-crm' });
   }
   json(res, 404, { error: `fake CRM does not implement ${req.method} ${p}` });
+});
+
+// ---------------- Gemini (platform AI) ----------------
+// A reply item: { text?, calls?: [{ name, args }], tokens?: { in, out }, status?: <http status to answer with>, hang?: true }. The queue is consumed in order;
+// an empty queue answers a plain text so a stray call is visible in the recorded requests, never silently wrong.
+const geminiServer = http.createServer(async (req, res) => {
+  const body = await readBody(req);
+  let parsed = {};
+  try { parsed = JSON.parse(body.toString() || '{}'); } catch { /* keep {} */ }
+  const inline = [];
+  const strip = (v) => {
+    if (Array.isArray(v)) return v.map(strip);
+    if (v && typeof v === 'object') {
+      if (v.inlineData) { inline.push({ mimeType: v.inlineData.mimeType, b64len: String(v.inlineData.data ?? '').length }); return { inlineData: { mimeType: v.inlineData.mimeType, data: `<${String(v.inlineData.data ?? '').length} base64 chars>` } }; }
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, strip(x)]));
+    }
+    return v;
+  };
+  state.gemini.requests.push({ at: Date.now(), path: req.url, hasKey: Boolean(req.headers['x-goog-api-key']), body: strip(parsed), inline });
+  if (state.gemini.down) { req.socket.destroy(); return; }
+  if (state.gemini.delayMs) await sleep(state.gemini.delayMs);
+  const item = state.gemini.script.shift() ?? { text: 'Sem resposta roteirizada (fake Gemini).' };
+  if (item.hang) { await sleep(120000); return; }
+  if (item.status) return json(res, item.status, { error: { code: item.status, message: 'fake gemini refused', status: 'RESOURCE_EXHAUSTED' } });
+  const parts = [];
+  if (item.text) parts.push({ text: item.text });
+  for (const c of item.calls ?? []) parts.push({ functionCall: { name: c.name, args: c.args ?? {} } });
+  const tin = item.tokens?.in ?? 400, tout = item.tokens?.out ?? 60;
+  json(res, 200, { candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: tin, candidatesTokenCount: tout, totalTokenCount: tin + tout } });
 });
 
 // ---------------- clamd ----------------
@@ -231,6 +284,12 @@ const ctlServer = http.createServer(async (req, res) => {
     if (p === '/crm/tickets') return json(res, 200, [...state.crm.tickets.values()]);
     if (p === '/crm/mode') { Object.assign(state.crm, { down: Boolean(r.down), delayMs: r.delayMs ?? 0 }); return json(res, 200, { down: state.crm.down }); }
     if (p === '/av') return json(res, 200, state.av);
+    if (p === '/gemini/script') { state.gemini.script = r.replies ?? []; return json(res, 200, { queued: state.gemini.script.length }); }
+    if (p === '/gemini/requests') return json(res, 200, state.gemini.requests);
+    if (p === '/gemini/reset') { state.gemini.requests = []; state.gemini.script = []; return json(res, 200, { ok: true }); }
+    if (p === '/gemini/mode') { Object.assign(state.gemini, { down: Boolean(r.down), delayMs: r.delayMs ?? 0 }); return json(res, 200, { down: state.gemini.down }); }
+    if (p === '/crm/notes') return json(res, 200, state.notes);
+    if (p === '/crm/ticket') { const t = state.crm.tickets.get(String(r.id)); if (t) Object.assign(t, r.patch ?? {}); return json(res, 200, { ok: Boolean(t) }); }
     json(res, 404, { error: 'unknown control path' });
   } catch (e) {
     json(res, 500, { error: String(e) });
@@ -240,4 +299,5 @@ const ctlServer = http.createServer(async (req, res) => {
 wahaServer.listen(WAHA_PORT, '127.0.0.1');
 crmServer.listen(CRM_PORT, '127.0.0.1');
 avServer.listen(AV_PORT, '127.0.0.1');
+if (GEMINI_PORT) geminiServer.listen(GEMINI_PORT, '127.0.0.1');
 ctlServer.listen(CTL_PORT, '127.0.0.1', () => log(`fake providers up: waha:${WAHA_PORT} crm:${CRM_PORT} clamd:${AV_PORT} control:${CTL_PORT}`));
