@@ -183,3 +183,14 @@ Classes: **1** ponta a ponta com componentes reais · **2** idem com provedor ex
 - Contrato Hub sem `--queues` cobre **nenhuma** fila (000216, intencional): o delegado não via nada até `contract scope --queues all`. Vale para o roteiro de implantação.
 - Harness: o Keycloak em modo dev (H2) corrompe o arquivo sob carga alta (`MVStoreException` → todo login vira `invalid_user_credentials`); `locator.click` no botão de SSO espera o `load` do Keycloak e estoura sob carga (o harness usa clique de DOM + `commit`).
 - Fora do alcance desta pilha (classe 4 se forem exigidos): WhatsApp/WAHA real (pareamento, `scripts/w3-smoke.sh`), CRM K3G real, ClamAV real (`scripts/test-clamd-real.sh`), TLS/DNS/Nginx de produção.
+
+## Empresa do atendimento (P0, branch simp/company-context)
+
+Escolher/corrigir a empresa cliente (`customer_accounts`) da sessão de atendimento, no painel lateral existente (seção "Protocolo e tarefas").
+
+- **Regra do `PATCH /service-sessions/{id}`** (decisão registrada em `Service.Patch`): sessão de grupo aceita só a empresa do grupo (`wa_groups.account_id`) e não a limpa; grupo sem empresa aceita qualquer empresa visível ao ator, só na sessão; demais sessões aceitam uma empresa **vinculada ao contato**, ou qualquer empresa visível se o contato não tem vínculo; fora disso, 400 `invalid` (o módulo todo mapeia referência recusada para 400, não 422). `clear_customer: true` volta a "sem empresa". Pedir o que já é igual não gera versão nem evento. O participante/telefone nunca decide a empresa.
+- **Só a sessão muda:** vínculos do contato, vínculo do grupo, titularidade da conversa, casos/tarefas já abertos e permissões ficam como estavam (testes comparam as tabelas antes/depois). Evento `service_session.classified` e auditoria levam `customer_id_from`/`customer_id` (ids).
+- **Abertura:** contato com UMA empresa abre a sessão já com ela; várias ou nenhuma, a sessão abre sem empresa. `POST /service-sessions` com `customer_id` aplica a mesma regra do PATCH.
+- **UI:** `CompanyPicker` (lista das vinculadas, busca por nome quando não há vínculo, limite 10) usado no painel da sessão e no formulário de nova ocorrência (padrão = empresa da sessão). Aviso "Escolha a empresa deste atendimento." enquanto há várias e nenhuma escolhida. O formulário de chamado externo passa a pré-selecionar a empresa do atendimento (o servidor continua revalidando).
+- **Tempo real:** não há evento SSE próprio de sessão; o painel recarrega por poll de 20 s enquanto o atendimento está ativo e o SSE da conversa invalida `service-session`.
+- **Limitações:** busca de empresa fora dos vínculos no painel do Workspace do Hub (`hub` explícito) usa o endpoint de contas com o cabeçalho do Hub, mas o nome de uma empresa já escolhida só aparece se ela estiver na lista de vínculos; um delegado Hub sem `contact.read` não enxerga empresas (a escolha é recusada com 400).
