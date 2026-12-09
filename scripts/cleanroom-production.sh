@@ -175,6 +175,8 @@ echo "$out" | grep -q "OMNIRA_AUTH_MODE não foi definido" && ok "mock by defaul
 echo "$out$(chk --env-file "$WORK/prod.env" "${RT[@]}" -e OMNIRA_AUTH_MODE=mock)" | grep -Eq "$SECRETS_RE" && die "an error message printed a secret" || ok "no error message carries a secret value"
 out=$(chk --env-file "$WORK/prod.env" "${RT[@]}") || die "valid production config refused: $out"
 ok "complete production .env accepted: $(echo "$out" | grep -o 'config OK.*')"
+out=$(cd "$WORK/v2" && COMPOSE_PROJECT_NAME=$P COMPOSE_FILE="$WORK/v2/docker-compose.yml" scripts/production-preflight.sh --static --env-file <(grep -v '^KEYCLOAK_ADMIN_PASSWORD=' "$WORK/prod.env") 2>&1) && die "default Keycloak admin password accepted" || true
+echo "$out" | grep -q KEYCLOAK_ADMIN_PASSWORD && ok "static preflight refuses the compose default Keycloak admin password" || die "static: $out"
 out=$(cd "$WORK/v2" && env -u OMNIRA_ENV -u OMNIRA_AUTH_MODE docker compose -f docker-compose.yml --env-file /dev/null config 2>&1) && die "compose ran without OMNIRA_ENV" || true
 echo "$out" | grep -q "OMNIRA_ENV" && ok "compose refuses to run without OMNIRA_ENV: $(echo "$out" | grep -o 'required variable OMNIRA_ENV.*' | cut -c1-70)" || die "compose: $out"
 
@@ -225,8 +227,17 @@ echo "$body" | grep -qi '<!doctype html' && ok "/internal/* not reachable throug
 step "3. upgrade to HEAD ($TO_SHA): preflight, migrate, recreate"
 TREE=v2; write_override v2
 dc config --quiet || die "v2 compose config"
-dc run --rm --no-deps --entrypoint /app/omnira-api api -check-config 2>&1 | grep -o 'config OK.*' | sed 's/^/   preflight api:    /' || die "preflight api"
-dc run --rm --no-deps --entrypoint /app/omnira-worker worker -check-config 2>&1 | grep -o 'config OK.*' | sed 's/^/   preflight worker: /' || die "preflight worker"
+# the deploy's own preflight (scripts/production-preflight.sh of the new tree), pointed at this isolated project
+pf() { COMPOSE_PROJECT_NAME=$P COMPOSE_FILE="$WORK/v2/docker-compose.yml:$WORK/pv.yml" "$WORK/v2/scripts/production-preflight.sh" --env-file "$WORK/prod.env" "$@" 2>&1; }
+out=$(pf) || die "preflight: $out"
+echo "$out" | grep -E 'static preflight|config OK' | sed 's/^.*\(static preflight\|config OK\)/   \1/'
+out=$(pf --db) || die "preflight --db: $out"
+echo "$out" | grep -o 'database role OK.*' | sed 's/^/   /'
+out=$(COMPOSE_PROJECT_NAME=$P docker compose --project-directory "$WORK/v2" -f "$WORK/v2/docker-compose.yml" -f "$WORK/pv.yml" --env-file "$WORK/prod.env" run --rm --no-deps \
+  -e OMNIRA_DATABASE_URL="postgres://omnira:$(grep '^POSTGRES_PASSWORD=' "$WORK/prod.env" | cut -d= -f2-)@postgres:5432/omnira_pv?sslmode=disable" \
+  --entrypoint /app/omnira-api api -check-db 2>&1) && die "owner role accepted by -check-db" || true
+echo "$out" | grep -q 'superuser=true' && ok "-check-db refuses the owner (superuser) URL" || die "check-db owner: $out"
+echo "$out" | grep -qF "$(grep '^POSTGRES_PASSWORD=' "$WORK/prod.env" | cut -d= -f2-)" && die "check-db printed the password" || true
 before=$(q 'select max(version) from schema_migrations')
 dc up --no-build migrate >>"$LOG" 2>&1 || die "migrate v2"
 after=$(q 'select max(version) from schema_migrations')

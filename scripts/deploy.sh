@@ -47,9 +47,9 @@ done
 echo "== validating compose config"
 docker compose config >/dev/null
 
-echo "== preflight: the new api/worker would start with this .env (OMNIRA_ENV=production refuses mock, missing or example credentials, bad keys)"
-docker compose run --rm --no-deps --entrypoint /app/omnira-api api -check-config
-docker compose run --rm --no-deps --entrypoint /app/omnira-worker worker -check-config
+echo "== preflight: infrastructure passwords, the new api/worker would start with this .env, the database role is not privileged"
+scripts/production-preflight.sh
+scripts/production-preflight.sh --db
 
 echo "== applying migrations (forward only — never migrate down here)"
 docker compose up migrate

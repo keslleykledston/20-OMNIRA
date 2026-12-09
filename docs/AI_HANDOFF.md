@@ -53,7 +53,7 @@ Delegado conclui tarefas; escopo de filas explícito (contratos antigos preserva
 - Desempenho aberto (medido, não corrigido): sessões de serviço vistas pelo delegado custam ~5 ms/linha (`service_conversation_visible`, 000154); lista de 50 ok (281 ms), contagem total 12–14 s (nenhuma rota faz).
 - Remoção final do inbox legado do Hub e da autorização Go duplicada (`queueAllowed`) depende do item (1) do dono.
 - Escopo original restante: IXC real (piloto), OS externa (servicectx) sem gateway — unificar com chamados ou adiar; nó HTTP no Flow
-  Builder; dois caminhos de roteamento (aposentar o antigo após prova); `docker-compose.prod.yml` sobe em modo mock (renomear para lab,
-  com ordem); teto global de custo da IA da plataforma; 22 jornadas e medições antes/depois.
-- Chave de criptografia do Compose lab no histórico: rotação só com plano de recriptografia e ordem do dono.
+  Builder; dois caminhos de roteamento (aposentar o antigo após prova); ~~`docker-compose.prod.yml` mock~~ removido em `simp/compose-prod` (um compose +
+  `.env` por ambiente, `scripts/production-preflight.sh`; `docs/architecture/DEPLOYMENT-NGINX.md` §5.1 pendente do dono); teto global de custo da IA da plataforma; 22 jornadas e medições antes/depois.
+- Chave de criptografia do Compose lab no histórico (plano em `DEPLOYMENT-NGINX.md` §8; produção a recusa por SHA-256): rotação só com plano de recriptografia e ordem do dono.
 - Publicar a branch só após revisão de segredos e com destino autorizado pelo dono.

@@ -60,8 +60,8 @@ ambientes, verificando que nenhum segredo aparece na mensagem; mais o teste de q
 | login real obrigatório; mock e login de desenvolvimento proibidos | `OMNIRA_AUTH_MODE=oidc`, `OMNIRA_DEV_AUTH_ENABLED` ≠ true |
 | obrigatórias, sem valor de exemplo (`CHANGE_ME`, `REPLACE_WITH_...`) e sem o padrão embutido `localhost` | `OMNIRA_DATABASE_URL`, `OMNIRA_NATS_URL`, `OMNIRA_AUTH_ISSUER`, `OMNIRA_AUTH_AUDIENCE`, `OMNIRA_AUTH_CLIENT_ID`, `OMNIRA_AUTH_CLIENT_SECRET`, `OMNIRA_AUTH_REDIRECT_URL`, `OMNIRA_SESSION_CTX_KEY` |
 | senha do papel da aplicação não pode ser vazia nem a de desenvolvimento (`omnira_app`, `omnira`, ...) | `OMNIRA_DATABASE_URL` (defina `OMNIRA_APP_DB_PASSWORD`; o `migrate` a aplica) |
-| chave AES-256 (ADR-0009): base64 de 32 bytes, não trivial, não a chave publicada no histórico do Git | `OMNIRA_CREDENTIALS_KEY` |
-| chave do contexto de sessão (ADR-0042): hexadecimal, ≥ 64 caracteres; modo enforce obrigatório | `OMNIRA_SESSION_CTX_KEY`, `OMNIRA_SESSION_CTX_REQUIRE_ENFORCE` ≠ false |
+| chave AES-256 (ADR-0009): base64 de 32 bytes, não previsível (bytes repetidos, bloco que se repete, < 16 valores distintos), não a chave publicada no histórico do Git | `OMNIRA_CREDENTIALS_KEY` |
+| chave do HMAC do contexto de sessão (ADR-0042): hexadecimal, ≥ 64 caracteres, mesma regra de previsibilidade; modo enforce obrigatório | `OMNIRA_SESSION_CTX_KEY`, `OMNIRA_SESSION_CTX_REQUIRE_ENFORCE` ≠ false |
 | HTTPS: issuer, redirect e (se definido) frontend | `OMNIRA_AUTH_ISSUER`, `OMNIRA_AUTH_REDIRECT_URL`, `OMNIRA_WEB_BASE_URL` |
 | cookie de sessão `Secure` | `OMNIRA_AUTH_COOKIE_SECURE=true` |
 | defesa CSRF ligada; origens extras só `https://`, sem curinga (não há CORS aberto no binário) | `OMNIRA_ORIGIN_CHECK` ≠ false, `OMNIRA_ALLOWED_ORIGINS` |
@@ -72,12 +72,27 @@ ambientes, verificando que nenhum segredo aparece na mensagem; mais o teste de q
 
 Fora do alcance da aplicação (garantido pela implantação e conferido pelo `scripts/cleanroom-production.sh`): `/internal` não
 sai pela borda; seed/Mailpit só existem no perfil `dev`; não existe chave "pular verificação TLS" no código (não há
-`InsecureSkipVerify`). Senhas de infraestrutura que o compose usa com padrão de desenvolvimento e que o `.env` de produção **tem**
-de definir: `POSTGRES_PASSWORD`, `OMNIRA_APP_DB_PASSWORD`, `KEYCLOAK_ADMIN_PASSWORD`, `KEYCLOAK_DB_PASSWORD`, `WAHA_API_KEY`.
+`InsecureSkipVerify`).
 
-**Preflight** (não conecta em nada, só valida o ambiente): `docker compose run --rm --no-deps --entrypoint /app/omnira-api api -check-config`
-(idem `omnira-worker`). Saída `config OK: OMNIRA_ENV=production OMNIRA_AUTH_MODE=oidc` ou a lista de problemas, com saída ≠ 0.
-Binários anteriores a esta mudança não conhecem a flag.
+### Preflight: `scripts/production-preflight.sh` (falha fechada, nunca imprime valor)
+
+| Etapa | Quando | O que recusa |
+|---|---|---|
+| `--static` (só `docker compose config`, lido dentro do processo) | sempre, antes de recriar qualquer coisa | em staging/production: `POSTGRES_PASSWORD`, `OMNIRA_APP_DB_PASSWORD`, `KEYCLOAK_DB_PASSWORD`, `KEYCLOAK_ADMIN_PASSWORD` ausentes, iguais aos padrões de desenvolvimento do compose (`omnira`, `omnira_app`, `keycloak`, `admin`), com valor de exemplo ou com menos de 16 caracteres; `KEYCLOAK_ADMIN` vazio. Desenvolvimento mantém os padrões `:-`. Teste: `scripts/test-production-preflight.sh` |
+| sem flag = `--static` + `-check-config` de api e worker (imagens novas) | depois do `docker load`, antes do `migrate` | a tabela acima |
+| `--db` (`omnira-api -check-db`: conecta com `OMNIRA_DATABASE_URL` e usa o `RequireUnprivilegedRole`) | atualização: antes do `migrate`; instalação nova: logo após o primeiro `migrate` (é ele que cria `omnira_app`) | papel superuser ou `BYPASSRLS` (sem exceção, mesmo com `OMNIRA_ALLOW_PRIVILEGED_DB`) |
+
+O `-check-config` é estático: não sabe qual papel o banco dá à URL. Por isso o `--db` existe. Binários anteriores a esta mudança não
+conhecem `-check-config`/`-check-db`: o preflight usa as imagens novas.
+
+### Keycloak: senha do admin e console
+
+`KEYCLOAK_ADMIN`/`KEYCLOAK_ADMIN_PASSWORD` só criam o admin na **primeira** subida de um Keycloak sem banco. Num Keycloak já existente
+(caso da produção), trocar a variável **não troca** a senha do admin: o preflight passa a exigir um valor forte no `.env`, mas a senha
+real só muda pelo caminho nativo, `kcadm.sh set-password -r master --username <admin> --new-password ...` (dentro do container,
+senha por stdin/arquivo, nunca em linha de comando registrada) — em produção, só com autorização do dono. O console admin e o realm
+`master` ficam restritos na borda (fora do nginx público): procedimento em `docs/ops/KEYCLOAK-2FA.md`, seção "Console e realm
+`master` fora do nginx público" (fatia `simp/keycloak-2fa`).
 
 ### `.env` de produção (chaves; valores nunca no Git)
 
@@ -117,8 +132,8 @@ variante de host único das mesmas etapas (build local, preflight, migrate, recr
 4. Backup novo do banco no destino (como o usuário `omnira`, nunca root: `docs/ops` e `scripts/backup-omnira-db.sh`).
 5. `docker save ... | gzip -1 | ssh omnira-remoto 'for s in api worker web; do docker tag 20-omnira-$s:latest 20-omnira-$s:rollback-pre-<sha>; done; gunzip | docker load'`.
 6. No destino (`cd /opt/omnira/20-OMNIRA`): `git fetch && git merge --ff-only origin/main` (o `migrate` monta `./migrations`).
-7. Preflight: `docker compose run --rm --no-deps --entrypoint /app/omnira-api api -check-config` com a imagem nova já etiquetada
-   (`docker tag 20-omnira-api:sha-<sha> 20-omnira-api:latest`, idem worker). Falhou: não recriar nada; corrigir o `.env`.
+7. Preflight com a imagem nova já etiquetada (`docker tag 20-omnira-api:sha-<sha> 20-omnira-api:latest`, idem worker):
+   `scripts/production-preflight.sh` e `scripts/production-preflight.sh --db`. Falhou: não rodar `migrate` nem recriar nada; corrigir o `.env`.
 8. `docker compose up migrate` (forward only), depois `docker compose up -d --no-deps --no-build --force-recreate api worker web`
    e esperar `healthy`.
 9. Smoke no host canônico: `/` 200; `POST /webhooks/v1/whatsapp/meta` 401 (nunca 502); login real no navegador.
@@ -136,9 +151,10 @@ override carregado sozinho. Sem estes passos o `api` perde a rota do Keycloak vi
 3. `printf 'COMPOSE_FILE=docker-compose.yml:deploy/compose/k3g-production.yml\n' >> .env` (append preserva inode e ACL).
 4. `docker compose config --quiet` (nunca imprimir o `config`: ele mostra segredos).
 5. Carregar as imagens novas e rodar o preflight **já em modo produção**, sem trocar o `.env` ainda:
-   `docker compose run --rm --no-deps -e OMNIRA_ENV=production --entrypoint /app/omnira-api api -check-config` (idem worker).
+   `OMNIRA_ENV=production scripts/production-preflight.sh` (a variável do ambiente vence o `.env`) e `scripts/production-preflight.sh --db`.
    Prováveis pendências que só o preflight responde sem expor valor: senha padrão do `omnira_app`, `OMNIRA_SESSION_CTX_KEY`/enforce,
-   `OMNIRA_AUTH_COOKIE_SECURE`, chave de criptografia igual à publicada (seção 8).
+   `OMNIRA_AUTH_COOKIE_SECURE`, chave de criptografia igual à publicada (seção 8), senhas de infraestrutura no padrão (`--static`;
+   para o admin do Keycloak, ver "Keycloak: senha do admin e console" acima).
 6. Preflight limpo: `printf 'OMNIRA_ENV=production\n' >> .env` (a última linha vence) e conferir só a linha:
    `docker compose config | grep -c 'OMNIRA_ENV: production'` → 2 (api e worker). Seguir a receita normal (passos 8–9).
 7. Rollback desta etapa: remover as duas linhas acrescentadas (voltar o backup do `.env`) e recriar.
@@ -156,7 +172,7 @@ Provado ponta a ponta pelo `scripts/cleanroom-production.sh` (seção 9), com um
 4. `docker compose up -d --no-build postgres nats valkey keycloak-postgres keycloak`; no Keycloak (realm importado de
    `deploy/keycloak/omnira-realm.json`): gerar o secret do cliente `omnira-web` e colocá-lo em `OMNIRA_AUTH_CLIENT_SECRET`, conferir
    os redirect URIs e criar as pessoas (ou ligar o provisionamento por convite, `docs/ops/KEYCLOAK.md`).
-5. `docker compose up migrate`; preflight (`-check-config`); `docker compose up -d --no-build api worker web` (+ `clamav` e `waha`
+5. `scripts/production-preflight.sh`; `docker compose up migrate`; `scripts/production-preflight.sh --db`; `docker compose up -d --no-build api worker web` (+ `clamav` e `waha`
    se usados).
 6. Primeiro login: a pessoa é criada sem empresa (`/api/v1/auth/session` → 403); dar a empresa e o papel
    (`docs/operations/PILOT-RUNBOOK.md`, "Provisionamento de tenant após o primeiro login", ou o Hub).
