@@ -33,6 +33,11 @@ func TestListConversationsAggregateFiltersAndLabels(t *testing.T) {
 	free := e.conversation(tenantA, "Livre", "other", "+5592977770003")
 	e.exec(`UPDATE conversations SET assigned_to_user_id=$2 WHERE id=$1`, mine, user)
 	e.exec(`UPDATE conversations SET assigned_to_user_id=$2, queue_id=$3 WHERE id=$1`, theirs, colleague, q)
+	// held by an external application (ADR-0048): no assigned user, yet NOT "without an owner"
+	ext := e.conversation(tenantA, "Com a aplicacao", "other", "+5592977770004")
+	app := uuid.New()
+	e.exec(`INSERT INTO external_app_installations(id,tenant_id,name,scopes) VALUES($1,$2,'CRM agregado',ARRAY['message.send'])`, app, tenantA)
+	e.exec(`UPDATE conversations SET control_kind='crm_application', control_holder_id=$2, control_version=control_version+1, control_since=now(), control_origin='crm' WHERE id=$1`, ext, app)
 
 	conn := e.connection(tenantA)
 	group, groupConv := uuid.New(), uuid.New()
@@ -83,19 +88,19 @@ func TestListConversationsAggregateFiltersAndLabels(t *testing.T) {
 		return got
 	}
 
-	all := want("no filter", "", 200, mine, theirs, free, groupConv)
+	all := want("no filter", "", 200, mine, theirs, free, ext, groupConv)
 	if r := all[theirs.String()]; r.QueueName != "Financeiro" || r.AssignedToName != "Ana Colega" {
 		t.Errorf("labels of the colleague's conversation: %+v", r)
 	}
 	if r := all[free.String()]; r.QueueName != "" || r.AssignedToName != "" {
 		t.Errorf("an unqueued, unassigned conversation carries no labels: %+v", r)
 	}
-	want("assigned=none", "?assigned=none", 200, free, groupConv)
+	want("assigned=none (not what an external application holds)", "?assigned=none", 200, free, groupConv)
 	want("assigned=<colleague>", "?assigned="+colleague.String(), 200, theirs)
 	want("assigned=me still works", "?assigned=me", 200, mine)
 	want("assigned=<user of another tenant> finds nothing", "?assigned="+foreign.String(), 200)
 	want("assigned malformed", "?assigned=zzz", 400)
-	want("private = every non-group attendance", "?conversation_kind=private", 200, mine, theirs, free)
+	want("private = every non-group attendance", "?conversation_kind=private", 200, mine, theirs, free, ext)
 	want("group", "?conversation_kind=group", 200, groupConv)
 	want("a group by name (q)", "?conversation_kind=group&q=Agregado", 200, groupConv)
 }

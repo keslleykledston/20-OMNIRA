@@ -209,8 +209,9 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 		}
 		where += " AND c.assigned_to_user_id=" + arg(tc.ActorID)
 	case "none":
-		// Workspace "Todas as operações": a VIEW filter like the others (who holds it), never an authorization boundary
-		where += " AND c.assigned_to_user_id IS NULL"
+		// Workspace "Todas as operações": a VIEW filter like the others (who holds it), never an authorization boundary. A conversation an
+		// external application controls (ADR-0048) is not "without an owner", so it is not listed here.
+		where += " AND c.assigned_to_user_id IS NULL AND c.control_kind IS NULL"
 	default:
 		uid, perr := uuid.Parse(r.URL.Query().Get("assigned"))
 		if perr != nil {
