@@ -150,8 +150,8 @@ Regras (cada uma tem teste):
 2. O formato exato de `failures[]` e de `attachments[]` na resposta do upload é inferido do contrato (a casagem é por **nome do arquivo**; nomes gerados e
    únicos por pedido). Confirmar no `api-homol`, inclusive o que acontece com o mesmo nome em dois pedidos.
 3. Tempo-limite do upload: 3 minutos por pedido (`uploadTimeout`). Confirmar se o CRM aguenta 25 MiB nesse prazo.
-4. O pedido inteiro roda numa transação (como a nota). Se o banco falhar **depois** de o CRM criar o follow-up, o id pode não ser gravado: o resultado
-   fica "incerto" para a pessoa conferir no CRM.
+4. O pedido inteiro roda numa transação (como a nota). Se o banco falhar **depois** de o CRM criar o follow-up, o id pode não ser gravado e o registro existir no CRM sem
+   o OMNIRA saber (mesma limitação da nota): se a tela não mostrar um resultado claro, conferir o chamado no CRM antes de enviar de novo.
 5. A tela usa sempre o chamado **vinculado** à conversa; escolher outro chamado não é suportado (o servidor nunca recebe o id do chamado do cliente).
 
 | # | Jornada | Como | Esperado |
