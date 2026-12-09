@@ -1,8 +1,9 @@
 # OMNIRA Copilot Workspace — estado, ativação e riscos
 
 Branch: `feat/omnira-copilot-workspace` (a partir da RC1 `47585b2c`). **Sem merge na main, sem push, sem deploy.** Vocabulário do ADR-0036:
-IMPLEMENTED / NOT WIRED / UNIT, POSTGRES, HTTP, E2E VERIFIED / BLOCKED. Tudo abaixo foi medido em teste local com CRM e modelo **de fixture**;
-nenhuma chamada real ao Gemini e nenhuma escrita em CRM de produção foram feitas por esta fatia.
+IMPLEMENTED / NOT WIRED / UNIT, POSTGRES, HTTP, E2E VERIFIED / BLOCKED. A primeira versão foi medida só com CRM e modelo de fixture; a
+**homologação controlada de 2026-12-09** (seção abaixo) acrescentou chamadas reais ao Gemini (dados sintéticos, ≈ US$ 0,013 estimados) e duas escritas **privadas** reais no CRM
+(empresa K3G Solutions, chamado de teste 28677), uma política de retenção por tenant e revisão do Codex de verdade.
 
 ## O que existe
 
@@ -10,12 +11,15 @@ nenhuma chamada real ao Gemini e nenhuma escrita em CRM de produção foram feit
 |---|---|---|
 | Navegador de chamados da empresa (lista com escopo ativos/histórico/todos, paginação, detalhe com linha do tempo e anexos) — `GET …/crm/tickets`, `…/crm/tickets/{id}` | IMPLEMENTED, POSTGRES VERIFIED (fixture CRM); formato lido do CRM real em 2026-12-09 (somente leitura) | `TestCopilotTicketBrowser…` (7 subtestes), `docs/product/COPILOT-WORKSPACE-API-CONTRACT.md` §1 |
 | Coerência do roteamento (conversa assumida por pessoa não aparece como "na fila/aguardando") | IMPLEMENTED na leitura (`conversation_routing.go`), POSTGRES VERIFIED | `TestConversationRoutingViewReportsAHeldConversationAsAssigned` |
-| Porta de chat provider-neutral + adaptador Gemini (texto, JSON schema, function calling, `thoughtSignature`) + guarda de orçamento (`WrapChat`) | IMPLEMENTED, UNIT VERIFIED (sem rede). **Chamada real: BLOCKED** (precisa de credencial + autorização + orçamento) | `internal/ai/adapters/gemini_chat_test.go`, `internal/aiusage/…` |
+| Porta de chat provider-neutral + adaptador Gemini (texto, JSON schema, function calling, `thoughtSignature`) + guarda de orçamento (`WrapChat`) | IMPLEMENTED, UNIT VERIFIED (sem rede). **Chamada real: HOMOLOGADA 2026-12-09** (texto, imagem, PDF, áudio, vídeo curto, saída estruturada, function calling, erro, orçamento; ver abaixo) | `internal/ai/adapters/gemini_chat_test.go`, `internal/aiusage/…` |
 | Serviço do Copiloto (laço de ferramentas limitado, fontes citáveis, incerteza, propostas) | IMPLEMENTED, UNIT VERIFIED com modelo roteirizado | `internal/copilot/application/service_test.go` (injeção, escopo, hash, incerteza, orçamento, replay, laço limitado) |
 | API: `copilot/status`, `session` (GET/DELETE), `messages`, `proposals/{id}/edit|confirm|cancel` | IMPLEMENTED, POSTGRES + HTTP VERIFIED | `TestCopilotPrivateSessionToolsAndProposalsOnRealPostgres` |
 | Privacidade: sessão/mensagens/propostas só do autor (RLS `user_id = current_user_id()`, FORCE, sem leitura de system admin) | POSTGRES VERIFIED | mesmo teste + `internal/platform/db` (RLS completeness) |
 | Execução de propostas confirmadas (novo chamado, follow-up, status no chamado ativo) pelos serviços existentes | IMPLEMENTED, POSTGRES VERIFIED contra CRM de fixture | `TestCopilotConfirmedProposalsRunThroughTheTicketServices` |
 | Painel "OMNIRA Copilot" (Contexto \| Chamados \| Copiloto; recolhido/normal/expandido) atrás de flag; painel antigo preservado | IMPLEMENTED, UNIT (Vitest, 1525 testes) + E2E-MOCK VERIFIED (API mockada) nas 4 resoluções + celular | `web/e2e/copilot-visual.spec.ts`, capturas em `/data/cafegpt/tmp/omnira-evidence/copilot/screens-after/` |
+
+| Política de retenção por tenant (config, simulação, retenção legal, apagamento guardado só da memória privada do Copiloto) — migration 236 | IMPLEMENTED, POSTGRES + HTTP VERIFIED; apagamento automático **desligado** | `docs/product/COPILOT-RETENTION-POLICY.md`, `TestRetention…` |
+| Cartão "Retenção de dados" em Configurações | IMPLEMENTED, UNIT + E2E-MOCK VERIFIED | `web/src/__tests__/RetentionCard.test.tsx`, `web/e2e/retention-visual.spec.ts` |
 
 ## Como ligar / desligar
 
@@ -49,18 +53,20 @@ Ordem sugerida para um piloto (depende do dono): (1) migrations; (2) deploy com 
 
 ## Limites conhecidos e riscos residuais
 
-1. **Gemini real não exercitado.** Formato validado só por testes de unidade contra o contrato documentado; primeira chamada real pode revelar ajustes (como aconteceu no copiloto de grupos).
-2. **Multimodal parcial.** Áudio e imagem entram pelo que o pipeline de mídia já analisou (`get_media_analysis`); **não** há envio inline de imagem/PDF/vídeo ao Gemini nem vídeo sob demanda (`modalities: ["text"]`, `video_on_demand:false`). `attach_message_ids` é recusado (400).
+1. **Gemini real: exercitado** na homologação (abaixo). Achados reais já corrigidos: chave inválida volta HTTP 400 `API_KEY_INVALID` (mapeada para não autorizado); marcadores de fonte deixavam pontuação órfã. A chave usada não prova o plano pago/gratuito (não observável); preço assumido é o publicado do modelo.
+2. **Multimodal parcial.** O adaptador aceita imagem/PDF/áudio/vídeo curto inline (provado ao vivo), mas o **Copiloto não os envia**: áudio e imagem entram pelo que o pipeline de mídia já analisou (`get_media_analysis`); sem vídeo sob demanda (`modalities: ["text"]`, `video_on_demand:false`). `attach_message_ids` é recusado (400).
 3. **Propostas não executáveis hoje:** nota interna da conversa (`internal_note`) e vincular chamado existente (`link_ticket`; `capabilities.link=false`). Confirmar responde 501 `not_enabled`; reply_draft só vira rascunho no compositor e nunca é enviado.
 4. **Chamados:** busca textual é só dentro da página lida (`q_scope:"page"`; o CRM não prova busca); o catálogo de status é o K3G (1–6) e o campo é digitado como código; sem streaming; edição de proposta usa `window.prompt` com JSON (UX crua).
 5. **Limite de taxa** (20 perguntas/min/usuário) é por processo; com mais de uma réplica da API vira 20×N. Orçamento do `aiusage` continua sendo o teto real.
-6. **Verificação do CRM real:** esta fatia só leu o CRM de produção (empresa K3G Solutions, chamado de teste 28677, nota privada anterior). O executor foi provado contra CRM de fixture; a primeira escrita real precisa de ordem do dono.
-7. **Revisão independente:** o Codex não pôde rodar (`CODEX_PLUGIN_NOT_EXECUTED`, sem créditos); a revisão de segurança/autorização foi feita por um agente Claude separado (resultado e correções na seção abaixo).
+6. **CRM real:** exercitado em 2026-12-09 (abaixo). Não exercitado ao vivo: resultado incerto (provado só com fixture), notificações no lado do CRM (não observáveis daqui), exclusão (proibida). A credencial usada tem origem desconhecida: **pedir uma chave de serviço dedicada, de permissão mínima, antes de produção.**
+7. **Revisão independente:** primeira rodada por agente Claude (Codex sem créditos na época); em 2026-12-09 o Codex voltou e rodou de verdade (adversarial-review da branch inteira + revisão visual) — ver abaixo.
 8. **Jornadas de aceite:** cobertas por teste as de privacidade, isolamento por conversa/empresa, replay, hash, permissão, estado desligado, orçamento, injeção, laço limitado, escopo de ferramentas, não-vinculado e execução única. As que dependem de modelo real, CRM real, áudio/imagem/PDF/vídeo ou de dois navegadores ficam **NÃO EXECUTADAS**.
 
 ## Revisão independente
 
-Codex indisponível (`CODEX_PLUGIN_NOT_EXECUTED`, sem créditos). Revisão de segurança/autorização/IA feita por um agente Claude separado, somente leitura, sobre o diff da branch. Achados e destino:
+### Rodada 1 (agente Claude; Codex indisponível na época — `CODEX_PLUGIN_NOT_EXECUTED`)
+
+Revisão de segurança/autorização/IA feita por um agente Claude separado, somente leitura, sobre o diff da branch. Achados e destino:
 
 | # | Achado | Destino |
 |---|---|---|
@@ -76,3 +82,20 @@ Codex indisponível (`CODEX_PLUGIN_NOT_EXECUTED`, sem créditos). Revisão de se
 | LOW (web) | Estado de rascunho/envio não era zerado ao trocar de contexto | **Corrigido** (estado transitório zerado no efeito de troca; 429/409 tratados). |
 
 Sem achado de isolamento/RLS, segredos, adaptador Gemini nem "Usar como rascunho" (nunca envia).
+
+### Rodada 2 (Codex real, 2026-12-09, adversarial-review do diff inteiro da branch)
+
+Veredito inicial: *needs-attention*. Evidência: `/data/cafegpt/tmp/omnira-evidence/copilot/codex/review-1.result.md`.
+
+| # | Achado | Destino |
+|---|---|---|
+| HIGH | O apagamento de retenção podia ignorar uma retenção legal criada durante a execução (lista de holds lida antes e usada depois) | **Corrigido**: lock consultivo por tenant compartilhado entre criar retenção (gatilho) e apagar; teste `TestRetentionErasureWaitsForAHoldBeingCreated` falha sem a correção e passa com ela. |
+| MEDIUM | O teto de mídia do Gemini (18 MiB brutos) estourava os 20 MB do corpo após base64 | **Corrigido**: mídia bruta ≤ 13 MiB e teto de 19,5 MB no corpo serializado antes de enviar; teste de unidade. |
+
+## Homologação controlada (2026-12-09)
+
+Evidência fora do Git: `/data/cafegpt/tmp/omnira-evidence/copilot/` (nenhuma credencial nela). Testes com portão por variável de ambiente (não rodam em CI): `internal/ai/adapters/gemini_live_homolog_test.go`, `internal/hub/adapters/copilot_live_gemini_integration_test.go`, `internal/hub/adapters/copilot_live_crm_integration_test.go`.
+
+**Gemini real** (modelo `gemini-3.5-flash-lite`, só dados sintéticos, sem conversa real, sem processamento automático): texto, chat, imagem, PDF, áudio, vídeo curto, saída estruturada, function calling, injeção em resultado de ferramenta, chave inválida e modelo desconhecido (erros mapeados), e o Copiloto completo com o guarda de orçamento (pergunta fundamentada com fontes, injeção + proposta de follow-up sem mudança de status, isolamento de outra conversa, bloqueio por orçamento sem consumo, falha de provedor sem reserva aberta). Consumo estimado total ≈ **US$ 0,013** (teto autorizado US$ 2); latências de 0,2 s a 11 s.
+
+**CRM real** (K3G Solutions, chamado 28677, **somente escritas privadas**): autenticação com chave opaca, leitura de chamado e linha do tempo, follow-up privado, anexo sintético, `followupId` persistido, reconciliação, segunda confirmação sem duplicar, auditoria, 0 mensagens ao cliente. Não exercitado: resultado incerto ao vivo, notificações do CRM, exclusão. As duas notas privadas levam o prefixo `[OMNIRA COPILOT — HOMOLOGAÇÃO]`; o título do chamado 28677 ("Reuniao WINK Telecom") não foi alterado: o CRM só recebeu as notas privadas.

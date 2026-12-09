@@ -1,0 +1,59 @@
+# Política de retenção por tenant (Copilot — homologação controlada, decisão 3)
+
+Estado: IMPLEMENTED, POSTGRES + HTTP VERIFIED (`TestRetention…` em `internal/hub/adapters/retention_integration_test.go`), UNIT/E2E-MOCK no frontend. **Não mesclado, não implantado.**
+**Isto não declara conformidade com a LGPD.** Os valores abaixo são padrões de produto, sujeitos à aprovação da política de privacidade e dos contratos aplicáveis.
+
+## O que é (e o que não é)
+
+Um único mecanismo, por tenant (`tenant_retention_policies`, migration 236), que (1) **descreve** por quanto tempo cada tipo de dado deve ser mantido, (2) **relata** o que já passou do prazo
+(simulação que não apaga nada), (3) respeita **retenção legal** (legal hold) e (4) pode **apagar apenas a memória privada do Copiloto** (`copilot_*`), e só com três travas ao mesmo tempo.
+Não é uma segunda varredura: a varredura de arquivos de mídia, o arquivo de grupos e a poda do journal de eventos continuam como estavam.
+
+| Categoria | Padrão | Faixa | O que o sistema faz hoje |
+|---|---|---|---|
+| Mensagens (histórico operacional) | 365 dias | 30–3650 | só relatório |
+| Mídia (arquivos) | 180 dias | 7–3650 | só relatório (a varredura existente de mídia tem o próprio prazo, hoje 60 dias — divergência abaixo) |
+| Memória privada do Copiloto (sessão, mensagens, propostas) | 90 dias | 7–3650 | **apagável** (guardada) |
+| Resumos operacionais | 365 dias | 30–3650 | só relatório |
+| Análises/transcrições de mídia | 180 dias | 7–3650 | só relatório |
+| Cache de IA | 24 horas | 1–720 h | configuração apenas: não existe armazenamento de cache de IA para apagar |
+| Auditoria | 365 dias | 90–3650 | só relatório; a trilha é append-only e **nunca** é apagada por aqui |
+| Registros externos no CRM | política do próprio CRM | — | fora do alcance; **nenhuma exclusão é propagada ao CRM** |
+
+Histórico operacional, mídia, resumos, análises e auditoria são **somente relatório** por decisão: apagar dado operacional/probatório exige decisão e aprovação do dono, não é feito por esta fatia.
+
+## Travas do apagamento (todas)
+
+1. `enforcement_enabled` do tenant (padrão `false`; só administrador do tenant liga).
+2. Chave do servidor `OMNIRA_RETENTION_EXECUTE_ENABLED` (padrão `false`; **não ligar em produção** sem decisão do dono).
+3. Confirmação digitada `ERASE_COPILOT_PRIVATE_MEMORY` na chamada `POST /retention/execute`.
+
+Recusas (qualquer trava ausente) são registradas na auditoria (`retention.execution_refused`) e em `retention_runs` (`status=refused`). Sem agendador: nada roda sozinho; cada execução é uma chamada humana, em lotes limitados.
+
+## Elegibilidade do apagamento do Copiloto
+
+Elegível: sessão parada além do prazo, **ou** cujo autor perdeu o acesso (membership não ativa — revogação de acesso). Não elegível:
+- conversa/tenant sob **retenção legal** ativa;
+- sessão com proposta ainda sendo decidida (`confirmed`, `executing`, `uncertain`): o registro é necessário para encerrá-la (dependência);
+- dados de outro tenant (a função exige `tenant.manage` **no próprio tenant** e RLS; outro administrador não executa).
+O apagamento remove a sessão e, em cascata, mensagens e propostas dela. Auditoria guarda contagens e ids, nunca texto; o motivo de uma retenção legal também não é copiado para a auditoria.
+
+## Retenção legal (legal hold)
+
+Escopo `tenant` (bloqueia todo apagamento) ou `conversation`. Registrada, liberada, **nunca excluída** (o papel da aplicação não tem DELETE). Um por escopo ativo (índice único). **Concorrência (achado do Codex, corrigido):** criar uma retenção e executar o apagamento se serializam por um lock consultivo por tenant (gatilho `retention_legal_holds_serialize` + `pg_advisory_xact_lock` em `retention_copilot_purge`); o apagamento espera uma retenção cuja transação já está aberta e só lê as retenções depois dela. Teste: `TestRetentionErasureWaitsForAHoldBeingCreated` (falha sem a correção, passa com ela).
+
+## API (tenant.manage)
+
+`GET/PUT /retention` · `POST /retention/simulate` · `POST /retention/execute` · `GET /retention/runs` · `GET/POST /retention/holds` · `POST /retention/holds/{id}/release`. Frontend: cartão "Retenção de dados" em Configurações (visível a quem tem `tenant.manage`; oculto se o servidor não tiver as rotas).
+
+## Divergências e limites conhecidos
+
+- **Varredura de mídia (60 dias) × política (180 dias):** a varredura existente apaga arquivos de mídia com prazo próprio de 60 dias, anterior a esta política. A política só **relata** mídia; ligar a varredura à política é decisão do dono (não alterada aqui).
+- O cache de IA não tem armazenamento próprio hoje (24 h é configuração para quando existir).
+- Resumos/análises derivados de mensagens não são apagados por aqui; a erradicação segura de dados derivados além do Copiloto depende de decisão sobre o histórico de origem.
+- Estas funções SQL são `SECURITY DEFINER` e dependem de a migration ser aplicada pelo dono superusuário (mesmo padrão das demais funções de RLS do projeto).
+
+## Ativar / desativar
+
+Ativar (somente após aprovação): migration 236 → o administrador revisa os valores no cartão → simula → (opcional) liga `enforcement_enabled` no tenant e a chave do servidor → executa com a palavra de confirmação.
+Desativar: desligar `enforcement_enabled` e/ou `OMNIRA_RETENTION_EXECUTE_ENABLED` (efeito imediato; nada mais apaga). Reverter a migration: `000236_retention_policy.down.sql` (roundtrip provado).
