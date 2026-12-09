@@ -21,6 +21,11 @@ type ConversationFacts struct {
 	// GroupAccountID is, for a WhatsApp group's conversation (Kind "group", ADR-0061), the customer account the group is linked to by an
 	// administrator (wa_groups.account_id, group.manage). nil for any other conversation, an unlinked group or a group row the caller cannot read.
 	GroupAccountID *uuid.UUID
+	// GroupID is conversations.wa_group_id (the conversation row the caller reads under RLS), and GroupReadable says whether the caller can read the
+	// wa_groups ROW itself. A group conversation whose row is not readable has a company nobody can tell: GroupAccountID nil there means "unknown", never
+	// "no company", so a change of company on it is refused (fail closed).
+	GroupID       *uuid.UUID
+	GroupReadable bool
 }
 
 // Receipt scopes (one per kind of record that takes an Idempotency-Key).

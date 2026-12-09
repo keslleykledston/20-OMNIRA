@@ -345,8 +345,9 @@ func TestGroupDemandsKeepTheGroupsCompanyAndNameNoContact(t *testing.T) {
 		t.Fatalf("repeating the linked company: %+v %v", res, err)
 	}
 	sess := res.Session
-	if _, err := s.openCase(s.agent, domain.CaseOpenInput{Title: "Outra empresa", SessionID: &sess.ID, CustomerID: &other}); !errors.Is(err, domain.ErrInvalid) {
-		t.Fatalf("another company on a group's case: want ErrInvalid, got %v", err)
+	// owner decision 2026-12: a demand of the group may carry another authorized company (audited); the group's session keeps its own
+	if oc, err := s.openCase(s.agent, domain.CaseOpenInput{Title: "Outra empresa", SessionID: &sess.ID, CustomerID: &other}); err != nil || oc.Case.CustomerID == nil || *oc.Case.CustomerID != other {
+		t.Fatalf("another authorized company on a group's case: %+v %v", oc, err)
 	}
 	cs := s.mustCase(s.agent, "Instabilidade", &sess.ID)
 

@@ -138,9 +138,22 @@ func (s *Service) OpenCase(ctx context.Context, raw domain.CaseOpenInput) (CaseR
 	if customer == nil && origin != nil {
 		customer = origin.CustomerID
 	}
-	// a case opened from a group's attendance that has a company keeps that company (Codex MEDIUM; same rule as the session)
-	if origin != nil && origin.ContactID == nil && origin.ConversationID != nil && origin.CustomerID != nil && customer != nil && *customer != *origin.CustomerID {
-		return CaseResult{}, domain.Invalid("customer_id is not the company of this group attendance")
+	// a DEMAND opened inside a group's attendance may carry a company of its own, other than the group's (owner decision 2026-12): explicit, visible to the
+	// caller (checkRefs above, under RLS and the Hub instance), and only for who holds the authority over the group itself. The group's company and its
+	// session stay as they are; the case and its audit carry the group's company and the one named (ids only).
+	var customerFrom *uuid.UUID
+	outsideGroup := false
+	if origin != nil && origin.ContactID == nil && origin.ConversationID != nil {
+		facts, err := s.repo.ReadConversation(ctx, *origin.ConversationID)
+		if err != nil {
+			return CaseResult{}, err
+		}
+		if err := s.groupAuthority(ctx, c, facts); err != nil {
+			return CaseResult{}, err
+		}
+		if origin.CustomerID != nil && customer != nil && *customer != *origin.CustomerID {
+			outsideGroup, customerFrom = true, origin.CustomerID
+		}
 	}
 	prefix, seq, err := s.repo.NextProtocol(ctx, "case")
 	if err != nil {
@@ -168,11 +181,17 @@ func (s *Service) OpenCase(ctx context.Context, raw domain.CaseOpenInput) (CaseR
 		}
 		l.session, l.conv, l.contact = &origin.ID, origin.ConversationID, origin.ContactID
 	}
-	if err := s.emitFor(ctx, c, domain.EvCaseOpened, "service_case", cs.ID, now, l,
-		map[string]any{"case_number": cs.CaseNumber, "priority": string(cs.Priority), "from_session": origin != nil, "assigned": cs.AssignedAgentID != nil || cs.AssignedTeamID != nil}, ""); err != nil {
+	opened := map[string]any{"case_number": cs.CaseNumber, "priority": string(cs.Priority), "from_session": origin != nil, "assigned": cs.AssignedAgentID != nil || cs.AssignedTeamID != nil}
+	audit := map[string]any{"case_number": cs.CaseNumber, "from_session": origin != nil}
+	if outsideGroup {
+		for _, m := range []map[string]any{opened, audit} {
+			m["outside_group_company"], m["customer_id_from"], m["customer_id_to"] = true, customerFrom.String(), customer.String()
+		}
+	}
+	if err := s.emitFor(ctx, c, domain.EvCaseOpened, "service_case", cs.ID, now, l, opened, ""); err != nil {
 		return CaseResult{}, err
 	}
-	s.record(ctx, c, ActionCaseOpened, ResourceCase, cs.ID, map[string]any{"case_number": cs.CaseNumber, "from_session": origin != nil})
+	s.record(ctx, c, ActionCaseOpened, ResourceCase, cs.ID, audit)
 	s.metrics.Inc("service_cases_opened_total")
 	return CaseResult{Case: cs, Created: true}, nil
 }
