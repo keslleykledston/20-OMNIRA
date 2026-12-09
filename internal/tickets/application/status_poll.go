@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"time"
 
@@ -45,7 +47,7 @@ func (p *StatusPoller) Tick(ctx context.Context) PollResult {
 		due, err = p.store.DueLinkedTickets(c, p.ClosedCodes, p.MinAge, p.Batch)
 		return err
 	}); err != nil {
-		log.Printf("ticket status poll: list due: %v", err)
+		log.Printf("ticket status poll: list due: %s", errorCode(err))
 		return res
 	}
 	byTenant := map[uuid.UUID][]uuid.UUID{}
@@ -60,15 +62,21 @@ func (p *StatusPoller) Tick(ctx context.Context) PollResult {
 		err := p.tenant(ctx, tenantID, func(c context.Context) error {
 			rt, err := p.runtime.Resolve(c, tenantID)
 			if err != nil {
+				// not configured any more, or a broken credential: nothing to poll, and every ticket of the tenant backs off
 				res.Failed += len(byTenant[tenantID])
-				return nil // not configured any more, or a broken credential: nothing to poll
+				for _, id := range byTenant[tenantID] {
+					p.backOff(c, tenantID, id)
+				}
+				return nil
 			}
 			for _, id := range byTenant[tenantID] {
 				changed, err := p.pollOne(c, rt.TicketingConnector, id)
 				res.Checked++
 				if err != nil {
 					res.Failed++
-					log.Printf("ticket status poll: tenant=%s ticket=%s: %v", tenantID, id, err)
+					// the provider's code only, never the text of its answer (Codex review LOW)
+					log.Printf("ticket status poll: tenant=%s ticket=%s: %s", tenantID, id, errorCode(err))
+					p.backOff(c, tenantID, id)
 					continue
 				}
 				if changed {
@@ -78,7 +86,7 @@ func (p *StatusPoller) Tick(ctx context.Context) PollResult {
 			return nil
 		})
 		if err != nil {
-			log.Printf("ticket status poll: tenant=%s: %v", tenantID, err)
+			log.Printf("ticket status poll: tenant=%s: %s", tenantID, errorCode(err))
 		}
 	}
 	return res
@@ -110,7 +118,33 @@ func (p *StatusPoller) pollOne(ctx context.Context, conn connectors.TicketingCon
 	if err := p.store.EnrichExternalProjection(ctx, id, *t.Provider, *t.ExternalTicketID, snap.ExternalStatus, snap.ExternalStatusLabel, now); err != nil {
 		return false, err
 	}
-	return true, p.store.RecordExternalStatusChange(ctx, t, snap.ExternalStatus, snap.ExternalStatusLabel, "poll", now)
+	if err := p.store.RecordExternalStatusChange(ctx, t, snap.ExternalStatus, snap.ExternalStatusLabel, "poll", now); err != nil {
+		return false, err
+	}
+	return true, p.store.TouchSynced(ctx, id, now) // clears the backoff
+}
+
+// backOff records a failed read; a failure to record it is logged and the ticket simply stays due.
+func (p *StatusPoller) backOff(ctx context.Context, tenantID, id uuid.UUID) {
+	if err := p.store.MarkPollFailed(ctx, id, p.now()); err != nil {
+		log.Printf("ticket status poll: tenant=%s ticket=%s: backoff not recorded: %s", tenantID, id, errorCode(err))
+	}
+}
+
+// errorCode is what a log line may say about a failure: the provider-neutral code of a ticketing error, the resolution code, or the error's type.
+// Never the error's text: a provider's answer can echo what it was sent (Codex review LOW).
+func errorCode(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	if code := connectors.TicketingErrorCodeOf(err); code != "" {
+		return string(code)
+	}
+	var re *ports.ResolutionError
+	if errors.As(err, &re) {
+		return string(re.Code)
+	}
+	return fmt.Sprintf("%T", err)
 }
 
 // Run ticks every interval until ctx ends.

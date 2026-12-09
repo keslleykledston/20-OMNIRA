@@ -126,7 +126,7 @@ func (s *CRMContextService) GetCRMContext(ctx context.Context, tenantID, convers
 	companies, err := rt.CompanyDirectory.ListCompanies(ctx)
 	if err != nil {
 		out.CRMErrorCode = string(connectors.TicketingErrorCodeOf(err))
-		log.Printf("crm context: directory unavailable (tenant=%s conversation=%s): %v", tenantID, conversationID, err)
+		log.Printf("crm context: directory unavailable (tenant=%s conversation=%s): %s", tenantID, conversationID, errorCode(err))
 		return out, nil
 	}
 	out.CRMAvailable = true
@@ -148,7 +148,7 @@ func (s *CRMContextService) GetCRMContext(ctx context.Context, tenantID, convers
 	page, err := lister.ListTickets(ctx, connectors.TicketListFilter{CustomerExternalID: out.Company.ExternalID, OpenOnly: true})
 	if err != nil {
 		out.CRMAvailable, out.CRMErrorCode = false, string(connectors.TicketingErrorCodeOf(err))
-		log.Printf("crm context: ticket list unavailable (tenant=%s conversation=%s): %v", tenantID, conversationID, err)
+		log.Printf("crm context: ticket list unavailable (tenant=%s conversation=%s): %s", tenantID, conversationID, errorCode(err))
 		return out, nil
 	}
 	out.OpenTickets, out.OpenTotal, out.OpenTruncated = page.Tickets, page.Total, page.Truncated

@@ -23,12 +23,14 @@ type DueLinkedTicket struct {
 // StatusPollStore is the poller's view of the tickets table.
 type StatusPollStore interface {
 	// DueLinkedTickets (platform session, every tenant): linked tickets whose local status is open and whose provider status is not known closed,
-	// not synced for at least minAge, oldest first, at most limit.
+	// not synced for at least minAge and not backing off, by next attempt (then oldest sync), at most limit.
 	DueLinkedTickets(ctx context.Context, closedCodes []string, minAge time.Duration, limit int) ([]DueLinkedTicket, error)
 	// GetLinkedTicket (tenant session) reads one ticket; nil when gone.
 	GetLinkedTicket(ctx context.Context, ticketID uuid.UUID) (*ticketsdomain.Ticket, error)
-	// TouchSynced marks the ticket looked at without a change (so the poller rotates).
+	// TouchSynced marks the ticket read successfully (so the poller rotates) and clears its backoff.
 	TouchSynced(ctx context.Context, ticketID uuid.UUID, at time.Time) error
+	// MarkPollFailed pushes the ticket's next attempt back (5 min x 2^failures, at most 6 h): failing tickets never take every batch.
+	MarkPollFailed(ctx context.Context, ticketID uuid.UUID, at time.Time) error
 	EnrichExternalProjection(ctx context.Context, ticketID uuid.UUID, provider, externalTicketID, externalStatus, externalStatusLabel string, syncedAt time.Time) error
 	StatusEventRecorder
 }

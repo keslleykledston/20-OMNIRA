@@ -26,7 +26,8 @@ func (s *LocalTicketStore) DueLinkedTickets(ctx context.Context, closedCodes []s
 		  AND status IN ('open', 'in_progress', 'waiting')
 		  AND NOT (COALESCE(external_status, '') = ANY($1))
 		  AND (last_synced_at IS NULL OR last_synced_at < now() - make_interval(secs => $2))
-		ORDER BY last_synced_at NULLS FIRST, id LIMIT $3`, closedCodes, minAge.Seconds(), limit)
+		  AND (external_poll_next_at IS NULL OR external_poll_next_at <= now())
+		ORDER BY COALESCE(external_poll_next_at, last_synced_at) NULLS FIRST, id LIMIT $3`, closedCodes, minAge.Seconds(), limit)
 	if err != nil {
 		return nil, fmt.Errorf("tickets: due linked tickets: %w", err)
 	}
@@ -57,7 +58,21 @@ func (s *LocalTicketStore) TouchSynced(ctx context.Context, ticketID uuid.UUID, 
 		return err
 	}
 	_, err = platformdb.QuerierFromContext(ctx, s.pool).Exec(ctx,
-		`UPDATE tickets SET last_synced_at = $3, sync_status = 'synced' WHERE tenant_id = $1 AND id = $2 AND external_ticket_id IS NOT NULL`, tenantID, ticketID, at)
+		`UPDATE tickets SET last_synced_at = $3, sync_status = 'synced', external_poll_failures = 0, external_poll_next_at = NULL
+		 WHERE tenant_id = $1 AND id = $2 AND external_ticket_id IS NOT NULL`, tenantID, ticketID, at)
+	return err
+}
+
+// MarkPollFailed implements ports.StatusPollStore: exponential backoff per ticket (5 min x 2^failures, capped at 6 h).
+func (s *LocalTicketStore) MarkPollFailed(ctx context.Context, ticketID uuid.UUID, at time.Time) error {
+	tenantID, err := attemptTenantOf(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = platformdb.QuerierFromContext(ctx, s.pool).Exec(ctx, `
+		UPDATE tickets SET external_poll_failures = external_poll_failures + 1,
+		       external_poll_next_at = $3::timestamptz + LEAST(interval '6 hours', interval '5 minutes' * power(2, LEAST(external_poll_failures, 10)))
+		 WHERE tenant_id = $1 AND id = $2 AND external_ticket_id IS NOT NULL`, tenantID, ticketID, at)
 	return err
 }
 

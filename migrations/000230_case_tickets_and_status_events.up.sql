@@ -9,6 +9,8 @@
 -- 2. ticket_external_status_events: the provider status a ticket was seen moving to (by the status poller or an explicit refresh). It is what the
 --    conversation timeline shows the agent ("the CRM moved ticket 28180 to Resolvido"). Written by the platform (system session) or by a person who may
 --    refresh; read like the ticket itself.
+-- 3. The poller's backoff (Codex review MEDIUM): a ticket whose read fails gets its next attempt pushed back (5 min x 2^failures, at most 6 h), and the
+--    poller takes due tickets by next attempt, so tickets that always fail never take every batch. A successful read clears it.
 
 ALTER TABLE tickets ADD COLUMN service_case_id UUID;
 ALTER TABLE tickets ADD CONSTRAINT tickets_service_case_fk
@@ -77,3 +79,8 @@ CREATE POLICY ticket_external_status_events_acting_pin ON ticket_external_status
 -- append-only history: no update, no delete by the application
 REVOKE UPDATE, DELETE ON ticket_external_status_events FROM omnira_app;
 GRANT SELECT, INSERT ON ticket_external_status_events TO omnira_app;
+
+ALTER TABLE tickets ADD COLUMN external_poll_failures INTEGER NOT NULL DEFAULT 0 CHECK (external_poll_failures >= 0);
+ALTER TABLE tickets ADD COLUMN external_poll_next_at TIMESTAMPTZ;
+CREATE INDEX tickets_external_poll_due_idx ON tickets (external_poll_next_at NULLS FIRST, last_synced_at NULLS FIRST)
+  WHERE external_ticket_id IS NOT NULL AND status IN ('open', 'in_progress', 'waiting');
