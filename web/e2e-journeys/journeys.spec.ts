@@ -248,7 +248,7 @@ test('J11 ocorrência sem OS: o agente registra uma ocorrência na conversa sem 
 });
 
 test('J12 encerra sem perder histórico: finaliza pela API, a conversa fecha e as mensagens e o histórico do contato continuam', async ({ browser }) => {
-  cls(1);
+  cls(2); // the next message / the reply go through the WAHA simulator
   const agent = await open(browser, 'AGENT1');
   await hold(agent.api, s.conv!, 'AGENT1');
   const before = (await msgs(agent.api, s.conv!)).length;
@@ -300,7 +300,7 @@ test('J14 demandas simultâneas no grupo: duas ocorrências abertas no mesmo ate
 });
 
 test('J15 IA desligada e o atendimento funciona: rotas de IA respondem indisponível e responder/finalizar seguem', async ({ browser }) => {
-  cls(1);
+  cls(2); // the next message / the reply go through the WAHA simulator
   const agent = await open(browser, 'AGENT1');
   await hold(agent.api, s.conv!, 'AGENT1');
   const sum = await agent.api.post(`${A}/conversations/${s.conv}/ai/summary`, {});
