@@ -48,8 +48,10 @@ COPY --from=builder /build/omnira-hubctl /app/omnira-hubctl
 # Permissões
 RUN chown -R omnira:omnira /app
 
-# ADR-0016: media directory owned by the runtime user, so a fresh named volume inherits it
-RUN mkdir -p /var/lib/omnira/media && chown omnira:omnira /var/lib/omnira/media
+# ADR-0016: media directory owned by the runtime user, so a fresh named volume inherits it. outbound/ (ADR-0024) exists in the image so that
+# Docker copies it into a NEW media volume: the api mounts that volume read-only with the outbound volume nested inside, and on an empty volume
+# the nested mountpoint could only be created by whichever container mounts it writable first (the worker) - the api lost that race.
+RUN mkdir -p /var/lib/omnira/media/outbound && chown omnira:omnira /var/lib/omnira/media /var/lib/omnira/media/outbound
 
 # Switch para usuário não-root
 USER omnira

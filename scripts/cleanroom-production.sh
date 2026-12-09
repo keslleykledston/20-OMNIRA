@@ -181,6 +181,18 @@ echo "$out" | grep -q KEYCLOAK_ADMIN_PASSWORD && ok "static preflight refuses th
 out=$(cd "$WORK/v2" && env -u OMNIRA_ENV -u OMNIRA_AUTH_MODE docker compose -f docker-compose.yml --env-file /dev/null config 2>&1) && die "compose ran without OMNIRA_ENV" || true
 echo "$out" | grep -q "OMNIRA_ENV" && ok "compose refuses to run without OMNIRA_ENV: $(echo "$out" | grep -o 'required variable OMNIRA_ENV.*' | cut -c1-70)" || die "compose: $out"
 
+step "0b. api first on NEW media volumes (read-only media + nested outbound, as docker-compose.yml mounts them)"
+api_first() {   # $1 image; prints the mount result; 0 = the api container could start
+  local v=$P-media-$RANDOM rc
+  docker volume create "$v" >/dev/null; docker volume create "$v-out" >/dev/null
+  docker run --rm -v "$v:/var/lib/omnira/media:ro" -v "$v-out:/var/lib/omnira/media/outbound" --entrypoint /bin/sh "$1" \
+    -c 'test -d /var/lib/omnira/media/outbound && touch /var/lib/omnira/media/outbound/.probe' >/dev/null 2>"$WORK/mount.err"; rc=$?
+  docker volume rm "$v" "$v-out" >/dev/null
+  return $rc
+}
+if api_first omnira-pv-api:v1; then echo "   $FROM_SHA: api started first on new volumes (race not hit)"; else echo "   $FROM_SHA: api cannot start first on new volumes ($(grep -o 'read-only file system' "$WORK/mount.err" | head -1)) - the old race"; fi
+api_first omnira-pv-api:v2 && ok "$TO_SHA: api starts first on new volumes, outbound writable" || die "api-first mount on new volumes: $(tail -1 "$WORK/mount.err")"
+
 step "1. clean install of $FROM_REF in production mode"
 TREE=v1; write_override v1
 dc up -d --no-build postgres nats valkey >>"$LOG" 2>&1
@@ -189,6 +201,8 @@ PGC=$(dc ps -q postgres); q() { docker exec "$PGC" psql -U omnira -d omnira_pv -
 echo "   schema_migrations: $(q 'select count(*) from schema_migrations') rows, last $(q 'select max(version) from schema_migrations')"
 PG_CONTAINER=$(docker inspect -f '{{.Name}}' "$PGC" | tr -d /) DB_NAME=omnira_pv "$REPO/scripts/session-ctx.sh" mode enforce >>"$LOG" 2>&1 || die "session-ctx mode enforce"
 ok "session context: $(q 'select public.ctx_mode_public()') (key installed by migrate from OMNIRA_SESSION_CTX_KEY)"
+# $FROM_REF images predate outbound/ in the image: the worker must create the nested mountpoint before the api mounts the volume read-only
+dc up -d --no-build worker >>"$LOG" 2>&1 || die "worker v1"
 dc up -d --no-build --wait --wait-timeout 600 keycloak api worker web edge >>"$LOG" 2>&1 || die "v1 stack did not become healthy"
 ok "v1 healthy: $(dc ps --format '{{.Service}}={{.Health}}' api worker web keycloak | paste -sd' ')"
 CURL=(curl -sS --max-time 20 --cacert "$WORK/tls/ca.pem" --connect-to auth.pv.test:443:127.0.0.1:"$EDGE" --connect-to app.pv.test:443:127.0.0.1:"$EDGE")
