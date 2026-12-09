@@ -19,16 +19,23 @@ Revisão da árvore `refactor/omnira-product-simplification`, HEAD inicial `5c75
 | Instalação/atualização | IMPLEMENTED; clean-room registrado como executado anteriormente; gate nesta retomada BLOCKED. | `docker-compose.yml`, `scripts/production-preflight.sh`, `docs/architecture/DEPLOYMENT-NGINX.md`; handoff registra clean-room de produção isolada como PASS anterior, sem execução nesta sessão. Update Manager/assinatura/registry segue BLOCKED_EXTERNAL; deploy não autorizado nem executado. | P0 |
 | Observabilidade | IMPLEMENTED; testes existentes; gate global NÃO EXECUTADO nesta sessão. | `internal/platform/observability/`, `/healthz`, `/metrics` registrados em `internal/platform/httpserver/server.go`; erros/reconciliação documentados em `docs/ops/TICKET-RECONCILIATION.md`. Sem validação de ambiente real nesta retomada. | P0 |
 
-### Resultado real dos gates desta retomada
+### Resultado real dos gates (árvore `3d46badb`, executados pelo orquestrador; logs em `/data/cafegpt/tmp/omnira-evidence/final-3d46badb/`)
 
-- **Gates executados pelo orquestrador (Claude), árvore `ae2f9209`** (resultado fornecido no handoff): integração Go/Postgres/NATS **49/49 PASS**; `scripts/test-migration-sequence.sh` **207→230 PASS**, com **217 migrations** aplicadas numa instalação limpa; `tsc PASS`. Isso é evidência daquela árvore/gate e não altera a situação operacional de produção.
-- **Gates desta retomada, árvore de trabalho `5c750d3a` e posteriores:** `scripts/test-integration.sh` **BLOCKED** antes dos pacotes; Docker negou `/var/run/docker.sock`. O log anterior `gate-final-integration2.txt` não tinha `INTEGRATION exit=N`; esta sessão não confirmou a conclusão daquele gate.
-- `cd web && npx tsc --noEmit -p .`: código 0, sem diagnóstico (**PASS nesta worktree**).
-- Vitest: execução completa repetida em 135 arquivos/1.463 testes (**PASS nesta worktree**), mas uma execução anterior teve 11 falhas; causa da variação não isolada. A exclusão de `web/e2e-journeys` em `web/vitest.config.ts` evita coleta acidental das jornadas como teste unitário.
-- `npm run build`: código 0 (**PASS nesta worktree**), com aviso de chunk >500 kB. Playwright mock (`npx playwright test -c playwright.mock.config.ts`): **NÃO EXECUTADO (sandbox sem docker/bind)**; a tentativa anterior foi bloqueada por `listen EPERM 127.0.0.1:4174`.
-- `scripts/test-migration-sequence.sh` e Go `go test ./...`: **NÃO EXECUTADO (sandbox sem docker/bind)** nesta worktree; o acesso ao Docker socket foi negado antes dos pacotes. O resultado 207→230 acima é do orquestrador/árvore `ae2f9209`.
-- Gate de clean-room/Compose, E2E real com WAHA/K3G e produção: **NÃO EXECUTADO (sandbox sem docker/bind)** nesta revisão estática. Resultados históricos citados em `PRODUCT-RECOVERY.md` não foram reexecutados.
-- Nenhum teste foi executado nesta rodada de revisão estática. `web/node_modules` foi preservado sem leitura/escrita; não rodei instalação de pacotes, Docker, rede ou comandos Git que alterem estado.
+| Verificação | Resultado | Natureza |
+|---|---|---|
+| Go build + vet de todo o código | PASS | execução real |
+| Integração Go/Postgres/NATS (49 pacotes) | PASS | Postgres/NATS reais descartáveis |
+| Migrations 207→230 (upgrade com dados, downs protegidos, instalação limpa) | PASS | Postgres real |
+| `tsc` | PASS | execução real |
+| Vitest (137 arquivos, 1.478 testes) | PASS | fixtures/mocks de UI |
+| Playwright mock (61 testes) | PASS | **mocks de UI**, não é integração |
+| Jornadas J00–J21 (22) | PASS | stack real (API, worker, Keycloak, Postgres, NATS, navegador) com **WAHA, CRM K3G e antivírus simulados** |
+| J22, instalação isolada (compose) | **PASS sozinha, 41/41**; 1 falha dentro do harness sob load ~54, log perdido, causa **não provada** | stack compose real, WAHA real (sem sessão WhatsApp real emparelhada) |
+
+- **Homologado externamente:** nada. WAHA/WhatsApp real, K3G CRM real, 2FA em Keycloak de produção, DNS/TLS/NPM: **NÃO EXECUTADO**.
+- **Instabilidades:** `TestEnsure_MaxBytesDiscardNew_RejectsThenRecoversAfterExpiry` (jobsstream) falhou uma vez sob carga e passa sozinho (passou no gate final); 11 falhas intermediárias do Vitest (2026-12-08) não reproduzidas, causa não isolada.
+- **Análise estática (Codex, sem executar nada):** seções "Revisão estática final" abaixo; não são resultado de teste.
+- Playwright "real" (`e2e-real`, `e2e-oidc`) e `scripts/e2e-inbox.sh`: não executados (o último usa NATS ao vivo e é proibido).
 
 ## Benchmark público documentado
 

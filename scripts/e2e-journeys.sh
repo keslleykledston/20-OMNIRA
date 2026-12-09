@@ -259,7 +259,10 @@ if [ "$SCRIPTS" = 1 ] && [ ${#PWARGS[@]} -eq 0 ]; then
   (cd "$SRC" && bash scripts/test-migration-sequence.sh) >"$OUT/j21-sequence.log" 2>&1 || J21OK=0
   if [ "$J21OK" = 1 ]; then echo "J21 PASS [1] integridade após migration: digest de 8 tabelas igual após down/up das $J21_DOWN últimas + sequência limpa" >>"$OUT/scripts.txt"; else echo "J21 FAIL [5] integridade após migration (ver $OUT/j21-*.log)" >>"$OUT/scripts.txt"; SCRIPT_RC=1; fi
   echo "== J22: compose clean room (docker-compose.yml as the isolated project $RUN-cr, random secrets, browser through the web container)"
+  J22KEEP="${E2E_KEEP_LOGS:-/tmp}/$RUN-j22-cleanroom.log"
+  trap_keep() { cp "$OUT/j22-cleanroom.log" "$J22KEEP" 2>/dev/null && echo "   J22 log preserved at $J22KEEP"; }
   if (cd "$SRC" && CR_PROJECT="$RUN-cr" bash scripts/cleanroom-compose.sh) >"$OUT/j22-cleanroom.log" 2>&1; then echo "J22 PASS [1] instalação isolada (compose clean room)" >>"$OUT/scripts.txt"; else echo "J22 FAIL [5] instalação isolada (ver $OUT/j22-cleanroom.log: falha antes de \"== playwright\" = instalação; depois = suíte web/e2e, defasada da UI em 2026-12-08)" >>"$OUT/scripts.txt"; SCRIPT_RC=1; fi
+  trap_keep
 fi
 
 echo "== summary ($COMMIT, load $(cut -d' ' -f1-3 /proc/loadavg))"
