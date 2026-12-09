@@ -10,8 +10,9 @@ import (
 // here: RequestHash fingerprints it (with the ticket and the visibility) and ContentChars is its size.
 //
 // Unlike a status change, a note has no read-back by id that settles an uncertain result (the CRM's ticket read does not carry the timeline). The timeline
-// itself can be READ (ReconcileFollowupByRead adopts the id of a follow-up found exactly once), but nothing is ever sent again by the application: what the read
-// cannot prove is for a person to check in the CRM, and sending again is an explicit new attempt (new key).
+// itself can be READ (ReconcileFollowupByRead), but the read only yields a verdict: an entry that merely LOOKS like the note (same fingerprint) is a probable
+// match, never adopted by the system. Nothing is ever sent again by the application: what the read cannot prove is for a person to confirm (the candidate) or to
+// check in the CRM, and sending again is an explicit new attempt (new key).
 type ExternalNoteAttempt struct {
 	ID               uuid.UUID
 	TenantID         uuid.UUID

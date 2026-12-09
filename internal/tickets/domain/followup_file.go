@@ -28,6 +28,9 @@ type ManualResolution string
 const (
 	ResolutionExists  ManualResolution = "exists"
 	ResolutionMissing ManualResolution = "missing"
+	// ResolutionCandidate is only a COMMAND decision, never stored in manual_resolution (which stays "exists"): the person confirms the CRM item that a reading showed
+	// as a probable match (who, when and which item are on the read row and in the audit).
+	ResolutionCandidate ManualResolution = "candidate"
 )
 
 // FollowupFile is one file of a follow-up attempt. It REFERENCES the message that carries it; the bytes are read from the media store when sent.
@@ -52,4 +55,35 @@ type FollowupFile struct {
 	ResolvedAt           *time.Time
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
+}
+
+// ReadVerdict is what ONE reading of the CRM timeline concluded about something uncertain (migration 000233). Only ReadProven changes a state to confirmed, and
+// only when an external identifier OMNIRA already holds (the follow-up id or the attachment id the CRM itself returned) reappears in the timeline. A match by
+// name, or by content fingerprint + visibility + time window, is ReadProbableMatch: a candidate for a PERSON to confirm, never confirmed by the system.
+type ReadVerdict string
+
+const (
+	ReadProven        ReadVerdict = "proven"
+	ReadProbableMatch ReadVerdict = "probable_match"
+	ReadNotFound      ReadVerdict = "not_found"
+	ReadAmbiguous     ReadVerdict = "ambiguous"
+	ReadUnreadable    ReadVerdict = "unreadable"
+)
+
+// FollowupRead is the last reading of one uncertain follow-up (FileID nil) or file. The candidate is what the CRM listed (an id, a date and a size, never the text
+// or a name); ConfirmedBy/ConfirmedAt are the person who explicitly said "this item is mine".
+type FollowupRead struct {
+	ID             uuid.UUID
+	TenantID       uuid.UUID
+	AttemptID      uuid.UUID
+	FileID         *uuid.UUID
+	Verdict        ReadVerdict
+	Reason         string
+	CandidateID    string
+	CandidateAt    *time.Time
+	CandidateChars *int
+	CheckedBy      uuid.UUID
+	CheckedAt      time.Time
+	ConfirmedBy    *uuid.UUID
+	ConfirmedAt    *time.Time
 }

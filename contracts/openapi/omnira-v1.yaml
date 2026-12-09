@@ -714,7 +714,7 @@ paths:
         messages the text was built from (checked, counted, audited); the text is the person's reviewed text and is never stored or audited.
         A file is `confirmed` only when the CRM lists it with `eventId` equal to the follow-up id; `ok:true` alone is not proof (`not_associated`). The CRM
         documents NO idempotency, so each request is made once and never repeated by OMNIRA: an answer that may have reached the CRM leaves the follow-up
-        (409 `NOTE_OUTCOME_UNCERTAIN`) or the file (`uncertain`) UNCERTAIN until a person decides (`reconcile`). The same Idempotency-Key replays the recorded
+        (409 `NOTE_OUTCOME_UNCERTAIN`) or the file (`uncertain`, shown as "pendente de reconciliação") UNCERTAIN until a person decides (`reconcile`). The same Idempotency-Key replays the recorded
         answer and sends nothing. A follow-up id is never used for another ticket.
       parameters:
         - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -790,26 +790,35 @@ paths:
     post:
       operationId: reconcileExternalTicketFollowup
       tags: [Tickets]
-      summary: '"Conferir no CRM": read the CRM timeline to settle an uncertain follow-up or files (decision auto), or record what a person found (exists / missing)'
+      summary: '"Conferir no CRM": read the CRM timeline for a VERDICT on an uncertain follow-up or files (decision auto), or record what a person decided (exists / missing / candidate)'
       description: |
         NOTHING is sent to the CRM in any mode; the decision or the reading is audited (ids, counts and the verdict; never the content).
 
-        `decision: auto` READS the CRM ticket's timeline (`GET /api/support/tickets/{id}/timeline`, one attempt) and settles only what it can prove; `scope`
-        and `file_ids` are ignored (the attempt says what is uncertain). The answer's `read` says what happened:
+        `decision: auto` READS the CRM ticket's timeline (`GET /api/support/tickets/{id}/timeline`, one attempt) and answers a VERDICT; `scope` and `file_ids`
+        are ignored (the attempt says what is uncertain). **It never confirms by resemblance** (name, size, time or text): only a verdict `proven` changes a
+        state, and only when an external identifier OMNIRA already holds reappears (a file's attachment id from the upload answer, listed again under the
+        follow-up and not tied to another `eventId`). The answer's `read` says what happened:
         * follow-up without an id (`outcome_unknown`): the attempt's fingerprint is recomputed from each entry's `content` and `isPrivate`; EXACTLY one fit
-          (and a list that is not cut) adopts its id and the follow-up becomes `sent`; none is `not_found` (only a hint: if the CRM rewrites the text no
-          entry ever fits, so the person still confirms with `missing` before a new key sends again); two or more is `ambiguous`;
-        * follow-up with an id and `uncertain` files: the entry with that id is read; a file listed there with the CRM's own attachment id is `confirmed`
-          (`match: name` = found by the generated file name, an inference); a file absent from an entry that lists its attachments, in a list that is not cut,
-          is `not_found` and becomes `rejected` (`NOT_FOUND_IN_CRM`), to be sent again ONLY by `retry-files`;
-        * a failed read, an answer in an unknown shape, a cut list or a file without an id of its own settles nothing (`unreadable` / `ambiguous`): the
-          manual decision below is the way out.
+          (and a list that is not cut) is `probable_match` with the candidate (`read.candidate`: id, date, size of the text), NOT adopted: the attempt stays
+          uncertain ("pendente de reconciliação", `pending_reconciliation` in the state) and no id is kept; none is `not_found` (only a hint); two or more is
+          `ambiguous`;
+        * follow-up with an id and `uncertain` files: the entry with that id is read; a file found by the generated name is `probable_match`
+          (`match: name`, `candidate_id` = the CRM's attachment id, if it lists one), still `uncertain`; a file absent is `not_found` and STAYS `uncertain`
+          (it is no longer rejected by the read); `proven` only for a file whose held attachment id is listed;
+        * a failed read, an answer in an unknown shape, a cut list or an entry that cannot be compared is `unreadable`; a repeated name or a fit in a cut list is
+          `ambiguous`. Nothing changes.
         The shape of the real GET answer is NOT VERIFIED (FIXTURE).
 
         `decision: exists | missing` records what a person found. `scope: followup` resolves a follow-up in `outcome_unknown` (`exists`: it is in the CRM,
         but OMNIRA has no id to attach files to, so files are attached by hand in the CRM; `missing`: a new attempt with a new Idempotency-Key is allowed).
         `scope: files` resolves the `uncertain` files given (or all of them when `file_ids` is omitted): `exists` marks them confirmed by a person;
         `missing` marks them rejected (`MANUAL_NOT_FOUND`) so they may be retried.
+
+        `decision: candidate` is the person's EXPLICIT confirmation of the probable match they were shown ("Confirmo que é este"): `scope: followup` with
+        `candidate_id` (the follow-up becomes `sent` with that id, `manual_resolution: exists`, `failure_code: MANUAL_CANDIDATE`; files still go only by
+        `retry-files`), or `scope: files` with `file_candidates` (file id to the CRM attachment id shown; each file becomes `confirmed` with that id). Each
+        id must be the candidate recorded by the last reading, still undecided: `409 CANDIDATE_NOT_CURRENT` otherwise (nothing recorded). Who and when are
+        recorded and audited (`by_candidate`, ids only). Nothing is sent in any mode.
       parameters:
         - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: conversation_id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -822,16 +831,22 @@ paths:
               type: object
               additionalProperties: false
               required: [decision]
-              description: '`scope` is required for `exists` / `missing`; for `auto` it is ignored'
+              description: '`scope` is required for `exists` / `missing` / `candidate`; for `auto` it is ignored. `candidate_id` goes with `candidate` + `followup`, `file_candidates` with `candidate` + `files`'
               properties:
                 scope: { type: string, enum: [followup, files] }
-                decision: { type: string, enum: [auto, exists, missing] }
+                decision: { type: string, enum: [auto, exists, missing, candidate] }
                 file_ids: { type: array, maxItems: 10, items: { type: string, format: uuid } }
+                candidate_id: { type: string, maxLength: 128, description: 'The CRM follow-up id shown as the probable match (scope followup)' }
+                file_candidates:
+                  type: object
+                  maxProperties: 10
+                  description: 'File id -> the CRM attachment id shown as the probable match (scope files)'
+                  additionalProperties: { type: string, maxLength: 128 }
       responses:
         '200': { description: 'The state after the decision or the reading (with `read` for auto)', content: { application/json: { schema: { $ref: '#/components/schemas/FollowupState' } } } }
         '403': { description: Missing key or not the assignee, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '404': { description: ATTEMPT_NOT_FOUND, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
-        '409': { description: NOTHING_TO_RESOLVE (nothing is waiting for a decision, or it was already decided), content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '409': { description: 'NOTHING_TO_RESOLVE (nothing is waiting for a decision, or it was already decided) or CANDIDATE_NOT_CURRENT (decision candidate: the id is not the candidate of the last reading, or it was decided, or another attempt holds it)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
   /tenants/{tenant_id}/conversations/{conversation_id}/crm/context:
     get:
       operationId: getConversationCRMContext
@@ -7065,6 +7080,9 @@ components:
         failure_code: { type: string, description: 'For example REQUEST_REFUSED, ATTACHMENT_FAILED, TOO_LARGE, UNAUTHORIZED, TICKET_NOT_FOUND, NOT_SENT, EVENT_ID_NULL, EVENT_ID_MISMATCH, TRANSPORT_ERROR, MANUAL_NOT_FOUND' }
         manual_resolution: { type: string, enum: [exists, missing] }
         send_count: { type: integer, description: How many times this file was sent to the CRM (only an explicit retry makes it more than 1) }
+        read_verdict: { type: string, enum: [proven, probable_match, not_found, ambiguous, unreadable], description: 'Only for an `uncertain` file ("pendente de reconciliação"): the verdict of the last reading. A probable match is NOT confirmed' }
+        read_reason: { type: string }
+        candidate_id: { type: string, description: 'The CRM attachment id of the probable match, when the CRM lists one; the person confirms it with decision `candidate`' }
     FollowupState:
       type: object
       description: The ONE body of every answer about a follow-up (success or not). Never the text, a URL, the CRM address or a credential.
@@ -7084,23 +7102,42 @@ components:
         failure_code: { type: string }
         replayed: { type: boolean }
         files: { type: array, items: { $ref: '#/components/schemas/FollowupFile' } }
+        pending_reconciliation:
+          type: object
+          description: 'Present while the follow-up itself is uncertain (no id, no decision): "Pendente de reconciliação". What the last reading concluded and the probable candidate (ids, a date and a size; never the text). Nothing here is confirmed.'
+          properties:
+            verdict: { type: string, enum: [proven, probable_match, not_found, ambiguous, unreadable], description: Absent until the CRM was read }
+            reason: { type: string }
+            candidate_id: { type: string, description: The CRM follow-up id that looks like this one (probable_match only) }
+            candidate_at: { type: string, format: date-time }
+            candidate_chars: { type: integer, description: Size of the candidate's text }
+            checked_at: { type: string, format: date-time }
         read:
           type: object
-          description: Only on the answer of `reconcile` with `decision: auto`. Ids, classes and counts; never the text or what the CRM answered.
+          description: 'Only on the answer of `reconcile` with `decision: auto`. A VERDICT; ids, classes and counts; never the text or what the CRM answered.'
           properties:
             scope: { type: string, enum: [followup, files] }
-            result: { type: string, enum: [confirmed, not_found, partial, ambiguous, unreadable] }
-            reason: { type: string, description: 'A stable code: NOT_SUPPORTED, PROVIDER_UNAVAILABLE, UNAUTHORIZED, NOT_FOUND, UNEXPECTED_FORMAT, TRUNCATED, INCONCLUSIVE, FOLLOWUP_NOT_IN_TIMELINE, ATTACHMENTS_NOT_LISTED, SEVERAL_CANDIDATES, ID_HELD_BY_ANOTHER_ATTEMPT, CONTENT_NOT_VERIFIED_VERBATIM' }
+            result: { type: string, enum: [proven, probable_match, not_found, ambiguous, unreadable], description: 'Only `proven` (an identifier OMNIRA already holds reappeared) changes a state' }
+            reason: { type: string, description: 'A stable code: NOT_SUPPORTED, PROVIDER_UNAVAILABLE, UNAUTHORIZED, NOT_FOUND, UNEXPECTED_FORMAT, TRUNCATED, INCONCLUSIVE, FOLLOWUP_NOT_IN_TIMELINE, ATTACHMENTS_NOT_LISTED, SEVERAL_CANDIDATES, CONTENT_NOT_VERIFIED_VERBATIM, CONTENT_FINGERPRINT_MATCH, NAME_MATCH, NAME_MATCH_NO_ID, HELD_ATTACHMENT_ID_NOT_LISTED, HELD_ID_LISTED' }
             truncated: { type: boolean, description: The CRM said there is more than what was read }
             candidates: { type: integer }
+            candidate:
+              type: object
+              description: 'The CRM item that looks like the uncertain follow-up (probable_match, scope followup): NOT adopted, waits for a person'
+              properties:
+                id: { type: string }
+                at: { type: string, format: date-time }
+                chars: { type: integer }
             files:
               type: array
               items:
                 type: object
                 properties:
                   id: { type: string, format: uuid }
-                  result: { type: string, enum: [confirmed, probable, not_found, ambiguous, unknown] }
-                  match: { type: string, enum: [name], description: The only evidence was the generated file name (an inference) }
+                  result: { type: string, enum: [proven, probable_match, not_found, ambiguous, unreadable] }
+                  reason: { type: string }
+                  match: { type: string, enum: [name], description: The only evidence was the generated file name (an inference, never a proof) }
+                  candidate_id: { type: string, description: The CRM attachment id of the probable match }
     QuickReply:
       type: object
       required: [id, shortcut, title, body, queue_id, active, updated_at]

@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -40,7 +41,10 @@ var (
 	ErrFollowupNotConfirmed         = errors.New("tickets: the follow-up was not confirmed by the CRM, there is no follow-up to attach files to")
 	ErrFileNotRetryable             = errors.New("tickets: a selected file is not in a state that may be sent again")
 	ErrNothingToResolve             = errors.New("tickets: nothing is waiting for a decision")
-	ErrInvalidFollowupCommand       = errors.New("tickets: tenant, conversation, actor and idempotency key are required")
+	// ErrCandidateNotCurrent: the CRM item the person confirmed is not the candidate the last reading recorded (a newer reading changed it, another person decided,
+	// or another attempt holds that id). Nothing was recorded; the person reads again and looks at the candidate that is current.
+	ErrCandidateNotCurrent    = errors.New("tickets: the confirmed CRM item is not the current candidate of the last reading")
+	ErrInvalidFollowupCommand = errors.New("tickets: tenant, conversation, actor and idempotency key are required")
 )
 
 // AttachmentRefusedError: a selected file cannot be sent, and why (a stable Reason the screen words).
@@ -77,6 +81,22 @@ type FollowupFileView struct {
 	ExternalAttachmentID string
 	ManualResolution     string
 	SendCount            int
+	// Reconciliation of an UNCERTAIN file (what the last reading of the CRM concluded; "" until it was read): ReadVerdict is a ReadResult, ReadReason a stable
+	// code, CandidateID the CRM's attachment id of a probable match. A probable match is NOT confirmed: it waits for the person.
+	ReadVerdict string
+	ReadReason  string
+	CandidateID string
+}
+
+// PendingReconciliation: the follow-up (no id) is uncertain and waits for a person ("Pendente de reconciliação"). Verdict is what the last reading concluded
+// ("" until it was read). For a probable match, the CRM item that looks like it: its id, date and size of the text (never the text). Nothing is sent again.
+type PendingReconciliation struct {
+	Verdict        string
+	Reason         string
+	CandidateID    string
+	CandidateAt    *time.Time
+	CandidateChars int
+	CheckedAt      *time.Time
 }
 
 // FollowupResult is what every follow-up operation answers. Outcome speaks about the FOLLOW-UP (the text); each file has its own state in Files.
@@ -86,6 +106,8 @@ type FollowupResult struct {
 	AttachmentCount  int
 	ManualResolution string
 	Files            []FollowupFileView
+	// Pending: set while the follow-up itself is uncertain (no id, no decision yet).
+	Pending *PendingReconciliation
 	// Read: what reading the CRM concluded (ReconcileFollowupByRead only; nil on every other answer).
 	Read *ReadReport
 }
@@ -125,7 +147,12 @@ type ReconcileFollowupCommand struct {
 	AttemptID      uuid.UUID
 	Scope          ResolveScope
 	FileIDs        []uuid.UUID // scope files: the uncertain files the decision is about (empty = all of them)
-	Decision       ticketsdomain.ManualResolution
+	// Decision: exists | missing (the person's own finding in the CRM) | candidate (the person confirms the CRM item the last reading showed as a PROBABLE match).
+	Decision ticketsdomain.ManualResolution
+	// CandidateID (scope followup, decision candidate): the CRM follow-up id the person was shown; it must be the one the last reading recorded.
+	CandidateID string
+	// FileCandidates (scope files, decision candidate): per file, the CRM attachment id the person was shown; each must be the one the last reading recorded.
+	FileCandidates map[uuid.UUID]string
 }
 
 type GetFollowupQuery struct {
@@ -595,7 +622,8 @@ func (s *AddExternalTicketFollowupService) RetryFollowupFiles(ctx context.Contex
 //   - scope files (the follow-up has an id, some files are uncertain): exists = confirmed by hand; missing = rejected, may be sent again with the same follow-up.
 func (s *AddExternalTicketFollowupService) ReconcileFollowup(ctx context.Context, cmd ReconcileFollowupCommand) (*FollowupResult, error) {
 	if cmd.TenantID == uuid.Nil || cmd.ConversationID == uuid.Nil || cmd.ActorUserID == uuid.Nil || cmd.AttemptID == uuid.Nil || !uniqueIDsOrEmpty(cmd.FileIDs) ||
-		(cmd.Decision != ticketsdomain.ResolutionExists && cmd.Decision != ticketsdomain.ResolutionMissing) || (cmd.Scope != ResolveFollowup && cmd.Scope != ResolveFiles) {
+		(cmd.Decision != ticketsdomain.ResolutionExists && cmd.Decision != ticketsdomain.ResolutionMissing && cmd.Decision != ticketsdomain.ResolutionCandidate) ||
+		(cmd.Scope != ResolveFollowup && cmd.Scope != ResolveFiles) {
 		return nil, ErrInvalidFollowupCommand
 	}
 	if err := s.authorizeActor(ctx, cmd.TenantID, cmd.ConversationID, cmd.ActorUserID); err != nil {
@@ -609,14 +637,18 @@ func (s *AddExternalTicketFollowupService) ReconcileFollowup(ctx context.Context
 		return nil, err
 	}
 	var moved int
-	switch cmd.Scope {
-	case ResolveFollowup:
+	switch {
+	case cmd.Decision == ticketsdomain.ResolutionCandidate:
+		if attempt, moved, err = s.confirmCandidate(ctx, cmd, attempt); err != nil {
+			return nil, err
+		}
+	case cmd.Scope == ResolveFollowup:
 		resolved, err := s.files.ResolveFollowup(ctx, attempt.ID, cmd.ActorUserID, cmd.Decision)
 		if err != nil {
 			return nil, ErrNothingToResolve
 		}
 		attempt, moved = resolved, 1
-	case ResolveFiles:
+	default:
 		current, err := s.files.List(ctx, attempt.ID)
 		if err != nil {
 			return nil, err
@@ -641,6 +673,65 @@ func (s *AddExternalTicketFollowupService) ReconcileFollowup(ctx context.Context
 		return nil, err
 	}
 	return s.view(ctx, outcomeOfAttempt(attempt), attempt)
+}
+
+// confirmCandidate: the person says "this CRM item is mine" about a PROBABLE match the last reading recorded (never proven by the system). The candidate they saw
+// must still be the recorded one. For a follow-up the id becomes the attempt's (so its files can be sent to it, explicitly); for a file the attachment id is kept.
+// Who and when are on the rows and in the audit; nothing is sent.
+func (s *AddExternalTicketFollowupService) confirmCandidate(ctx context.Context, cmd ReconcileFollowupCommand, attempt *ticketsdomain.ExternalNoteAttempt) (*ticketsdomain.ExternalNoteAttempt, int, error) {
+	reads, err := s.files.ListReads(ctx, attempt.ID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if cmd.Scope == ResolveFollowup {
+		if cmd.CandidateID == "" || !hasCurrentCandidate(reads, nil, cmd.CandidateID) {
+			return nil, 0, ErrCandidateNotCurrent
+		}
+		confirmed, err := s.files.ConfirmFollowupCandidate(ctx, attempt.ID, cmd.ActorUserID, cmd.CandidateID)
+		if errors.Is(err, ports.ErrFollowupIDNotAdoptable) {
+			return nil, 0, ErrCandidateNotCurrent
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		return confirmed, 1, nil
+	}
+	if len(cmd.FileCandidates) == 0 {
+		return nil, 0, ErrCandidateNotCurrent
+	}
+	current, err := s.files.List(ctx, attempt.ID)
+	if err != nil {
+		return nil, 0, err
+	}
+	uncertain := map[uuid.UUID]bool{}
+	for _, f := range current {
+		uncertain[f.ID] = f.State == ticketsdomain.FileUncertain
+	}
+	for fid, cand := range cmd.FileCandidates {
+		id := fid
+		if cand == "" || !uncertain[fid] || !hasCurrentCandidate(reads, &id, cand) {
+			return nil, 0, ErrCandidateNotCurrent
+		}
+	}
+	moved, err := s.files.ConfirmFileCandidates(ctx, attempt.ID, cmd.ActorUserID, cmd.FileCandidates)
+	if err != nil {
+		return nil, 0, err
+	}
+	if moved != len(cmd.FileCandidates) {
+		return nil, 0, ErrCandidateNotCurrent
+	}
+	return attempt, moved, nil
+}
+
+// hasCurrentCandidate: a recorded, not yet confirmed PROBABLE match of the follow-up (file nil) or of that file, with exactly that id.
+func hasCurrentCandidate(reads []ticketsdomain.FollowupRead, file *uuid.UUID, candidate string) bool {
+	for _, r := range reads {
+		same := (file == nil && r.FileID == nil) || (file != nil && r.FileID != nil && *r.FileID == *file)
+		if same && r.Verdict == ticketsdomain.ReadProbableMatch && r.CandidateID == candidate && r.ConfirmedAt == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // GetFollowup answers the state of an attempt of this conversation (after a reload, a timeout of the screen, another tab).
@@ -715,6 +806,26 @@ func (s *AddExternalTicketFollowupService) view(ctx context.Context, o NoteOutco
 	if a.ManualResolution != nil {
 		r.ManualResolution = string(*a.ManualResolution)
 	}
+	pending := a.State == ticketsdomain.AttemptOutcomeUnknown && a.FollowupID == nil && a.ManualResolution == nil
+	var reads []ticketsdomain.FollowupRead
+	if pending || a.AttachmentCount > 0 {
+		var err error
+		if reads, err = s.files.ListReads(ctx, a.ID); err != nil {
+			return nil, err
+		}
+	}
+	if pending {
+		r.Pending = &PendingReconciliation{}
+		for _, rd := range reads {
+			if rd.FileID == nil {
+				at := rd.CheckedAt
+				r.Pending = &PendingReconciliation{Verdict: string(rd.Verdict), Reason: rd.Reason, CandidateID: rd.CandidateID, CandidateAt: rd.CandidateAt, CheckedAt: &at}
+				if rd.CandidateChars != nil {
+					r.Pending.CandidateChars = *rd.CandidateChars
+				}
+			}
+		}
+	}
 	if a.AttachmentCount > 0 {
 		files, err := s.files.List(ctx, a.ID)
 		if err != nil {
@@ -730,6 +841,13 @@ func (s *AddExternalTicketFollowupService) view(ctx context.Context, o NoteOutco
 			}
 			if f.ManualResolution != nil {
 				v.ManualResolution = string(*f.ManualResolution)
+			}
+			if f.State == ticketsdomain.FileUncertain { // only an uncertain file waits for reconciliation; a confirmed one is settled
+				for _, rd := range reads {
+					if rd.FileID != nil && *rd.FileID == f.ID {
+						v.ReadVerdict, v.ReadReason, v.CandidateID = string(rd.Verdict), rd.Reason, rd.CandidateID
+					}
+				}
 			}
 			r.Files = append(r.Files, v)
 		}
@@ -793,5 +911,18 @@ func (s *AddExternalTicketFollowupService) auditResolved(ctx context.Context, cm
 		ev.SetMetadata("scope", string(cmd.Scope))
 		ev.SetMetadata("decision", string(cmd.Decision))
 		ev.SetMetadata("count", n)
+		if cmd.Decision == ticketsdomain.ResolutionCandidate {
+			// the person confirmed a CRM item that was only PROBABLE (the actor of this event is who): the ids they confirmed, never the text or a name
+			ev.SetMetadata("by_candidate", true)
+			if cmd.Scope == ResolveFollowup {
+				ev.SetMetadata("candidate_id", cmd.CandidateID)
+			} else {
+				ids := make([]string, 0, len(cmd.FileCandidates))
+				for fid, c := range cmd.FileCandidates {
+					ids = append(ids, fid.String()+"="+c)
+				}
+				ev.SetMetadata("candidate_attachment_ids", ids)
+			}
+		}
 	})
 }

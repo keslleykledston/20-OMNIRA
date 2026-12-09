@@ -30,9 +30,18 @@ func (f *fakeFileStore) KnownFollowupIDs(ctx context.Context, provider, ext stri
 	return out, nil
 }
 
-func (f *fakeFileStore) AdoptFollowupID(ctx context.Context, attemptID uuid.UUID, id string) (*ticketsdomain.ExternalNoteAttempt, error) {
+func (f *fakeFileStore) ConfirmFollowupCandidate(ctx context.Context, attemptID, actor uuid.UUID, id string) (*ticketsdomain.ExternalNoteAttempt, error) {
 	a := f.attempt.rows[attemptID]
 	if a == nil || a.State != ticketsdomain.AttemptOutcomeUnknown || a.FollowupID != nil || a.ManualResolution != nil {
+		return nil, ports.ErrFollowupIDNotAdoptable
+	}
+	var rd *ticketsdomain.FollowupRead
+	for _, r := range f.reads {
+		if r.AttemptID == attemptID && r.FileID == nil && r.Verdict == ticketsdomain.ReadProbableMatch && r.CandidateID == id {
+			rd = r
+		}
+	}
+	if rd == nil {
 		return nil, ports.ErrFollowupIDNotAdoptable
 	}
 	for _, o := range f.attempt.rows {
@@ -40,30 +49,76 @@ func (f *fakeFileStore) AdoptFollowupID(ctx context.Context, attemptID uuid.UUID
 			return nil, ports.ErrFollowupIDNotAdoptable
 		}
 	}
-	code := "RECONCILED_BY_READ"
-	a.State, a.FailureCode, a.FollowupID = ticketsdomain.AttemptConfirmedSuccess, &code, &id
+	code, exists, now := "MANUAL_CANDIDATE", ticketsdomain.ResolutionExists, time.Now()
+	a.State, a.FailureCode, a.FollowupID, a.ManualResolution, a.ResolvedByUserID, a.ResolvedAt = ticketsdomain.AttemptConfirmedSuccess, &code, &id, &exists, &actor, &now
+	rd.ConfirmedBy, rd.ConfirmedAt = &actor, &now
 	return a, nil
 }
 
+func (f *fakeFileStore) ConfirmFileCandidates(ctx context.Context, attemptID, actor uuid.UUID, cands map[uuid.UUID]string) (int, error) {
+	n := 0
+	for fid, id := range cands {
+		x := f.files[fid]
+		if x == nil || x.AttemptID != attemptID || x.State != ticketsdomain.FileUncertain {
+			continue
+		}
+		for _, r := range f.reads {
+			if r.FileID != nil && *r.FileID == fid && r.Verdict == ticketsdomain.ReadProbableMatch && r.CandidateID == id {
+				exists, now, ext := ticketsdomain.ResolutionExists, time.Now(), id
+				x.State, x.FailureCode, x.ExternalAttachmentID, x.ManualResolution, x.ResolvedByUserID, x.ResolvedAt = ticketsdomain.FileConfirmed, nil, &ext, &exists, &actor, &now
+				r.ConfirmedBy, r.ConfirmedAt = &actor, &now
+				n++
+			}
+		}
+	}
+	return n, nil
+}
+
+// ReconcileFiles mirrors the SQL: it only confirms, and only with the id the file already held.
 func (f *fakeFileStore) ReconcileFiles(ctx context.Context, attemptID uuid.UUID, ups []ports.FileReadResult) (int, error) {
 	n := 0
 	for _, u := range ups {
 		x := f.files[u.FileID]
-		if x == nil || x.AttemptID != attemptID || x.State != ticketsdomain.FileUncertain {
+		if u.To != ticketsdomain.FileConfirmed || x == nil || x.AttemptID != attemptID || x.State != ticketsdomain.FileUncertain || x.ExternalAttachmentID == nil || *x.ExternalAttachmentID != u.ExternalAttachmentID {
 			continue
 		}
-		x.State, x.FailureCode, x.ExternalAttachmentID = u.To, nil, nil
-		if u.FailureCode != "" {
-			c := u.FailureCode
-			x.FailureCode = &c
-		}
-		if u.ExternalAttachmentID != "" {
-			e := u.ExternalAttachmentID
-			x.ExternalAttachmentID = &e
-		}
+		x.State, x.FailureCode = ticketsdomain.FileConfirmed, nil
 		n++
 	}
 	return n, nil
+}
+
+func (f *fakeFileStore) RecordReads(ctx context.Context, attemptID, actor uuid.UUID, in []ports.NewFollowupRead) error {
+	for _, n := range in {
+		var fid *uuid.UUID
+		if n.FileID != uuid.Nil {
+			id := n.FileID
+			fid = &id
+		}
+		var rd *ticketsdomain.FollowupRead
+		for _, r := range f.reads {
+			if r.AttemptID == attemptID && ((fid == nil && r.FileID == nil) || (fid != nil && r.FileID != nil && *r.FileID == *fid)) {
+				rd = r
+			}
+		}
+		if rd == nil {
+			rd = &ticketsdomain.FollowupRead{AttemptID: attemptID, FileID: fid}
+			f.reads = append(f.reads, rd)
+		}
+		rd.Verdict, rd.Reason, rd.CandidateID, rd.CandidateAt, rd.CandidateChars = n.Verdict, n.Reason, n.CandidateID, n.CandidateAt, n.CandidateChars
+		rd.CheckedBy, rd.CheckedAt, rd.ConfirmedBy, rd.ConfirmedAt = actor, time.Now(), nil, nil
+	}
+	return nil
+}
+
+func (f *fakeFileStore) ListReads(ctx context.Context, attemptID uuid.UUID) ([]ticketsdomain.FollowupRead, error) {
+	var out []ticketsdomain.FollowupRead
+	for _, r := range f.reads {
+		if r.AttemptID == attemptID {
+			out = append(out, *r)
+		}
+	}
+	return out, nil
 }
 
 // ---- a connector that can also read the timeline ----
@@ -94,6 +149,16 @@ func (h *followupHarness) readCheck(attempt uuid.UUID) (*FollowupResult, error) 
 
 func boolp(b bool) *bool { return &b }
 
+func (h *followupHarness) confirmFollowupCandidate(attempt uuid.UUID, candidate string) (*FollowupResult, error) {
+	return h.svc.ReconcileFollowup(withTenantContext(h.tenant, h.actor), ReconcileFollowupCommand{TenantID: h.tenant, ConversationID: h.convID, ActorUserID: h.actor, AttemptID: attempt,
+		Scope: ResolveFollowup, Decision: ticketsdomain.ResolutionCandidate, CandidateID: candidate})
+}
+
+func (h *followupHarness) confirmFileCandidates(attempt uuid.UUID, c map[uuid.UUID]string) (*FollowupResult, error) {
+	return h.svc.ReconcileFollowup(withTenantContext(h.tenant, h.actor), ReconcileFollowupCommand{TenantID: h.tenant, ConversationID: h.convID, ActorUserID: h.actor, AttemptID: attempt,
+		Scope: ResolveFiles, Decision: ticketsdomain.ResolutionCandidate, FileCandidates: c})
+}
+
 func entry(id, content string, private bool, atts ...connectors.TimelineAttachment) connectors.TimelineItem {
 	return connectors.TimelineItem{ID: id, EventID: id, Content: content, HasContent: true, Private: boolp(private), AttachmentsListed: true, Attachments: atts}
 }
@@ -120,7 +185,7 @@ func (h *followupHarness) lastAuditJSON() string {
 
 // ---- scenario C ----
 
-func TestReadC_FollowupCreatedAnswerLost_OneEntryFits_AdoptsItsIDAndSendsNothing(t *testing.T) {
+func TestReadC_OneEntryFits_IsOnlyProbable_NothingIsAdoptedNorSent(t *testing.T) {
 	h := newFollowupHarness()
 	r, _ := h.lostFollowup("Texto do registro perdido")
 	rc := h.withReader(timelineOf(entry("ev-1", "outro registro", true), entry("crm-77", "  Texto do registro perdido \n", true)), nil)
@@ -129,11 +194,16 @@ func TestReadC_FollowupCreatedAnswerLost_OneEntryFits_AdoptsItsIDAndSendsNothing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Read == nil || out.Read.Result != ReadConfirmed || out.Read.Scope != ResolveFollowup || out.Read.Candidates != 1 {
+	if out.Read == nil || out.Read.Result != ReadProbableMatch || out.Read.Reason != ReasonContentMatch || out.Read.Scope != ResolveFollowup || out.Read.Candidates != 1 ||
+		out.Read.Candidate == nil || out.Read.Candidate.ID != "crm-77" || out.Read.Candidate.Chars != len("Texto do registro perdido") {
 		t.Fatalf("read = %+v", out.Read)
 	}
-	if out.Outcome != NoteSent || out.FollowupID != "crm-77" {
-		t.Fatalf("attempt must now be confirmed with the CRM's id: %+v", out.NoteResult)
+	// the resemblance is NOT proof: the attempt keeps no id and stays uncertain ("pendente de reconciliação"), carrying the candidate for a person
+	if out.Outcome != NoteUncertain || out.FollowupID != "" || out.ManualResolution != "" || h.attempts.rows[r.AttemptID].FollowupID != nil {
+		t.Fatalf("a probable match must not adopt an id: %+v", out.NoteResult)
+	}
+	if out.Pending == nil || out.Pending.Verdict != "probable_match" || out.Pending.CandidateID != "crm-77" || out.Pending.CandidateChars != len("Texto do registro perdido") {
+		t.Fatalf("pending = %+v", out.Pending)
 	}
 	if rc.reads != 1 || rc.gotID != "28180" {
 		t.Fatalf("reads=%d ticket=%q", rc.reads, rc.gotID)
@@ -141,19 +211,95 @@ func TestReadC_FollowupCreatedAnswerLost_OneEntryFits_AdoptsItsIDAndSendsNothing
 	if h.noter.calls != 1 || h.conn.upCalls != 0 {
 		t.Fatalf("a reconciliation never sends: noter=%d uploads=%d", h.noter.calls, h.conn.upCalls)
 	}
-	// the files were never sent (no id then): they are rejected NOT_SENT and may now be sent by an explicit request, to THAT follow-up
-	for _, f := range out.Files {
+	// it is still pending after a reload (GetFollowup answers from what was recorded)
+	again, err := h.svc.GetFollowup(withTenantContext(h.tenant, h.actor), GetFollowupQuery{TenantID: h.tenant, ConversationID: h.convID, ActorUserID: h.actor, AttemptID: r.AttemptID})
+	if err != nil || again.Pending == nil || again.Pending.CandidateID != "crm-77" || again.Outcome != NoteUncertain {
+		t.Fatalf("again=%+v err=%v", again, err)
+	}
+
+	// the person confirms ANOTHER item than the one the reading recorded: refused, nothing recorded
+	if _, err := h.confirmFollowupCandidate(r.AttemptID, "ev-1"); !errors.Is(err, ErrCandidateNotCurrent) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := h.confirmFollowupCandidate(r.AttemptID, ""); !errors.Is(err, ErrCandidateNotCurrent) {
+		t.Fatalf("err = %v", err)
+	}
+	if h.attempts.rows[r.AttemptID].FollowupID != nil {
+		t.Fatal("nothing may be recorded by a wrong candidate")
+	}
+
+	// the explicit decision of a person ("Confirmo que é este"): audited with who, and the id becomes the attempt's
+	confirmed, err := h.confirmFollowupCandidate(r.AttemptID, "crm-77")
+	if err != nil || confirmed.Outcome != NoteSent || confirmed.FollowupID != "crm-77" || confirmed.ManualResolution != "exists" {
+		t.Fatalf("confirmed=%+v err=%v", confirmed, err)
+	}
+	a := h.attempts.rows[r.AttemptID]
+	if a.ResolvedByUserID == nil || *a.ResolvedByUserID != h.actor || a.ResolvedAt == nil {
+		t.Fatalf("who/when of the decision: %+v", a)
+	}
+	if rd := h.files.reads[0]; rd.ConfirmedBy == nil || *rd.ConfirmedBy != h.actor || rd.ConfirmedAt == nil || rd.CandidateID != "crm-77" {
+		t.Fatalf("read row = %+v", rd)
+	}
+	ev := h.audit.events[len(h.audit.events)-1]
+	j := h.lastAuditJSON()
+	if ev.Action != auditdomain.ActionTicketFollowupResolved || !strings.Contains(j, `"candidate"`) || !strings.Contains(j, "crm-77") || !strings.Contains(j, "by_candidate") || strings.Contains(j, "Texto do registro") {
+		t.Fatalf("audit = %s", j)
+	}
+	if h.noter.calls != 1 || h.conn.upCalls != 0 {
+		t.Fatalf("confirming sends nothing: noter=%d uploads=%d", h.noter.calls, h.conn.upCalls)
+	}
+	// the files were never sent (no id then): rejected NOT_SENT, and an explicit retry goes to THAT follow-up
+	for _, f := range confirmed.Files {
 		if f.State != ticketsdomain.FileRejected || f.FailureCode != "NOT_SENT" {
 			t.Fatalf("file = %+v", f)
 		}
 	}
 	h.conn.upResults = allOutcome(connectors.TicketFileConfirmed, "")
-	if _, err := h.retry(r.AttemptID, out.Files[0].ID); err != nil || h.conn.upFollow != "crm-77" || h.noter.calls != 1 {
+	if _, err := h.retry(r.AttemptID, confirmed.Files[0].ID); err != nil || h.conn.upFollow != "crm-77" || h.noter.calls != 1 {
 		t.Fatalf("explicit retry: err=%v follow=%q noter=%d", err, h.conn.upFollow, h.noter.calls)
+	}
+	// and it cannot be confirmed twice
+	if _, err := h.confirmFollowupCandidate(r.AttemptID, "crm-77"); !errors.Is(err, ErrCandidateNotCurrent) {
+		t.Fatalf("err = %v", err)
 	}
 }
 
-func TestReadC_PlainNoteFingerprintFits(t *testing.T) {
+// A later reading replaces the candidate: the person who saw the old one cannot confirm it any more.
+func TestReadC_ANewerReadingReplacesTheCandidate(t *testing.T) {
+	h := newFollowupHarness()
+	r, _ := h.lostFollowup("Texto")
+	h.withReader(timelineOf(entry("crm-1", "Texto", true)), nil)
+	if out, err := h.readCheck(r.AttemptID); err != nil || out.Read.Candidate == nil || out.Read.Candidate.ID != "crm-1" {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	h.withReader(timelineOf(entry("crm-1", "Texto", true), entry("crm-2", "Texto", true)), nil)
+	if out, err := h.readCheck(r.AttemptID); err != nil || out.Read.Result != ReadAmbiguous || out.Pending == nil || out.Pending.CandidateID != "" || out.Pending.Verdict != "ambiguous" {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	if _, err := h.confirmFollowupCandidate(r.AttemptID, "crm-1"); !errors.Is(err, ErrCandidateNotCurrent) {
+		t.Fatalf("err = %v", err)
+	}
+	if h.attempts.rows[r.AttemptID].FollowupID != nil {
+		t.Fatal("nothing may be recorded")
+	}
+}
+
+// Another attempt of the same ticket already holds that id: the person's confirmation is refused.
+func TestReadC_ACandidateHeldByAnotherAttemptCannotBeConfirmed(t *testing.T) {
+	h := newFollowupHarness()
+	r, _ := h.lostFollowup("Texto")
+	h.withReader(timelineOf(entry("crm-1", "Texto", true)), nil)
+	if _, err := h.readCheck(r.AttemptID); err != nil {
+		t.Fatal(err)
+	}
+	other := "crm-1"
+	h.attempts.rows[uuid.New()] = &ticketsdomain.ExternalNoteAttempt{Provider: h.attempts.rows[r.AttemptID].Provider, ExternalTicketID: "28180", FollowupID: &other}
+	if _, err := h.confirmFollowupCandidate(r.AttemptID, "crm-1"); !errors.Is(err, ErrCandidateNotCurrent) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestReadC_PlainNoteFingerprintFitsIsProbableToo(t *testing.T) {
 	h := newFollowupHarness()
 	h.noter.res, h.noter.err = nil, &connectors.TicketingError{Code: connectors.TicketingWriteOutcomeUnknown, Message: "timeout"}
 	nr, err := h.noteHarness.svc.AddExternalTicketNote(withTenantContext(h.tenant, h.actor), AddExternalTicketNoteCommand{TenantID: h.tenant, ConversationID: h.convID, ActorUserID: h.actor, Content: "nota simples", Private: false, IdempotencyKey: "key-note-001"})
@@ -162,7 +308,7 @@ func TestReadC_PlainNoteFingerprintFits(t *testing.T) {
 	}
 	h.withReader(timelineOf(entry("n-5", "nota simples", false)), nil)
 	out, err := h.readCheck(nr.AttemptID)
-	if err != nil || out.Read.Result != ReadConfirmed || out.FollowupID != "n-5" {
+	if err != nil || out.Read.Result != ReadProbableMatch || out.Read.Candidate == nil || out.Read.Candidate.ID != "n-5" || out.FollowupID != "" || out.Outcome != NoteUncertain {
 		t.Fatalf("out=%+v err=%v", out, err)
 	}
 }
@@ -223,7 +369,7 @@ func TestReadC_AnEntryOlderThanTheAttemptIsNotACandidate(t *testing.T) {
 	fresh.Date = time.Date(2026, 12, 9, 15, 0, 2, 0, time.UTC)
 	h.withReader(timelineOf(old, fresh), nil)
 	out, err := h.readCheck(r.AttemptID)
-	if err != nil || out.Read.Result != ReadConfirmed || out.FollowupID != "new" {
+	if err != nil || out.Read.Result != ReadProbableMatch || out.Read.Candidate == nil || out.Read.Candidate.ID != "new" || out.FollowupID != "" {
 		t.Fatalf("out=%+v err=%v", out, err)
 	}
 }
@@ -323,60 +469,152 @@ func (h *followupHarness) uploadedAnswerLost() (*FollowupResult, []string) {
 	return r, []string{r.Files[0].Name, r.Files[1].Name}
 }
 
-func TestReadD_UploadDoneAnswerLost_FilesInTheEntryAreConfirmedWithoutSendingAgain(t *testing.T) {
+// A file found only by NAME in the follow-up's entry is a probable match: the CRM lists an id of its own for it, but the name does not prove identity.
+func TestReadD_AFileFoundByNameIsNotConfirmed_OnlyProbable(t *testing.T) {
 	h := newFollowupHarness()
 	r, names := h.uploadedAnswerLost()
 	h.withReader(timelineOf(entry("fu-1", "texto", true,
 		connectors.TimelineAttachment{ID: "att-1", Name: names[0]}, connectors.TimelineAttachment{ID: "att-2", Name: names[1]})), nil)
 	out, err := h.readCheck(r.AttemptID)
-	if err != nil || out.Read.Result != ReadConfirmed || out.Read.Scope != ResolveFiles {
+	if err != nil || out.Read.Result != ReadProbableMatch || out.Read.Scope != ResolveFiles {
 		t.Fatalf("out=%+v err=%v", out, err)
 	}
 	for i, f := range out.Files {
-		if f.State != ticketsdomain.FileConfirmed || f.ExternalAttachmentID != []string{"att-1", "att-2"}[i] || f.ManualResolution != "" {
-			t.Fatalf("file = %+v", f)
+		if f.State != ticketsdomain.FileUncertain || f.ExternalAttachmentID != "" || f.ManualResolution != "" {
+			t.Fatalf("a name does not confirm: %+v", f)
+		}
+		if f.ReadVerdict != "probable_match" || f.CandidateID != []string{"att-1", "att-2"}[i] {
+			t.Fatalf("the screen needs the verdict and the candidate: %+v", f)
 		}
 	}
 	for _, fr := range out.Read.Files {
-		if fr.Result != "confirmed" || fr.Match != "name" {
+		if fr.Result != ReadProbableMatch || fr.Match != "name" || fr.Reason != ReasonNameMatch {
 			t.Fatalf("a match by name is labelled as such: %+v", fr)
 		}
 	}
 	if h.conn.upCalls != 1 || h.noter.calls != 1 {
-		t.Fatalf("a reconciliation never sends: uploads=%d noter=%d", h.conn.upCalls, h.noter.calls)
+		t.Fatalf("a reconciliation never sends: uploads=%d noter=%d", h.noter.calls, h.conn.upCalls)
+	}
+	// the files are still waiting: reading again is allowed, retry is not (they are uncertain)
+	if _, err := h.retry(r.AttemptID, out.Files[0].ID); !errors.Is(err, ErrFileNotRetryable) {
+		t.Fatalf("an uncertain file is never sent again by itself: err=%v", err)
+	}
+	// the person confirms ONE of them (the candidate they were shown); a wrong attachment id is refused
+	f0, f1 := out.Files[0].ID, out.Files[1].ID
+	if _, err := h.confirmFileCandidates(r.AttemptID, map[uuid.UUID]string{f0: "att-2"}); !errors.Is(err, ErrCandidateNotCurrent) {
+		t.Fatalf("err = %v", err)
+	}
+	done, err := h.confirmFileCandidates(r.AttemptID, map[uuid.UUID]string{f0: "att-1"})
+	if err != nil || done.Files[0].State != ticketsdomain.FileConfirmed || done.Files[0].ExternalAttachmentID != "att-1" || done.Files[0].ManualResolution != "exists" || done.Files[1].State != ticketsdomain.FileUncertain {
+		t.Fatalf("done=%+v err=%v", done, err)
+	}
+	x := h.files.files[f0]
+	if x.ResolvedByUserID == nil || *x.ResolvedByUserID != h.actor || x.ResolvedAt == nil {
+		t.Fatalf("who/when: %+v", x)
+	}
+	j := h.lastAuditJSON()
+	if !strings.Contains(j, "candidate_attachment_ids") || !strings.Contains(j, "att-1") || strings.Contains(j, names[0]) || strings.Contains(j, "texto") {
+		t.Fatalf("audit = %s", j)
+	}
+	// the other one is not in the CRM, says the person: rejected, and only THEN may it be sent again, explicitly
+	if _, err := h.reconcile(r.AttemptID, ResolveFiles, ticketsdomain.ResolutionMissing, f1); err != nil {
+		t.Fatal(err)
+	}
+	h.conn.upResults = allOutcome(connectors.TicketFileConfirmed, "")
+	if _, err := h.retry(r.AttemptID, f1); err != nil || h.conn.upCalls != 2 || h.conn.upFollow != "fu-1" || h.noter.calls != 1 {
+		t.Fatalf("explicit retry: err=%v uploads=%d follow=%q noter=%d", err, h.conn.upCalls, h.conn.upFollow, h.noter.calls)
 	}
 	if _, err := h.readCheck(r.AttemptID); !errors.Is(err, ErrNothingToResolve) {
 		t.Fatalf("nothing is uncertain any more: err=%v", err)
 	}
 }
 
-func TestReadD_AFileAbsentFromAnEntryThatListsItsFilesIsNotFound_AndMayBeSentAgainOnRequest(t *testing.T) {
+// PROVEN: OMNIRA already holds the CRM's attachment id for the file (from a response), and the CRM lists that same id under the follow-up.
+func TestReadD_AFileWhoseHeldIDReappearsIsProven_AndOnlyThenConfirmed(t *testing.T) {
+	h := newFollowupHarness()
+	r, names := h.uploadedAnswerLost()
+	held := "att-held"
+	h.files.files[r.Files[0].ID].ExternalAttachmentID = &held
+	h.withReader(timelineOf(entry("fu-1", "texto", true,
+		connectors.TimelineAttachment{ID: "att-held", Name: "renomeado-pelo-crm.png", EventID: "fu-1"}, connectors.TimelineAttachment{ID: "att-2", Name: names[1]})), nil)
+	out, err := h.readCheck(r.AttemptID)
+	if err != nil || out.Read.Result != ReadProbableMatch { // the second file is only a name match
+		t.Fatalf("out=%+v err=%v", out.Read, err)
+	}
+	if out.Files[0].State != ticketsdomain.FileConfirmed || out.Files[0].ManualResolution != "" || out.Files[1].State != ticketsdomain.FileUncertain {
+		t.Fatalf("states = %+v", out.Files)
+	}
+	if out.Read.Files[0].Result != ReadProven || out.Read.Files[0].Reason != ReasonIDProven || out.Read.Files[1].Result != ReadProbableMatch {
+		t.Fatalf("files = %+v", out.Read.Files)
+	}
+	if h.conn.upCalls != 1 || h.noter.calls != 1 {
+		t.Fatalf("a reconciliation never sends: uploads=%d noter=%d", h.conn.upCalls, h.noter.calls)
+	}
+}
+
+func TestReadD_EveryFileProven_IsProven(t *testing.T) {
+	h := newFollowupHarness()
+	r, _ := h.uploadedAnswerLost()
+	a1, a2 := "att-1", "att-2"
+	h.files.files[r.Files[0].ID].ExternalAttachmentID = &a1
+	h.files.files[r.Files[1].ID].ExternalAttachmentID = &a2
+	h.withReader(timelineOf(entry("fu-1", "texto", true, connectors.TimelineAttachment{ID: "att-1"}, connectors.TimelineAttachment{ID: "att-2"})), nil)
+	out, err := h.readCheck(r.AttemptID)
+	if err != nil || out.Read.Result != ReadProven || stateOf(out)[0] != ticketsdomain.FileConfirmed || stateOf(out)[1] != ticketsdomain.FileConfirmed {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+}
+
+// An id the CRM ties to ANOTHER follow-up, or an id other than the held one, proves nothing.
+func TestReadD_AHeldIDThatDoesNotReappearIsNotProven(t *testing.T) {
+	cases := map[string][]connectors.TimelineAttachment{
+		"another id with the same name":      {{ID: "att-other", Name: "x"}},
+		"same id but tied to another follow": {{ID: "att-held", Name: "x", EventID: "fu-OTHER"}},
+	}
+	for name, atts := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newFollowupHarness()
+			r, names := h.uploadedAnswerLost()
+			held := "att-held"
+			h.files.files[r.Files[0].ID].ExternalAttachmentID = &held
+			for i := range atts {
+				atts[i].Name = names[0]
+			}
+			h.withReader(timelineOf(entry("fu-1", "texto", true, atts...)), nil)
+			out, err := h.readCheck(r.AttemptID)
+			if err != nil || out.Read.Files[0].Result != ReadNotFound || out.Read.Files[0].Reason != ReasonIDNotListed || out.Files[0].State != ticketsdomain.FileUncertain {
+				t.Fatalf("out=%+v err=%v", out.Read, err)
+			}
+		})
+	}
+}
+
+// A file absent from an entry that lists its files is only "not found": nothing is rejected by the read (a person decides), nothing is sent.
+func TestReadD_AFileAbsentFromTheEntryIsNotFound_NothingIsRejectedBySystem(t *testing.T) {
 	h := newFollowupHarness()
 	r, names := h.uploadedAnswerLost()
 	h.withReader(timelineOf(entry("fu-1", "texto", true, connectors.TimelineAttachment{ID: "att-1", Name: names[0]})), nil)
 	out, err := h.readCheck(r.AttemptID)
-	if err != nil || out.Read.Result != ReadPartial {
+	if err != nil || out.Read.Result != ReadProbableMatch {
 		t.Fatalf("out=%+v err=%v", out.Read, err)
 	}
-	if got := stateOf(out); got[0] != ticketsdomain.FileConfirmed || got[1] != ticketsdomain.FileRejected || out.Files[1].FailureCode != FileNotFoundInCRM {
-		t.Fatalf("states = %v %+v", got, out.Files)
+	if got := stateOf(out); got[0] != ticketsdomain.FileUncertain || got[1] != ticketsdomain.FileUncertain {
+		t.Fatalf("states = %v", got)
+	}
+	if out.Read.Files[1].Result != ReadNotFound || out.Files[1].ReadVerdict != "not_found" || out.Files[1].FailureCode != "TRANSPORT_ERROR" {
+		t.Fatalf("files = %+v / %+v", out.Read.Files, out.Files[1])
 	}
 	if h.conn.upCalls != 1 {
 		t.Fatalf("not sent again by itself: uploads=%d", h.conn.upCalls)
 	}
-	// the agent chooses to send THAT file again, to the same follow-up: only that file
-	h.conn.upResults = allOutcome(connectors.TicketFileConfirmed, "")
-	if _, err := h.retry(r.AttemptID, out.Files[1].ID); err != nil || h.conn.upCalls != 2 || h.conn.upFollow != "fu-1" || len(h.conn.upNames[1]) != 1 || h.conn.upNames[1][0] != names[1] || h.noter.calls != 1 {
-		t.Fatalf("err=%v uploads=%d follow=%q names=%v noter=%d", err, h.conn.upCalls, h.conn.upFollow, h.conn.upNames, h.noter.calls)
-	}
 }
 
-func TestReadD_NoFileIsThere_NotFound(t *testing.T) {
+func TestReadD_NoFileIsThere_NotFound_StillUncertain(t *testing.T) {
 	h := newFollowupHarness()
 	r, _ := h.uploadedAnswerLost()
 	h.withReader(timelineOf(entry("fu-1", "texto", true)), nil)
 	out, err := h.readCheck(r.AttemptID)
-	if err != nil || out.Read.Result != ReadNotFound || stateOf(out)[0] != ticketsdomain.FileRejected || stateOf(out)[1] != ticketsdomain.FileRejected {
+	if err != nil || out.Read.Result != ReadNotFound || stateOf(out)[0] != ticketsdomain.FileUncertain || stateOf(out)[1] != ticketsdomain.FileUncertain || h.conn.upCalls != 1 {
 		t.Fatalf("out=%+v err=%v", out, err)
 	}
 }
@@ -391,7 +629,7 @@ func TestReadD_WhatCannotBeProvenStaysUncertain(t *testing.T) {
 		"follow-up not in the answer":        {timelineOf(entry("other", "x", true)), ReadUnreadable, ReasonNotInTimeline, ticketsdomain.FileUncertain},
 		"entry does not list files":          {timelineOf(connectors.TimelineItem{ID: "fu-1", HasContent: true, Content: "texto"}), ReadUnreadable, ReasonAttachmentsHidden, ticketsdomain.FileUncertain},
 		"two entries with the id":            {timelineOf(entry("fu-1", "a", true), connectors.TimelineItem{ID: "z", EventID: "fu-1", AttachmentsListed: true}), ReadAmbiguous, ReasonSeveralCandidates, ticketsdomain.FileUncertain},
-		"cut list: an absence is not proven": {&connectors.TicketTimeline{Items: []connectors.TimelineItem{entry("fu-1", "texto", true)}, Truncated: true}, ReadAmbiguous, ReasonTruncated, ticketsdomain.FileUncertain},
+		"cut list: an absence is not proven": {&connectors.TicketTimeline{Items: []connectors.TimelineItem{entry("fu-1", "texto", true)}, Truncated: true}, ReadUnreadable, ReasonTruncated, ticketsdomain.FileUncertain},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -421,7 +659,7 @@ func TestReadD_AFileWithoutTheCRMsOwnIDIsOnlyProbable_SameNameTwiceIsAmbiguous(t
 	if err != nil || out.Read.Result != ReadAmbiguous {
 		t.Fatalf("out=%+v err=%v", out.Read, err)
 	}
-	if out.Read.Files[0].Result != "probable" || out.Read.Files[0].Match != "name" || out.Read.Files[1].Result != "ambiguous" {
+	if out.Read.Files[0].Result != ReadProbableMatch || out.Read.Files[0].Reason != ReasonNameMatchNoID || out.Read.Files[0].Match != "name" || out.Read.Files[1].Result != ReadAmbiguous {
 		t.Fatalf("files = %+v", out.Read.Files)
 	}
 	for _, f := range out.Files {
@@ -532,12 +770,12 @@ func TestReadAuditHasCountsAndTheVerdictNeverTheTextNorFileNames(t *testing.T) {
 		t.Fatalf("action = %v", ev.Action)
 	}
 	j := h.lastAuditJSON()
-	for _, banned := range []string{"SEGREDO-DO-TEXTO", names[0], names[1], "att-1"} {
+	for _, banned := range []string{"SEGREDO-DO-TEXTO", names[0], names[1]} {
 		if strings.Contains(j, banned) {
 			t.Fatalf("audit leaks %q: %s", banned, j)
 		}
 	}
-	for _, want := range []string{"result", "partial", "scope", "files"} {
+	for _, want := range []string{"result", "probable_match", "scope", "files", "candidate_attachment_ids", "att-1"} {
 		if !strings.Contains(j, want) {
 			t.Fatalf("audit lacks %q: %s", want, j)
 		}

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import axios from 'axios';
 import { TicketPanel } from '../components/TicketPanel';
 import { renderAt, setSession } from './testUtils';
@@ -126,10 +126,14 @@ describe('TicketPanel - nota no chamado do CRM', () => {
   });
 
   // "Conferir no CRM" for a note whose answer was lost: the server READS the ticket; nothing is sent by it. FIXTURE (HTTP mocked).
-  function mockNoteAndRead(read: { status: number; data?: unknown } | 'network_error') {
+  type ReadAnswer = { status: number; data?: unknown } | 'network_error';
+  function mockNoteAndRead(reads: ReadAnswer | ReadAnswer[]) {
+    let n = 0;
     vi.mocked(axios.post).mockImplementation(async (url: string) => {
       if (url.endsWith('/ticket/note')) return Promise.reject({ response: { status: 409, data: { code: 'NOTE_OUTCOME_UNCERTAIN', attempt_id: 'att-9' } } });
       if (url.endsWith('/ticket/followup/att-9/reconcile')) {
+        const read = Array.isArray(reads) ? reads[Math.min(n, reads.length - 1)] : reads;
+        n += 1;
         if (read === 'network_error') return Promise.reject({ message: 'Network Error' });
         if (read.status === 200) return { data: read.data };
         return Promise.reject({ response: { status: read.status, data: read.data } });
@@ -139,15 +143,34 @@ describe('TicketPanel - nota no chamado do CRM', () => {
   }
   const reconcileCalls = () => vi.mocked(axios.post).mock.calls.filter((c) => String(c[0]).endsWith('/reconcile'));
 
-  it('an uncertain note offers "Conferir no CRM": the CRM is read, a note found once becomes sent and nothing is sent again', async () => {
-    mockNoteAndRead({ status: 200, data: { outcome: 'sent', attempt_id: 'att-9', followup_id: 'fu-5', private: true, replayed: false, files: [], read: { scope: 'followup', result: 'confirmed', truncated: false, candidates: 1, files: [] } } });
+  it('an uncertain note offers "Conferir no CRM": a note that only LOOKS like one in the CRM is "provável", NOT sent; the person confirms with "Confirmo que é este" and nothing is sent again', async () => {
+    const lost = { outcome: 'outcome_unknown', attempt_id: 'att-9', private: true, replayed: false, files: [] };
+    mockNoteAndRead([
+      {
+        status: 200,
+        data: {
+          ...lost,
+          pending_reconciliation: { verdict: 'probable_match', reason: 'CONTENT_FINGERPRINT_MATCH', candidate_id: 'fu-5', candidate_at: '2026-12-09T14:31:00Z', candidate_chars: 12 },
+          read: { scope: 'followup', result: 'probable_match', reason: 'CONTENT_FINGERPRINT_MATCH', truncated: false, candidates: 1, candidate: { id: 'fu-5', at: '2026-12-09T14:31:00Z', chars: 12 }, files: [] },
+        },
+      },
+      { status: 200, data: { outcome: 'sent', attempt_id: 'att-9', followup_id: 'fu-5', private: true, replayed: false, manual_resolution: 'exists', files: [] } },
+    ]);
     renderAt(<TicketPanel conversationId={CONV} />);
     await openAndType();
     fireEvent.click(screen.getByRole('button', { name: 'Enviar' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Conferir no CRM' }));
-    expect(await screen.findByText(/Conferido: o registro está no chamado. Nada foi enviado de novo./)).toBeInTheDocument();
-    expect(reconcileCalls()).toHaveLength(1);
+    const card = await screen.findByTestId('probable-match');
+    expect(card).toHaveTextContent(/Parece que este item do CRM é o seu \(provável, não comprovado\)/);
+    expect(card).toHaveTextContent(/texto de 12 caracteres/);
+    // the resemblance confirms nothing: still pending, not "sent"
+    expect(screen.getByText('Pendente de reconciliação (resultado incerto)')).toBeInTheDocument();
+    expect(screen.queryByText('Nota enviada ao chamado.')).not.toBeInTheDocument();
     expect((reconcileCalls()[0] as [string, any])[1]).toEqual({ decision: 'auto' });
+    expect(reconcileCalls()).toHaveLength(1);
+    fireEvent.click(within(card).getByRole('button', { name: 'Confirmo que é este' }));
+    expect(await screen.findByText(/Você confirmou que a nota está no chamado. Nada foi enviado de novo./)).toBeInTheDocument();
+    expect((reconcileCalls()[1] as [string, any])[1]).toEqual({ scope: 'followup', decision: 'candidate', candidate_id: 'fu-5' });
     expect(noteCalls()).toHaveLength(1);
     expect(screen.queryByRole('button', { name: 'Já conferi, enviar de novo' })).not.toBeInTheDocument();
   });
@@ -156,7 +179,7 @@ describe('TicketPanel - nota no chamado do CRM', () => {
     ['not found', { status: 200, data: { outcome: 'outcome_unknown', attempt_id: 'att-9', private: true, replayed: false, files: [], read: { scope: 'followup', result: 'not_found', reason: 'CONTENT_NOT_VERIFIED_VERBATIM', truncated: false, candidates: 0, files: [] } } }, /Não encontrei este registro no chamado do CRM/],
     ['ambiguous', { status: 200, data: { outcome: 'outcome_unknown', attempt_id: 'att-9', private: true, replayed: false, files: [], read: { scope: 'followup', result: 'ambiguous', reason: 'SEVERAL_CANDIDATES', truncated: false, candidates: 2, files: [] } } }, /há mais de um registro igual no CRM/],
     ['unreadable', { status: 200, data: { outcome: 'outcome_unknown', attempt_id: 'att-9', private: true, replayed: false, files: [], read: { scope: 'followup', result: 'unreadable', reason: 'UNEXPECTED_FORMAT', truncated: false, candidates: 0, files: [] } } }, /formato que o OMNIRA não reconhece/],
-    ['no HTTP answer', 'network_error' as const, /Não foi possível ler o chamado no CRM agora/],
+    ['no HTTP answer', 'network_error' as const, /Não foi possível concluir a conferência agora/],
   ])('"Conferir no CRM" %s: says so, keeps the note uncertain and never sends it again by itself', async (_n, read, text) => {
     mockNoteAndRead(read as any);
     renderAt(<TicketPanel conversationId={CONV} />);

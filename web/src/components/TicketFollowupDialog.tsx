@@ -14,6 +14,7 @@ import {
   attachmentBlock,
   buildFollowupText,
   checkConversationFollowupInCRM,
+  confirmConversationFollowupCandidate,
   hasAttachment,
   reconcileConversationFollowup,
   retryConversationFollowupFiles,
@@ -26,6 +27,7 @@ import {
   type FollowupStateResult,
 } from '../lib/ticketFollowup';
 import { Button, Modal } from './primitives';
+import { CrmProbableMatch } from './CrmProbableMatch';
 
 // "Adicionar ao chamado": a follow-up with selected messages and files on the CRM ticket this conversation is linked to. NOTHING is sent to WhatsApp.
 // Flow: choose -> review -> confirm -> result per file. One request per confirmation; a file that failed is sent again only by an explicit click, to the
@@ -55,7 +57,7 @@ const STATE_LABEL: Record<FollowupFile['state'], string> = {
   confirmed: 'Enviado',
   rejected: 'Rejeitado',
   not_associated: 'Não associado',
-  uncertain: 'INCERTO',
+  uncertain: 'Pendente de reconciliação',
 };
 const STATE_CLASS: Record<FollowupFile['state'], string> = {
   pending: 'text-text-secondary',
@@ -249,6 +251,31 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
     setBusy(false);
     setChecking(true);
   };
+  // "Confirmo que é este": the person's explicit decision about a PROBABLE match (recorded with who and when; nothing is sent). The server refuses a candidate that is no
+  // longer the one of the last reading.
+  const confirmCandidate = async (scope: 'followup' | 'files') => {
+    if (!resp || busy) return;
+    setBusy(true);
+    const fileCandidates: Record<string, string> = {};
+    for (const f of uncertainFiles) if (f.read_verdict === 'probable_match' && f.candidate_id) fileCandidates[f.id] = f.candidate_id;
+    const r = await confirmConversationFollowupCandidate({
+      conversationId,
+      attemptId: resp.attempt_id,
+      scope,
+      candidateId: resp.pending_reconciliation?.candidate_id,
+      fileCandidates,
+      target,
+    });
+    if (r.kind === 'conflict') {
+      setNotice('O item que você viu não é mais o candidato atual. Confira no CRM e use "Conferir no CRM" de novo.');
+    } else {
+      applyState(r);
+      if (r.kind === 'ok' && scope === 'followup' && (r.data.outcome === 'sent' || r.data.outcome === 'replay_sent')) setResult({ kind: 'ok', data: r.data });
+    }
+    setBusy(false);
+    setChecking(false);
+    setReadInfo(null);
+  };
   const reconcile = async (scope: 'followup' | 'files', decision: 'exists' | 'missing', fileIds?: string[]) => {
     if (!resp || busy) return;
     setBusy(true);
@@ -277,7 +304,7 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
     !!readInfo &&
     checking &&
     ((readInfo.scope === 'followup' && result?.kind === 'uncertain' && !!resp && !resp.manual_resolution) || (readInfo.scope === 'files' && uncertainFiles.length > 0));
-  const readByFile = new Map((readInfo?.files ?? []).map((f) => [f.id, f]));
+  const probableFiles = uncertainFiles.filter((f) => f.read_verdict === 'probable_match' && !!f.candidate_id);
   const retryable = resp?.followup_id ? (resp.files ?? []).filter((f) => f.state === 'rejected' || f.state === 'not_associated') : [];
 
   const footer =
@@ -452,6 +479,7 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
             {result.kind === 'ok' && resp && (
               <p className="text-status-success">
                 Registro {resp.private ? 'interno' : 'público'} criado no chamado.
+                {resp.manual_resolution === 'exists' ? ' Você confirmou que é o item do CRM: nada foi enviado de novo.' : ''}
               </p>
             )}
             {result.kind === 'rejected' && (
@@ -464,7 +492,7 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
             )}
             {result.kind === 'uncertain' && (
               <div role="alert" className="rounded-control border border-status-warning-border bg-status-warning-soft p-2 text-status-warning">
-                <p className="font-semibold">Resultado incerto</p>
+                <p className="font-semibold">Pendente de reconciliação (resultado incerto)</p>
                 <p className="mt-1">
                   Não foi possível confirmar se o registro chegou ao {ticketLabel}. Os arquivos não foram enviados. Confira o chamado no CRM antes de enviar de novo.
                 </p>
@@ -482,6 +510,14 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
                     </Button>
                   )}
                 </div>
+                {resp && !resp.manual_resolution && resp.pending_reconciliation?.verdict === 'probable_match' && resp.pending_reconciliation.candidate_id && (
+                  <CrmProbableMatch
+                    candidateAt={resp.pending_reconciliation.candidate_at}
+                    candidateChars={resp.pending_reconciliation.candidate_chars}
+                    busy={busy}
+                    onConfirm={() => void confirmCandidate('followup')}
+                  />
+                )}
                 {checking && resp && (
                   <div className="mt-2" role="group" aria-label="Conferir no CRM">
                     {readInfo && <p data-testid="read-verdict">{readVerdictText(readInfo)}</p>}
@@ -508,8 +544,10 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
                       {STATE_LABEL[f.state]}
                       {f.failure_code && f.state !== 'confirmed' ? ` — ${FAILURE_TEXT[f.failure_code] ?? f.failure_code}` : ''}
                       {f.send_count > 1 ? ` (${f.send_count} envios)` : ''}
-                      {readByFile.get(f.id)?.result === 'probable' ? ' (provável: só o nome confere)' : ''}
-                      {readByFile.get(f.id)?.result === 'confirmed' && readByFile.get(f.id)?.match === 'name' && f.state === 'confirmed' ? ' (conferido no CRM pelo nome)' : ''}
+                      {f.state === 'uncertain' && f.read_verdict === 'probable_match' ? ' (provável: só o nome confere, não comprovado)' : ''}
+                      {f.state === 'uncertain' && f.read_verdict === 'not_found' ? ' (não apareceu no CRM)' : ''}
+                      {f.state === 'uncertain' && f.read_verdict === 'ambiguous' ? ' (mais de uma possibilidade no CRM)' : ''}
+                      {f.state === 'confirmed' && f.manual_resolution === 'exists' ? ' (confirmado por você)' : ''}
                     </span>
                   </li>
                 ))}
@@ -530,8 +568,26 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
 
             {uncertainFiles.length > 0 && (
               <div role="alert" className="mt-3 rounded-control border border-status-warning-border bg-status-warning-soft p-2 text-status-warning">
-                <p className="font-semibold">{uncertainFiles.length} arquivo(s) com resultado INCERTO</p>
+                <p className="font-semibold">{uncertainFiles.length} arquivo(s) pendente(s) de reconciliação</p>
                 <p className="mt-1">Não foi possível confirmar se chegaram ao CRM. Eles não serão enviados de novo sozinhos. Confira o chamado no CRM.</p>
+                {probableFiles.length > 0 && (
+                  <div className="mt-2 rounded-control border border-border-subtle bg-surface p-2 text-text-primary" role="group" aria-label="Arquivos prováveis no CRM" data-testid="probable-files">
+                    <p className="font-semibold">Parece que {probableFiles.length === 1 ? 'este arquivo do CRM é o seu' : 'estes arquivos do CRM são os seus'} (provável, não comprovado)</p>
+                    <p className="mt-1 text-text-secondary">
+                      {probableFiles.length === 1 ? 'Um arquivo' : 'Arquivos'} do registro do {ticketLabel} {probableFiles.length === 1 ? 'tem' : 'têm'} o mesmo nome gerado. O nome não prova que é o seu: abra o chamado no CRM e confirme só se for.
+                    </p>
+                    <ul className="mt-1 list-disc pl-4">
+                      {probableFiles.map((f) => (
+                        <li key={f.id} className="break-all">
+                          {f.name} ({formatBytes(f.size_bytes)})
+                        </li>
+                      ))}
+                    </ul>
+                    <Button type="button" size="sm" className="mt-2" disabled={busy} onClick={() => void confirmCandidate('files')}>
+                      {probableFiles.length === 1 ? 'Confirmo que é este' : 'Confirmo que são estes'}
+                    </Button>
+                  </div>
+                )}
                 <Button type="button" size="sm" variant="secondary" className="mt-2" isLoading={busy} disabled={busy} onClick={() => void checkByRead()}>
                   <span>Conferir no CRM</span>
                 </Button>

@@ -23,17 +23,36 @@ export interface FollowupFile {
   failure_code?: string;
   manual_resolution?: 'exists' | 'missing';
   send_count: number;
+  // an UNCERTAIN file (pendente de reconciliação): what the last reading of the CRM concluded; a probable match is NOT confirmed
+  read_verdict?: FollowupReadResult;
+  read_reason?: string;
+  candidate_id?: string;
 }
 
-/** What reading the CRM ticket's timeline concluded ("Conferir no CRM", automatic). Ids, classes and counts; never the text. */
-export type FollowupReadResult = 'confirmed' | 'not_found' | 'partial' | 'ambiguous' | 'unreadable';
+/**
+ * What reading the CRM ticket's timeline concluded ("Conferir no CRM", automatic): a VERDICT, never a confirmation by resemblance. Only 'proven' (an identifier
+ * OMNIRA already holds reappeared) changes a state; 'probable_match' (name or text fingerprint) waits for the person. Ids, classes and counts; never the text.
+ */
+export type FollowupReadResult = 'proven' | 'probable_match' | 'not_found' | 'ambiguous' | 'unreadable';
 export interface FollowupRead {
   scope: 'followup' | 'files';
   result: FollowupReadResult;
   reason?: string;
   truncated: boolean;
   candidates: number;
-  files: { id: string; result: 'confirmed' | 'probable' | 'not_found' | 'ambiguous' | 'unknown'; match?: 'name' }[];
+  /** The CRM item that looks like the uncertain follow-up (probable match): its id, date and size of the text. */
+  candidate?: { id: string; at?: string; chars: number };
+  files: { id: string; result: FollowupReadResult; reason?: string; match?: 'name'; candidate_id?: string }[];
+}
+
+/** The follow-up (no id) is pending reconciliation: what the last reading concluded and the probable candidate, kept by the server (survives a reload). */
+export interface FollowupPending {
+  verdict?: FollowupReadResult;
+  reason?: string;
+  candidate_id?: string;
+  candidate_at?: string;
+  candidate_chars?: number;
+  checked_at?: string;
 }
 
 export interface FollowupResponse {
@@ -49,6 +68,7 @@ export interface FollowupResponse {
   failure_code?: string;
   replayed: boolean;
   files: FollowupFile[];
+  pending_reconciliation?: FollowupPending;
   read?: FollowupRead;
 }
 
@@ -159,12 +179,32 @@ export const retryConversationFollowupFiles = (p: { conversationId: string; atte
   );
 
 /**
- * "Conferir no CRM", automatic: the server READS the CRM ticket's timeline and settles only what it can prove (the answer's `read` says what it concluded).
- * Nothing is sent. What it cannot prove stays as it was, for the person's own decision (reconcileConversationFollowup).
+ * "Conferir no CRM", automatic: the server READS the CRM ticket's timeline and answers a verdict (`read`). Only a PROVEN one changes a state; a probable match
+ * stays "pendente de reconciliação" for the person (confirmConversationFollowupCandidate / reconcileConversationFollowup). Nothing is sent.
  */
 export const checkConversationFollowupInCRM = (p: { conversationId: string; attemptId: string; target?: DelegatedTarget }) =>
   stateCall(() =>
     axios.post(url(p.conversationId, p.target, `/${p.attemptId}/reconcile`), { decision: 'auto' }, { headers: { ...scopedHeaders(p.target), 'Content-Type': 'application/json' } }),
+  );
+
+/**
+ * "Confirmo que é este": the person's explicit decision that the CRM item they were shown (a PROBABLE match, not proven) is theirs. The server checks it is still
+ * the candidate of the last reading, records who and when, and audits it. Nothing is sent.
+ */
+export const confirmConversationFollowupCandidate = (p: {
+  conversationId: string;
+  attemptId: string;
+  scope: 'followup' | 'files';
+  candidateId?: string; // scope followup
+  fileCandidates?: Record<string, string>; // scope files: file id -> the CRM attachment id that was shown
+  target?: DelegatedTarget;
+}) =>
+  stateCall(() =>
+    axios.post(
+      url(p.conversationId, p.target, `/${p.attemptId}/reconcile`),
+      p.scope === 'followup' ? { scope: 'followup', decision: 'candidate', candidate_id: p.candidateId } : { scope: 'files', decision: 'candidate', file_candidates: p.fileCandidates },
+      { headers: { ...scopedHeaders(p.target), 'Content-Type': 'application/json' } },
+    ),
   );
 
 /** The person's decision after looking at the ticket in the CRM. Nothing is sent: it only records what they found. */
@@ -258,29 +298,45 @@ export const READ_REASON_TEXT: Record<string, string> = {
   ATTACHMENTS_NOT_LISTED: 'o CRM não listou os anexos do registro',
   SEVERAL_CANDIDATES: 'há mais de um registro igual no CRM',
   ID_HELD_BY_ANOTHER_ATTEMPT: 'o registro achado já pertence a outro envio',
+  CONTENT_FINGERPRINT_MATCH: 'o texto, a visibilidade e o horário conferem',
+  NAME_MATCH: 'só o nome do arquivo confere',
+  NAME_MATCH_NO_ID: 'só o nome do arquivo confere, e o CRM não deu um id para ele',
+  HELD_ATTACHMENT_ID_NOT_LISTED: 'o id do anexo que o CRM nos deu não aparece no registro',
+  HELD_ID_LISTED: 'o id que o CRM nos deu apareceu no registro',
   CONTENT_NOT_VERIFIED_VERBATIM: 'só vale se o CRM guarda o texto exatamente como foi enviado',
   NETWORK: 'não houve resposta',
 };
 
-/** The sentence the person reads for a reading's verdict. */
+/** The sentence the person reads for a reading's verdict. A resemblance is never worded as a confirmation. */
 export function readVerdictText(read: FollowupRead): string {
   const why = read.reason ? READ_REASON_TEXT[read.reason] ?? read.reason : '';
   switch (read.result) {
-    case 'confirmed':
+    case 'proven':
       return read.scope === 'followup'
-        ? 'Conferido: o registro está no chamado. Nada foi enviado de novo.'
-        : 'Conferido: os arquivos estão no registro do chamado. Nada foi enviado de novo.';
+        ? 'Comprovado: o registro está no chamado. Nada foi enviado de novo.'
+        : 'Comprovado: os arquivos estão no registro do chamado. Nada foi enviado de novo.';
+    case 'probable_match':
+      return read.scope === 'followup'
+        ? 'Parece que este item do CRM é o seu (provável, não comprovado). Nada foi confirmado nem enviado: confira abaixo e confirme só se for o seu.'
+        : 'Parece que há arquivos do CRM que são os seus (provável, não comprovado: só o nome confere). Nada foi confirmado nem enviado: confira abaixo.';
     case 'not_found':
       return read.scope === 'followup'
-        ? 'Não encontrei este registro no chamado do CRM. A comparação é pelo texto exato, então só vale se o CRM guarda o texto como foi enviado: confirme abaixo antes de enviar de novo.'
-        : 'Estes arquivos não estão no registro do CRM. Você pode enviar de novo só eles, ao mesmo registro.';
-    case 'partial':
-      return 'Alguns arquivos estão no CRM e outros não (veja a lista). Nada foi enviado de novo.';
+        ? 'Não encontrei este registro no chamado do CRM. A comparação é pelo texto exato, então só vale se o CRM guarda o texto como foi enviado: continua pendente de reconciliação. Confira no CRM antes de enviar de novo.'
+        : 'Estes arquivos não apareceram no registro do CRM. Continuam pendentes de reconciliação: nada foi enviado de novo. Confira no CRM e decida.';
     case 'ambiguous':
-      return `Não deu para decidir sozinho${why ? `: ${why}` : ''}. Confira no CRM.`;
+      return `Não deu para decidir sozinho${why ? `: ${why}` : ''}. Continua pendente de reconciliação: confira no CRM.`;
     default:
-      return `Não foi possível ler o chamado no CRM${why ? `: ${why}` : ''}. Confira no CRM.`;
+      return `Não foi possível ler o chamado no CRM${why ? `: ${why}` : ''}. Continua pendente de reconciliação: confira no CRM.`;
   }
+}
+
+/** "12/12 14:30" for the date of a candidate the CRM listed; '' when it has none. */
+export function candidateStamp(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 export const REFUSAL_TEXT: Record<string, string> = {

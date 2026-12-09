@@ -2,7 +2,6 @@ package application
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -14,37 +13,36 @@ import (
 	"github.com/omnira/omnira/internal/tool/connectors"
 )
 
-// Reconciliation by READING the CRM ("Conferir no CRM", automatic part). The uncertain results of a follow-up are settled without sending anything: the CRM's
-// timeline is read (GET, one attempt) and what it shows is compared with what OMNIRA recorded. It NEVER sends, never repeats a send, and anything it cannot
-// prove (the read failed, the shape is unknown, the list is cut, two entries fit) is left exactly as it was for a person to decide (ReconcileFollowup).
+// Reconciliation by READING the CRM ("Conferir no CRM", automatic part). The uncertain results of a follow-up are checked without sending anything: the CRM's
+// timeline is read (GET, one attempt) and what it shows is compared with what OMNIRA recorded. It NEVER sends, never repeats a send, and it NEVER confirms by
+// resemblance (owner decision): a reading only produces a VERDICT, and only PROVEN changes a state.
 //
-// What can be proven, and what cannot:
-//   - a follow-up WITH an id (some files uncertain): the entry whose id (or eventId) is that id is found, and its attachments are looked at. A file listed there
-//     with the CRM's attachment id is CONFIRMED (the CRM itself ties it to our follow-up); the match is by the generated file name, which is an inference
-//     (Match "name", shown as "provável"). A file not listed, in an entry that does list its attachments and a list that is not cut, is NOT FOUND: it goes to
-//     rejected (NOT_FOUND_IN_CRM), which only ever allows an explicit "send this file again" to the same follow-up;
-//   - a follow-up WITHOUT an id (its answer was lost): OMNIRA does not keep the text, only a fingerprint of (tenant, ticket, visibility, text, files). An entry is a
-//     candidate only if the same fingerprint recomputed from the entry's own content and isPrivate is equal to the attempt's. EXACTLY one candidate (and a list
-//     that is not cut, and no entry that could not be compared) adopts its id and confirms the attempt; none is NOT FOUND (a hint only: if the CRM rewrites the
-//     text the fingerprint never fits, so the person still confirms before sending again); two or more is AMBIGUOUS. An id already held by another attempt of the
-//     same ticket is never a candidate.
+//   - proven: an external identifier OMNIRA already holds reappears in the timeline. For a follow-up that is the id the CRM returned to us (an attempt with an
+//     id is the one whose files are read: its entry is found by that id); for a file, the attachment id the upload answer returned (a file listed under that same
+//     id, in the follow-up's entry, with no other eventId). Only then does a file become confirmed. Today an uncertain file normally holds no id (its upload
+//     answer was lost), so a file is usually only a probable match;
+//   - probable_match: an item that LOOKS like ours: a file with the same generated name in the follow-up's entry (the CRM lists an id of its own for it), or, for a
+//     follow-up WITHOUT an id, exactly one entry whose fingerprint (tenant, ticket, visibility, text, files) recomputed from the entry's own content and isPrivate
+//     equals the attempt's, within the time window. Name, size and time may indicate a match; they do not prove identity. The candidate (its id, date, size) is
+//     recorded and the attempt / file stays PENDING RECONCILIATION (uncertain): nothing is adopted, nothing is confirmed, nothing is sent. A PERSON confirms the
+//     candidate explicitly (ReconcileFollowup, decision "candidate"), or says it is not there;
+//   - not_found: nothing that fits. A hint only (if the CRM rewrites the text the fingerprint never fits): nothing changes, nothing is rejected, nothing is sent;
+//   - ambiguous: more than one fit, a fit in a list that is cut, a repeated name;
+//   - unreadable: the read failed, the shape is unknown, the list is cut or an entry could not be compared, so an absence proves nothing.
 const (
 	// the clock of the CRM and ours are not the same: an entry older than the attempt by more than this cannot be the attempt's
 	timelineClockSkew = 5 * time.Minute
-
-	// FileNotFoundInCRM is the failure code of a file whose absence was read from the CRM.
-	FileNotFoundInCRM = "NOT_FOUND_IN_CRM"
 )
 
-// ReadResult is the verdict of one reading.
-type ReadResult string
+// ReadResult is the verdict of one reading (the stored one: ticketsdomain.ReadVerdict).
+type ReadResult = ticketsdomain.ReadVerdict
 
 const (
-	ReadConfirmed  ReadResult = "confirmed"  // everything that was uncertain was found
-	ReadNotFound   ReadResult = "not_found"  // nothing that was uncertain is in the CRM
-	ReadPartial    ReadResult = "partial"    // some found, some not
-	ReadAmbiguous  ReadResult = "ambiguous"  // the CRM shows more than one fit, or a fit that is only probable
-	ReadUnreadable ReadResult = "unreadable" // the read failed or could not be interpreted: nothing was concluded
+	ReadProven        = ticketsdomain.ReadProven        // an identifier OMNIRA holds reappeared: the only verdict that changes a state
+	ReadProbableMatch = ticketsdomain.ReadProbableMatch // something that looks like ours, not proven: waits for a person
+	ReadNotFound      = ticketsdomain.ReadNotFound      // nothing that was uncertain is in the CRM (a hint)
+	ReadAmbiguous     = ticketsdomain.ReadAmbiguous     // more than one fit, or a fit in a cut list
+	ReadUnreadable    = ticketsdomain.ReadUnreadable    // the read failed or could not be interpreted: nothing was concluded
 )
 
 // Reasons (stable codes, never the provider's words).
@@ -55,17 +53,31 @@ const (
 	ReasonNotInTimeline     = "FOLLOWUP_NOT_IN_TIMELINE"
 	ReasonAttachmentsHidden = "ATTACHMENTS_NOT_LISTED"
 	ReasonSeveralCandidates = "SEVERAL_CANDIDATES"
-	ReasonIDHeldByAnother   = "ID_HELD_BY_ANOTHER_ATTEMPT"
 	ReasonContentUnverified = "CONTENT_NOT_VERIFIED_VERBATIM" // a "not found" only means "no entry with this exact text"
+	ReasonNameMatch         = "NAME_MATCH"                    // probable: only the generated file name fits
+	ReasonNameMatchNoID     = "NAME_MATCH_NO_ID"              // probable: the name fits but the CRM lists no id of its own for the file
+	ReasonContentMatch      = "CONTENT_FINGERPRINT_MATCH"     // probable: text + visibility + window fit (no id held to prove it)
+	ReasonIDNotListed       = "HELD_ATTACHMENT_ID_NOT_LISTED" // the attachment id OMNIRA holds is not in the entry
+	ReasonIDProven          = "HELD_ID_LISTED"                // proven by the identifier OMNIRA holds
 )
 
 // FileRead is the reading of one uncertain file.
 type FileRead struct {
 	FileID uuid.UUID
-	// Result: "confirmed" | "probable" (found by name, not settled) | "not_found" | "ambiguous" | "unknown"
-	Result string
-	// Match: "name" when the only evidence is the generated file name (an inference).
+	// Result is a ReadResult: proven | probable_match | not_found | ambiguous | unreadable
+	Result ReadResult
+	Reason string
+	// Match: "name" when the only evidence is the generated file name (an inference, never a proof).
 	Match string
+	// CandidateID: the CRM's attachment id of the probable match ("" when it lists none).
+	CandidateID string
+}
+
+// ReadCandidate is the CRM item that looks like the uncertain follow-up: ids, a date and a size, never the text.
+type ReadCandidate struct {
+	ID    string
+	At    *time.Time
+	Chars int
 }
 
 // ReadReport is what the reading concluded; it is returned beside the attempt's own state.
@@ -75,7 +87,9 @@ type ReadReport struct {
 	Reason     string
 	Truncated  bool
 	Candidates int
-	Files      []FileRead
+	// Candidate: set for a probable match of a follow-up without an id.
+	Candidate *ReadCandidate
+	Files     []FileRead
 }
 
 // ReconcileByReadCommand: the attempt only; what to look for is read from the attempt itself.
@@ -151,6 +165,9 @@ func (s *AddExternalTicketFollowupService) ReconcileFollowupByRead(ctx context.C
 		}
 	}
 
+	if err := s.recordReads(ctx, cmd.ActorUserID, attempt, uncertain, report); err != nil {
+		return nil, err
+	}
 	fresh, err := s.attemptOf(ctx, cmd.ConversationID, cmd.AttemptID)
 	if err != nil {
 		return nil, err
@@ -184,7 +201,39 @@ func contentVariants(content string) []string {
 	return out
 }
 
-// settleFollowupByRead: the follow-up has no id. Finds the entries that are THIS attempt's text (see the comment of the file) and decides.
+// recordReads keeps the verdict of this reading (and the candidate), so the screen still says "pending reconciliation" after a reload and so a person's
+// confirmation can only be of the very candidate that was shown. Ids, a date and sizes only.
+func (s *AddExternalTicketFollowupService) recordReads(ctx context.Context, actor uuid.UUID, a *ticketsdomain.ExternalNoteAttempt, uncertain []ticketsdomain.FollowupFile, rep *ReadReport) error {
+	var reads []ports.NewFollowupRead
+	if rep.Scope == ResolveFollowup {
+		r := ports.NewFollowupRead{Verdict: rep.Result, Reason: rep.Reason}
+		if rep.Candidate != nil && rep.Result == ReadProbableMatch {
+			chars := rep.Candidate.Chars
+			r.CandidateID, r.CandidateAt, r.CandidateChars = rep.Candidate.ID, rep.Candidate.At, &chars
+		}
+		reads = append(reads, r)
+	} else {
+		byFile := map[uuid.UUID]FileRead{}
+		for _, f := range rep.Files {
+			byFile[f.FileID] = f
+		}
+		for _, f := range uncertain {
+			fr, ok := byFile[f.ID]
+			if !ok { // the entry itself could not be read: every file shares the verdict
+				fr = FileRead{FileID: f.ID, Result: rep.Result, Reason: rep.Reason}
+			}
+			r := ports.NewFollowupRead{FileID: f.ID, Verdict: fr.Result, Reason: fr.Reason}
+			if fr.Result == ReadProbableMatch {
+				r.CandidateID = fr.CandidateID
+			}
+			reads = append(reads, r)
+		}
+	}
+	return s.files.RecordReads(ctx, a.ID, actor, reads)
+}
+
+// settleFollowupByRead: the follow-up has no id, so nothing can PROVE an entry is ours. Finds the entries that fit this attempt's fingerprint (see the comment
+// of the file); at most one PROBABLE candidate is reported, never adopted.
 func (s *AddExternalTicketFollowupService) settleFollowupByRead(ctx context.Context, tenantID uuid.UUID, a *ticketsdomain.ExternalNoteAttempt, tl *connectors.TicketTimeline, rep *ReadReport) error {
 	rep.Truncated = tl.Truncated
 	known, err := s.files.KnownFollowupIDs(ctx, a.Provider, a.ExternalTicketID)
@@ -206,7 +255,12 @@ func (s *AddExternalTicketFollowupService) settleFollowupByRead(ctx context.Cont
 		}
 	}
 
-	var candidates []string // the id each candidate would be adopted under
+	type candidate struct {
+		id    string
+		at    time.Time
+		chars int
+	}
+	var candidates []candidate
 	incomparable := tl.Skipped
 	for _, it := range tl.Items {
 		id := it.ID
@@ -232,21 +286,20 @@ func (s *AddExternalTicketFollowupService) settleFollowupByRead(ctx context.Cont
 			}
 		}
 		if matched {
-			candidates = append(candidates, id)
+			candidates = append(candidates, candidate{id: id, at: it.Date, chars: utf8.RuneCountInString(strings.TrimSpace(it.Content))})
 		}
 	}
 	rep.Candidates = len(candidates)
 
 	switch {
 	case len(candidates) == 1 && !tl.Truncated:
-		if _, err := s.files.AdoptFollowupID(ctx, a.ID, candidates[0]); err != nil {
-			if errors.Is(err, ports.ErrFollowupIDNotAdoptable) {
-				rep.Result, rep.Reason = ReadAmbiguous, ReasonIDHeldByAnother
-				return nil
-			}
-			return err
+		// the fingerprint fits exactly one entry: PROBABLE. The attempt holds no id the CRM returned, so nothing here is proof: it waits for a person.
+		c := &ReadCandidate{ID: candidates[0].id, Chars: candidates[0].chars}
+		if !candidates[0].at.IsZero() {
+			at := candidates[0].at
+			c.At = &at
 		}
-		rep.Result = ReadConfirmed
+		rep.Result, rep.Reason, rep.Candidate = ReadProbableMatch, ReasonContentMatch, c
 	case len(candidates) == 1: // one fit, but the list is cut: another identical entry may be beyond it
 		rep.Result, rep.Reason = ReadAmbiguous, ReasonTruncated
 	case len(candidates) >= 2:
@@ -261,7 +314,8 @@ func (s *AddExternalTicketFollowupService) settleFollowupByRead(ctx context.Cont
 	return nil
 }
 
-// settleFilesByRead: the follow-up has an id. Finds its entry and looks at its attachments.
+// settleFilesByRead: the follow-up has an id (the one the CRM returned to us), so its entry is found by identifier. A file is PROVEN only by the attachment id
+// OMNIRA already holds; by name it is only a PROBABLE match, and what is not there stays uncertain (nothing is rejected: that is a person's decision).
 func (s *AddExternalTicketFollowupService) settleFilesByRead(ctx context.Context, a *ticketsdomain.ExternalNoteAttempt, uncertain []ticketsdomain.FollowupFile, tl *connectors.TicketTimeline, rep *ReadReport) error {
 	rep.Truncated = tl.Truncated
 	fid := *a.FollowupID
@@ -284,61 +338,83 @@ func (s *AddExternalTicketFollowupService) settleFilesByRead(ctx context.Context
 		return nil
 	}
 	entry := entries[0]
-
-	var updates []ports.FileReadResult
-	var settledConfirmed, notFound, undecided int
-	for _, f := range uncertain {
-		var named []connectors.TimelineAttachment
-		for _, att := range entry.Attachments {
-			if att.Name == f.Name {
-				named = append(named, att)
-			}
+	// an attachment the CRM says belongs to ANOTHER follow-up is not this entry's
+	var listed []connectors.TimelineAttachment
+	for _, att := range entry.Attachments {
+		if att.EventID == "" || att.EventID == fid {
+			listed = append(listed, att)
 		}
+	}
+
+	var proven []ports.FileReadResult
+	counts := map[ReadResult]int{}
+	for _, f := range uncertain {
 		fr := FileRead{FileID: f.ID}
 		switch {
-		case len(named) > 1:
-			fr.Result = "ambiguous"
-			undecided++
-		case len(named) == 1 && named[0].ID != "" && len(named[0].ID) <= 128:
-			// the CRM itself ties a file of this name, with its own id, to OUR follow-up; the name is the only link (an inference)
-			fr.Result, fr.Match = "confirmed", "name"
-			updates = append(updates, ports.FileReadResult{FileID: f.ID, To: ticketsdomain.FileConfirmed, ExternalAttachmentID: named[0].ID})
-			settledConfirmed++
-		case len(named) == 1: // listed but with no id of its own to keep: not trusted as a confirmation
-			fr.Result, fr.Match = "probable", "name"
-			undecided++
-		case tl.Truncated:
-			fr.Result = "unknown" // the list is cut: an absence proves nothing
-			undecided++
+		case f.ExternalAttachmentID != nil && *f.ExternalAttachmentID != "":
+			// OMNIRA holds the CRM's own id for this file: the CRM listing the same id under this follow-up is PROOF
+			found := false
+			for _, att := range listed {
+				found = found || att.ID == *f.ExternalAttachmentID
+			}
+			switch {
+			case found:
+				fr.Result, fr.Reason = ReadProven, ReasonIDProven
+				proven = append(proven, ports.FileReadResult{FileID: f.ID, To: ticketsdomain.FileConfirmed, ExternalAttachmentID: *f.ExternalAttachmentID})
+			case tl.Truncated:
+				fr.Result, fr.Reason = ReadUnreadable, ReasonTruncated
+			default:
+				fr.Result, fr.Reason = ReadNotFound, ReasonIDNotListed
+			}
 		default:
-			fr.Result = "not_found"
-			updates = append(updates, ports.FileReadResult{FileID: f.ID, To: ticketsdomain.FileRejected, FailureCode: FileNotFoundInCRM})
-			notFound++
+			var named []connectors.TimelineAttachment
+			for _, att := range listed {
+				if att.Name == f.Name {
+					named = append(named, att)
+				}
+			}
+			switch {
+			case len(named) > 1:
+				fr.Result, fr.Reason = ReadAmbiguous, ReasonSeveralCandidates
+			case len(named) == 1 && named[0].ID != "" && len(named[0].ID) <= 128:
+				// a file of this name, with an id of the CRM's own, sits in OUR follow-up. The name is the only link (an inference): probable, for a person to confirm
+				fr.Result, fr.Reason, fr.Match, fr.CandidateID = ReadProbableMatch, ReasonNameMatch, "name", named[0].ID
+			case len(named) == 1: // listed but with no id of its own to keep
+				fr.Result, fr.Reason, fr.Match = ReadProbableMatch, ReasonNameMatchNoID, "name"
+			case tl.Truncated: // the list is cut: an absence proves nothing
+				fr.Result, fr.Reason = ReadUnreadable, ReasonTruncated
+			default:
+				fr.Result, fr.Reason = ReadNotFound, ReasonContentUnverified
+			}
 		}
+		counts[fr.Result]++
 		rep.Files = append(rep.Files, fr)
 	}
-	if len(updates) > 0 {
-		if _, err := s.files.ReconcileFiles(ctx, a.ID, updates); err != nil {
+	if len(proven) > 0 {
+		if _, err := s.files.ReconcileFiles(ctx, a.ID, proven); err != nil {
 			return err
 		}
 	}
+	// the overall verdict is the weakest thing left unproven (proven only when every file is)
 	switch {
-	case undecided > 0:
+	case counts[ReadProven] == len(uncertain):
+		rep.Result = ReadProven
+	case counts[ReadAmbiguous] > 0:
 		rep.Result = ReadAmbiguous
-		if tl.Truncated {
-			rep.Reason = ReasonTruncated
-		}
-	case notFound == 0:
-		rep.Result = ReadConfirmed
-	case settledConfirmed == 0:
-		rep.Result = ReadNotFound
+	case counts[ReadProbableMatch] > 0:
+		rep.Result = ReadProbableMatch
+	case counts[ReadUnreadable] > 0:
+		rep.Result = ReadUnreadable
 	default:
-		rep.Result = ReadPartial
+		rep.Result = ReadNotFound
+	}
+	if tl.Truncated && rep.Result != ReadProven {
+		rep.Reason = ReasonTruncated
 	}
 	return nil
 }
 
-// auditReadChecked: ids, counts and the verdict; never the text, a file name or what the CRM answered.
+// auditReadChecked: ids, counts, the verdict and the reason; never the text, a file name or what the CRM answered. (The CRM's own ids of a candidate are ids.)
 func (s *AddExternalTicketFollowupService) auditReadChecked(ctx context.Context, cmd ReconcileByReadCommand, a *ticketsdomain.ExternalNoteAttempt, rep *ReadReport) error {
 	return s.store(ctx, cmd.TenantID, cmd.ActorUserID, auditdomain.ActionTicketFollowupReadChecked, a.ID, func(ev *auditdomain.AuditEvent) {
 		ev.SetMetadata("conversation_id", cmd.ConversationID.String())
@@ -351,10 +427,21 @@ func (s *AddExternalTicketFollowupService) auditReadChecked(ctx context.Context,
 		if a.FollowupID != nil {
 			ev.SetMetadata("followup_id", *a.FollowupID)
 		}
+		if rep.Candidate != nil {
+			ev.SetMetadata("candidate_id", rep.Candidate.ID)
+			ev.SetMetadata("candidate_chars", rep.Candidate.Chars)
+		}
 		counts := map[string]int{}
+		var cands []string
 		for _, f := range rep.Files {
-			counts[f.Result]++
+			counts[string(f.Result)]++
+			if f.CandidateID != "" {
+				cands = append(cands, f.CandidateID)
+			}
 		}
 		ev.SetMetadata("files", counts)
+		if len(cands) > 0 {
+			ev.SetMetadata("candidate_attachment_ids", cands)
+		}
 	})
 }

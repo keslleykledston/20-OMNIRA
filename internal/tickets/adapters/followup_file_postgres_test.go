@@ -179,7 +179,7 @@ func TestFollowupFilesOfAnotherTenantAreNotSeen(t *testing.T) {
 	}
 }
 
-// Real PostgreSQL: what READING the CRM may record (adopt the id of a follow-up found there, settle uncertain files). FIXTURE CRM-free: only the store rules.
+// Real PostgreSQL: what READING the CRM may record (a verdict and a candidate; only a held id proves a file) and what a PERSON may confirm (the recorded candidate). FIXTURE CRM-free: only the store rules.
 func TestFollowupReadReconcileStoreRules(t *testing.T) {
 	f := requireStatusAttemptStack(t)
 	b := newAttemptFixture(t, f.seed, f.app)
@@ -246,53 +246,118 @@ func TestFollowupReadReconcileStoreRules(t *testing.T) {
 		if got, _ := files.KnownFollowupIDs(ctx, "k3g", "other-ticket"); len(got) != 0 {
 			t.Fatalf("another ticket's ids: %v", got)
 		}
-		// an id held by another attempt of the same ticket is never adopted
-		if _, err := files.AdoptFollowupID(ctx, lost, "fu-held"); err != ports.ErrFollowupIDNotAdoptable {
-			t.Fatalf("adopted an id another attempt holds: %v", err)
+		probable := func(file uuid.UUID, cand string) ports.NewFollowupRead {
+			return ports.NewFollowupRead{FileID: file, Verdict: domain.ReadProbableMatch, Reason: "X", CandidateID: cand}
 		}
-		// only an uncertain attempt without an id adopts: not the confirmed ones
-		if _, err := files.AdoptFollowupID(ctx, other, "fu-new"); err != ports.ErrFollowupIDNotAdoptable {
-			t.Fatalf("a confirmed attempt adopted an id: %v", err)
+		// a candidate the reading never recorded cannot be confirmed (no id is taken from the screen)
+		if _, err := files.ConfirmFollowupCandidate(ctx, lost, f.actorUserID, "fu-unseen"); err != ports.ErrFollowupIDNotAdoptable {
+			t.Fatalf("confirmed a candidate that was never recorded: %v", err)
 		}
-		a, err := files.AdoptFollowupID(ctx, lost, "fu-found")
-		if err != nil || a.State != domain.AttemptConfirmedSuccess || a.FollowupID == nil || *a.FollowupID != "fu-found" || a.FailureCode == nil || *a.FailureCode != "RECONCILED_BY_READ" {
-			t.Fatalf("adopt: %+v %v", a, err)
+		// an id held by another attempt of the same ticket is never confirmed, even if it was the candidate
+		if err := files.RecordReads(ctx, lost, f.actorUserID, []ports.NewFollowupRead{probable(uuid.Nil, "fu-held")}); err != nil {
+			t.Fatal(err)
 		}
-		if _, err := files.AdoptFollowupID(ctx, lost, "fu-again"); err != ports.ErrFollowupIDNotAdoptable {
-			t.Fatalf("adopted twice: %v", err)
+		if _, err := files.ConfirmFollowupCandidate(ctx, lost, f.actorUserID, "fu-held"); err != ports.ErrFollowupIDNotAdoptable {
+			t.Fatalf("confirmed an id another attempt holds: %v", err)
+		}
+		// only an uncertain attempt without an id confirms: not the confirmed ones
+		if err := files.RecordReads(ctx, other, f.actorUserID, []ports.NewFollowupRead{probable(uuid.Nil, "fu-new")}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := files.ConfirmFollowupCandidate(ctx, other, f.actorUserID, "fu-new"); err != ports.ErrFollowupIDNotAdoptable {
+			t.Fatalf("a confirmed attempt took an id: %v", err)
+		}
+		// a newer reading REPLACES the candidate (one row per follow-up): the old one cannot be confirmed any more
+		if err := files.RecordReads(ctx, lost, f.actorUserID, []ports.NewFollowupRead{probable(uuid.Nil, "fu-found")}); err != nil {
+			t.Fatal(err)
+		}
+		if reads, _ := files.ListReads(ctx, lost); len(reads) != 1 || reads[0].CandidateID != "fu-found" || reads[0].FileID != nil || reads[0].ConfirmedAt != nil {
+			t.Fatalf("reads = %+v", reads)
+		}
+		if _, err := files.ConfirmFollowupCandidate(ctx, lost, f.actorUserID, "fu-held"); err != ports.ErrFollowupIDNotAdoptable {
+			t.Fatalf("confirmed a candidate that was replaced: %v", err)
+		}
+		a, err := files.ConfirmFollowupCandidate(ctx, lost, f.actorUserID, "fu-found")
+		if err != nil || a.State != domain.AttemptConfirmedSuccess || a.FollowupID == nil || *a.FollowupID != "fu-found" || a.FailureCode == nil || *a.FailureCode != "MANUAL_CANDIDATE" ||
+			a.ManualResolution == nil || *a.ManualResolution != domain.ResolutionExists || a.ResolvedByUserID == nil || *a.ResolvedByUserID != f.actorUserID || a.ResolvedAt == nil {
+			t.Fatalf("confirm: %+v %v", a, err)
+		}
+		if reads, _ := files.ListReads(ctx, lost); len(reads) != 1 || reads[0].ConfirmedBy == nil || *reads[0].ConfirmedBy != f.actorUserID || reads[0].ConfirmedAt == nil {
+			t.Fatalf("the confirmation (who, when) is not on the read row: %+v", reads)
+		}
+		if _, err := files.ConfirmFollowupCandidate(ctx, lost, f.actorUserID, "fu-found"); err != ports.ErrFollowupIDNotAdoptable {
+			t.Fatalf("confirmed twice: %v", err)
+		}
+
+		// files: a file with NO held id cannot be proven by a read, and the read never rejects
+		if _, err := files.ReconcileFiles(ctx, uncertainFiles, []ports.FileReadResult{{FileID: fileIDs[0], To: domain.FileConfirmed}}); err == nil {
+			t.Fatal("a file was confirmed with no attachment id")
+		}
+		for _, to := range []domain.FileState{domain.FileNotAssociated, domain.FileRejected} {
+			if _, err := files.ReconcileFiles(ctx, uncertainFiles, []ports.FileReadResult{{FileID: fileIDs[0], To: to, ExternalAttachmentID: "att-9"}}); err == nil {
+				t.Fatalf("a read set a state (%s) it cannot prove", to)
+			}
+		}
+		if n, err := files.ReconcileFiles(ctx, uncertainFiles, []ports.FileReadResult{{FileID: fileIDs[0], To: domain.FileConfirmed, ExternalAttachmentID: "att-9"}}); err != nil || n != 0 {
+			t.Fatalf("an id the file never held proved it: %d %v", n, err)
+		}
+		// file 0 holds the CRM's id (kept from an answer); the CRM listing THAT id is proof, any other id is not
+		if _, err := files.BeginSend(ctx, uncertainFiles, fileIDs[:1], []domain.FileState{domain.FileUncertain}); err != nil {
+			t.Fatal(err)
+		}
+		if err := files.Settle(ctx, fileIDs[0], domain.FileUncertain, "TRANSPORT_ERROR", "att-held"); err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := files.ReconcileFiles(ctx, uncertainFiles, []ports.FileReadResult{{FileID: fileIDs[0], To: domain.FileConfirmed, ExternalAttachmentID: "att-other"}}); n != 0 {
+			t.Fatal("another id proved the file")
+		}
+		if n, err := files.ReconcileFiles(ctx, uncertainFiles, []ports.FileReadResult{{FileID: fileIDs[0], To: domain.FileConfirmed, ExternalAttachmentID: "att-held"}}); err != nil || n != 1 {
+			t.Fatalf("reconcile: %d %v", n, err)
+		}
+		list, _ := files.List(ctx, uncertainFiles)
+		if list[0].State != domain.FileConfirmed || list[0].ExternalAttachmentID == nil || *list[0].ExternalAttachmentID != "att-held" || list[0].ManualResolution != nil || list[1].State != domain.FileUncertain {
+			t.Fatalf("files = %+v", list)
+		}
+		// only an uncertain file moves: a second read moves nothing
+		if n, err := files.ReconcileFiles(ctx, uncertainFiles, []ports.FileReadResult{{FileID: fileIDs[0], To: domain.FileConfirmed, ExternalAttachmentID: "att-held"}}); err != nil || n != 0 {
+			t.Fatalf("a settled file moved again: %d %v", n, err)
+		}
+
+		// file 1: a person confirms the candidate the reading recorded, and only that one
+		if n, _ := files.ConfirmFileCandidates(ctx, uncertainFiles, f.actorUserID, map[uuid.UUID]string{fileIDs[1]: "att-9"}); n != 0 {
+			t.Fatal("a candidate that was never recorded was confirmed")
+		}
+		if err := files.RecordReads(ctx, uncertainFiles, f.actorUserID, []ports.NewFollowupRead{probable(fileIDs[1], "att-9")}); err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := files.ConfirmFileCandidates(ctx, uncertainFiles, f.actorUserID, map[uuid.UUID]string{fileIDs[1]: "att-other"}); n != 0 {
+			t.Fatal("another candidate was confirmed")
+		}
+		if n, err := files.ConfirmFileCandidates(ctx, uncertainFiles, f.actorUserID, map[uuid.UUID]string{fileIDs[1]: "att-9"}); err != nil || n != 1 {
+			t.Fatalf("confirm file: %d %v", n, err)
+		}
+		list, _ = files.List(ctx, uncertainFiles)
+		if x := list[1]; x.State != domain.FileConfirmed || x.ExternalAttachmentID == nil || *x.ExternalAttachmentID != "att-9" || x.ManualResolution == nil || *x.ManualResolution != domain.ResolutionExists ||
+			x.ResolvedByUserID == nil || *x.ResolvedByUserID != f.actorUserID || x.ResolvedAt == nil {
+			t.Fatalf("file = %+v", x)
+		}
+		if n, _ := files.ConfirmFileCandidates(ctx, uncertainFiles, f.actorUserID, map[uuid.UUID]string{fileIDs[1]: "att-9"}); n != 0 {
+			t.Fatal("a confirmed file moved again")
+		}
+		reads, _ := files.ListReads(ctx, uncertainFiles)
+		if len(reads) != 1 || reads[0].FileID == nil || *reads[0].FileID != fileIDs[1] || reads[0].ConfirmedBy == nil || *reads[0].ConfirmedBy != f.actorUserID {
+			t.Fatalf("reads = %+v", reads)
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 
+	// a candidate only goes with a probable match (or a proven one): the data layer says so too
 	if err := f.withSystemSession(t, func(ctx context.Context) error {
-		// confirmed needs the CRM's own id; a read cannot make a file uncertain/pending/not_associated
-		if _, err := files.ReconcileFiles(ctx, uncertainFiles, []ports.FileReadResult{{FileID: fileIDs[0], To: domain.FileConfirmed}}); err == nil {
-			t.Fatal("a file was confirmed with no attachment id")
-		}
-		if _, err := files.ReconcileFiles(ctx, uncertainFiles, []ports.FileReadResult{{FileID: fileIDs[0], To: domain.FileNotAssociated}}); err == nil {
-			t.Fatal("a read set a state it cannot prove")
-		}
-		n, err := files.ReconcileFiles(ctx, uncertainFiles, []ports.FileReadResult{
-			{FileID: fileIDs[0], To: domain.FileConfirmed, ExternalAttachmentID: "att-9"},
-			{FileID: fileIDs[1], To: domain.FileRejected, FailureCode: "NOT_FOUND_IN_CRM"},
-		})
-		if err != nil || n != 2 {
-			t.Fatalf("reconcile: %d %v", n, err)
-		}
-		list, _ := files.List(ctx, uncertainFiles)
-		if list[0].State != domain.FileConfirmed || list[0].ExternalAttachmentID == nil || *list[0].ExternalAttachmentID != "att-9" || list[0].ManualResolution != nil ||
-			list[1].State != domain.FileRejected || list[1].FailureCode == nil || *list[1].FailureCode != "NOT_FOUND_IN_CRM" {
-			t.Fatalf("files = %+v", list)
-		}
-		// only an uncertain file moves: a second read moves nothing
-		if n, err := files.ReconcileFiles(ctx, uncertainFiles, []ports.FileReadResult{{FileID: fileIDs[0], To: domain.FileRejected, FailureCode: "X"}}); err != nil || n != 0 {
-			t.Fatalf("a settled file moved again: %d %v", n, err)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+		return files.RecordReads(ctx, uncertainFiles, f.actorUserID, []ports.NewFollowupRead{{FileID: fileIDs[0], Verdict: domain.ReadNotFound, Reason: "X", CandidateID: "att-1"}})
+	}); err == nil {
+		t.Fatal("a not_found reading carried a candidate")
 	}
 
 	// tenant B: sees no ids of A and cannot adopt or settle anything of A's
@@ -300,11 +365,14 @@ func TestFollowupReadReconcileStoreRules(t *testing.T) {
 		if got, _ := files.KnownFollowupIDs(ctx, "k3g", "28182"); len(got) != 0 {
 			t.Fatalf("B sees A's follow-up ids: %v", got)
 		}
-		if _, err := files.AdoptFollowupID(ctx, lost, "fu-b"); err != ports.ErrFollowupIDNotAdoptable {
-			t.Fatalf("B adopted into A's attempt: %v", err)
+		if _, err := files.ConfirmFollowupCandidate(ctx, lost, b.actorUserID, "fu-found"); err != ports.ErrFollowupIDNotAdoptable {
+			t.Fatalf("B confirmed into A's attempt: %v", err)
 		}
-		if n, _ := files.ReconcileFiles(ctx, uncertainFiles, []ports.FileReadResult{{FileID: fileIDs[0], To: domain.FileRejected, FailureCode: "X"}}); n != 0 {
+		if n, _ := files.ConfirmFileCandidates(ctx, uncertainFiles, b.actorUserID, map[uuid.UUID]string{fileIDs[1]: "att-9"}); n != 0 {
 			t.Fatal("B moved A's files")
+		}
+		if reads, _ := files.ListReads(ctx, uncertainFiles); len(reads) != 0 {
+			t.Fatalf("B sees A's readings: %+v", reads)
 		}
 		return nil
 	}); err != nil {
