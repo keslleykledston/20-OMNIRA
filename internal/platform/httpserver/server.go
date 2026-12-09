@@ -55,6 +55,7 @@ import (
 	presenceadapters "github.com/omnira/omnira/internal/presence/adapters"
 	presenceapplication "github.com/omnira/omnira/internal/presence/application"
 	quickrepliesadapters "github.com/omnira/omnira/internal/quickreplies/adapters"
+	retentionadapters "github.com/omnira/omnira/internal/retention/adapters"
 	routingadapters "github.com/omnira/omnira/internal/routing/adapters"
 	routingapplication "github.com/omnira/omnira/internal/routing/application"
 	sectorsadapters "github.com/omnira/omnira/internal/sectors/adapters"
@@ -1333,6 +1334,21 @@ func (s *Server) RegisterGroupAIHandlers(dbPool *pgxpool.Pool, h *groupaiadapter
 // RegisterCopilotHandlers exposes the agent's private assistant (OMNIRA Copilot). Authorization is ai.assist plus a conversation the person can see,
 // checked by the handler on top of the tenant session and RLS; the routes are deliberately NOT delegable.
 func (s *Server) RegisterCopilotHandlers(dbPool *pgxpool.Pool, h *copilotadapters.Handler) {
+	if s.authenticator == nil {
+		return
+	}
+	authnMiddleware := authn.WebMiddleware(s.authenticator, s.sessionStore)
+	authzSvc := tenancyapplication.NewAuthorizationService(
+		tenancyadapters.NewPostgresMembershipRepository(dbPool),
+		tenancyadapters.NewPostgresTenantRepository(dbPool),
+	)
+	tenantSession := tenancyadapters.AuthorizationMiddleware(dbPool, authzSvc)
+	h.Routes(s.mux, func(fn http.HandlerFunc) http.Handler { return authnMiddleware(tenantSession(fn)) })
+}
+
+// RegisterRetentionHandlers exposes the per-tenant retention policy, its simulation, legal holds and the erasure of the assistant's derived memory. Gated on
+// tenant.manage inside the handler; not delegable.
+func (s *Server) RegisterRetentionHandlers(dbPool *pgxpool.Pool, h *retentionadapters.Handler) {
 	if s.authenticator == nil {
 		return
 	}

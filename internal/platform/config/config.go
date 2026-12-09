@@ -197,6 +197,9 @@ type Config struct {
 	// the panel says so and the rest of the panel keeps working. CopilotModel (OMNIRA_AI_MODEL_COPILOT_CHAT) overrides AIModel for it and
 	// CopilotTimeoutSeconds (OMNIRA_COPILOT_TIMEOUT_SECONDS, default 45) bounds ONE model call of the tool loop.
 	CopilotWorkspaceEnabled bool
+	// RetentionExecuteEnabled (OMNIRA_RETENTION_EXECUTE_ENABLED, default false): the server's own switch for ERASING derived data under the retention policy. Even on, a
+	// tenant must enable enforcement and an administrator must confirm each erasure. Never turned on by default or by a tenant.
+	RetentionExecuteEnabled bool
 	CopilotModel            string
 	CopilotTimeoutSeconds   int
 
@@ -369,6 +372,7 @@ func Load() *Config {
 		AITimeoutSeconds:        getEnvInt("OMNIRA_AI_TIMEOUT_SECONDS", 15),
 		AIRequireBudget:         strings.ToLower(strings.TrimSpace(os.Getenv("OMNIRA_AI_REQUIRE_BUDGET"))) != "false",
 		CopilotWorkspaceEnabled: getEnv("OMNIRA_COPILOT_WORKSPACE_ENABLED", "false") == "true",
+		RetentionExecuteEnabled: getEnv("OMNIRA_RETENTION_EXECUTE_ENABLED", "false") == "true",
 		CopilotModel:            strings.TrimSpace(os.Getenv("OMNIRA_AI_MODEL_COPILOT_CHAT")),
 		CopilotTimeoutSeconds:   getEnvInt("OMNIRA_COPILOT_TIMEOUT_SECONDS", 45),
 	}

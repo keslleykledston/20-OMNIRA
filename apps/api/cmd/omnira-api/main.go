@@ -57,6 +57,8 @@ import (
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 	"github.com/omnira/omnira/internal/platform/httpserver"
 	"github.com/omnira/omnira/internal/platformrelease/updatemgr"
+	retentionadapters "github.com/omnira/omnira/internal/retention/adapters"
+	retentionapp "github.com/omnira/omnira/internal/retention/application"
 	servicectxadapters "github.com/omnira/omnira/internal/servicectx/adapters"
 	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
 	ticketsadapters "github.com/omnira/omnira/internal/tickets/adapters"
@@ -767,6 +769,12 @@ func main() {
 			}
 			copilotSvc = copilotSvc.WithExecutor(copilotadapters.NewExecutor(dbPool, ticketsadapters.NewLocalTicketStore(dbPool), externalTicketService, updateExternalTicketStatusService, followupExec))
 			srv.RegisterCopilotHandlers(dbPool, copilotadapters.NewHandler(dbPool, copilotSvc, auditadapters.NewPostgresAuditEventRepository(dbPool)))
+		}
+		// Retention policy: configuration, simulation, legal holds, and the erasure of the assistant's derived memory (off unless the server switch is on).
+		{
+			auditRepo := auditadapters.NewPostgresAuditEventRepository(dbPool)
+			retentionSvc := retentionapp.NewService(retentionadapters.NewStore(dbPool), retentionadapters.NewAuditor(auditRepo), cfg.RetentionExecuteEnabled)
+			srv.RegisterRetentionHandlers(dbPool, retentionadapters.NewHandler(dbPool, retentionSvc, auditRepo))
 		}
 	}
 

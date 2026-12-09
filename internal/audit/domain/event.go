@@ -141,6 +141,14 @@ const (
 	ActionCopilotProposalCancel  AuditAction = "copilot.proposal_cancel"
 	ActionCopilotProposalEdit    AuditAction = "copilot.proposal_edit"
 
+	// Retention policy (OMNIRA Copilot homologation): administration of how long each kind of data is kept. Counts and ids only, never content or a hold's reason.
+	ActionRetentionPolicyUpdated    AuditAction = "retention.policy_updated"
+	ActionRetentionSimulated        AuditAction = "retention.simulated"
+	ActionRetentionExecuted         AuditAction = "retention.executed"
+	ActionRetentionExecutionRefused AuditAction = "retention.execution_refused"
+	ActionRetentionHoldCreated      AuditAction = "retention.hold_created"
+	ActionRetentionHoldReleased     AuditAction = "retention.hold_released"
+
 	// ADR-0048 (Headless): administration of external applications. Never carries a secret or a token.
 	ActionExternalAppCreated           AuditAction = "external_app.created"
 	ActionExternalAppUpdated           AuditAction = "external_app.updated"
