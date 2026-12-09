@@ -2,7 +2,10 @@ package adapters_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -19,9 +22,11 @@ import (
 	copilotadapters "github.com/omnira/omnira/internal/copilot/adapters"
 	copilotapp "github.com/omnira/omnira/internal/copilot/application"
 	mediaadapters "github.com/omnira/omnira/internal/media/adapters"
+	mediaports "github.com/omnira/omnira/internal/media/ports"
 	"github.com/omnira/omnira/internal/platform/authn"
 	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
 	tenancyapplication "github.com/omnira/omnira/internal/tenancy/application"
+	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 	ticketsadapters "github.com/omnira/omnira/internal/tickets/adapters"
 	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
 )
@@ -355,4 +360,111 @@ func TestDelegatedCopilotConfirmationIsRevalidatedLiveAndNeverDuplicates(t *test
 	if m["hub_id"] != w.hub.String() || m["grant_id"] != g.String() {
 		t.Fatalf("a confirmed action must be audited with the hub and the grant: %v", m)
 	}
+}
+
+// CP.04 — Backend.MediaContent on real PostgreSQL and a real file store: what the assistant may show to a model, and every reason it refuses.
+func TestCopilotMediaContentAuthorizationAndRefusalsOnRealPostgres(t *testing.T) {
+	w := newWorld(t)
+	tenancyadapters.EnableDelegatedServing(true)
+	t.Cleanup(func() { tenancyadapters.EnableDelegatedServing(false) })
+	store, err := mediaadapters.NewFileStore(t.TempDir())
+	w.must(err)
+	backend := copilotadapters.NewBackend(w.app, nil).WithMediaReader(mediaadapters.NewReader(w.app, store))
+
+	conv, other := w.conv["A"], w.conv["A2"]
+	png := append([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), make([]byte, 64)...)
+	sum := func(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+	// seed plants a message of `inConv` with a media row and (when status is clean) its file in the cleared area
+	seed := func(inConv uuid.UUID, status, mime string, data []byte, recordedSize int64) uuid.UUID {
+		msg, mid := uuid.New(), uuid.New()
+		w.exec(`INSERT INTO messages (id, tenant_id, conversation_id, direction, message_type, body, status) VALUES ($1,$2,$3,'inbound','image','', 'received')`, msg, w.tenant["A"], inConv)
+		w.exec(`DELETE FROM message_media WHERE message_id = $1`, msg) // the ingestion trigger may have queued a pending row
+		w.exec(`INSERT INTO message_media (id, tenant_id, message_id, status, kind, mime, size_bytes, sha256) VALUES ($1,$2,$3,$4,'image',$5,$6,$7)`,
+			mid, w.tenant["A"], msg, status, mime, recordedSize, sum(data))
+		if status == "clean" {
+			work := mediaports.Work{ID: mid, TenantID: w.tenant["A"], MessageID: msg}
+			w.must(store.PutQuarantine(work, data))
+			w.must(store.Promote(work))
+		}
+		return msg
+	}
+	member := w.tenantMember("A", "tenant_agent", "active")
+	env := func(user uuid.UUID, c uuid.UUID) copilotapp.Env {
+		return copilotapp.Env{TenantID: w.tenant["A"], UserID: user, ConversationID: c}
+	}
+	reason := func(err error) string {
+		var r *copilotapp.MediaRefusal
+		if errors.As(err, &r) {
+			return r.Reason
+		}
+		if err == nil {
+			return "ok"
+		}
+		return "error: " + err.Error()
+	}
+	get := func(user uuid.UUID, c uuid.UUID, msg uuid.UUID, max int64) (*copilotapp.MediaBlob, string) {
+		blob, err := backend.MediaContent(w.ctx, env(user, c), msg, max)
+		return blob, reason(err)
+	}
+
+	good := seed(conv, "clean", "image/png", png, int64(len(png)))
+	if blob, r := get(member, conv, good, 1<<20); r != "ok" || blob.Kind != "image" || blob.MIME != "image/png" || len(blob.Data) != len(png) {
+		t.Fatalf("a cleared image of this conversation must be handed over: %s %+v", r, blob)
+	}
+	cases := []struct {
+		name string
+		msg  uuid.UUID
+		conv uuid.UUID
+		max  int64
+		want string
+	}{
+		{"a message of ANOTHER conversation", seed(other, "clean", "image/png", png, int64(len(png))), conv, 1 << 20, "not_found"},
+		{"quarantined", seed(conv, "quarantined", "image/png", png, int64(len(png))), conv, 1 << 20, "not_clean"},
+		{"infected", seed(conv, "infected", "image/png", png, int64(len(png))), conv, 1 << 20, "not_clean"},
+		{"pending", seed(conv, "pending", "image/png", png, int64(len(png))), conv, 1 << 20, "not_clean"},
+		{"a type the product never shows", seed(conv, "clean", "application/zip", []byte("PK\x03\x04zip"), 7), conv, 1 << 20, "unsupported_type"},
+		{"recorded size above the answer's ceiling", good, conv, 16, "too_large"},
+		{"bytes that are not what was recorded (html as png)", seed(conv, "clean", "image/png", []byte("<html><script>x</script></html>"), 31), conv, 1 << 20, "type_mismatch"},
+		{"size recorded differently from the file", seed(conv, "clean", "image/png", png, int64(len(png))+5), conv, 1 << 20, "integrity_mismatch"},
+		{"a message that does not exist", uuid.New(), conv, 1 << 20, "not_found"},
+	}
+	for _, c := range cases {
+		if blob, r := get(member, c.conv, c.msg, c.max); r != c.want || blob != nil {
+			t.Errorf("%s: got %q (blob=%v), want refusal %q", c.name, r, blob != nil, c.want)
+		}
+	}
+	// a purged file (retention) is a refusal, not an error
+	purged := seed(conv, "clean", "image/png", png, int64(len(png)))
+	w.exec(`UPDATE message_media SET file_purged_at = now() WHERE message_id = $1`, purged)
+	if _, r := get(member, conv, purged, 1<<20); r != "purged" {
+		t.Errorf("a purged file: %q", r)
+	}
+	// another tenant's member can never read it, even naming the ids
+	strangerB := w.tenantMember("B", "tenant_agent", "active")
+	if _, r := get(strangerB, conv, good, 1<<20); r == "ok" {
+		t.Error("a member of another tenant must never get the file")
+	}
+
+	t.Run("a Hub agent needs media.read as well as copilot.use", func(t *testing.T) {
+		agent := w.hubAgent("media-agent")
+		g := w.grant(agent, "A")
+		keys := []string{"conversation.read", "copilot.use"}
+		w.ceiling("A", "conversation.read", "copilot.use", "media.read")
+		w.grantKeys(g, keys...)
+		// the delegated context travels in the request's TenantContext, exactly as the Copilot handler receives it
+		tc, err := tenancydomain.NewHubServeTenantContext(w.tenant["A"], agent, w.hub, w.contract["A"], g, keys, "")
+		w.must(err)
+		ctx := tenancydomain.WithTenantContext(w.ctx, tc)
+		if _, err := backend.MediaContent(ctx, env(agent, conv), good, 1<<20); reason(err) != "not_permitted" {
+			t.Fatalf("copilot.use alone must not open a file: %s", reason(err))
+		}
+		w.grantKeys(g, "conversation.read", "copilot.use", "media.read")
+		if blob, err := backend.MediaContent(ctx, env(agent, conv), good, 1<<20); err != nil || blob == nil {
+			t.Fatalf("with media.read the delegate gets the file of the conversation it can see: %v", err)
+		}
+		w.grantKeys(g) // revoked keys: nothing
+		if _, err := backend.MediaContent(ctx, env(agent, conv), good, 1<<20); err == nil {
+			t.Fatal("a delegate without keys must get nothing")
+		}
+	})
 }

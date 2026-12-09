@@ -19,6 +19,8 @@ var systemRolePermissions = map[string][]string{
 	"tenant_admin": {
 		"account.manage", "account.read", "agent.manage", "agent.read", "audit.read", "channel.manage", "community.manage", "community.read", "contact.classify", "conversation.claim", "conversation.manage", "conversation.read_all_queues", "conversation.read_internal", "conversation.takeover_external",
 		"dashboard.read", "group.ai.manage", "group.ai.read", "group.import", "group.manage", "group.memory.erase", "group.read", "identity.manage", "integration.manage", "integration.read", "membership.manage", "membership.read", "routing.override", "ticket.create", "ticket.read", "ticket.reconcile", "ticket.update", "tenant.manage", "tenant.read", "topic.manage", "topic.read",
+		// OMNIRA Copilot (migration 000238): granted by default to every role that can already attend (conversation.claim); an administrator may take it away from a role.
+		"copilot.use",
 		// Flow Builder (ADR-0019, migration 000083). Editing and publishing are separate keys on purpose.
 		"flow.archive", "flow.create", "flow.edit", "flow.publish", "flow.test", "flow.view", "flow_run.view", "flow_template.install", "flow_template.view",
 		// Service Context & Operations (ADR-0049, migration 000150): administrators hold every service key.
@@ -26,6 +28,7 @@ var systemRolePermissions = map[string][]string{
 	},
 	"tenant_supervisor": {
 		"account.manage", "account.read", "agent.manage", "agent.read", "audit.read", "community.manage", "community.read", "contact.classify", "conversation.claim", "conversation.manage", "conversation.read_all_queues", "conversation.read_internal", "conversation.takeover_external", "dashboard.read", "group.ai.manage", "group.ai.read", "group.import", "group.manage", "group.memory.erase", "group.read", "integration.read", "membership.read", "ticket.create", "ticket.read", "ticket.reconcile", "ticket.update", "tenant.read", "topic.manage", "topic.read",
+		"copilot.use", // migration 000238, as for tenant_admin
 		// Flow Builder (ADR-0019): may look and simulate, never edit or publish.
 		"flow.test", "flow.view", "flow_run.view", "flow_template.view",
 		// Service Context & Operations (ADR-0049): supervisors hold every service key (they assign work and may ask the ERP for a service order).
@@ -43,8 +46,8 @@ var systemRolePermissions = map[string][]string{
 	// tenant_agent — it is a support/admin operational-visibility
 	// capability, not an operating-agent one.
 	// ADR-0049: an attendant reads, opens, classifies, closes and links ERP records, but does not assign work to others nor ask the ERP to create anything.
-	// ADR-0061 (Comunidades): community.read; ADR-0062 (migration 000214, grupos no núcleo): group.read — never group.manage.
-	"tenant_agent": {"account.read", "community.read", "contact.classify", "conversation.claim", "group.read", "service.close", "service.create", "service.link_external", "service.read", "service.update", "tenant.read", "ticket.create", "ticket.update", "topic.manage", "topic.read"},
+	// ADR-0061 (Comunidades): community.read; ADR-0062 (migration 000214, grupos no núcleo): group.read — never group.manage. Copilot (migration 000238): copilot.use, as every role that attends.
+	"tenant_agent": {"account.read", "community.read", "contact.classify", "conversation.claim", "copilot.use", "group.read", "service.close", "service.create", "service.link_external", "service.read", "service.update", "tenant.read", "ticket.create", "ticket.update", "topic.manage", "topic.read"},
 	"hub_admin":    {"hub.manage", "hub.read"},
 }
 
