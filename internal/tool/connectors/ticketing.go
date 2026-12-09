@@ -226,6 +226,20 @@ type TicketLister interface {
 	ListTickets(ctx context.Context, filter TicketListFilter) (*TicketPage, error)
 }
 
+// TicketNoter is an OPTIONAL capability of a TicketingConnector (checked with a type assertion; a provider without it offers no "add a note to the
+// ticket"). One call = one write attempt, never retried: the provider documents no idempotency for it, so a result that cannot be told (timeout,
+// transport error after sending, 5xx, 429, an unreadable 2xx) comes back as TicketingWriteOutcomeUnknown and the caller must have a person check the
+// ticket before sending again.
+type TicketNoter interface {
+	AddTicketNote(ctx context.Context, externalTicketID string, content string, private bool) (*TicketNoteResult, error)
+}
+
+// TicketNoteResult is what the provider confirmed: the id of the follow-up it created on the ticket.
+type TicketNoteResult struct {
+	ExternalTicketID string
+	FollowupID       string
+}
+
 // TicketListFilter: CustomerExternalID is the provider's customer id (K3G companyId), already validated by the caller against the company the
 // conversation is linked to. OpenOnly asks for tickets the provider considers open; which codes those are is the adapter's knowledge.
 type TicketListFilter struct {

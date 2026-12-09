@@ -697,6 +697,16 @@ func main() {
 			return err
 		})
 		crmHandler.SetUpdateExternalTicketStatusService(updateExternalTicketStatusService)
+
+		// A note on the CRM ticket of the conversation (ticket.update, like the status): one attempt record, one request, never repeated; uncertain results ask the person to check the CRM.
+		crmHandler.SetAddTicketNoteService(ticketsapplication.NewAddExternalTicketNoteService(
+			channeladapters.NewPostgresPermissionChecker(dbPool),
+			ticketsadapters.NewConversationAuthorizer(dbPool),
+			ticketsadapters.NewNoteAttemptStore(dbPool),
+			ticketsadapters.NewLocalTicketStore(dbPool),
+			ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet),
+			auditadapters.NewPostgresAuditEventRepository(dbPool),
+		))
 	}
 
 	errChan := make(chan error, 1)

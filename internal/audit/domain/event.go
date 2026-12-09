@@ -152,6 +152,9 @@ const (
 	// ActionTicketCreateAttemptReconciled: a person with ticket.reconcile recorded what a stuck ERP create attempt really became (the
 	// external ticket exists, or it was not created). Metadata: resolution, from_state, verified, provider/external id; never a note text.
 	ActionTicketCreateAttemptReconciled AuditAction = "ticket.create_attempt_reconciled"
+	// ActionTicketNoteSubmitted: a person (or a Hub agent) sent a note to the CRM ticket of a conversation. Written BEFORE the request leaves (no audit, no send).
+	// Metadata: local_ticket_id, provider, external_ticket_id, content_chars, private; NEVER the text. The outcome lives on the attempt (the resource id).
+	ActionTicketNoteSubmitted AuditAction = "ticket.note_submitted"
 )
 
 // AuditOutcome — resultado da operação.
@@ -189,6 +192,7 @@ const (
 	ResourceExternalApp         ResourceType = "external_app"
 	ResourceChannelParticipant  ResourceType = "channel_participant"
 	ResourceTicketCreateAttempt ResourceType = "ticket_external_create_attempt"
+	ResourceTicketNoteAttempt   ResourceType = "ticket_external_note_attempt"
 	ResourceQuickReply          ResourceType = "quick_reply"
 )
 

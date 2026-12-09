@@ -14,6 +14,7 @@ import {
   type ExternalTicketProblem,
 } from '../lib/tickets';
 import { Button, ConfirmDialog } from './primitives';
+import { TicketNoteBox } from './TicketNoteBox';
 
 interface Company {
   id: string;
@@ -926,6 +927,11 @@ export function TicketPanel({ conversationId, crmContactId, conversationUnassign
                   </>
                 ) : null}
               </div>
+            )}
+
+            {/* A note on the CRM ticket: the same key as the status (ticket.update), so a Hub agent sees it only with that key in the grant. */}
+            {hasLinkedIdentity && (!delegated || canChangeStatus) && (
+              <TicketNoteBox key={conversationId} conversationId={conversationId} externalTicketId={linkedTicket.external_ticket_id} target={target} />
             )}
 
             {/* PRODUCT.6-O1RF: refresh is a read-only provider operation —
