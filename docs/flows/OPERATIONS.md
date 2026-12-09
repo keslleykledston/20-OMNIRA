@@ -19,6 +19,12 @@ Garantias: o bot só fala se `automation_mode='bot'` **e** a conversa não tem r
 |---|---|---|
 | `OMNIRA_FLOWS_ENABLED` | `false` | API de controle, gate do ingest, consumidor, sweeper e métricas |
 | `OMNIRA_FLOWS_AI_ENABLED` | `false` | nós de IA chamam o modelo da plataforma (exige também `OMNIRA_AI_ENABLED` + `OMNIRA_AI_MODEL` + `OMNIRA_AI_API_KEY`); desligada, os nós seguem a porta `error` |
+| `OMNIRA_FLOWS_HTTP_ENABLED` | `false` | nó HTTP chama os destinos que o admin da empresa cadastrou; desligada, o nó segue a porta `error` |
+| `OMNIRA_FLOWS_HTTP_PRIVATE_ALLOW` | vazio | **só o operador da plataforma**: `<uuid da empresa>=<cidr>` (vírgula/`;`/espaço) abre uma faixa privada (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7; no máximo /16 v4 ou /48 v6) para aquela empresa. Loopback, link-local, metadados de nuvem, multicast e as faixas de transição IPv6 nunca abrem; valor inválido = nada é aberto |
+| `OMNIRA_FLOWS_HTTP_PER_MINUTE` | `60` | chamadas HTTP por empresa por minuto (todos os fluxos juntos; excedente = porta `error`/`rate_limited`) |
+
+Limites fixos do nó HTTP (código, `internal/flows/domain/http.go`): timeout padrão 5 s (máximo 15 s; conexão no máximo 5 s), resposta até 256 KiB,
+10 chamadas por execução de fluxo, portas 80/443/8080/8443, sem redirecionamento, sem proxy, endereço checado na conexão (anti-rebinding).
 
 ## Permissões (tabela `permissions`/`role_permissions`)
 | Chave | tenant_admin | tenant_supervisor | tenant_agent |

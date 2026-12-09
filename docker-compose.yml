@@ -105,6 +105,12 @@ x-omnira-runtime: &omnira-runtime
   OMNIRA_CRM_PRIVATE_ALLOW: ${OMNIRA_CRM_PRIVATE_ALLOW-}
   # Flow AI nodes (classify/extract/summarize) also need OMNIRA_AI_ENABLED + a model; off by default (nodes take their error port).
   OMNIRA_FLOWS_AI_ENABLED: ${OMNIRA_FLOWS_AI_ENABLED-false}
+  # Flow Builder HTTP node (ADR-0019 addendum): off by default (the node takes its error port). Private ranges stay blocked unless the
+  # OPERATOR lists "<tenant uuid>=<cidr>" in OMNIRA_FLOWS_HTTP_PRIVATE_ALLOW (loopback, link-local and metadata are never openable).
+  # Empty PER_MINUTE = 60 calls per company per minute.
+  OMNIRA_FLOWS_HTTP_ENABLED: ${OMNIRA_FLOWS_HTTP_ENABLED-false}
+  OMNIRA_FLOWS_HTTP_PRIVATE_ALLOW: ${OMNIRA_FLOWS_HTTP_PRIVATE_ALLOW-}
+  OMNIRA_FLOWS_HTTP_PER_MINUTE: ${OMNIRA_FLOWS_HTTP_PER_MINUTE-}
   # ADR-0020: the copilot also sees the contact's earlier attendances and open follow-ups. Off by default (also needs OMNIRA_COPILOT_ENABLED).
   OMNIRA_COPILOT_CONTACT_MEMORY_ENABLED: ${OMNIRA_COPILOT_CONTACT_MEMORY_ENABLED-false}
   # Platform AI (summary, copilot, closing suggestion, flow AI nodes). OMNIRA_AI_PROVIDER = openai (default) | gemini. Off unless
