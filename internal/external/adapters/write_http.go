@@ -1038,6 +1038,14 @@ func (h *WriteHandler) fail(w http.ResponseWriter, r *http.Request, err error) {
 			externalMetric.Inc("unprocessable")
 		case http.StatusForbidden:
 			externalMetric.Inc("forbidden_scope")
+		case http.StatusTooManyRequests:
+			// upload_rate: the window is the last minute, so a short wait is honest; a client that honours Retry-After never has to guess
+			externalMetric.Inc("rate_limited")
+			w.Header().Set("Retry-After", "10")
+		case http.StatusServiceUnavailable:
+			// scanner_unavailable: temporary by nature (the same file may be sent again later)
+			externalMetric.Inc("unavailable")
+			w.Header().Set("Retry-After", "5")
 		}
 		if ce.currentValue != nil {
 			w.Header().Set("ETag", `"control-`+strconv.FormatInt(*ce.currentValue, 10)+`"`)
