@@ -7114,7 +7114,7 @@ components:
             checked_at: { type: string, format: date-time }
         read:
           type: object
-          description: Only on the answer of `reconcile` with `decision: auto`. A VERDICT; ids, classes and counts; never the text or what the CRM answered.
+          description: 'Only on the answer of `reconcile` with `decision: auto`. A VERDICT; ids, classes and counts; never the text or what the CRM answered.'
           properties:
             scope: { type: string, enum: [followup, files] }
             result: { type: string, enum: [proven, probable_match, not_found, ambiguous, unreadable], description: 'Only `proven` (an identifier OMNIRA already holds reappeared) changes a state' }
