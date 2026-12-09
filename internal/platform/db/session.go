@@ -100,7 +100,14 @@ func WithTenantSession(ctx context.Context, pool *pgxpool.Pool, userID uuid.UUID
 }
 
 // commitTimeout bounds the COMMIT (and the ROLLBACK) of a request transaction once the caller's context no longer counts.
-const commitTimeout = 15 * time.Second
+var commitTimeout = 15 * time.Second
+
+// SetCommitTimeoutForTest changes commitTimeout and returns the function that restores it. Tests only (not safe for parallel tests).
+func SetCommitTimeoutForTest(d time.Duration) (restore func()) {
+	old := commitTimeout
+	commitTimeout = d
+	return func() { commitTimeout = old }
+}
 
 // WithSystemTenantSession is the only entry point for non-human tenant work.
 // tenantID must already have been derived from trusted persisted state; this
