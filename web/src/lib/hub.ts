@@ -20,6 +20,8 @@ export interface HubSummary {
   // At least one instance where the contract delegates the 'groups' scope to this person specifically (ADR-0059). Unlike
   // can_manage_instances, this does NOT light up for a contract that only delegates channels/integrations.
   can_manage_groups?: boolean
+  // OMNIRA_HUB_LEGACY_INBOX_ENABLED as the server reads it. Absent (older server) = on; false = the legacy text inbox answers 410 and is not shown.
+  legacy_inbox_enabled?: boolean
 }
 
 export interface HubInboxItem {

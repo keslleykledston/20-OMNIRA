@@ -10,6 +10,7 @@ import { getActingHub, isActing } from '../lib/acting';
 import { LoadingState, Tabs } from '../components/primitives';
 import AccessLostNotice from '../components/hub/AccessLostNotice';
 import HubInboxPage from './HubInboxPage';
+import LegacyInboxOffNotice from '../components/hub/LegacyInboxOffNotice';
 import InboxWorkspace from './InboxWorkspace';
 import { goToContext, softSwitchEnabled } from '../lib/workspaceContext';
 import OperationsPanel from '../components/workspace/OperationsPanel';
@@ -117,6 +118,14 @@ export default function ConversationsEntry() {
     return out;
   }, [list, probes]);
 
+  // The Hub's legacy text view of an instance (no serving keys in the grant): shown only while the server keeps it on; otherwise the objective notice.
+  const legacyView = (hubId: string, id: string) =>
+    list.find((h) => h.id === hubId)?.legacy_inbox_enabled === false ? (
+      <LegacyInboxOffNotice />
+    ) : (
+      <HubInboxPage key={`${id}:${hubId}`} hubId={hubId} onlyCompany={id} notice={LIMITED_NOTICE} />
+    );
+
   const requested = params.get('instancia') ?? '';
   const current = getTenantId();
   const acting = isActing();
@@ -196,7 +205,7 @@ export default function ConversationsEntry() {
     if (acting) return <div className="p-6"><LoadingState message="Voltando ao seu ambiente…" /></div>;
     // the only instance is one reached through the Hub without the full context: the Hub's text view of it
     const only = instances.length === 1 && !instances[0]!.member ? instances[0]! : undefined;
-    return only?.hubId ? <HubInboxPage key={`${only.id}:${only.hubId}`} hubId={only.hubId} onlyCompany={only.id} notice={LIMITED_NOTICE} /> : <InboxWorkspace />;
+    return only?.hubId ? legacyView(only.hubId, only.id) : <InboxWorkspace />;
   }
 
   // What waits for an answer, per tab.
@@ -244,12 +253,7 @@ export default function ConversationsEntry() {
     body = nav ? (
       <LoadingState message="Voltando ao seu ambiente…" />
     ) : (
-      <HubInboxPage
-        key={`${active}:${activeInstance.hubId}`}
-        hubId={activeInstance.hubId}
-        onlyCompany={active}
-        notice={LIMITED_NOTICE}
-      />
+      legacyView(activeInstance.hubId, active)
     );
   }
 
