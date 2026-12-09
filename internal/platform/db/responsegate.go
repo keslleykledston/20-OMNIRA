@@ -91,8 +91,8 @@ func (g *ResponseGate) startStreaming() {
 	}
 	if g.buf.Len() > 0 {
 		_, _ = g.w.Write(g.buf.Bytes())
-		g.buf.Reset()
 	}
+	g.buf = bytes.Buffer{} // Reset would keep the 4-8 MiB array alive for as long as the stream lasts
 }
 
 // Streaming reports that bytes may already have reached the client (the response can no longer be replaced).
@@ -110,7 +110,7 @@ func (g *ResponseGate) Discard() {
 		return
 	}
 	g.status = 0
-	g.buf.Reset()
+	g.buf = bytes.Buffer{}
 }
 
 // Send writes the held response. Idempotent; a no-op when nothing was held or the gate streamed.
@@ -159,4 +159,19 @@ func (g *ResponseGate) Fail(r *http.Request, scope string, err error) {
 		g.Discard()
 		http.Error(g, "internal server error", http.StatusInternalServerError)
 	}
+}
+
+// Finish is what the middleware defers (never Send directly). On the way out of a handler that panicked the transaction has been rolled back
+// by the session's deferred rollback, so the held answer ("created") describes something that does not exist: it is dropped, the client gets a
+// 500 and the panic goes on (net/http logs it and drops the connection). Otherwise it is Send.
+func (g *ResponseGate) Finish() {
+	if p := recover(); p != nil {
+		if !g.streaming && !g.sent {
+			g.sent = true
+			g.Discard()
+			http.Error(g.w, "internal server error", http.StatusInternalServerError)
+		}
+		panic(p)
+	}
+	g.Send()
 }
