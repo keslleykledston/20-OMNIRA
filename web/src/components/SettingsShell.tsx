@@ -40,7 +40,11 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     key: 'integrations',
     label: 'Integrações',
     href: '/settings/integrations',
-    subsections: [{ key: 'apps', label: 'Aplicações externas', href: '/settings/integrations/apps' }],
+    subsections: [
+      { key: 'apps', label: 'Aplicações externas', href: '/settings/integrations/apps' },
+      // ADR-0019 adendo: endereços que o nó "Chamada HTTP" dos fluxos pode chamar (só o administrador cadastra)
+      { key: 'http-destinations', label: 'Destinos HTTP dos fluxos', href: '/settings/integrations/http-destinations' },
+    ],
   },
   { key: 'accounts', label: 'Empresas', href: '/accounts' },
 ]

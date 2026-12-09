@@ -42,6 +42,7 @@ export const NODE_LABELS: Record<string, string> = {
   create_service_task: 'Criar tarefa',
   open_service_case: 'Abrir ocorrência',
   close_service_session: 'Encerrar protocolo',
+  http_request: 'Chamada HTTP',
 }
 
 export const CATEGORY_LABELS: Record<string, string> = {
@@ -79,6 +80,7 @@ export const PORT_LABELS: Record<string, string> = {
   queued: 'aguardando na fila',
   waiting_open: 'aguardando abrir',
   manual: 'ação manual',
+  success: 'sucesso',
 }
 
 export function nodeLabel(type: string): string {
@@ -160,6 +162,8 @@ export function portsOf(node: FlowNode): PortDef[] {
     case 'ai_extract':
     case 'ai_summarize':
       return [req('next'), req('error')]
+    case 'http_request':
+      return [req('success'), req('error'), opt('timeout', 'tempo esgotado')]
     case 'human_handoff':
     case 'close_conversation':
     case 'end':
@@ -268,6 +272,8 @@ export function defaultConfig(type: string): Record<string, unknown> | undefined
       return { fields: [{ variable: '', type: 'string' }] }
     case 'ai_summarize':
       return { variable: 'resumo', max_messages: 15 }
+    case 'http_request':
+      return { destination: '', method: 'GET', path: '' }
     default:
       return undefined
   }

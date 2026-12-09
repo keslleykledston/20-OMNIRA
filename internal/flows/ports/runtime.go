@@ -178,3 +178,44 @@ type AIGateway interface {
 type MessageSource interface {
 	RecentInboundTexts(ctx context.Context, conversationID uuid.UUID, limit int) ([]string, error)
 }
+
+// HTTPCall is one call of the HTTP node (ADR-0019 addendum). It names a destination of the tenant by id; the URL, the host and the
+// credential come from that destination, never from the flow.
+type HTTPCall struct {
+	RunID         uuid.UUID
+	NodeID        string
+	DestinationID uuid.UUID
+	Method        string
+	Path          string // already rendered and path-escaped; "" = the destination's base path
+	Query         [][2]string
+	Headers       [][2]string
+	Body          []byte // JSON, or nil
+	Timeout       time.Duration
+}
+
+// HTTP outcomes. Only "success" (a 2xx answer) carries a body.
+const (
+	HTTPSuccess     = "success"
+	HTTPStatusError = "http_error"   // answered, not 2xx (a 3xx is never followed)
+	HTTPTimeout     = "timeout"      // no answer in time
+	HTTPBlocked     = "blocked"      // the destination resolves to an address the platform never calls
+	HTTPRateLimited = "rate_limited" // the company reached its calls per minute
+	HTTPTooLarge    = "too_large"    // the answer exceeds the size limit
+	HTTPUnavailable = "unavailable"  // the destination is unknown, inactive or of another company
+	HTTPFailed      = "error"        // connection, TLS or any other failure
+)
+
+type HTTPResult struct {
+	Outcome    string
+	Status     int
+	Body       []byte
+	Host       string
+	DurationMs int
+}
+
+// HTTPCaller is an optional Effects capability: the real one checks the destination of the SESSION tenant, the limits and the network
+// policy, makes the call and records it (host, method, status, duration; never the body nor a secret). An error is an infrastructure
+// failure (the step is retried); every outcome of the call itself is a result. Without it the node takes its error port.
+type HTTPCaller interface {
+	CallHTTP(ctx context.Context, call HTTPCall) (HTTPResult, error)
+}

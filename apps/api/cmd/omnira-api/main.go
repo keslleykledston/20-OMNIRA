@@ -500,7 +500,13 @@ func main() {
 		}
 		flowAuditor := flowsadapters.NewAuditor(auditadapters.NewPostgresAuditEventRepository(dbPool))
 		templateService := flowsapplication.NewTemplateService(templateRegistry, flowRepo, controlPlane, flowRepo, flowsadapters.NewSavepointAtomic(dbPool), flowAuditor)
-		srv.RegisterFlowHandlers(dbPool, flowsadapters.NewHandler(dbPool, controlPlane).WithTemplates(templateService).WithRuns(flowRepo))
+		flowHandler := flowsadapters.NewHandler(dbPool, controlPlane).WithTemplates(templateService).WithRuns(flowRepo)
+		if destCipher, derr := channelcrypto.NewAESGCM(cfg.CredentialsKey); derr == nil {
+			flowHandler.WithHTTPDestinations(destCipher, flowAuditor) // HTTP node destinations: secrets sealed with the platform key
+		} else {
+			flowHandler.WithHTTPDestinations(nil, flowAuditor)
+		}
+		srv.RegisterFlowHandlers(dbPool, flowHandler)
 		log.Printf("Flow Builder API enabled (OMNIRA_FLOWS_ENABLED=true)\n")
 	}
 	if cfg.MetaEnabled {

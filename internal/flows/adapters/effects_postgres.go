@@ -28,6 +28,7 @@ type PostgresEffects struct {
 	sender  SystemSender
 	closer  AttendanceCloser
 	service ports.ServiceFlow
+	http    ports.HTTPCaller
 }
 
 var _ ports.Effects = (*PostgresEffects)(nil)
@@ -72,6 +73,22 @@ var _ ports.ServiceFlow = (*PostgresEffects)(nil)
 func (e *PostgresEffects) WithService(s ports.ServiceFlow) *PostgresEffects {
 	e.service = s
 	return e
+}
+
+// WithHTTP enables the HTTP node (ADR-0019 addendum).
+func (e *PostgresEffects) WithHTTP(h ports.HTTPCaller) *PostgresEffects {
+	e.http = h
+	return e
+}
+
+var _ ports.HTTPCaller = (*PostgresEffects)(nil)
+
+// CallHTTP: without a configured gateway the call is not made and the node takes its error port.
+func (e *PostgresEffects) CallHTTP(ctx context.Context, c ports.HTTPCall) (ports.HTTPResult, error) {
+	if e.http == nil {
+		return ports.HTTPResult{Outcome: ports.HTTPUnavailable}, nil
+	}
+	return e.http.CallHTTP(ctx, c)
 }
 
 var errNoService = errors.New("flows: the service context is not available in this environment")

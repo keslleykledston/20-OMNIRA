@@ -1,6 +1,6 @@
-import { useId, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { Button, Input, TextArea } from '../primitives'
-import type { Flow, FlowNode } from '../../lib/flows'
+import type { Flow, FlowNode, HTTPDestination } from '../../lib/flows'
 import { nodeLabel } from '../../lib/flowModel'
 
 type Cfg = Record<string, unknown>
@@ -20,6 +20,7 @@ interface Props {
   node: FlowNode
   queues: QueueOption[]
   sectors?: SectorOption[]
+  httpDestinations?: Pick<HTTPDestination, 'id' | 'name' | 'base_url' | 'active'>[]
   subflows: Flow[]
   variables: string[]
   readOnly?: boolean
@@ -91,9 +92,37 @@ function ListEditor<T extends Record<string, unknown>>({ title, items, addLabel,
   )
 }
 
+// Corpo JSON do nó HTTP: o texto só vira configuração quando é um objeto ou lista JSON válido (o servidor valida de novo). Um texto
+// inválido fica na tela com o aviso e não apaga o corpo que já estava salvo.
+function JsonBodyEditor({ value, disabled, onChange }: { value: unknown; disabled?: boolean; onChange: (v: unknown) => void }) {
+  const [text, setText] = useState(() => (value == null ? '' : JSON.stringify(value, null, 2)))
+  const [error, setError] = useState<string | undefined>()
+  return (
+    <TextArea
+      label="Corpo (JSON)" value={text} disabled={disabled} rows={6} error={error}
+      helperText={error ?? 'Objeto ou lista JSON. Use "{{variavel}}" dentro de textos; um texto que é só "{{variavel}}" envia o valor com o tipo dela. O escape é feito pelo servidor.'}
+      onChange={(e) => {
+        const t = e.target.value
+        setText(t)
+        if (t.trim() === '') { setError(undefined); onChange(undefined); return }
+        try {
+          const v = JSON.parse(t)
+          if (v === null || typeof v !== 'object') throw new Error('not an object')
+          setError(undefined)
+          onChange(v)
+        } catch {
+          setError('JSON inválido: o corpo precisa ser um objeto {…} ou uma lista […]')
+        }
+      }}
+    />
+  )
+}
+
+const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
+
 const WEEKDAYS: [string, string][] = [['mon', 'Seg'], ['tue', 'Ter'], ['wed', 'Qua'], ['thu', 'Qui'], ['fri', 'Sex'], ['sat', 'Sáb'], ['sun', 'Dom']]
 
-export default function NodeInspector({ node, queues, sectors = [], subflows, variables, readOnly, onConfig, onDelete }: Props) {
+export default function NodeInspector({ node, queues, sectors = [], httpDestinations = [], subflows, variables, readOnly, onConfig, onDelete }: Props) {
   const cfg = (node.config ?? {}) as Cfg
   const set = (patch: Cfg) => onConfig({ ...cfg, ...patch })
   const ro = !!readOnly
@@ -450,6 +479,64 @@ export default function NodeInspector({ node, queues, sectors = [], subflows, va
         />
       )
       break
+    case 'http_request': {
+      const method = str(cfg, 'method') || 'GET'
+      const dest = str(cfg, 'destination')
+      const known = httpDestinations.some((d) => d.id === dest)
+      const hasBody = method === 'POST' || method === 'PUT' || method === 'PATCH'
+      form = (
+        <>
+          <Select label="Destino" value={dest} disabled={ro} onChange={(v) => set({ destination: v })}
+            hint={httpDestinations.some((d) => d.active) ? 'Endereço e credencial ficam no destino, cadastrados pelo administrador da empresa. O fluxo nunca guarda senha nem token.' : 'Nenhum destino liberado. Só o administrador da empresa cadastra destinos (Integrações).'}>
+            <option value="">Selecione um destino liberado</option>
+            {dest && !known && <option value={dest}>Destino que não existe mais</option>}
+            {httpDestinations.filter((d) => d.active || d.id === dest).map((d) => <option key={d.id} value={d.id}>{d.active ? `${d.name} — ${d.base_url}` : `${d.name} (inativo)`}</option>)}
+          </Select>
+          <Select label="Método" value={method} disabled={ro} onChange={(v) => set({ method: v, body: v === 'POST' || v === 'PUT' || v === 'PATCH' ? cfg.body : undefined })}>
+            {HTTP_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
+          </Select>
+          <Input label="Caminho" value={str(cfg, 'path')} disabled={ro} placeholder="/clientes/{{cpf}}" helperText="Relativo ao destino, começando por /. Os valores das variáveis são escapados (não mudam o caminho nem o servidor)." onChange={(e) => set({ path: e.target.value || undefined })} />
+          <ListEditor<{ name: string; value: string }>
+            title="Parâmetros de consulta" items={arr(cfg, 'query')} max={20} disabled={ro} addLabel="Adicionar parâmetro"
+            blank={() => ({ name: '', value: '' })}
+            onChange={(query) => set({ query: query.length ? query : undefined })}
+            row={(q, setQ, i) => (
+              <>
+                <Input label={`Nome do parâmetro ${i + 1}`} value={q.name} disabled={ro} onChange={(e) => setQ({ name: e.target.value })} />
+                <Input label={`Valor do parâmetro ${i + 1}`} value={q.value} disabled={ro} helperText="Aceita {{variavel}}" onChange={(e) => setQ({ value: e.target.value })} />
+              </>
+            )}
+          />
+          <ListEditor<{ name: string; value: string }>
+            title="Cabeçalhos" items={arr(cfg, 'headers')} max={10} disabled={ro} addLabel="Adicionar cabeçalho"
+            blank={() => ({ name: '', value: '' })}
+            onChange={(headers) => set({ headers: headers.length ? headers : undefined })}
+            row={(hd, setH, i) => (
+              <>
+                <Input label={`Nome do cabeçalho ${i + 1}`} value={hd.name} disabled={ro} helperText="Authorization, Cookie, chaves de API e cabeçalhos de controle são recusados: a credencial vem do destino." onChange={(e) => setH({ name: e.target.value })} />
+                <Input label={`Valor do cabeçalho ${i + 1}`} value={hd.value} disabled={ro} helperText="Aceita {{variavel}}" onChange={(e) => setH({ value: e.target.value })} />
+              </>
+            )}
+          />
+          {hasBody && <JsonBodyEditor key={node.id} value={cfg.body} disabled={ro} onChange={(body) => set({ body })} />}
+          <Input label="Tempo limite (segundos)" type="number" min={1} max={15} value={str(cfg, 'timeout_seconds')} disabled={ro} helperText="Vazio usa 5 s; máximo 15 s. Sem resposta a tempo, segue a saída “tempo esgotado” (ou “erro”, se ela não estiver ligada)." onChange={(e) => set({ timeout_seconds: e.target.value === '' ? undefined : Number(e.target.value) })} />
+          <Input label="Guardar o código de status na variável" value={str(cfg, 'status_variable')} disabled={ro} helperText="Opcional. Ex.: http_status (200, 404…)." onChange={(e) => set({ status_variable: e.target.value || undefined })} />
+          <ListEditor<{ path: string; variable: string }>
+            title="Dados da resposta" items={arr(cfg, 'extract')} max={10} disabled={ro} addLabel="Adicionar dado"
+            blank={() => ({ path: '', variable: '' })}
+            onChange={(extract) => set({ extract: extract.length ? extract : undefined })}
+            row={(x, setX, i) => (
+              <>
+                <Input label={`Caminho no JSON ${i + 1}`} value={x.path} disabled={ro} placeholder="data.cliente.id" helperText="Pontos separam campos; números escolhem itens de lista (itens.0.nome)." onChange={(e) => setX({ path: e.target.value })} />
+                <Input label={`Variável do dado ${i + 1}`} value={x.variable} disabled={ro} onChange={(e) => setX({ variable: e.target.value })} />
+              </>
+            )}
+          />
+          <p className="rounded-control bg-status-info-soft p-2 text-xs text-text-secondary">Resposta 2xx segue “sucesso”. Qualquer outra resposta, redirecionamento, endereço bloqueado ou limite atingido segue “erro”. Cada execução faz no máximo 10 chamadas.</p>
+        </>
+      )
+      break
+    }
     case 'ai_summarize':
       form = (
         <>

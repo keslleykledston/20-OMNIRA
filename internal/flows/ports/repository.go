@@ -58,6 +58,12 @@ type SectorChecker interface {
 	ExistingSectors(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error)
 }
 
+// HTTPDestinationChecker is an optional ResourceChecker capability (ADR-0019 addendum): the HTTP destinations a flow names (kind
+// "http_destination") must be ACTIVE destinations of the session tenant. Without it a flow naming one cannot be published (fail closed).
+type HTTPDestinationChecker interface {
+	ExistingHTTPDestinations(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error)
+}
+
 type ResourceChecker interface {
 	ExistingQueues(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error)
 	ExistingConnections(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error)
