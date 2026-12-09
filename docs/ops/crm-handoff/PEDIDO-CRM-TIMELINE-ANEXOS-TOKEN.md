@@ -40,6 +40,8 @@ Responda cada linha com **SIM / NÃO / PARCIAL**, a evidência (arquivo:linha ou
 | P7 | Existe **webhook de saída** (ou `GET` incremental) para mudança de chamado: status, novo follow-up, anexo? Hoje não há, e o OMNIRA **consulta** o status (cerca de 10 min, `docs/ops/K3G-CRM-HOMOLOGATION.md` J7) | Tempo real e menos carga nos dois lados | Se não houver webhook: `GET /api/support/tickets?updatedSince=<ISO>` ordenado e paginado | Webhook assinado (HMAC sobre o corpo cru) com `ticketId`, `eventType`, `occurredAt`, **sem conteúdo**; ou o `GET` incremental | Mudar o status e criar um follow-up no CRM de homologação e ver o OMNIRA receber/achar os dois sem varrer tudo |
 | P8 | Há **um passo só** (criar follow-up e anexar arquivos na mesma chamada)? Limites de taxa e timeout dessas rotas? | Duas chamadas deixam estado intermediário (follow-up sem arquivo). Uma só, com P2, fecha a ambiguidade | `POST .../attachments` aceitar também `content` e `isPrivate` quando não houver `followupId`, criando follow-up e anexos **na mesma transação** | `200 {ok, followup{id}, attached, failed, failures[], attachments[]}`; falha total não cria follow-up | Enviar texto + 2 arquivos numa chamada; derrubar a conexão no meio: ou tudo, ou nada |
 
+| P9 | A **escrita em conversa de grupo pela API externa** (enviar texto/mídia, assumir, finalizar conversa de grupo) é **indispensável para a primeira migração** do Chatwoot? Quais fluxos do CRM hoje respondem em grupo? | Hoje a API externa só **lê** grupos (`GET /external/groups`, `/messages`, `/participants`; só nomes). Se for necessária, o OMNIRA fará uma extensão pequena reaproveitando o núcleo de envio (titularidade, claim/release, `Idempotency-Key`, escopo de grupos, mídias, eventos, auditoria); se não, o Workspace nativo e a leitura bastam | — | — | Lista de rotas do CRM (`/api/support/chatwoot/conversations/:id/messages|attachments|assign`) usadas em conversas de grupo no último mês |
+
 ## 3. O que o OMNIRA fará e não fará enquanto não houver resposta
 
 | Já pode seguir | Fica bloqueado |
@@ -51,3 +53,25 @@ Responda cada linha com **SIM / NÃO / PARCIAL**, a evidência (arquivo:linha ou
 ## 4. Como responder
 
 Um arquivo `RESPOSTA-OMNIRA-TIMELINE-ANEXOS.md` no repositório do CRM, ou comentário aqui, com a tabela da seção 2 preenchida (SIM/NÃO/PARCIAL, evidência, contrato real) e, para cada NÃO, o prazo estimado da alteração mínima. Credenciais de homologação **não** vão no arquivo: combinar por canal separado.
+
+## 5. Decisões do dono (2026-12-09) e pacote entregue ao CRM
+
+Decisões que o CRM deve seguir (sem aliases nem endpoints paralelos):
+
+1. **Contrato nativo atual.** Nota interna = `POST /api/v1/external/conversations/{id}/notes` com `{"text": "..."}` (escopo `message.note`). Template = `{ "id": ..., "params": ... }` do catálogo `GET /api/v1/external/templates` (`template.read`), tanto em `POST …/messages` quanto em `POST /external/conversations` (fora da janela de 24 h). O relatório de outubro descreve outro formato (`/messages` + `visibility`, `{name,language,components}`): **ele está errado**; o payload dele é recusado com 422 e nada sai ao cliente. O adaptador do CRM (`/api/support/chatwoot/*`) deve ser ajustado ao contrato nativo.
+2. **Gateway de alertas** configurável por organização, operação e canal: pode usar o número do atendimento ou um número exclusivo (a K3G prefere número específico quando conveniente, sem ser obrigatório). Quem escolhe é a allowlist de canais da instalação (`channel_id`). Ao finalizar a conversa de alerta use `notify_protocol:false`.
+3. **Erros** (contrato existente mantido): 401 credencial inválida; 403 sem escopo; 404 inexistente ou fora da visibilidade (indistinguíveis); 409 titularidade (`held_by_other`, `not_holder`); 412 `If-Match` desatualizado; 428 `If-Match` ausente onde exigido; 429 limite (`Retry-After`); 503 indisponibilidade temporária (`Retry-After`); 422 `window_closed` e validações. Tabela por rota: `docs/product/K3G-CRM-BIDIRECIONAL.md`, seção "Erros da API externa".
+4. **Anexos/follow-up (OMNIRA → CRM):** o OMNIRA não confirma anexo achado só por nome, tamanho ou horário; um resultado incerto fica "pendente de reconciliação" e nada é reenviado sozinho. Por isso as respostas de P1–P6 (id externo confiável, `attachments[].eventId`, referência externa) decidem se haverá reconciliação automática comprovada.
+5. **Poller de status:** liga só em LAB/homologação, com a credencial de homologação (P7 pergunta por webhook).
+
+Pacote entregue (tudo em `docs/ops/crm-handoff/`, sem segredo; exemplos rotulados SIMULADO = handlers reais em Postgres efêmero, sem WAHA/Meta/CRM):
+
+| Arquivo | Conteúdo |
+|---|---|
+| `omnira-external-v1.yaml` | OpenAPI atual da API externa (rotas implementadas, schemas, escopos, erros) — idêntico a `contracts/openapi/omnira-external-v1.yaml` |
+| `EXEMPLOS-API-EXTERNA.md` | requisições e respostas reais (criar/reusar conversa, templates, texto, nota, grupos, claim/release/transfer/finalize, 401/403/404/409/412/429/503) |
+| `README.md`, `ROTEIRO-DE-TESTE.md`, `PARA-O-DONO.md` | guia de integração, roteiro de teste, decisões |
+| este arquivo | perguntas P1–P9 com alteração mínima e cenário de validação |
+| `../../product/K3G-CRM-BIDIRECIONAL.md` | verificação por item (FUNCIONA-PROVADO/AUSENTE), matriz Chatwoot→OMNIRA, tabela de erros |
+
+Evidência de testes: `scripts/test-integration-one.sh ./internal/external/adapters` completo PASS (`/data/cafegpt/tmp/omnira-evidence/rc1-final-94c4ef4a/ext-adapters-ee.log`); jornadas J00–J20 + J23 22/22 no commit `94c4ef4a` (`rc1-final-94c4ef4a/journeys.log`; WAHA/CRM simulados).
