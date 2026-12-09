@@ -123,31 +123,51 @@ flowchart LR
 
 Nenhum dos nove concorrentes documenta atendimento de clientes **dentro de grupos de WhatsApp**, nem várias operações/ISPs num só workspace, nem contato ligado a várias empresas. Os "só oficial" (ChatMix, SZ.chat, Mundiale) não conseguem atender grupos B2B comuns (a Groups API da Meta é por convite, até 8 participantes). O diferencial do OMNIRA é real e depende do núcleo de grupos (G0–G2) e do Workspace único (W1–W5). Table stakes H1/H2 e "onde vencer" estão no benchmark.
 
-## 8. Jornadas (seção 21 da missão) — cobertura automatizada
+## 8. Jornadas (seção 21 da missão) — execução ponta a ponta
 
-Inventário dos testes que existem (2026-12-08). "Rodado nesta missão" = executado nesta branch em Postgres real ou Vitest/Playwright. Nenhuma jornada foi validada com WhatsApp, CRM ou ERP reais.
+**Como reproduzir (um comando):** `scripts/e2e-journeys.sh` (todas, ~25–40 min com carga 45–140 no host) · `--ref <commit>` roda contra outro commit (só o harness vem desta árvore) · `--no-scripts` pula J21/J22 · `--keep` deixa a pilha de pé para `-g 'J00|J01|Jnn'` (as jornadas compartilham estado: J01 precisa de J00; J04/J13/J14/J17 de J03; J10/J16 de J09). Saída: uma linha por jornada + `journeys-summary.txt`.
 
-| # | Jornada | Teste principal | Nível | Rodado nesta missão | Lacuna |
-|---|---|---|---|---|---|
-| 1 | Cliente inicia conversa privada | `internal/e2e/vertical_test.go` TestVerticalWhatsAppInboxFlow; `inbox/adapters/meta_e2e_test.go` | HTTP + Postgres | inbox (sim) | WhatsApp real só via `scripts/w3-smoke.sh` |
-| 2 | Agente recebe e responde | vertical_test passos 3–6; `web/e2e/inbox.spec.ts` | HTTP + Postgres; Playwright real | — | — |
-| 3 | Cliente escreve em grupo | `groups/adapters/groups_test.go` TestIntakeStoresOnlyEnabledGroups… | Postgres | sim | sem ponta a ponta webhook→inbox (G2) |
-| 4 | Identifica grupo, remetente, empresa | groups_test (alias, vínculo de empresa) | Postgres | sim | sem tela integrada |
-| 5 | Grupo pendente autorizado | `groups/adapters/reading_state_test.go`; intelligence pending jobs | Postgres | sim | — |
-| 6 | Contato de duas empresas | `contacts/adapters/classification_test.go` | Postgres | não | sem escolha de empresa no atendimento |
-| 7 | Operações no mesmo Workspace | `hub/adapters/operations_integration_test.go`, `workspace_fanout_integration_test.go`; `web/e2e/workspace-switch.mock.spec.ts`, `workspace-ops.mock.spec.ts` | Postgres; Playwright mock | sim | sem Playwright real |
-| 8 | Acessa mídias | `media/adapters/repository_test.go`; group_media_test | Postgres | groups (sim) | sem HTTP/E2E de download |
-| 9 | Consulta CRM | `tool/connectors/k3gcrm_test.go` | unit (HTTP falso) | não | sem CRM real |
-| 10 | Abre chamado | `inbox/adapters/crm_handlers_evidence_test.go`; tickets store | HTTP com fakes; Postgres | inbox (sim) | Playwright não cria chamado |
-| 11 | Ocorrência sem OS | `servicectx/adapters/cases_tasks_integration_test.go` | Postgres | sim | sem HTTP/UI |
-| 12 | Encerra sem perder histórico | `attendance/adapters/*integration_test.go`; `attendance.mock.spec.ts` | Postgres; HTTP; mock | não | — |
-| 13 | Nova demanda no grupo após encerrar | attendance TestTheNextMessageAfterFinalizing… (privado) | Postgres | não | versão de grupo depende de G2 |
-| 14 | Demandas simultâneas no grupo | servicectx sessions (várias por conversa); intelligence routing | Postgres; unit | sim | sem ponta a ponta em grupo |
-| 15 | IA desligada e atendimento funciona | `ai/adapters/http_security_test.go`; tenancy ai_integration | HTTP; Postgres | não | sem atendimento completo com IA off |
-| 16 | Integração externa indisponível | connectors (erro de transporte); vertical passo 8 | unit; HTTP | não | sem WAHA timeout nem ERP |
-| 17 | Webhook duplicado | vertical passos 2/7; meta_e2e; `worker/flows` redelivery | HTTP + Postgres | parcial | duplicidade em grupo: idempotência por provider id (groups_test) |
-| 18 | Dois agentes no mesmo atendimento | vertical passo 4; `routing/engine` concorrência; hub distribution | Postgres | routing (sim) | — |
-| 19 | Acesso não autorizado | vertical passo 9; attendance isolation; attendance_http_test (revogado) | HTTP + Postgres | sim | — |
-| 20 | Concessão delegada revogada | `hub/adapters/reply_integration_test.go`; operations_integration_test (revogação) | Postgres | operations (sim); hub completo: ver handoff | sem UI |
-| 21 | Integridade após migration | `scripts/test-migration-roundtrip.sh` (000208, 000209); `scripts/release/test-upgrade-n1.sh` | script | 208/209 roundtrip (sim) | roundtrip compara schema, não dados |
-| 22 | Instalação/atualização isolada | `scripts/cleanroom-compose.sh`; `scripts/release/test-update-agent-compose.sh` | script | não | não executado nesta missão |
+**Pilha (isolada, descartável, `jrn-<pid>-*`, removida com `-v` no fim):** PostgreSQL 16 (migrator de produção, papel `omnira_app`, RLS + contexto assinado em `enforce`), NATS JetStream, Keycloak 25 com o realm de produção e as 7 pessoas do roteiro criadas pelo script (dados do Keycloak em Postgres: o H2 do modo dev corrompeu sob carga), `omnira-api` e `omnira-worker` compilados da árvore, web (`vite build` + `vite preview`), Chromium via Playwright, login **sempre** OIDC real. **Simulado e identificado** (`web/e2e-journeys/fake-providers.mjs`): WAHA (recebe a criação da sessão com URL de webhook e chave HMAC como o real e envia eventos assinados HMAC-SHA512; registra envios; modos queda/rejeição), CRM K3G (P0; formatos de `k3gcrm.go` e `k3g_ticketing.go`), clamd (`zINSTREAM`). Nenhum WhatsApp, CRM, ERP ou produção. IA desligada. Valkey ausente (presença não testada).
+
+Classes: **1** ponta a ponta com componentes reais · **2** idem com provedor externo simulado · **3** parcial (diz o que falta) · **4** depende de homologação externa · **5** reprovada.
+
+| # | Jornada | Classe | O que a execução prova |
+|---|---|---|---|
+| J00 | Conectar linha WhatsApp (pré-requisito) | 2 | admin A cria a conexão WAHA pela API real; o simulador recebe a sessão com webhook + chave HMAC |
+| J01 | Cliente inicia conversa privada | 2 | webhook assinado → contato, conversa e mensagem; agente vê no navegador (login Keycloak) |
+| J02 | Agente recebe e responde | 2 | assume e responde pela tela; worker entrega ao WAHA simulado; acks atualizam o status |
+| J03 | Cliente escreve em grupo | 2 | grupo habilitado, atendimento aberto, mensagem do participante na conversa do grupo (navegador) |
+| J04 | Identifica grupo, remetente e empresa | 2 | empresa vinculada ao grupo; autor da mensagem identificado |
+| J05 | Grupo pendente autorizado | 2 | operadora liga a captura; 1ª mensagem de grupo novo fica guardada e aparece ao habilitar |
+| J06 | Contato de duas empresas | 3 | vínculo a duas empresas funciona; **falta** escolher a empresa no atendimento (não existe na tela) |
+| J07 | Operações no mesmo Workspace | 3 | membro de B + delegado do Hub em A vê as duas operações no painel; **falta** a troca sem recarregar (só no Playwright mock) |
+| J08 | Acessa mídias | 2 | imagem: worker baixa do WAHA simulado, clamd simulado libera, bytes baixados iguais, imagem visível |
+| J09 | Consulta CRM | 2 | conecta o CRM K3G simulado (P0) e lista empresas dele |
+| J10 | Abre chamado | 2 | chamado criado no CRM K3G simulado a partir da conversa e ligado a ela (Idempotency-Key) |
+| J11 | Ocorrência sem OS | 1 | service case registrado na conversa sem chamado |
+| J12 | Encerra sem perder histórico | 2 | finaliza; mensagens e histórico do contato continuam; nova mensagem abre outro atendimento |
+| J13 | Nova demanda no grupo após encerrar | 2 | após finalizar o grupo a mensagem seguinte não se perde e entra no próximo atendimento (nesta execução abriu sozinho) |
+| J14 | Demandas simultâneas no grupo | 1 | duas ocorrências abertas no mesmo atendimento de grupo |
+| J15 | IA desligada | 2 | rotas de IA respondem indisponível (503/404); responder e finalizar seguem |
+| J16 | Integração externa indisponível | 2 | CRM fora → erro claro, conversa intacta; WAHA fora → envio pendente e sai quando volta |
+| J17 | Webhook duplicado | 2 | mesmo evento (privado e grupo) entregue 2× grava 1 mensagem |
+| J18 | Dois agentes no mesmo atendimento | 1 | assumem ao mesmo tempo, só um ganha, o outro não responde |
+| J19 | Acesso não autorizado | 1 | B não lê/escreve A (lista, leitura, escrita); sem vínculo → “Sem Acesso” (navegador) |
+| J20 | Concessão delegada revogada | 1 | delegado do Hub lê A; revogação pela API corta leitura e escrita |
+| J21 | Migrations sem perda | 1 | digest de 8 tabelas igual antes/depois de down/up das 3 últimas + `migrate verify` + sequência limpa (`test-migration-sequence.sh`) |
+| J22 | Instalação limpa (Compose) | 3 | instalação prova: build, 212 migrations pelo serviço migrate, papel `omnira_app` com senha gerada, api/worker/web saudáveis, SPA + proxy `/api`, `/internal` 404 pelo web, CSP/nosniff/frame em HTML e assets. **Falta:** a suíte `web/e2e` que o clean room roda depois está defasada da UI (20/41 falham por seletor/texto, ver achados) |
+
+**Resultado real (2026-12-08, árvore 4219b6e8, base d68b7ff4):** J00–J20 **21/21 passed** em 4,2 min de Playwright (`results.json`: 21 expected, 0 unexpected, 0 flaky); J21 PASS (digest das 8 tabelas idêntico após down/up de 000223–000225, `migrate verify` OK, sequência limpa OK). J22 no run completo: FAIL no build (ver achados); após as correções, rodado à parte 2× (`CR_PROJECT=jrn-j22c-… scripts/cleanroom-compose.sh`): 1× a corrida de montagem do media (achado), 1× instalação inteira OK e a suíte `web/e2e` 21 passed / 20 failed. Carga do host no início: 44,9 (24 CPUs); migrations 429 s sob essa carga. Contagem por classe (23 linhas, J00 é preparação): 1 = 6, 2 = 14, 3 = 3, 4 = 0, 5 = 0.
+
+**Medição antes/depois:** não feita. d68b7ff4 difere de 293c6cf7 só em docs (nada a medir); origin/main (a6782bf3) é anterior à simplificação e o hubctl de lá não tem `--queues` (o script cai para o contrato antigo), mas a comparação não foi rodada: a carga 45–140 do host torna tempos incomparáveis. `scripts/e2e-journeys.sh --ref <commit>` roda quando houver janela.
+
+**Achados:**
+- **Corrigido (25d7a6fb):** não havia `web/.dockerignore`; um `web/node_modules` local (binários do host, ou link) entrava no contexto e o `COPY . .` colidia com o `npm ci` → build do web quebrava na instalação limpa.
+- **Corrigido (25d7a6fb):** `web/e2e/fixtures.sql` criava a fila padrão com id fixo, mas o serviço `seed` (`tools/seed-dev.sql`) já cria a "Default" com outro id → fila pulada, FK em `queue_members`. Agora o fixture usa a fila padrão existente.
+- **Corrigido no harness:** o override do clean room não zerava `container_name` do `valkey` (dependência nova da api) → o clean room criava um `omnira-valkey` real publicando 127.0.0.1:6379 (colide com uma pilha local).
+- **Aberto (fatia Compose), corrida na instalação limpa:** a api monta `media_data` **somente leitura** e `media_outbound` dentro dele (`/var/lib/omnira/media/outbound`); num volume novo o ponto de montagem só existe depois que o worker (rw) sobe. Se a api sobe antes: `make mountpoint … read-only file system`, api não inicia. Visto 1 em 3 subidas. Correção provável: criar `outbound` na imagem/volume ou `depends_on: worker` na api.
+- **Aberto, suíte `web/e2e` (playwright.inbox.config) defasada da UI:** cabeçalho da conversa agora é `h3` (teste espera `level: 4`), título "Contatos", textos de canais/convite, rótulos da ficha da pessoa ("Participa da fila…", "Recebe conversas"), e `ticket-panel` espera 503 e recebe 400. Os dados estão certos (snapshot mostra a conversa). Não é falha de instalação; precisa de quem dona a UI atualizar seletores.
+- J13: o teste aceita os dois comportamentos (abrir sozinho ou esperar alguém abrir) e registra qual viu; na execução final abriu sozinho. Se o dono exigir um deles, fixar no teste.
+- Contrato Hub sem `--queues` cobre **nenhuma** fila (000216, intencional): o delegado não via nada até `contract scope --queues all`. Vale para o roteiro de implantação.
+- Harness: o Keycloak em modo dev (H2) corrompe o arquivo sob carga alta (`MVStoreException` → todo login vira `invalid_user_credentials`); `locator.click` no botão de SSO espera o `load` do Keycloak e estoura sob carga (o harness usa clique de DOM + `commit`).
+- Fora do alcance desta pilha (classe 4 se forem exigidos): WhatsApp/WAHA real (pareamento, `scripts/w3-smoke.sh`), CRM K3G real, ClamAV real (`scripts/test-clamd-real.sh`), TLS/DNS/Nginx de produção.
