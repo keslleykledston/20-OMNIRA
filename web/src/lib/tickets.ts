@@ -391,17 +391,14 @@ export async function updateConversationTicketStatus(params: {
   conversationId: string;
   targetStatus: string;
   idempotencyKey: string;
-  /** Selected CRM ticket in the same company as the active attendance (Copilot sidebar). */
-  externalTicketId?: string;
-  clientRequestId?: string;
   /** A Hub agent working the instance from the unified inbox: the company and the Hub the request acts for. */
   target?: DelegatedTarget;
 }): Promise<UpdateExternalTicketStatusResult> {
-  const { conversationId, targetStatus, idempotencyKey, externalTicketId, clientRequestId, target } = params;
+  const { conversationId, targetStatus, idempotencyKey, target } = params;
   try {
     const res = await axios.post(
       `${tenantBase(target)}/conversations/${conversationId}/ticket/status`,
-      { target_status: targetStatus, ...(externalTicketId ? { external_ticket_id: externalTicketId } : {}), ...(clientRequestId ? { client_request_id: clientRequestId } : {}) },
+      { target_status: targetStatus },
       { headers: { ...scopedHeaders(target), 'Idempotency-Key': idempotencyKey, 'Content-Type': 'application/json' } },
     );
     return { kind: 'ok', data: res.data };
@@ -493,16 +490,13 @@ export async function addConversationTicketNote(params: {
   /** true = internal (only the team), false = public. Always explicit: the server refuses a note that is not classified. */
   isPrivate: boolean;
   idempotencyKey: string;
-  /** Selected CRM ticket in the same company as the active attendance (Copilot sidebar). */
-  externalTicketId?: string;
-  clientRequestId?: string;
   target?: DelegatedTarget;
 }): Promise<AddTicketNoteResult> {
-  const { conversationId, content, isPrivate, idempotencyKey, externalTicketId, clientRequestId, target } = params;
+  const { conversationId, content, isPrivate, idempotencyKey, target } = params;
   try {
     const res = await axios.post(
       `${tenantBase(target)}/conversations/${conversationId}/ticket/note`,
-      { content, private: isPrivate, ...(externalTicketId ? { external_ticket_id: externalTicketId } : {}), ...(clientRequestId ? { client_request_id: clientRequestId } : {}) },
+      { content, private: isPrivate },
       { headers: { ...scopedHeaders(target), 'Idempotency-Key': idempotencyKey, 'Content-Type': 'application/json' } },
     );
     return { kind: 'ok', data: res.data };

@@ -52,6 +52,7 @@ type fakeK3G struct {
 	status  map[string]int // external id -> status code
 	company map[string]string
 	creates []map[string]any
+	notes   []map[string]any // POST /timeline bodies (id of the ticket in "ticket")
 	lists   []string
 	auths   []string
 	paths   []string // method + path of every request, in arrival order (a read of one ticket is "GET /api/support/tickets/<id>")
@@ -119,6 +120,18 @@ func newFakeK3G(t *testing.T) *fakeK3G {
 				}
 			}
 			_ = json.NewEncoder(rw).Encode(map[string]any{"tickets": items, "page": 1, "pageSize": 50, "total": len(items), "totalPages": 1})
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/support/tickets/") && strings.HasSuffix(r.URL.Path, "/timeline"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			body["ticket"] = strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/support/tickets/"), "/timeline")
+			f.notes = append(f.notes, body)
+			_ = json.NewEncoder(rw).Encode(map[string]any{"ok": true, "source": "crm", "followup": map[string]any{"id": "fu-" + strconv.Itoa(len(f.notes)), "eventId": "fu-" + strconv.Itoa(len(f.notes))}})
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/support/tickets/") && strings.HasSuffix(r.URL.Path, "/status"):
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/support/tickets/"), "/status")
+			var body map[string]int
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.status[id] = body["status"]
+			_ = json.NewEncoder(rw).Encode(map[string]any{"ok": true, "source": "crm", "ticket": ticket(id)})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/support/tickets/") && strings.HasSuffix(r.URL.Path, "/timeline"):
 			_ = json.NewEncoder(rw).Encode(map[string]any{"source": "crm", "timeline": []map[string]any{
 				{"id": "ev-1", "eventId": "ev-1", "type": "ticket.created", "author": "Sistema", "date": "2026-11-30T09:00:00Z", "content": "aberto", "isPrivate": false, "attachments": []any{}},
@@ -662,4 +675,16 @@ func TestK3GPollerATenantWhoseSessionFailsBacksOffAndTheOtherIsRead(t *testing.T
 	if n := w.count(`SELECT count(*) FROM tickets WHERE tenant_id = $1 AND external_ticket_id LIKE 'b-%' AND external_poll_next_at > now()`, w.tenant["B"]); n != 5 {
 		t.Errorf("tenant B's tickets backing off: %d, want 5", n)
 	}
+}
+
+func (f *fakeK3G) noteCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.notes)
+}
+
+func (f *fakeK3G) statusOf(id string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.status[id]
 }

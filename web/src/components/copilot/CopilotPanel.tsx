@@ -160,12 +160,12 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
       const requestId = crypto.randomUUID()
       if (kind === 'note') {
         if (!ticketActionText.trim()) return
-        const result = await addConversationTicketNote({ conversationId, content: ticketActionText.trim(), isPrivate: true, idempotencyKey: requestId, externalTicketId: ticket.external_id, clientRequestId: requestId })
+        const result = await addConversationTicketNote({ conversationId, content: ticketActionText.trim(), isPrivate: true, idempotencyKey: requestId })
         if (result.kind !== 'ok') { setTicketActionState(result.kind === 'uncertain' ? 'Resultado incerto. Confira o histórico no CRM antes de tentar novamente.' : result.kind === 'forbidden' ? 'Sem autorização para adicionar nota.' : 'Não foi possível registrar a nota.'); return }
         setTicketActionText('')
       } else {
         if (!ticketStatusText.trim()) return
-        const result = await updateConversationTicketStatus({ conversationId, targetStatus: ticketStatusText.trim(), idempotencyKey: requestId, externalTicketId: ticket.external_id, clientRequestId: requestId })
+        const result = await updateConversationTicketStatus({ conversationId, targetStatus: ticketStatusText.trim(), idempotencyKey: requestId })
         if (result.kind !== 'ok') { setTicketActionState(result.kind === 'network_error' || result.kind === 'reconciliation_required' ? 'Resultado incerto. Confira o chamado no CRM antes de tentar novamente.' : result.kind === 'forbidden' ? 'Sem autorização para alterar o status.' : 'Não foi possível alterar o status.'); return }
         setTicketStatusText('')
       }
@@ -296,7 +296,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
       <label className="mb-1 block text-[10px] font-medium text-text-secondary" htmlFor="copilot-question">Assistência privada ao agente</label>
       <div className="flex items-end gap-2"><textarea id="copilot-question" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Pergunte sobre este cliente, atendimento ou chamado..." rows={2} className="min-h-10 min-w-0 flex-1 resize-y rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary" /><button type="submit" disabled={!question.trim() || sending || copilotState !== 'ok'} aria-label="Enviar pergunta ao Copiloto" className="rounded-control bg-accent-primary p-2 text-white disabled:opacity-40"><Icon name="arrow-up" size={16} /></button></div>
     </form>
-    {ticket && <TicketFollowupDialog open={followupOpen} onClose={() => setFollowupOpen(false)} conversationId={conversationId} externalTicketId={ticket.external_id} customerName={ticketDetail?.ticket.company.name} />}
+    {ticket && <TicketFollowupDialog open={followupOpen} onClose={() => setFollowupOpen(false)} conversationId={conversationId} customerName={ticketDetail?.ticket.company.name} />}
     <UnsavedChangesGuard dirty={contextDirty} />
   </aside>
 }

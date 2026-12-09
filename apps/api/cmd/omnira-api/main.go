@@ -664,30 +664,6 @@ func main() {
 			ticketsadapters.NewLocalTicketStore(dbPool),
 			ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet),
 		))
-		// OMNIRA Copilot: the agent's private assistant. Routes always exist (the panel asks for the status); without the flag, the platform AI or a provider
-		// with tool calling, the status says disabled/unavailable and nothing is ever sent to a model.
-		{
-			var chat aiports.ChatGenerator
-			if cfg.CopilotWorkspaceEnabled && cfg.AIReady() && aiGuard != nil {
-				model := cfg.CopilotModel
-				if model == "" {
-					model = cfg.AIModel
-				}
-				if g, err := platformai.PlatformChat(aiGuard, cfg.AIProvider, cfg.AIAPIKey, model, time.Duration(cfg.CopilotTimeoutSeconds)*time.Second); err != nil {
-					log.Printf("copilot: assistant unavailable: %v", err)
-				} else {
-					chat = g
-				}
-			}
-			browse := ticketsapplication.NewCRMBrowseService(
-				channeladapters.NewPostgresPermissionChecker(dbPool),
-				ticketsadapters.NewConversationAuthorizer(dbPool),
-				ticketsadapters.NewLocalTicketStore(dbPool),
-				ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet),
-			)
-			copilotSvc := copilotapp.NewService(copilotadapters.NewStore(dbPool), copilotadapters.NewBackend(dbPool, browse), chat, cfg.CopilotWorkspaceEnabled, 900)
-			srv.RegisterCopilotHandlers(dbPool, copilotadapters.NewHandler(dbPool, copilotSvc, auditadapters.NewPostgresAuditEventRepository(dbPool)))
-		}
 		// ADR-0013 addendum: the reconciliation action of a stuck create attempt names the provider from the SAME tenant-scoped
 		// resolver (and may verify with one GetTicket read). Never CreateTicket.
 		if th := srv.Tickets(); th != nil {
@@ -746,8 +722,9 @@ func main() {
 
 		// "Adicionar ao chamado": a follow-up with the conversation's selected files (same door as the note). The files are read by the SAME cleared-files-only reader that serves them to
 		// the agent (ADR-0016), so without a media directory the route stays unwired (503), never a second way to reach the bytes.
+		var copilotFollowup *ticketsapplication.AddExternalTicketFollowupService
 		if externalMedia != nil {
-			crmHandler.SetAddTicketFollowupService(ticketsapplication.NewAddExternalTicketFollowupService(
+			copilotFollowup = ticketsapplication.NewAddExternalTicketFollowupService(
 				channeladapters.NewPostgresPermissionChecker(dbPool),
 				ticketsadapters.NewConversationAuthorizer(dbPool),
 				ticketsadapters.NewNoteAttemptStore(dbPool),
@@ -756,7 +733,40 @@ func main() {
 				ticketsadapters.NewLocalTicketStore(dbPool),
 				ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet),
 				auditadapters.NewPostgresAuditEventRepository(dbPool),
-			))
+			)
+			crmHandler.SetAddTicketFollowupService(copilotFollowup)
+		}
+		// OMNIRA Copilot: the agent's private assistant. Routes always exist (the panel asks for the status); without the flag, the platform AI or a provider
+		// with tool calling, the status says disabled/unavailable and nothing is ever sent to a model.
+		{
+			var chat aiports.ChatGenerator
+			if cfg.CopilotWorkspaceEnabled && cfg.AIReady() && aiGuard != nil {
+				model := cfg.CopilotModel
+				if model == "" {
+					model = cfg.AIModel
+				}
+				if g, err := platformai.PlatformChat(aiGuard, cfg.AIProvider, cfg.AIAPIKey, model, time.Duration(cfg.CopilotTimeoutSeconds)*time.Second); err != nil {
+					log.Printf("copilot: assistant unavailable: %v", err)
+				} else {
+					chat = g
+				}
+			}
+			browse := ticketsapplication.NewCRMBrowseService(
+				channeladapters.NewPostgresPermissionChecker(dbPool),
+				ticketsadapters.NewConversationAuthorizer(dbPool),
+				ticketsadapters.NewLocalTicketStore(dbPool),
+				ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet),
+			)
+			copilotSvc := copilotapp.NewService(copilotadapters.NewStore(dbPool), copilotadapters.NewBackend(dbPool, browse), chat, cfg.CopilotWorkspaceEnabled, 900)
+			// Confirmed proposals run through the same services the Workspace buttons use. A nil follow-up service (no media directory) must stay a nil INTERFACE.
+			var followupExec interface {
+				AddExternalTicketFollowup(ctx context.Context, cmd ticketsapplication.AddFollowupCommand) (*ticketsapplication.FollowupResult, error)
+			}
+			if copilotFollowup != nil {
+				followupExec = copilotFollowup
+			}
+			copilotSvc = copilotSvc.WithExecutor(copilotadapters.NewExecutor(dbPool, ticketsadapters.NewLocalTicketStore(dbPool), externalTicketService, updateExternalTicketStatusService, followupExec))
+			srv.RegisterCopilotHandlers(dbPool, copilotadapters.NewHandler(dbPool, copilotSvc, auditadapters.NewPostgresAuditEventRepository(dbPool)))
 		}
 	}
 

@@ -186,7 +186,6 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
     setChecking(false);
     const r = await addConversationTicketFollowup({
       conversationId,
-      externalTicketId,
       content: text,
       isPrivate,
       messageIds: quoted,
