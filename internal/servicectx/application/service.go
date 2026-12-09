@@ -23,6 +23,7 @@ const (
 	PermClose        = "service.close"
 	PermAssign       = "service.assign"
 	PermLinkExternal = "service.link_external"
+	PermGroupRead    = "group.read" // the key that lets someone read a WhatsApp group (and so decide anything about its attendance)
 	// service.request_external stays a permission key in the database (roles hold it) but nothing checks it any more: asking the CRM to create
 	// something is ticket.create on the tickets flow (K3G-CRM-INTEGRATION.md).
 )
@@ -386,16 +387,18 @@ func (s *Service) create(ctx context.Context, c caller, in domain.OpenInput, fac
 			customer = &id
 		}
 	}
+	var err error
 	if facts == nil { // a contact that comes from the conversation row is valid by its foreign key; only one the caller names has to be proven to exist
-		if err := s.mustExist(ctx, contact, s.repo.ContactExists, "contact_id"); err != nil {
+		if err = s.mustExist(ctx, contact, s.repo.ContactExists, "contact_id"); err != nil {
 			return nil, err
 		}
 	}
 	if err := s.mustExist(ctx, in.CustomerID, s.repo.CustomerExists, "customer_id"); err != nil {
 		return nil, err
 	}
-	if in.CustomerID != nil && !(facts != nil && facts.Kind == KindGroup) { // the same rule as Patch: a contact's session never names a company outside the contact's own
-		if err := s.customerAllowed(ctx, contact, facts, *in.CustomerID); err != nil {
+	outside := false
+	if in.CustomerID != nil { // the same rule as Patch: explicit, visible to the caller, and for a group's session never another company than the group's
+		if outside, err = s.customerAllowed(ctx, c, contact, facts, *in.CustomerID); err != nil {
 			return nil, err
 		}
 	}
@@ -429,10 +432,16 @@ func (s *Service) create(ctx context.Context, c caller, in domain.OpenInput, fac
 	if err := s.repo.OpenEpisode(ctx, sess.ID, sess.OpenedAt); err != nil {
 		return nil, err
 	}
-	if err := s.emit(ctx, c, domain.EvSessionOpened, sess, now, map[string]any{"source": in.Source, "channel": sess.OriginChannel, "has_conversation": sess.ConversationID != nil}, ""); err != nil {
+	opened := map[string]any{"source": in.Source, "channel": sess.OriginChannel, "has_conversation": sess.ConversationID != nil}
+	audit := map[string]any{"source": in.Source, "protocol": sess.Protocol}
+	if outside { // a company the caller named that the contact is not linked to (ids only, no PII)
+		opened["outside_contact_links"], audit["outside_contact_links"] = true, true
+		audit["customer_id_to"] = in.CustomerID.String()
+	}
+	if err := s.emit(ctx, c, domain.EvSessionOpened, sess, now, opened, ""); err != nil {
 		return nil, err
 	}
-	s.record(ctx, c, ActionSessionOpened, ResourceSession, sess.ID, map[string]any{"source": in.Source, "protocol": sess.Protocol})
+	s.record(ctx, c, ActionSessionOpened, ResourceSession, sess.ID, audit)
 	s.metrics.Inc("service_sessions_opened_total", in.Source)
 	return sess, nil
 }
@@ -624,12 +633,15 @@ func (s *Service) Messages(ctx context.Context, id uuid.UUID, cursor string, lim
 
 // Patch classifies a session: who the customer is, which department, which category. Only an active session can be edited.
 //
-// Which company may be chosen (decision of the owner, P0 "empresa do atendimento"):
+// Which company may be chosen (owner decisions, P0 "empresa do atendimento"; the second one on 2026-12):
 //   - a WhatsApp group's session: the company linked to the group (wa_groups.account_id) and no other; a group with no company accepts any company the
 //     caller can see. The choice lives on the SESSION only, the group's own link is never touched;
-//   - any other session: a company linked to the session's contact; a contact with no link at all accepts any company the caller can see. A contact with
-//     links never gets a company outside them (that would mix one company's data into another's history);
-//   - the participant who wrote, or the phone, never decide the company: only the contact row and the group row do.
+//   - any other session: any company the caller is authorized for (visible under their effective tenant context: RLS, and for a Hub agent only the
+//     instance of the grant). The contact's linked companies are the ones the panel offers first, but a company outside them is accepted when the agent
+//     names it explicitly; the event and the audit then carry outside_contact_links=true. The contact's links never change;
+//   - the participant who wrote, or the phone, never decide the company: only the contact row and the group row do;
+//   - changing the company of a group's session needs the effective authority over the group itself (group.read, and the group row readable by the
+//     caller): when the caller cannot read the row the company is unknown, and the change is refused (never read as "no restriction").
 //
 // Changing the company rewrites nothing else: cases, tasks and tickets keep the company they were opened with, and the contact's and the group's own
 // links stay as they are. The event and the audit row carry the company before and after (ids only).
@@ -660,13 +672,19 @@ func (s *Service) Patch(ctx context.Context, id uuid.UUID, in domain.PatchInput,
 	if err := s.mustExist(ctx, in.CustomerID, s.repo.CustomerExists, "customer_id"); err != nil {
 		return nil, err
 	}
+	outside := false
 	if in.CustomerID != nil {
-		if err := s.customerAllowed(ctx, sess.ContactID, facts, *in.CustomerID); err != nil {
+		if outside, err = s.customerAllowed(ctx, c, sess.ContactID, facts, *in.CustomerID); err != nil {
 			return nil, err
 		}
 	}
-	if in.ClearCustomer && facts != nil && facts.Kind == KindGroup && facts.GroupAccountID != nil {
-		return nil, domain.Invalid("the company of this group's attendance is the one linked to the group")
+	if in.ClearCustomer {
+		if err := s.groupAuthority(ctx, c, facts); err != nil {
+			return nil, err
+		}
+		if facts != nil && facts.Kind == KindGroup && facts.GroupAccountID != nil {
+			return nil, domain.Invalid("the company of this group's attendance is the one linked to the group")
+		}
 	}
 	if err := s.mustExist(ctx, in.QueueID, s.repo.QueueExists, "queue_id"); err != nil {
 		return nil, err
@@ -681,6 +699,9 @@ func (s *Service) Patch(ctx context.Context, id uuid.UUID, in domain.PatchInput,
 		changed["customer_id_from"], auditMeta["customer_id_from"] = idString(sess.CustomerID), idString(sess.CustomerID)
 		sess.CustomerID = in.CustomerID
 		changed["customer_id"], auditMeta["customer_id_to"] = in.CustomerID.String(), in.CustomerID.String()
+		if outside {
+			changed["outside_contact_links"], auditMeta["outside_contact_links"] = true, true
+		}
 	case in.ClearCustomer && sess.CustomerID != nil:
 		changed["customer_id_from"], auditMeta["customer_id_from"] = idString(sess.CustomerID), idString(sess.CustomerID)
 		sess.CustomerID = nil
@@ -726,30 +747,58 @@ func idString(id *uuid.UUID) any {
 	return id.String()
 }
 
-// customerAllowed applies the rule documented on Patch. The existence of the company under RLS was already proven by the caller.
-func (s *Service) customerAllowed(ctx context.Context, contact *uuid.UUID, facts *ports.ConversationFacts, customer uuid.UUID) error {
-	if facts != nil && facts.Kind == KindGroup {
-		if facts.GroupAccountID != nil && *facts.GroupAccountID != customer {
-			return domain.Invalid("customer_id is not the company linked to this group")
-		}
+// groupAuthority is the authority over the RESOURCE for anything that decides which company a group's attendance is about: the caller must be able to
+// read the group (group.read, effective: the member's role, or the Hub grant AND the contract's ceiling) and the wa_groups row itself under their
+// context. Whoever cannot read it does not know the group's company, so nothing is decided for them: refused, never "no restriction". Not a group: nothing
+// to prove here (the session itself was read under RLS).
+func (s *Service) groupAuthority(ctx context.Context, c caller, facts *ports.ConversationFacts) error {
+	if facts == nil || facts.Kind != KindGroup {
 		return nil
 	}
-	if contact == nil || s.timeline == nil {
+	if facts.GroupID == nil || !facts.GroupReadable {
+		return domain.ErrForbidden
+	}
+	if c.system {
 		return nil
 	}
-	linked, err := s.timeline.LinkedCustomers(ctx, *contact)
+	ok, err := s.authz.Has(ctx, c.tc.ActorID, PermGroupRead)
 	if err != nil {
 		return err
 	}
+	if !ok {
+		return domain.ErrForbidden
+	}
+	return nil
+}
+
+// customerAllowed applies the rule documented on Patch. The existence of the company under RLS (the caller's effective visibility) was already proven by
+// the caller of this function. It says whether the company is outside the contact's own links (allowed, explicit, audited with that flag).
+func (s *Service) customerAllowed(ctx context.Context, c caller, contact *uuid.UUID, facts *ports.ConversationFacts, customer uuid.UUID) (outside bool, err error) {
+	if facts != nil && facts.Kind == KindGroup {
+		if err := s.groupAuthority(ctx, c, facts); err != nil {
+			return false, err
+		}
+		if facts.GroupAccountID != nil && *facts.GroupAccountID != customer {
+			return false, domain.Invalid("customer_id is not the company linked to this group")
+		}
+		return false, nil
+	}
+	if contact == nil || s.timeline == nil {
+		return false, nil
+	}
+	linked, err := s.timeline.LinkedCustomers(ctx, *contact)
+	if err != nil {
+		return false, err
+	}
 	if len(linked) == 0 {
-		return nil
+		return false, nil
 	}
 	for _, l := range linked {
 		if l.ID == customer {
-			return nil
+			return false, nil
 		}
 	}
-	return domain.Invalid("customer_id is not linked to this contact")
+	return true, nil
 }
 
 // SetStatus moves an active session between open, in progress and waiting. Closing and reopening have their own operations (they ask for other keys).

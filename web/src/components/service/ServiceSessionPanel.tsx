@@ -152,7 +152,7 @@ export default function ServiceSessionPanel({ conversationId, can, hub, delegate
         ))}
       </div>
       <SessionCompany session={session} can={can} hub={hub} scope={`${kind}:${tenantId}`} sessionKey={sessionKey} group={group} groupCompanyName={groupCompanyName} />
-      <SessionExtras session={session} can={can} hub={hub} scope={`${kind}:${tenantId}`} />
+      <SessionExtras session={session} can={can} hub={hub} scope={`${kind}:${tenantId}`} group={group} groupCompanyName={groupCompanyName} />
       {error && <p role="alert" className="rounded-control bg-status-danger-soft p-2 text-xs text-status-danger">{error}</p>}
     </section>
   )

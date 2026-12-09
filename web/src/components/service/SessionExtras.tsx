@@ -22,11 +22,14 @@ interface Props {
   hub?: DelegatedTarget
   // same cache scope the panel uses (per capacity and per Hub), so two Hubs never share what was loaded for the other
   scope: string
+  // A WhatsApp group's attendance: a demand starts with the group's company, and may carry another authorized one (the session's stays the group's).
+  group?: boolean
+  groupCompanyName?: string | null
 }
 
 // What hangs from a protocol besides its tasks: the occurrences (cases) opened from it, the service orders asked of the ERP and the history of the protocol.
 // ERP rule (owner, 2026-10-16): the ERP only receives a record for a task/occurrence or a service order; the protocol alone creates nothing there.
-export default function SessionExtras({ session, can, hub, scope }: Props) {
+export default function SessionExtras({ session, can, hub, scope, group = false, groupCompanyName }: Props) {
   const qc = useQueryClient()
   const [title, setTitle] = useState('')
   const [adding, setAdding] = useState(false) // the occurrence field is opened on demand
@@ -78,9 +81,19 @@ export default function SessionExtras({ session, can, hub, scope }: Props) {
                 <ActionIcon type="submit" icon="plus" label="Abrir ocorrência" disabled={addCase.isPending || !title.trim()} />
                 <ActionIcon icon="close" label="Cancelar ocorrência" onClick={() => { setAdding(false); setTitle(''); setCaseCompany(null) }} />
               </div>
-              {/* the same picker as the attendance's; a group's company stays the group's (the server refuses another) */}
-              {(session.contact_id || !session.customer_id) && (
-                <CompanyPicker value={company} onChange={setCaseCompany} contactId={session.contact_id} hub={hub} scope={scope} ariaLabel="Empresa da ocorrência" />
+              {/* the same picker as the attendance's: the contact's companies first, any other authorized company by search; a group's demand starts with the group's company */}
+              <CompanyPicker
+                value={company}
+                onChange={setCaseCompany}
+                contactId={session.contact_id}
+                hub={hub}
+                scope={scope}
+                ariaLabel="Empresa da ocorrência"
+                knownName={caseCompany ? undefined : groupCompanyName}
+                allowClear={!group}
+              />
+              {group && caseCompany && caseCompany !== session.customer_id && (
+                <button type="button" className="text-xs text-text-secondary hover:underline" onClick={() => setCaseCompany(null)}>Voltar à empresa do grupo</button>
               )}
             </form>
           ) : (

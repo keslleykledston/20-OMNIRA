@@ -77,7 +77,7 @@ func (r *PostgresRepository) Now(ctx context.Context) (time.Time, error) {
 }
 
 const conversationFactsSQL = `
-	SELECT c.id, c.contact_id, c.status, c.conversation_kind, c.assigned_to_user_id, COALESCE(cc.provider, ''), g.account_id
+	SELECT c.id, c.contact_id, c.status, c.conversation_kind, c.assigned_to_user_id, COALESCE(cc.provider, ''), g.account_id, c.wa_group_id, (g.id IS NOT NULL)
 	FROM conversations c
 	LEFT JOIN channel_connections cc ON cc.tenant_id = c.tenant_id AND cc.id = c.channel_connection_id
 	LEFT JOIN wa_groups g ON g.tenant_id = c.tenant_id AND g.id = c.wa_group_id
@@ -99,7 +99,7 @@ func (r *PostgresRepository) conversation(ctx context.Context, id uuid.UUID, loc
 		}
 	}
 	f := &ports.ConversationFacts{}
-	if err := r.q(ctx).QueryRow(ctx, sql, tenant, id).Scan(&f.ID, &f.ContactID, &f.Status, &f.Kind, &f.AssignedTo, &f.Channel, &f.GroupAccountID); err != nil {
+	if err := r.q(ctx).QueryRow(ctx, sql, tenant, id).Scan(&f.ID, &f.ContactID, &f.Status, &f.Kind, &f.AssignedTo, &f.Channel, &f.GroupAccountID, &f.GroupID, &f.GroupReadable); err != nil {
 		return nil, mapErr(err)
 	}
 	return f, nil

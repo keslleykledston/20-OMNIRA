@@ -134,4 +134,59 @@ describe('Empresa do atendimento (seletor no painel lateral)', () => {
     await waitFor(() => expect(vi.mocked(axios.post)).toHaveBeenCalled())
     expect((vi.mocked(axios.post).mock.calls[0] as any)[1]).toEqual({ title: 'Cabo', session_id: 's-1', customer_id: B.id })
   })
+
+  it('H: linked companies come first and "Selecionar outra empresa autorizada" searches any authorized one (limit 10) and sends it explicitly', async () => {
+    serve({ session: session(), customers: [B, A], accounts: [{ id: 'acc-z', name: 'Zeta Fibra' }] })
+    vi.mocked(axios.patch).mockResolvedValue({ data: session({ customer_id: 'acc-z', version: 4 }) })
+    const user = userEvent.setup()
+    renderAt(<ServiceSessionPanel conversationId={CONV} can={ALL} />)
+    const select = await screen.findByRole('combobox', { name: 'Empresa do atendimento' })
+    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['Escolha a empresa', 'Alfa Telecom (principal)', 'Beta Redes'])
+    await user.click(screen.getByRole('button', { name: 'Selecionar outra empresa autorizada' }))
+    await user.type(await screen.findByLabelText('Empresa do atendimento: buscar pelo nome'), 'zet')
+    await user.click(await screen.findByRole('button', { name: 'Zeta Fibra' }))
+    await waitFor(() => expect(vi.mocked(axios.patch)).toHaveBeenCalled())
+    expect((vi.mocked(axios.patch).mock.calls[0] as any)[1]).toEqual({ customer_id: 'acc-z' })
+    const search = vi.mocked(axios.get).mock.calls.find(([u]) => String(u).endsWith('/accounts')) as [string, any]
+    expect(search[1].params).toMatchObject({ q: 'zet', limit: 10, status: 'active' })
+  })
+
+  it('H: a contact with ONE company also offers the other authorized companies, and a company outside the links is shown as such', async () => {
+    serve({ session: session({ customer_id: A.id }), customers: [A], accounts: [] })
+    const { unmount } = renderAt(<ServiceSessionPanel conversationId={CONV} can={ALL} />)
+    const box = await screen.findByLabelText('Empresa do atendimento', { selector: 'div' })
+    expect(await within(box).findByText('Alfa Telecom')).toBeInTheDocument()
+    expect(within(box).getByRole('button', { name: 'Selecionar outra empresa autorizada' })).toBeInTheDocument()
+    unmount()
+
+    serve({ session: session({ customer_id: 'acc-z' }), customers: [A], accounts: [{ id: 'acc-z', name: 'Zeta Fibra' }] })
+    renderAt(<ServiceSessionPanel conversationId={CONV} can={ALL} />)
+    const select = await screen.findByRole('combobox', { name: 'Empresa do atendimento' })
+    expect(select).toHaveValue('acc-z')
+    expect(await within(select).findByText('Zeta Fibra (outra empresa)')).toBeInTheDocument()
+  })
+
+  it('H: a person who cannot edit gets no way to pick another company', async () => {
+    serve({ session: session({ customer_id: A.id }), customers: [A, B] })
+    renderAt(<ServiceSessionPanel conversationId={CONV} can={(p) => p !== 'service.update'} />)
+    await screen.findByTestId('service-protocol')
+    expect(screen.queryByRole('button', { name: 'Selecionar outra empresa autorizada' })).toBeNull()
+  })
+
+  it('K: a demand opened inside a group starts with the group company and may carry another one; the session company stays read-only', async () => {
+    serve({ session: session({ contact_id: null, customer_id: 'acc-g' }), accounts: [{ id: 'acc-z', name: 'Zeta Fibra' }] })
+    vi.mocked(axios.post).mockResolvedValue({ data: { id: 'cs-1', case_number: 'OC-1', title: 'x', status: 'open', priority: 'normal', origin_session_id: 's-1', opened_at: '2026-10-15T12:10:00Z', version: 1 } })
+    const user = userEvent.setup()
+    renderAt(<ServiceSessionPanel conversationId={CONV} can={ALL} group groupCompanyName="Empresa do Grupo SA" />)
+    await user.click(await screen.findByRole('button', { name: 'Adicionar ocorrência' }))
+    await user.type(screen.getByLabelText('Nova ocorrência'), 'Boleto')
+    expect(screen.queryByRole('button', { name: 'Remover' })).toBeNull() // the demand always has a company
+    await user.click(screen.getByRole('button', { name: 'Trocar' }))
+    await user.type(await screen.findByLabelText('Empresa da ocorrência: buscar pelo nome'), 'zet')
+    await user.click(await screen.findByRole('button', { name: 'Zeta Fibra' }))
+    await user.click(screen.getByRole('button', { name: 'Abrir ocorrência' }))
+    await waitFor(() => expect(vi.mocked(axios.post)).toHaveBeenCalled())
+    expect((vi.mocked(axios.post).mock.calls[0] as any)[1]).toEqual({ title: 'Boleto', session_id: 's-1', customer_id: 'acc-z' })
+    expect(vi.mocked(axios.patch)).not.toHaveBeenCalled() // the session (the group's company) was never touched
+  })
 })
