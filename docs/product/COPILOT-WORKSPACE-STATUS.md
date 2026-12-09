@@ -83,13 +83,14 @@ Revisão de segurança/autorização/IA feita por um agente Claude separado, som
 
 Sem achado de isolamento/RLS, segredos, adaptador Gemini nem "Usar como rascunho" (nunca envia).
 
-### Rodada 2 (Codex real, 2026-12-09, adversarial-review do diff inteiro da branch)
+### Rodada 2 (Codex real, 2026-12-09: adversarial-review do diff inteiro + revisão visual + nova revisão das correções)
 
 Veredito inicial: *needs-attention*. Evidência: `/data/cafegpt/tmp/omnira-evidence/copilot/codex/review-1.result.md`.
 
 | # | Achado | Destino |
 |---|---|---|
 | HIGH | O apagamento de retenção podia ignorar uma retenção legal criada durante a execução (lista de holds lida antes e usada depois) | **Corrigido**: lock consultivo por tenant compartilhado entre criar retenção (gatilho) e apagar; teste `TestRetentionErasureWaitsForAHoldBeingCreated` falha sem a correção e passa com ela. |
+| MEDIUM (rodada 2 do Codex) | Desligar `enforcement_enabled` podia não interromper um lote que já tinha lido a chave | **Corrigido**: o apagamento pega o lock antes de ler a chave; alterar a política também o pega (gatilho); teste `TestRetentionErasureWaitsForTheEnforcementSwitchBeingTurnedOff`. |
 | MEDIUM | O teto de mídia do Gemini (18 MiB brutos) estourava os 20 MB do corpo após base64 | **Corrigido**: mídia bruta ≤ 13 MiB e teto de 19,5 MB no corpo serializado antes de enviar; teste de unidade. |
 
 ## Homologação controlada (2026-12-09)
@@ -99,3 +100,5 @@ Evidência fora do Git: `/data/cafegpt/tmp/omnira-evidence/copilot/` (nenhuma cr
 **Gemini real** (modelo `gemini-3.5-flash-lite`, só dados sintéticos, sem conversa real, sem processamento automático): texto, chat, imagem, PDF, áudio, vídeo curto, saída estruturada, function calling, injeção em resultado de ferramenta, chave inválida e modelo desconhecido (erros mapeados), e o Copiloto completo com o guarda de orçamento (pergunta fundamentada com fontes, injeção + proposta de follow-up sem mudança de status, isolamento de outra conversa, bloqueio por orçamento sem consumo, falha de provedor sem reserva aberta). Consumo estimado total ≈ **US$ 0,013** (teto autorizado US$ 2); latências de 0,2 s a 11 s.
 
 **CRM real** (K3G Solutions, chamado 28677, **somente escritas privadas**): autenticação com chave opaca, leitura de chamado e linha do tempo, follow-up privado, anexo sintético, `followupId` persistido, reconciliação, segunda confirmação sem duplicar, auditoria, 0 mensagens ao cliente. Não exercitado: resultado incerto ao vivo, notificações do CRM, exclusão. As duas notas privadas levam o prefixo `[OMNIRA COPILOT — HOMOLOGAÇÃO]`; o título do chamado 28677 ("Reuniao WINK Telecom") não foi alterado: o CRM só recebeu as notas privadas.
+
+**Revisão visual do Codex** (`codex/visual-1.result.md`): 2 × P2 — Contexto abria rolado para baixo e o X do drawer colidia com os controles de tamanho do painel — **corrigidos** (rolagem só no Copiloto; sem controles de tamanho dentro do drawer). Capturas novas, incluindo CRM indisponível, Copiloto desabilitado, busca de empresa e proposta confirmada (diálogo com o conteúdo inteiro), em `/data/cafegpt/tmp/omnira-evidence/copilot/screens-after-hml-2/`. Não verificado visualmente: grupo com vários participantes.

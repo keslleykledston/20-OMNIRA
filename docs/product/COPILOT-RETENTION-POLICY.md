@@ -40,7 +40,7 @@ O apagamento remove a sessão e, em cascata, mensagens e propostas dela. Auditor
 
 ## Retenção legal (legal hold)
 
-Escopo `tenant` (bloqueia todo apagamento) ou `conversation`. Registrada, liberada, **nunca excluída** (o papel da aplicação não tem DELETE). Um por escopo ativo (índice único). **Concorrência (achado do Codex, corrigido):** criar uma retenção e executar o apagamento se serializam por um lock consultivo por tenant (gatilho `retention_legal_holds_serialize` + `pg_advisory_xact_lock` em `retention_copilot_purge`); o apagamento espera uma retenção cuja transação já está aberta e só lê as retenções depois dela. Teste: `TestRetentionErasureWaitsForAHoldBeingCreated` (falha sem a correção, passa com ela).
+Escopo `tenant` (bloqueia todo apagamento) ou `conversation`. Registrada, liberada, **nunca excluída** (o papel da aplicação não tem DELETE). Um por escopo ativo (índice único). **Concorrência (achado do Codex, corrigido):** criar uma retenção e executar o apagamento se serializam por um lock consultivo por tenant (gatilho `retention_legal_holds_serialize` + `pg_advisory_xact_lock` em `retention_copilot_purge`); o apagamento pega o lock primeiro, depois lê a chave `enforcement_enabled` e as retenções; criar retenção **e** alterar a política (gatilho `tenant_retention_policies_serialize`) esperam um lote em andamento, e um lote que começa depois delas espera que terminem. Assim desligar o apagamento vale antes do próximo lote. Testes: `TestRetentionErasureWaitsForAHoldBeingCreated` e `TestRetentionErasureWaitsForTheEnforcementSwitchBeingTurnedOff` (ambos falham sem a correção e passam com ela).
 
 ## API (tenant.manage)
 

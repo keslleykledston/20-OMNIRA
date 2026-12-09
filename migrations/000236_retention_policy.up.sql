@@ -165,12 +165,12 @@ BEGIN
     RAISE EXCEPTION 'not authorized' USING ERRCODE = '42501';
   END IF;
   IF p_batch < 1 OR p_batch > 1000 THEN RAISE EXCEPTION 'batch size out of range'; END IF;
+  -- Serialize with the creation of a legal hold and with a change of the policy (triggers below): either waits for this batch, and a batch that starts
+  -- after such a transaction began waits for it to finish, so the switch and the holds read next are never stale.
+  PERFORM pg_advisory_xact_lock(hashtextextended('omnira.retention.' || p_tenant::text, 0));
   IF NOT EXISTS (SELECT 1 FROM tenant_retention_policies WHERE tenant_id = p_tenant AND enforcement_enabled) THEN
     RAISE EXCEPTION 'enforcement is not enabled for this tenant' USING ERRCODE = '55000';
   END IF;
-  -- Serialize with the creation of a legal hold (trigger below): a hold being created waits for this run, and a run that starts after the hold's
-  -- transaction began waits for it to finish, so the holds read next are never stale.
-  PERFORM pg_advisory_xact_lock(hashtextextended('omnira.retention.' || p_tenant::text, 0));
   SELECT EXISTS (SELECT 1 FROM retention_legal_holds WHERE tenant_id = p_tenant AND released_at IS NULL AND scope = 'tenant') INTO tenant_hold;
   IF tenant_hold THEN RETURN jsonb_build_object('sessions', 0, 'messages', 0, 'proposals', 0, 'blocked_by', 'tenant_hold'); END IF;
   SELECT COALESCE(array_agg(conversation_id), '{}') INTO held FROM retention_legal_holds WHERE tenant_id = p_tenant AND released_at IS NULL AND scope = 'conversation';
@@ -187,7 +187,7 @@ BEGIN
   RETURN jsonb_build_object('sessions', ns, 'messages', nm, 'proposals', np, 'blocked_by', NULL);
 END $$;
 
--- Creating a legal hold takes the same per-tenant lock as the erasure (held until the end of the creating transaction).
+-- Creating a legal hold, and changing the policy (the enforcement switch), take the same per-tenant lock as the erasure (held until the end of that transaction).
 CREATE FUNCTION retention_hold_serialize() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp
@@ -197,6 +197,8 @@ BEGIN
   RETURN NEW;
 END $$;
 CREATE TRIGGER retention_legal_holds_serialize BEFORE INSERT ON retention_legal_holds
+  FOR EACH ROW EXECUTE FUNCTION retention_hold_serialize();
+CREATE TRIGGER tenant_retention_policies_serialize BEFORE INSERT OR UPDATE ON tenant_retention_policies
   FOR EACH ROW EXECUTE FUNCTION retention_hold_serialize();
 
 REVOKE ALL ON FUNCTION retention_report(UUID, TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ), retention_copilot_purge(UUID, TIMESTAMPTZ, INTEGER) FROM PUBLIC, omnira_app;

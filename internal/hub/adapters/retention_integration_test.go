@@ -361,3 +361,64 @@ func TestRetentionErasureWaitsForAHoldBeingCreated(t *testing.T) {
 		t.Fatal("the session under the concurrent hold was erased")
 	}
 }
+
+// Codex review round 2: switching the tenant's enforcement off takes effect before the next batch even when it races with one that already started: the
+// erasure takes the per-tenant lock first and only then reads the switch.
+func TestRetentionErasureWaitsForTheEnforcementSwitchBeingTurnedOff(t *testing.T) {
+	w := newWorld(t)
+	admin := w.tenantMember("A", "tenant_admin", "active")
+	w.exec(`INSERT INTO tenant_retention_policies (tenant_id, enforcement_enabled) VALUES ($1, true)`, w.tenant["A"])
+	sess := uuid.New()
+	w.exec(`INSERT INTO copilot_sessions (id, tenant_id, user_id, conversation_id, created_at, updated_at) VALUES ($1,$2,$3,$4, now() - interval '200 days', now() - interval '200 days')`,
+		sess, w.tenant["A"], admin, w.conv["A"])
+
+	updated, release, switchDone := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		switchDone <- platformdb.WithTenantSession(w.ctx, w.app, admin, false, func(c context.Context) error {
+			q := platformdb.QuerierFromContext(c, w.app)
+			if _, err := q.Exec(c, `UPDATE tenant_retention_policies SET enforcement_enabled = false WHERE tenant_id = $1`, w.tenant["A"]); err != nil {
+				return err
+			}
+			close(updated)
+			<-release // the switch's transaction stays open while an erasure batch starts
+			return nil
+		})
+	}()
+	<-updated
+	var once sync.Once
+	releaseSwitch := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(releaseSwitch)
+
+	purged := make(chan string, 1)
+	go func() {
+		var raw string
+		err := platformdb.WithTenantSession(w.ctx, w.app, admin, false, func(c context.Context) error {
+			q := platformdb.QuerierFromContext(c, w.app)
+			return q.QueryRow(c, `SELECT retention_copilot_purge($1, now() - interval '90 days', 200)::text`, w.tenant["A"]).Scan(&raw)
+		})
+		if err != nil {
+			raw = "error: " + err.Error()
+		}
+		purged <- raw
+	}()
+	select {
+	case r := <-purged:
+		t.Fatalf("the erasure must wait for the switch being changed, but returned: %s", r)
+	case <-time.After(700 * time.Millisecond):
+	}
+	releaseSwitch()
+	if err := <-switchDone; err != nil {
+		t.Fatalf("switch: %v", err)
+	}
+	select {
+	case r := <-purged:
+		if !strings.Contains(r, "enforcement is not enabled") {
+			t.Fatalf("once the switch is off the erasure must refuse: %s", r)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the erasure never resumed")
+	}
+	if w.count(`SELECT count(*) FROM copilot_sessions WHERE id=$1`, sess) != 1 {
+		t.Fatal("the session was erased after enforcement was turned off")
+	}
+}
