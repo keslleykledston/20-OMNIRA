@@ -242,8 +242,9 @@ s=$("${CURL[@]}" -b "$WORK/jar.v1" -w '  [HTTP %{http_code}]' https://app.pv.tes
 echo "$s" | grep -q 'HTTP 200' && ok "session resolved to the company" || die "session after membership"
 code=$("${CURL[@]}" -o /dev/null -w '%{http_code}' https://app.pv.test/api/v1/auth/dev/login -X POST -H 'Content-Type: application/json' -d '{"email":"x@pv.test"}')
 [ "$code" != 200 ] && ok "dev login route absent in production (POST /api/v1/auth/dev/login -> $code)" || die "dev login answered 200"
-body=$("${CURL[@]}" https://app.pv.test/internal/health/live | head -c 200)
-echo "$body" | grep -qi '<!doctype html' && ok "/internal/* not reachable through the public edge (SPA index served)" || die "/internal reachable: $body"
+resp=$("${CURL[@]}" -w ' [HTTP %{http_code}]' https://app.pv.test/internal/health/live | tr -d '\n' | tail -c 300)
+# web/nginx.conf answers /internal/ itself (404 from nginx, or the SPA index in older images); the API's own answer would be JSON
+if echo "$resp" | grep -Eqi '<!doctype html|<center>nginx'; then ok "/internal/* not reachable through the public edge (answered by the web nginx: ${resp##* \[})"; else die "/internal reachable: $resp"; fi
 
 step "3. upgrade to HEAD ($TO_SHA): preflight, migrate, recreate"
 TREE=v2; write_override v2
