@@ -13,6 +13,7 @@ package db
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -68,8 +69,13 @@ func WithTenantSession(ctx context.Context, pool *pgxpool.Pool, userID uuid.UUID
 	if err != nil {
 		return err
 	}
-	// Rollback é no-op se a transação já foi commitada.
-	defer tx.Rollback(ctx)
+	// Rollback é no-op se a transação já foi commitada. It runs detached from the caller's cancellation: a client that went away
+	// must not leave the connection with an open transaction.
+	defer func() {
+		rctx, stop := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
+		defer stop()
+		_ = tx.Rollback(rctx)
+	}()
 
 	if err := sessionctx.Set(ctx, tx, userID, isSystemAdmin); err != nil {
 		return err
@@ -81,12 +87,20 @@ func WithTenantSession(ctx context.Context, pool *pgxpool.Pool, userID uuid.UUID
 		return err
 	}
 
-	if err := tx.Commit(ctx); err != nil {
+	// The work is done: the commit is not cancelled because the client hung up in the meantime (that rolled back writes the handler
+	// had completed). It still has a deadline, so a stuck database cannot hold the request forever.
+	cctx, stop := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
+	err = tx.Commit(cctx)
+	stop()
+	if err != nil {
 		return err
 	}
-	q.run(ctx)
+	q.run(context.WithoutCancel(ctx))
 	return nil
 }
+
+// commitTimeout bounds the COMMIT (and the ROLLBACK) of a request transaction once the caller's context no longer counts.
+const commitTimeout = 15 * time.Second
 
 // WithSystemTenantSession is the only entry point for non-human tenant work.
 // tenantID must already have been derived from trusted persisted state; this

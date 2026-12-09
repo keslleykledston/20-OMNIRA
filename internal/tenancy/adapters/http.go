@@ -3,7 +3,6 @@ package adapters
 import (
 	"context"
 	"errors"
-	"log"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -14,32 +13,6 @@ import (
 	"github.com/omnira/omnira/internal/tenancy/application"
 	"github.com/omnira/omnira/internal/tenancy/domain"
 )
-
-// trackedResponseWriter — embrulha http.ResponseWriter para registrar se
-// alguém já escreveu status/corpo. Necessário porque o handler downstream
-// roda dentro de platformdb.WithTenantSession: se ele já respondeu (ex.: um
-// erro de negócio dentro da própria query) e DEPOIS o Commit da transação
-// falhar (a transação já estava abortada pela query que falhou), o
-// middleware não pode tentar escrever outro http.Error por cima — isso
-// dispara "superfluous response.WriteHeader call" e corrompe a resposta já
-// enviada ao cliente.
-// Unwrap lets http.ResponseController reach the real writer (deadlines, flushing) through this wrapper.
-func (t *trackedResponseWriter) Unwrap() http.ResponseWriter { return t.ResponseWriter }
-
-type trackedResponseWriter struct {
-	http.ResponseWriter
-	wrote bool
-}
-
-func (w *trackedResponseWriter) WriteHeader(code int) {
-	w.wrote = true
-	w.ResponseWriter.WriteHeader(code)
-}
-
-func (w *trackedResponseWriter) Write(b []byte) (int, error) {
-	w.wrote = true
-	return w.ResponseWriter.Write(b)
-}
 
 // AuthorizationMiddleware — middleware que valida acesso a um tenant.
 // Extrai Principal do context, abre uma sessão de banco com
@@ -83,7 +56,8 @@ func AuthorizationMiddleware(pool *pgxpool.Pool, authzSvc *application.Authoriza
 				return
 			}
 
-			tw := &trackedResponseWriter{ResponseWriter: w}
+			tw := platformdb.NewResponseGate(w)
+			defer tw.Send()
 			sessionErr := platformdb.WithTenantSession(r.Context(), pool, principal.UserID, false, func(ctx context.Context) error {
 				// Autorizar acesso (já roda com app.current_user_id setado)
 				tenantContext, err := authzSvc.AuthorizeAccessToTenant(ctx, tenantUUID, principal.UserID)
@@ -122,12 +96,11 @@ func AuthorizationMiddleware(pool *pgxpool.Pool, authzSvc *application.Authoriza
 			})
 
 			if sessionErr != nil && !errors.Is(sessionErr, errHandled) {
-				if tw.wrote {
-					// O handler downstream já respondeu; o erro veio do
-					// Commit da transação (provavelmente abortada por uma
-					// query que já causou a resposta de erro). Não há mais
-					// nada seguro a escrever na resposta — só registrar.
-					log.Printf("tenancy: erro pós-resposta ao commitar sessão: %v", sessionErr)
+				if tw.Wrote() {
+					// The handler answered inside the transaction and the session then failed (the commit, most often). The response was held
+					// until now: Fail keeps an error answer, replaces a success the database did not confirm, and tells a cancelled client
+					// apart from a refused commit.
+					tw.Fail(r, "tenancy", sessionErr)
 					return
 				}
 				http.Error(tw, "internal server error", http.StatusInternalServerError)
@@ -150,14 +123,15 @@ func UserSessionMiddleware(pool *pgxpool.Pool) func(http.Handler) http.Handler {
 				return
 			}
 
-			tw := &trackedResponseWriter{ResponseWriter: w}
+			tw := platformdb.NewResponseGate(w)
+			defer tw.Send()
 			sessionErr := platformdb.WithTenantSession(r.Context(), pool, principal.UserID, false, func(ctx context.Context) error {
 				next.ServeHTTP(tw, r.WithContext(ctx))
 				return nil
 			})
 			if sessionErr != nil {
-				if tw.wrote {
-					log.Printf("tenancy: erro pós-resposta ao commitar sessão: %v", sessionErr)
+				if tw.Wrote() {
+					tw.Fail(r, "tenancy", sessionErr)
 					return
 				}
 				http.Error(tw, "internal server error", http.StatusInternalServerError)

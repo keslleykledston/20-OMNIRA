@@ -41,7 +41,8 @@ func ManageSession(pool *pgxpool.Pool) func(http.Handler) http.Handler {
 				http.Error(w, "invalid request", http.StatusBadRequest)
 				return
 			}
-			tw := &trackedWriter{ResponseWriter: w}
+			tw := platformdb.NewResponseGate(w)
+			defer tw.Send()
 			serr := platformdb.WithTenantSession(r.Context(), pool, principal.UserID, false, func(ctx context.Context) error {
 				tc, err := resolveManageContext(ctx, pool, hubID, tenantID, principal.UserID)
 				if err != nil {
@@ -58,8 +59,8 @@ func ManageSession(pool *pgxpool.Pool) func(http.Handler) http.Handler {
 			case errors.Is(serr, errManageDenied):
 				http.Error(tw, "not found", http.StatusNotFound)
 			default:
-				if tw.wrote {
-					log.Printf("hub manage: error after the response was written: %v", serr)
+				if tw.Wrote() {
+					tw.Fail(r, "hub manage", serr)
 					return
 				}
 				log.Printf("hub manage: %v", serr)
@@ -73,18 +74,6 @@ var (
 	errManageDenied  = errors.New("hub manage: not found")
 	errManageHandled = errors.New("hub manage: handled")
 )
-
-type trackedWriter struct {
-	http.ResponseWriter
-	wrote bool
-}
-
-func (t *trackedWriter) Unwrap() http.ResponseWriter { return t.ResponseWriter }
-func (t *trackedWriter) WriteHeader(code int)        { t.wrote = true; t.ResponseWriter.WriteHeader(code) }
-func (t *trackedWriter) Write(b []byte) (int, error) {
-	t.wrote = true
-	return t.ResponseWriter.Write(b)
-}
 
 func resolveManageContext(ctx context.Context, pool *pgxpool.Pool, hubID, tenantID, actor uuid.UUID) (*tenancydomain.TenantContext, error) {
 	q := platformdb.QuerierFromContext(ctx, pool)

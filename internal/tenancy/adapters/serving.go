@@ -104,7 +104,8 @@ func serveDelegated(w http.ResponseWriter, r *http.Request, next http.Handler, p
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	tw := &trackedResponseWriter{ResponseWriter: w}
+	tw := platformdb.NewResponseGate(w)
+	defer tw.Send()
 	serr := platformdb.WithTenantSession(r.Context(), pool, principal.UserID, false, func(ctx context.Context) error {
 		tc, err := resolveServeContext(ctx, pool, hubID, tenantID, principal.UserID)
 		if err != nil {
@@ -156,8 +157,8 @@ func serveDelegated(w http.ResponseWriter, r *http.Request, next http.Handler, p
 		http.Error(tw, "not found", http.StatusNotFound)
 	default:
 		delegationMetric.Inc("error")
-		if tw.wrote {
-			log.Printf("tenancy: delegated serving: error after the response was written: %v", serr)
+		if tw.Wrote() {
+			tw.Fail(r, "tenancy: delegated serving", serr)
 			return
 		}
 		log.Printf("tenancy: delegated serving: %v", serr)
