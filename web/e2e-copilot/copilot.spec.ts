@@ -490,16 +490,15 @@ test('CJ21 caixa unificada do Hub: o agente do Hub abre um atendimento privado d
   const hub = await open(browser, 'HUBAGENT');
   const agent = await open(browser, 'AGENT1');
   // a ticket write needs the attendance to be HELD by the person confirming (ErrUnassigned / ErrNotAssignedToYou otherwise): the instance's attendant hands it back and the Hub
-  // agent takes it through the Hub's own claim (the afterEach below gives it back to the attendant so the next journeys find the state CJ00 left)
+  // agent takes it in the Hub inbox ("Assumir"; the afterEach below gives it back to the attendant so the next journeys find the state CJ00 left)
   expect((await agent.api.post(`${A}/inbox/conversations/${s.conv}/unassign`)).status).toBe(200);
-  const item = await eventually('the attendance in the Hub inbox', async () => (await hub.api.get(`/hubs/${env.hub}/inbox?limit=30`)).body?.items ?? [], (i: any[]) => i.some((x) => x.conversation_id === s.conv));
-  const claim = await hub.api.post(`/hubs/${env.hub}/inbox/${item.find((x: any) => x.conversation_id === s.conv).id}/claim`, { expected_tenant_id: env.ta });
-  expect(claim.status, JSON.stringify(claim.body)).toBeLessThan(300);
   const inbound = (await msgsOf(agent.api, s.conv!)).find((m: any) => m.body?.includes('sem internet'));
   expect(inbound).toBeTruthy();
   const seen = watchCopilotRequests(hub.page);
   await enableCopilotPanel(hub.page, { delegated: true });
   await openFromUnifiedList(hub.page, 'Cliente Jornada', UNIFIED_OPERATION);
+  await hub.page.getByRole('button', { name: 'Assumir', exact: true }).click({ timeout: 30_000 });
+  await expect(hub.page.getByRole('button', { name: 'Assumir', exact: true })).toHaveCount(0, { timeout: 20_000 });
   const panel = await openCopilotTab(hub.page, null);
   await expect(panel.getByText('Assistência privada ao agente · sessão deste atendimento')).toBeVisible();
   await shot(hub.page, 'cj21-caixa-unificada-copiloto');
