@@ -16,6 +16,7 @@ var (
 	ErrUnavailable    = errors.New("copilot: the assistant is unavailable")
 	ErrNoBudget       = errors.New("copilot: the AI budget does not allow this call")
 	ErrBadRequest     = errors.New("copilot: invalid request")
+	ErrMediaDisabled  = errors.New("copilot: looking at files is not enabled on this server")
 	ErrNotFound       = errors.New("copilot: not found")
 	ErrContextChanged = errors.New("copilot: the context changed")
 	ErrProposalState  = errors.New("copilot: the proposal is not in a state that allows this")

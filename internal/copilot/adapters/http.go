@@ -250,6 +250,9 @@ type askBody struct {
 	CompanyID       string   `json:"company_id"`
 	ClientRequestID string   `json:"client_request_id"`
 	AttachMessageID []string `json:"attach_message_ids"`
+	// FocusMessageIDs (CP.09): the messages of THIS conversation the agent selected on screen to be looked at (a photo, a voice note, a PDF). They do not widen anything: the model is told which
+	// ones and may then call inspect_media, which authorizes, limits and budgets each one exactly as when the model asks on its own.
+	FocusMessageIDs []string `json:"focus_message_ids"`
 }
 
 func decode(w http.ResponseWriter, r *http.Request, into any) bool {
@@ -278,9 +281,18 @@ func (h *Handler) Ask(w http.ResponseWriter, r *http.Request) {
 		writeCode(w, http.StatusBadRequest, "attachments_not_supported_yet")
 		return
 	}
-	if len(b.CompanyID) > 128 {
+	if len(b.CompanyID) > 128 || len(b.FocusMessageIDs) > application.MaxFocusMessages {
 		writeCode(w, http.StatusBadRequest, "bad_request")
 		return
+	}
+	focus := make([]uuid.UUID, 0, len(b.FocusMessageIDs))
+	for _, raw := range b.FocusMessageIDs {
+		id, err := uuid.Parse(raw)
+		if err != nil || id == uuid.Nil {
+			writeCode(w, http.StatusBadRequest, "bad_request")
+			return
+		}
+		focus = append(focus, id)
 	}
 	allowed, _, reset := h.limiter.Allow(r.Context(), ratelimit.QuotaTypeUser, "copilot:"+rc.tc.ActorID.String())
 	if !allowed {
@@ -299,7 +311,7 @@ func (h *Handler) Ask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ctx := r.Context() // still carries the tenant context; its database session is gone
-	ans, err := h.svc.Ask(ctx, application.AskInput{Env: rc.env(b.CompanyID), Text: b.Text, RequestID: b.ClientRequestID})
+	ans, err := h.svc.Ask(ctx, application.AskInput{Env: rc.env(b.CompanyID), Text: b.Text, RequestID: b.ClientRequestID, FocusMessageIDs: focus})
 	if err != nil {
 		switch {
 		case errors.Is(err, application.ErrDisabled):
@@ -310,6 +322,8 @@ func (h *Handler) Ask(w http.ResponseWriter, r *http.Request) {
 			writeCode(w, http.StatusServiceUnavailable, "ai_unavailable")
 		case errors.Is(err, application.ErrBadRequest):
 			writeCode(w, http.StatusBadRequest, "bad_request")
+		case errors.Is(err, application.ErrMediaDisabled):
+			writeCode(w, http.StatusUnprocessableEntity, "media_disabled")
 		case errors.Is(err, application.ErrBusy):
 			writeCode(w, http.StatusTooManyRequests, "busy")
 		case errors.Is(err, application.ErrContextChanged):

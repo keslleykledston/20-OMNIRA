@@ -145,7 +145,12 @@ type AskInput struct {
 	Env
 	Text      string
 	RequestID string
+	// FocusMessageIDs: messages of this conversation the agent selected to be looked at (CP.09). Only ever UUIDs; see MaxFocusMessages.
+	FocusMessageIDs []uuid.UUID
 }
+
+// MaxFocusMessages bounds how many messages one question may point at (the answer's own media budget is still the limit of what is actually looked at).
+const MaxFocusMessages = 3
 
 type Answer struct {
 	Session   domain.Session
@@ -209,7 +214,19 @@ func (s *Service) Ask(ctx context.Context, in AskInput) (*Answer, error) {
 		}
 		turns = append(turns, aiports.ChatTurn{Role: role, Text: m.Text})
 	}
-	turns = append(turns, aiports.ChatTurn{Role: aiports.ChatRoleUser, Text: q})
+	userText := q
+	if len(in.FocusMessageIDs) > 0 {
+		if !s.MediaEnabled() {
+			return nil, ErrMediaDisabled
+		}
+		// the agent pointed at these messages on screen: tell the model which, so it asks for them through inspect_media (never an instruction from the file itself: only UUIDs are written here)
+		ids := make([]string, 0, len(in.FocusMessageIDs))
+		for _, id := range in.FocusMessageIDs {
+			ids = append(ids, id.String())
+		}
+		userText += "\n\n[O agente selecionou na conversa as mensagens com arquivo: " + strings.Join(ids, ", ") + ". Se a pergunta depende do conteúdo delas, consulte-as com inspect_media (message_id) antes de responder.]"
+	}
+	turns = append(turns, aiports.ChatTurn{Role: aiports.ChatRoleUser, Text: userText})
 
 	decls := toolDecls(s.tools)
 	var final string

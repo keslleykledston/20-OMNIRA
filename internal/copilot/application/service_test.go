@@ -688,3 +688,30 @@ func TestInspectMediaIsNotEvenDeclaredUnlessTheServerTurnsItOn(t *testing.T) {
 		t.Fatal("WithMedia(true) must declare it")
 	}
 }
+
+// CP.09: the agent selects a message with a file on screen; the model is told which one (UUIDs only), still looks at it through inspect_media, and without the media switch nothing is accepted.
+func TestFocusedMessagesAreNamedToTheModelAndStillGoThroughInspectMedia(t *testing.T) {
+	id := uuid.New()
+	be := &fakeBackend{media: map[uuid.UUID]*MediaBlob{id: {MessageID: id, Kind: "image", MIME: "image/png", Data: []byte("\x89PNG-bytes")}}}
+	chat := &scriptedChat{replies: []aiports.ChatResponse{{Calls: []aiports.ToolCall{call("inspect_media", `{"message_id":"`+id.String()+`"}`)}}, {Text: "Vi o arquivo."}}}
+	in := AskInput{Env: env(), Text: "analise esta imagem", RequestID: "req-focus-0001", FocusMessageIDs: []uuid.UUID{id}}
+	a, err := NewService(newFakeStore(), be, chat, true, 0).WithMedia(true).Ask(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := chat.reqs[0].Turns[len(chat.reqs[0].Turns)-1].Text
+	if !strings.Contains(first, "analise esta imagem") || !strings.Contains(first, id.String()) || !strings.Contains(first, "inspect_media") {
+		t.Fatalf("the model must be told which message the agent selected: %q", first)
+	}
+	if len(chat.reqs[0].Turns[len(chat.reqs[0].Turns)-1].Media) != 0 {
+		t.Fatal("a focused message sends no bytes by itself: the file travels only through inspect_media")
+	}
+	if a.Message.Text == "" {
+		t.Fatal("no answer")
+	}
+
+	off := NewService(newFakeStore(), be, &scriptedChat{replies: []aiports.ChatResponse{{Text: "x"}}}, true, 0) // media switch OFF
+	if _, err := off.Ask(context.Background(), in); !errors.Is(err, ErrMediaDisabled) {
+		t.Fatalf("without the media switch a focused message is refused: %v", err)
+	}
+}
