@@ -26,7 +26,10 @@ const auditCount = (action: string) => Number(sql(`SELECT count(*) FROM audit_ev
 const release = (conv: string) => setup(`UPDATE conversations SET assigned_to_user_id = NULL, assigned_at = NULL, control_kind = NULL, control_holder_id = NULL, control_since = NULL, control_origin = NULL, control_version = control_version + 1 WHERE id = '${conv}'`);
 const holderOf = async (api: Api, conv: string, headers: Record<string, string> = {}) => (await api.get(`${A}/inbox/conversations/${conv}`, headers)).body?.assigned_to_user_id ?? null;
 
-test.afterAll(async () => { for (const c of ctxs) await c.close().catch(() => {}); });
+// HML.04: every test closes what it opened. A context left open keeps its Hub event stream (4 per person at most: the 5th gets 429 and a 1/2/4 s backoff), which starved the next test's panel.
+const closeOpened = async () => { for (const c of ctxs.splice(0)) await c.close().catch(() => {}); };
+test.afterEach(closeOpened);
+test.afterAll(closeOpened);
 test.beforeEach(async () => { await geminiReset(); await ctl('/crm/mode', { down: false }); await ctl('/gemini/mode', { down: false, delayMs: 0 }); });
 
 test('CJ24 o agente do Hub assume o atendimento pela lista unificada e, depois de assumir, registra a nota no CRM com a confirmação', async ({ browser }) => {

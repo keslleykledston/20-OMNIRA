@@ -12,11 +12,18 @@ function isPanelKeyOf(hubId: string, key: readonly unknown[]): boolean {
 }
 
 /**
- * Drops, for one Hub: the in-flight reads of the panel (their late answers are discarded), what it already loaded (messages, tickets, context, proposals), and re-asks the
+ * The Copilot panel keeps what it shows (session, answers, proposals, the open ticket, an answer still on its way) in its own state, not in the query cache. This event tells every
+ * mounted panel of the Hub to forget all that and ask the server again (CopilotPanel's `accessEpoch`): the server decides what, if anything, comes back.
+ */
+export const COPILOT_ACCESS_DROPPED_EVENT = 'omnira:copilot-access-dropped';
+
+/**
+ * Drops, for one Hub: what every mounted panel holds in its state (event above; an answer still on its way is discarded when it arrives), the in-flight reads of the panel (their late answers are discarded), what it already loaded (messages, tickets, context, proposals), and re-asks the
  * admission so the panel closes when the server no longer admits it. Lists are re-read by the caller (useHubEvents' own refetch).
  */
 export async function dropCopilotStateOfHub(qc: QueryClient, hubId: string): Promise<void> {
   if (!hubId) return;
+  window.dispatchEvent(new CustomEvent(COPILOT_ACCESS_DROPPED_EVENT, { detail: { hubId } }));
   const predicate = (q: { queryKey: readonly unknown[] }) => isPanelKeyOf(hubId, q.queryKey);
   await qc.cancelQueries({ predicate });
   qc.removeQueries({ predicate });

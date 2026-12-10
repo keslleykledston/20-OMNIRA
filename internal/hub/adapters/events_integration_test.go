@@ -105,6 +105,18 @@ func (s *evStream) next(wait time.Duration) string {
 	}
 }
 
+// nextChange is next() that skips the content-free `access` frames: tests of WHICH changes are signalled do not care that the screen was also told the reach changed
+// (that is asserted in events_access_propagation_integration_test.go).
+func (s *evStream) nextChange(wait time.Duration) string {
+	deadline := time.Now().Add(wait)
+	for {
+		f := s.next(time.Until(deadline))
+		if f != "event: access|data: {}" {
+			return f
+		}
+	}
+}
+
 func (s *evStream) endsWithin(d time.Duration) bool {
 	select {
 	case <-s.closed:
@@ -184,7 +196,7 @@ func TestHubEvents_ABurstIsOneSignalAndAScopedContractHidesTheOtherQueues(t *tes
 		api.publish(w.tenant["A"], w.conv["A"])
 	}
 	n := 0
-	for s.next(700*time.Millisecond) != "" {
+	for s.nextChange(700*time.Millisecond) != "" {
 		n++
 	}
 	if n < 1 || n > 4 {
@@ -195,11 +207,11 @@ func TestHubEvents_ABurstIsOneSignalAndAScopedContractHidesTheOtherQueues(t *tes
 	w.queueScope("A", w.queue1["A"])
 	time.Sleep(700 * time.Millisecond) // the scope is part of what the stream asks again every recheck
 	api.publish(w.tenant["A"], w.conv["A2"])
-	if got := s.next(700 * time.Millisecond); got != "" {
+	if got := s.nextChange(700 * time.Millisecond); got != "" {
 		t.Fatalf("a conversation outside the contract's queues was signalled: %q", got)
 	}
 	api.publish(w.tenant["A"], w.conv["A"])
-	if got := s.next(2 * time.Second); got != "event: changed|data: {}" {
+	if got := s.nextChange(2 * time.Second); got != "event: changed|data: {}" {
 		t.Fatalf("a conversation inside the contract's queues was not signalled: %q", got)
 	}
 }
@@ -213,18 +225,18 @@ func TestHubEvents_TheRelationshipEndingEndsOrNarrowsTheStream(t *testing.T) {
 
 	s := api.open(t, agent, "")
 	api.publish(w.tenant["B"], w.conv["B"])
-	if s.next(2*time.Second) == "" {
+	if s.nextChange(2*time.Second) == "" {
 		t.Fatal("no signal before the revocation")
 	}
 	// the grant on B is revoked: B stops being signalled after the next recheck, A keeps working
 	w.exec(`UPDATE effective_access_grants SET status = 'revoked' WHERE user_id = $1 AND tenant_id = $2`, agent, w.tenant["B"])
 	time.Sleep(700 * time.Millisecond)
 	api.publish(w.tenant["B"], w.conv["B"])
-	if got := s.next(700 * time.Millisecond); got != "" {
+	if got := s.nextChange(700 * time.Millisecond); got != "" {
 		t.Fatalf("a revoked company was still signalled: %q", got)
 	}
 	api.publish(w.tenant["A"], w.conv["A"])
-	if s.next(2*time.Second) == "" {
+	if s.nextChange(2*time.Second) == "" {
 		t.Fatal("the company that is still served stopped being signalled")
 	}
 	// leaving the Hub ends the stream
@@ -278,22 +290,22 @@ func TestHubEvents_TheScopeIsTheHubsEvenForADirectMemberAndAChangeOfScopeIsNotRe
 
 	s := api.open(t, agent, "")
 	api.publish(w.tenant["A"], w.conv["A2"]) // queue 2: readable as a member, outside this Hub's contract
-	if got := s.next(700 * time.Millisecond); got != "" {
+	if got := s.nextChange(700 * time.Millisecond); got != "" {
 		t.Fatalf("a conversation outside THIS Hub's queues was signalled because the person is also a member: %q", got)
 	}
 	api.publish(w.tenant["A"], w.conv["A"]) // queue 1
-	if got := s.next(2 * time.Second); got != "event: changed|data: {}" {
+	if got := s.nextChange(2 * time.Second); got != "event: changed|data: {}" {
 		t.Fatalf("a conversation inside the Hub's queues was not signalled: %q", got)
 	}
 	// the contract now lists queue 2 only: what was true for conversation A (queue 1) a moment ago must not be reused
 	w.queueScope("A", w.queue2["A"])
 	waitFullRecheck()
 	api.publish(w.tenant["A"], w.conv["A"])
-	if got := s.next(700 * time.Millisecond); got != "" {
+	if got := s.nextChange(700 * time.Millisecond); got != "" {
 		t.Fatalf("a verdict learned under the old scope was reused after the scope changed: %q", got)
 	}
 	api.publish(w.tenant["A"], w.conv["A2"])
-	if got := s.next(2 * time.Second); got != "event: changed|data: {}" {
+	if got := s.nextChange(2 * time.Second); got != "event: changed|data: {}" {
 		t.Fatalf("the new scope was not applied: %q", got)
 	}
 }
@@ -312,7 +324,7 @@ func TestHubEvents_AnEventOfACompanyThatLeftIsDroppedAfterTheNextRecheck(t *test
 	for i := 0; i < 5; i++ {
 		api.publish(w.tenant["A"], w.conv["A"])
 	}
-	if got := s.next(700 * time.Millisecond); got != "" {
+	if got := s.nextChange(700 * time.Millisecond); got != "" {
 		t.Fatalf("a company that left was signalled: %q", got)
 	}
 }

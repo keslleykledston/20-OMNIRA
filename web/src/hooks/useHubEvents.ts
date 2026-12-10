@@ -5,13 +5,17 @@ import { readEvents } from './useRealtimeEvents';
 
 const MAX_BACKOFF_MS = 30000;
 const MIN_GAP_MS = 1000;
+// the server ends a healthy stream on purpose after its maximum lifetime (30 min by default) and the client reconnects at once; one that ended well before that was cut
+const SCHEDULED_ROTATION_MS = 20 * 60_000;
 
 /**
  * The change signal of the aggregated Hub tab (`GET /hubs/{id}/events`). The stream carries NO content: each frame only says "something changed in an
  * instance you serve", and the screen answers by re-reading its lists through the normal API, which decides what the person may see. It reconnects with
  * backoff, stops for good on 401 (sign-out) and on 403/404 (the access is gone: the screen's own reads show the notice), and tells the caller to refetch
  * after a drop (events may have been missed). The slow poll of the screen stays as the safety net. `onAccess` (CP.09) runs at once on an `access` frame and when the stream
- * is refused: the Copilot drops what it loaded for this Hub (lib/accessRevocation.ts); the server stays the authority and decides again on every request.
+ * is refused: the Copilot drops what it loaded for this Hub (lib/accessRevocation.ts); the server stays the authority and decides again on every request. It also runs when the
+ * stream comes back after a DROP (HML.04: an `access` frame sent while the connection was down is gone; what the Copilot holds is dropped and asked again rather than trusted),
+ * but not after the server's own scheduled rotation of a healthy stream.
  */
 export function useHubEvents(hubId: string, onChanged: () => void, enabled = true, onAccess?: () => void) {
   const onChangedRef = useRef(onChanged);
@@ -44,6 +48,7 @@ export function useHubEvents(hubId: string, onChanged: () => void, enabled = tru
     const run = async () => {
       let attempt = 0;
       let dropped = false;
+      let missed = false; // the connection was lost (or refused) since the last good stream: an `access` frame may have been missed
       while (!stopped) {
         try {
           const res = await fetch(`${API_BASE}/hubs/${encodeURIComponent(hubId)}/events`, {
@@ -60,6 +65,10 @@ export function useHubEvents(hubId: string, onChanged: () => void, enabled = tru
             return;
           }
           if (!res.ok || !res.body) throw new Error(`events connection failed (HTTP ${res.status})`);
+          if (missed) {
+            missed = false;
+            onAccessRef.current?.();
+          }
           if (dropped) changed();
           dropped = true;
           const openedAt = Date.now();
@@ -72,8 +81,10 @@ export function useHubEvents(hubId: string, onChanged: () => void, enabled = tru
           });
           // a connection that was useful (a frame came, or it lived a while) starts the backoff over; one that a proxy closes at once does not
           if (frames > 0 || Date.now() - openedAt > 10_000) attempt = 0;
+          if (Date.now() - openedAt < SCHEDULED_ROTATION_MS) missed = true; // ended early: not the server's rotation
         } catch {
           if (stopped) return;
+          missed = true;
         }
         if (stopped) return;
         await sleep(Math.min(1000 * 2 ** attempt, MAX_BACKOFF_MS), controller.signal);

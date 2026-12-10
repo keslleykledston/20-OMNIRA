@@ -33,6 +33,9 @@ import (
 //     the person's own session, reused for a few seconds);
 //   - every Recheck the credential, the membership and the set of companies are asked again: a company that left is unsubscribed, a new one is subscribed,
 //     and a person who lost the Hub is cut off;
+//   - CP.09/HML.04: the screen is told `event: access` (content-free) whenever the reach is found different: on the database's nudge, on the periodic look (the safety
+//     net for a nudge that never came), once right after the nudge subscription exists (a change between admission and subscription), and, best effort, just before
+//     a stream is cut because the access is gone;
 //   - bounded: signals are coalesced (at most one every MinInterval), a keepalive, a maximum lifetime (the client reconnects), a limit of streams per person
 //     and per process, a deadline on every write.
 type EventsOptions struct {
@@ -49,6 +52,9 @@ type EventsOptions struct {
 	// SessionRecheck re-validates the credential the stream was opened with; an error ends the stream. nil skips it.
 	SessionRecheck func(ctx context.Context, p *authn.Principal) error
 }
+
+// lostGrace is how long the watchdog waits for the event loop to write the final `access` frame before closing the stream regardless.
+const lostGrace = time.Second
 
 var (
 	eventsOpened  = opsmetrics.NewCounter("omnira_hub_events_streams_total", "Hub change-signal streams by how they began or ended", "outcome", "opened", "refused_limit", "refused_access", "ended_access_lost", "ended_lifetime")
@@ -279,7 +285,8 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 	companies := map[uuid.UUID]company{}
 	subs := map[uuid.UUID]*nats.Subscription{}
 	cache := map[[2]uuid.UUID]queueAnswer{}
-	apply := func(now []reach) bool {
+	// apply makes the subscriptions follow the person's reach. changed: the reach differs from what the stream knew (a company came or left, or its scope changed).
+	apply := func(now []reach) (ok, changed bool) {
 		mu.Lock()
 		defer mu.Unlock()
 		if len(now) > ev.opts.MaxCompanies {
@@ -293,7 +300,11 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 			for _, id := range c.queues {
 				q[id] = true
 			}
-			if prev, had := companies[c.tenant]; had && (prev.unrestricted != c.unrestricted || len(prev.queues) != len(q) || !sameKeys(prev.queues, q)) {
+			prev, had := companies[c.tenant]
+			if !had || prev.groups != c.groups || prev.unrestricted != c.unrestricted || len(prev.queues) != len(q) || !sameKeys(prev.queues, q) {
+				changed = true
+			}
+			if had && (prev.unrestricted != c.unrestricted || len(prev.queues) != len(q) || !sameKeys(prev.queues, q)) {
 				for key := range cache { // what was learned under the old list is forgotten
 					if key[0] == c.tenant {
 						delete(cache, key)
@@ -330,7 +341,7 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 			})
 			if err != nil {
 				log.Printf("hub events: subscribe failed: %v", err)
-				return false
+				return false, changed
 			}
 			subs[c.tenant] = sub
 		}
@@ -339,6 +350,7 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 				_ = sub.Unsubscribe()
 				delete(subs, tenant)
 				delete(companies, tenant)
+				changed = true
 			}
 		}
 		// what was learned about a conversation of a company that left (or of one whose queue list changed) is forgotten with it
@@ -347,7 +359,7 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 				delete(cache, key)
 			}
 		}
-		return true
+		return true, changed
 	}
 	defer func() {
 		mu.Lock()
@@ -356,13 +368,15 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		mu.Unlock()
 	}()
-	if !apply(current) {
+	if ok, _ := apply(current); !ok {
 		httpError(w, "failed to subscribe", http.StatusInternalServerError)
 		return
 	}
 
 	// The relationship is asked again APART from the event loop, so a slow write or a backlog of events cannot postpone a revocation.
 	accessChanged := make(chan struct{}, 1) // the watchdog asks the event loop (the only writer) to tell the screen that the access rows changed
+	lost := make(chan struct{}, 1)          // ... and, when the access is gone, to say so before the stream is closed (best effort)
+	lostDone := make(chan struct{})         // closed by the event loop once it tried to write that
 	watchdog.Add(1)
 	go func() {
 		defer watchdog.Done()
@@ -380,7 +394,7 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 			nudge = ch
 		}
 		var settle <-chan time.Time
-		recheck := func() (alive bool) {
+		recheck := func() (alive, changed bool) {
 			c, cancel := context.WithTimeout(ctx, ev.opts.DatabaseTimeout)
 			defer cancel()
 			alive = true
@@ -391,24 +405,58 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			if alive {
 				now, err := h.reachOf(c, actor, hubID)
-				alive = err == nil && apply(now) // fail closed: a membership that cannot be confirmed ends the stream
+				if alive = err == nil; alive { // fail closed: a membership that cannot be confirmed ends the stream
+					alive, changed = apply(now)
+				}
 			}
-			return alive
+			return alive, changed
 		}
-		end := func() {
+		tellScreen := func() {
+			select {
+			case accessChanged <- struct{}{}:
+			default:
+			}
+		}
+		// the access is gone: the screen is told (the event loop writes it, as the only writer; a client that is not reading cannot hold the stream open past lostGrace), then
+		// the stream ends. Without the frame the screen only learned from the reconnection's 404, a second later at best.
+		lose := func() {
 			eventsOpened.Inc("ended_access_lost")
+			select {
+			case lost <- struct{}{}:
+			default:
+			}
+			select {
+			case <-lostDone:
+			case <-time.After(lostGrace):
+			case <-ctx.Done():
+			}
 			closing.Store(true)
 			stop()
 			_ = rc.SetWriteDeadline(time.Now()) // a write blocked on a client that is not reading fails now
+		}
+		// What changed between the admission (read before this subscription existed) and now is asked ONCE, right after Subscribe: a revocation that committed in that gap
+		// sent its nudge to nobody, and the periodic re-check is seconds away.
+		if alive, changed := recheck(); !alive {
+			if ctx.Err() == nil {
+				lose()
+			}
+			return
+		} else if changed {
+			tellScreen()
 		}
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				if !recheck() && ctx.Err() == nil {
-					end()
+				// the safety net for a nudge that never came (a dead LISTEN connection, a lost notification): when the periodic look finds the reach different, the screen is told too
+				alive, changed := recheck()
+				if !alive && ctx.Err() == nil {
+					lose()
 					return
+				}
+				if alive && changed {
+					tellScreen()
 				}
 			case <-nudge:
 				if settle == nil {
@@ -416,17 +464,14 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 				}
 			case <-settle:
 				settle = nil
-				if !recheck() {
+				if alive, _ := recheck(); !alive {
 					if ctx.Err() == nil {
-						end()
+						lose()
 					}
 					return
 				}
 				// still served: the screen is told to ask the API again (a change may have narrowed what it may do without ending the stream)
-				select {
-				case accessChanged <- struct{}{}:
-				default:
-				}
+				tellScreen()
 			}
 		}
 	}()
@@ -523,6 +568,12 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 			if pending && !signal() {
 				return
 			}
+		case <-lost:
+			// best effort: the person lost the Hub (or the credential): say so, content-free, then close
+			eventsSignals.Inc("")
+			_ = write([]byte("event: access\ndata: {}\n\n"))
+			close(lostDone)
+			return
 		case <-accessChanged:
 			// not subject to the minimum interval of ordinary signals: it is what closes a revoked screen
 			eventsSignals.Inc("")

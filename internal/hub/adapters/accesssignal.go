@@ -70,9 +70,11 @@ func (a *AccessSignals) notify(hub uuid.UUID) {
 // Run listens until ctx ends, reconnecting with a bounded backoff. Every (re)connection nudges every subscriber once: a notification may have been missed while the
 // connection was down, so the streams re-check rather than trust silence.
 func (a *AccessSignals) Run(ctx context.Context) {
-	backoff := time.Second
+	backoff := initialListenBackoff
 	for ctx.Err() == nil {
-		err := a.listen(ctx)
+		// a connection that got as far as LISTEN was healthy: the NEXT loss starts the backoff over (it used to keep doubling for the life of the process, so the third
+		// loss left the screens without the nudge for 4 s, the fifth for 16 s)
+		err := a.listen(ctx, func() { backoff = initialListenBackoff })
 		if ctx.Err() != nil {
 			return
 		}
@@ -89,7 +91,10 @@ func (a *AccessSignals) Run(ctx context.Context) {
 	}
 }
 
-func (a *AccessSignals) listen(ctx context.Context) error {
+// initialListenBackoff is how long the first reconnection waits (doubling up to 30 s while the database stays unreachable).
+const initialListenBackoff = 250 * time.Millisecond
+
+func (a *AccessSignals) listen(ctx context.Context, up func()) error {
 	conn, err := pgx.ConnectConfig(ctx, a.connCfg)
 	if err != nil {
 		return err
@@ -102,6 +107,7 @@ func (a *AccessSignals) listen(ctx context.Context) error {
 	if _, err := conn.Exec(ctx, `LISTEN omnira_hub_access`); err != nil {
 		return err
 	}
+	up()
 	a.mu.Lock()
 	hubs := make([]uuid.UUID, 0, len(a.subs))
 	for h := range a.subs {

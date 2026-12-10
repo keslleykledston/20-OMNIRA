@@ -22,6 +22,7 @@ import { setComposerDraft, getComposerDraft } from '../inbox/MessageComposer'
 import StructuredBlocks from './StructuredBlocks'
 import { copilotFailureMessage, copilotProposalStateLabel } from '../../lib/copilotStates'
 import { COPILOT_FOCUS_EVENT, MAX_FOCUS_MESSAGES, type CopilotFocusDetail } from '../../lib/copilotFocus'
+import { COPILOT_ACCESS_DROPPED_EVENT } from '../../lib/accessRevocation'
 
 type Tab = 'Contexto' | 'Chamados' | 'Copiloto'
 type Size = 'collapsed' | 'normal' | 'expanded'
@@ -120,6 +121,9 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
   const [proposalEdit, setProposalEdit] = useState({ subject: '', description: '', text: '' })
   const currentContext = useRef('')
   const requestVersion = useRef(0)
+  // HML.04: bumped when the Hub says this person's access changed (lib/accessRevocation.ts). Like another attendance, it makes everything the panel holds, and every answer still on its way, inert;
+  // the server then decides again what the panel may show.
+  const [accessEpoch, setAccessEpoch] = useState(0)
   const scrollRef = useRef<HTMLDivElement>(null)
   const setPanelSize = (next: Size) => { setSize(next); localStorage.setItem(SIZE_KEY, next); onSizeChange?.(next) }
 
@@ -145,7 +149,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
   // A session belongs to the active Hub/instance/conversation/company. Incrementing the generation makes every late result inert (a late answer never shows in another attendance).
   useEffect(() => {
     const generation = ++requestVersion.current
-    const key = `${contextKey}:${companyId || ''}`
+    const key = `${contextKey}:${companyId || ''}:${accessEpoch}`
     currentContext.current = key
     setSession(null); setMessages([]); setProposals([]); setCopilotState('loading')
     setTicket(null); setTicketDetail(null)
@@ -166,7 +170,16 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
       }
     })()
     return () => { requestVersion.current++ }
-  }, [tenantId, ctxHub, conversationId, companyId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tenantId, ctxHub, conversationId, companyId, accessEpoch]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!ctxHub) return
+    const onDropped = (event: Event) => {
+      if ((event as CustomEvent<{ hubId?: string }>).detail?.hubId === ctxHub) setAccessEpoch((n) => n + 1)
+    }
+    window.addEventListener(COPILOT_ACCESS_DROPPED_EVENT, onDropped)
+    return () => window.removeEventListener(COPILOT_ACCESS_DROPPED_EVENT, onDropped)
+  }, [ctxHub])
 
   // Another attendance (or company/operation) starts clean: what was typed for the previous one (question, ticket note, status code, search) is NOT carried over.
   // The company of the SAME attendance resolving later does not clear what is being typed.

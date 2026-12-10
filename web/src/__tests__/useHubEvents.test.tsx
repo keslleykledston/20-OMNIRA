@@ -135,4 +135,53 @@ describe('useHubEvents', () => {
     await tick();
     expect(onAccess2).toHaveBeenCalledTimes(1);
   });
+  // HML.04 / CJ27: an `access` frame that is sent while the connection is down is gone. What the Copilot holds is dropped and asked again when the stream comes back.
+  it('runs onAccess when the stream comes back after a drop (and never on the first connection)', async () => {
+    const first = sseResponse();
+    const second = sseResponse();
+    const fetchMock = vi.fn().mockResolvedValueOnce(first.res).mockResolvedValueOnce(second.res);
+    vi.stubGlobal('fetch', fetchMock);
+    const onAccess = vi.fn();
+    renderHook(() => useHubEvents('hub-1', vi.fn(), true, onAccess));
+    await tick();
+    expect(onAccess).not.toHaveBeenCalled(); // first connection: nothing was missed
+    first.push('event: changed\ndata: {}\n\n');
+    await tick();
+    first.end(); // cut early
+    await tick();
+    expect(onAccess).not.toHaveBeenCalled(); // still waiting to reconnect
+    await tick(1100);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(onAccess).toHaveBeenCalledTimes(1); // reconnected: the access is asked again, not trusted
+  });
+
+  it('runs onAccess after a network failure too, once the stream is back', async () => {
+    const back = sseResponse();
+    const fetchMock = vi.fn().mockRejectedValueOnce(new TypeError('network')).mockResolvedValueOnce(back.res);
+    vi.stubGlobal('fetch', fetchMock);
+    const onAccess = vi.fn();
+    renderHook(() => useHubEvents('hub-1', vi.fn(), true, onAccess));
+    await tick();
+    expect(onAccess).not.toHaveBeenCalled();
+    await tick(1100);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(onAccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not drop anything when the server only rotates a healthy stream after its maximum lifetime', async () => {
+    const first = sseResponse();
+    const second = sseResponse();
+    const fetchMock = vi.fn().mockResolvedValueOnce(first.res).mockResolvedValueOnce(second.res);
+    vi.stubGlobal('fetch', fetchMock);
+    const onAccess = vi.fn();
+    const onChanged = vi.fn();
+    renderHook(() => useHubEvents('hub-1', onChanged, true, onAccess));
+    await tick();
+    await tick(30 * 60_000); // the server's own lifetime
+    first.end();
+    await tick(1100);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(onAccess).not.toHaveBeenCalled();
+    expect(onChanged).toHaveBeenCalledTimes(1); // the lists are still re-read after the rotation
+  });
 });
