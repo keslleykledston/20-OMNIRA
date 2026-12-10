@@ -51,6 +51,19 @@ func (s *CRMBrowseService) CheckCompany(ctx context.Context, tenantID, conversat
 	return nil
 }
 
+// ResolveCompany turns what a caller names as the company (external id or account id) into the external id, or ErrCompanyNotAllowed when it is not one of the
+// conversation's own candidates. "" stays "" (the conversation's single/primary company is chosen at the call).
+func (s *CRMBrowseService) ResolveCompany(ctx context.Context, tenantID, conversationID uuid.UUID, companyID string) (string, error) {
+	if strings.TrimSpace(companyID) == "" {
+		return "", nil
+	}
+	_, chosen, _, _, err := s.begin(ctx, tenantID, conversationID, companyID)
+	if err != nil {
+		return "", err
+	}
+	return chosen, nil
+}
+
 // BrowseQuery is one list request.
 type BrowseQuery struct {
 	CompanyID string // "" = the conversation's company
@@ -177,13 +190,19 @@ func (s *CRMBrowseService) begin(ctx context.Context, tenantID, conversationID u
 			return rt, "", linked, BrowseStateNoCompany, nil
 		}
 	} else {
-		in := false
+		// the caller may name the company by its external (CRM) id or by the OMNIRA account behind it (the web panel sends the service session's customer_id):
+		// either way it must be one of THIS conversation's candidates, and everything below works with the external id
+		found := ""
 		for _, c := range cands {
-			in = in || c.ExternalID == chosen
+			if c.ExternalID == chosen || (c.AccountID != "" && c.AccountID == chosen) {
+				found = c.ExternalID
+				break
+			}
 		}
-		if !in {
+		if found == "" {
 			return zero, "", nil, "", ErrCompanyNotAllowed
 		}
+		chosen = found
 	}
 	return rt, chosen, linked, BrowseStateOK, nil
 }

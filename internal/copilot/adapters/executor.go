@@ -43,6 +43,14 @@ type Executor struct {
 	create   ticketCreator
 	status   statusMutator
 	followup followuper
+	// resolveCompany turns the company the proposal was prepared for (the panel names it by the OMNIRA account) into the CRM's external id the ticket service expects.
+	resolveCompany func(ctx context.Context, tenantID, conversationID uuid.UUID, companyID string) (string, error)
+}
+
+// WithCompanyResolver wires the company resolution used when a new ticket is opened.
+func (x *Executor) WithCompanyResolver(fn func(ctx context.Context, tenantID, conversationID uuid.UUID, companyID string) (string, error)) *Executor {
+	x.resolveCompany = fn
+	return x
 }
 
 func NewExecutor(pool *pgxpool.Pool, tickets activeTickets, create ticketCreator, status statusMutator, followup followuper) *Executor {
@@ -177,8 +185,16 @@ func (x *Executor) Execute(ctx context.Context, e application.ExecEnv) (json.Raw
 		})
 	case domain.ProposalNewTicket:
 		return run(func(ctx context.Context) (json.RawMessage, application.Outcome, error) {
+			company := e.CompanyID
+			if x.resolveCompany != nil {
+				resolved, rerr := x.resolveCompany(ctx, e.TenantID, e.ConversationID, company)
+				if rerr != nil {
+					return nil, application.OutcomeFailed, &application.ExecError{Msg: "a empresa deste chamado não pertence mais ao atendimento; nada foi criado"}
+				}
+				company = resolved
+			}
 			res, err := x.create.CreateExternalTicket(ctx, ticketsapplication.CreateExternalTicketCommand{TenantID: e.TenantID, ConversationID: e.ConversationID, ActorUserID: e.UserID,
-				SelectedCustomerExternalID: e.CompanyID, Subject: str("subject"), Description: str("description"), IdempotencyKey: key})
+				SelectedCustomerExternalID: company, Subject: str("subject"), Description: str("description"), IdempotencyKey: key})
 			if res != nil {
 				switch res.Outcome {
 				case ticketsapplication.OutcomeCreated, ticketsapplication.OutcomeReplaySuccess, ticketsapplication.OutcomeAlreadyLinked:

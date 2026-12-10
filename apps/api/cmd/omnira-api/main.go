@@ -788,7 +788,7 @@ func main() {
 			if copilotFollowup != nil {
 				followupExec = copilotFollowup
 			}
-			copilotSvc = copilotSvc.WithExecutor(copilotadapters.NewExecutor(dbPool, ticketsadapters.NewLocalTicketStore(dbPool), externalTicketService, updateExternalTicketStatusService, followupExec))
+			copilotSvc = copilotSvc.WithExecutor(copilotadapters.NewExecutor(dbPool, ticketsadapters.NewLocalTicketStore(dbPool), externalTicketService, updateExternalTicketStatusService, followupExec).WithCompanyResolver(browse.ResolveCompany))
 			copilotadapters.EnableDelegation(cfg.CopilotDelegatedEnabled)
 			srv.RegisterCopilotHandlers(dbPool, copilotadapters.NewHandler(dbPool, copilotSvc, auditadapters.NewPostgresAuditEventRepository(dbPool)))
 		}

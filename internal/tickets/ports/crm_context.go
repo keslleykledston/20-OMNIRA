@@ -40,6 +40,7 @@ type StatusPollStore interface {
 // CompanyCandidate is a provider company the conversation is tied to in OMNIRA (never resolved from a participant's phone).
 type CompanyCandidate struct {
 	ExternalID string
+	AccountID  string // the OMNIRA account behind the external company: the web panel names the company by it (the service session's customer_id)
 	Primary    bool
 	Source     string // "group" (wa_groups) or "contact" (contact_account_links)
 }

@@ -141,7 +141,7 @@ func (s *LocalTicketStore) CompanyCandidates(ctx context.Context, conversationID
 		  UNION
 		  SELECT l.account_id, l.is_primary, 'contact' FROM c JOIN contact_account_links l ON l.tenant_id = c.tenant_id AND l.contact_id = c.contact_id
 		   WHERE c.conversation_kind <> 'group' AND l.status = 'active')
-		SELECT DISTINCT ON (x.external_company_id) x.external_company_id, acc.is_primary, acc.src
+		SELECT DISTINCT ON (x.external_company_id) x.external_company_id, acc.account_id::text, acc.is_primary, acc.src
 		FROM acc JOIN account_external_links x ON x.tenant_id = $1 AND x.account_id = acc.account_id
 		WHERE x.connection_id = $3 AND x.status = 'active'
 		ORDER BY x.external_company_id, acc.is_primary DESC`, tenantID, conversationID, connectionID)
@@ -152,7 +152,7 @@ func (s *LocalTicketStore) CompanyCandidates(ctx context.Context, conversationID
 	var out []ports.CompanyCandidate
 	for rows.Next() {
 		var c ports.CompanyCandidate
-		if err := rows.Scan(&c.ExternalID, &c.Primary, &c.Source); err != nil {
+		if err := rows.Scan(&c.ExternalID, &c.AccountID, &c.Primary, &c.Source); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
