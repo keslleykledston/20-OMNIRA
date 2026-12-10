@@ -26,6 +26,12 @@ const (
 	toolTimeout      = 25 * time.Second
 )
 
+// askBudget is the ceiling of ONE answer (every model call and every tool call of the loop together). Without it the worst case is the sum of the per-call
+// timeouts (5 model calls and 8 tool calls: minutes), longer than any proxy in front of the API waits. It sits below the public proxy's read timeout (150 s,
+// docs/architecture/DEPLOYMENT-NGINX.md) and the server's write deadline for this route (4 min), so the agent gets "unavailable, try again" from the API instead
+// of a cut connection. A var only so the test can shorten it.
+var askBudget = 120 * time.Second
+
 // Service answers the agent's private questions and handles the proposals the assistant prepared.
 type Service struct {
 	store   Store
@@ -197,6 +203,9 @@ func (s *Service) Ask(ctx context.Context, in AskInput) (*Answer, error) {
 
 	decls := toolDecls(s.tools)
 	var final string
+	// the loop (model and tools) has a ceiling; saving the exchange below uses the caller's own context, so an answer that finished in time is always stored
+	lctx, lcancel := context.WithTimeout(ctx, askBudget)
+	defer lcancel()
 	for iter := 0; ; iter++ {
 		req := aiports.ChatRequest{System: systemPrompt, Turns: turns, MaxOutputTokens: s.maxOut, TenantID: in.TenantID, Feature: feature}
 		if iter < maxToolIterations {
@@ -206,7 +215,7 @@ func (s *Service) Ask(ctx context.Context, in AskInput) (*Answer, error) {
 			turns = append(turns, aiports.ChatTurn{Role: aiports.ChatRoleUser, Text: "Responda agora ao agente com o que já foi consultado, indicando o que não foi possível verificar."})
 			req.Turns = turns
 		}
-		resp, cerr := s.chat.Chat(ctx, req)
+		resp, cerr := s.chat.Chat(lctx, req)
 		if cerr != nil {
 			return nil, mapChatError(cerr)
 		}
@@ -214,7 +223,7 @@ func (s *Service) Ask(ctx context.Context, in AskInput) (*Answer, error) {
 			final = resp.Text
 			break
 		}
-		results := s.runCalls(ctx, in.Env, resp.Calls, acc)
+		results := s.runCalls(lctx, in.Env, resp.Calls, acc)
 		turns = append(turns, aiports.ChatTurn{Role: aiports.ChatRoleModel, Text: resp.Text, Calls: resp.Calls}, aiports.ChatTurn{Role: aiports.ChatRoleTool, Results: results})
 		if len(acc.media) > 0 {
 			// the files the model asked to look at travel in ONE user turn right after the tool results, labelled as third-party data; they are never stored
@@ -257,6 +266,9 @@ func mapChatError(err error) error {
 		return ErrUnavailable
 	case errors.Is(err, context.Canceled):
 		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		log.Printf("copilot: the answer exceeded its time budget (%s)", askBudget)
+		return ErrUnavailable
 	}
 	log.Printf("copilot: model call failed: %v", err)
 	return ErrUnavailable

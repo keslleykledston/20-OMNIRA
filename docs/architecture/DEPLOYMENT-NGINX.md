@@ -21,7 +21,19 @@ Rotas que **nunca** saem pela borda: `/internal/*` (o `web/nginx.conf` devolve o
 `/pprof/*` (não existem no binário). Health para a borda: `GET /healthz` no container. Encaminhar `Host`, `X-Forwarded-For`,
 `X-Forwarded-Proto`, `X-Request-ID`. SSE (`.../events`) já tem `proxy_buffering off` no `web/nginx.conf`.
 
-**Copiloto (CP.06):** `POST …/copilot/messages` e `POST …/copilot/proposals/{id}/confirm` podem levar bem mais de 15 s (laço de chamadas ao modelo e ao CRM; a API estende o prazo de escrita dessas duas rotas para 4 min). O `proxy_read_timeout` (padrão do Nginx: 60 s) deve ser ≥ 120 s para elas, senão o proxy corta uma resposta que a API ainda vai gravar.
+**Copiloto (CP.06/CP.08):** `POST …/copilot/messages` e `POST …/copilot/proposals/{id}/confirm` podem levar bem mais de 15 s (laço de chamadas ao modelo e ao CRM). Só essas duas rotas têm prazo longo; o resto da plataforma não muda. A cadeia, do menor para o maior prazo:
+
+| Elo | Prazo | Onde está |
+|---|---|---|
+| Cliente HTTP do Gemini / do CRM | 15 s por chamada (configurável) | `internal/ai/adapters/gemini.go`, `internal/tool/connectors/k3gcrm.go` |
+| Ferramenta do Copiloto | 25 s por chamada, no máximo 4 por rodada e 8 por resposta | `internal/copilot/application/tools.go` |
+| **Teto de UMA resposta** (modelo + ferramentas) | **120 s** → `503 ai_unavailable` (nada gravado, pode repetir) | `askBudget` em `internal/copilot/application/service.go` |
+| Confirmação de proposta | 2 min (`context.WithoutCancel`: termina mesmo se o navegador sair) | `ConfirmProposal` |
+| Proxy do contêiner `web` | **150 s** só nas duas rotas (as demais, 60 s) | `web/nginx.conf` — provado por `scripts/test-web-nginx-copilot-timeout.sh` |
+| Proxy público (NPM) | **150 s** só nas duas rotas | trecho pronto em `deploy/nginx/omnira-copilot-timeouts.conf` — **a aplicar pelo dono; não foi aplicado** |
+| `WriteTimeout` do servidor da API | 15 s no geral; **4 min** nessas duas rotas | `extendWriteDeadline` em `internal/copilot/adapters/http.go` |
+
+Sem o ajuste do proxy público, uma resposta entre 60 s e 120 s recebe 504 do proxy embora a API a grave (a repetição devolve a mesma resposta, por idempotência do `client_request_id`).
 
 ## 2. Ambientes
 
