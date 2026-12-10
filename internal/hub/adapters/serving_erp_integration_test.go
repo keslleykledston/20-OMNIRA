@@ -58,12 +58,17 @@ type fakeERP struct {
 	lastPutStatus                              int
 	auths                                      []string
 	lastCreate                                 map[string]any
+	// hold, when set, runs at the start of the company list, before anything is counted (a test makes the ERP slow with it)
+	hold func()
 }
 
 func newFakeERP(t *testing.T) *fakeERP {
 	t.Helper()
 	f := &fakeERP{}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/companies" && f.hold != nil {
+			f.hold()
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.auths = append(f.auths, r.Header.Get("Authorization"))
