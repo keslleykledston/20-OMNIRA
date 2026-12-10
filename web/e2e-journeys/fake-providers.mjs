@@ -148,7 +148,7 @@ const crmServer = http.createServer(async (req, res) => {
   if (p === '/api/support/tickets' && req.method === 'POST') {
     const r = JSON.parse(body.toString() || '{}');
     const id = state.crm.nextTicket++;
-    const t = { id, statusId: 1, status: 'new', statusLabel: 'Novo (fake)', companyId: r.companyId, name: r.name, content: r.content };
+    const t = { id, statusId: 1, status: 'new', statusLabel: 'Novo (fake)', companyId: r.companyId, crmCompany: { id: String(r.companyId), name: 'Empresa (fake)' }, name: r.name, content: r.content, date: new Date().toISOString() };
     state.crm.tickets.set(String(id), t);
     return json(res, 201, { ok: true, ticket: t, source: 'fake-crm' });
   }
