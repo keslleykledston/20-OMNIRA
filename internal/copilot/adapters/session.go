@@ -6,26 +6,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	platformdb "github.com/omnira/omnira/internal/platform/db"
 	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
-	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 )
 
-// inSession opens one short database session for `user` and, when the request acts for a Hub (the TenantContext in ctx came from the delegated door), enters the
-// SAME delegated context inside it before anything runs: lock_served_tenant validates hub, contract, grant and instance live, so every session the Copilot opens
-// after the request's own transaction was released is re-authorized, not trusted from the first one. A revoked grant ends the very next call (ErrServeDenied).
-// For a member nothing changes. There is no other way into a Copilot table for a delegate: no membership is created and RLS is never bypassed.
+// inSession is the Copilot's name for tenancyadapters.ShortSession (one short, re-authorized session per database touch; see there).
 func inSession(ctx context.Context, pool *pgxpool.Pool, user uuid.UUID, fn func(ctx context.Context) error) error {
-	tc, _ := tenancydomain.FromContext(ctx)
-	return platformdb.WithTenantSession(ctx, pool, user, false, func(c context.Context) error {
-		if tc != nil && tc.Source == tenancydomain.AccessSourceHubServe {
-			if tc.HubID == nil || tc.ActorID != user {
-				return tenancyadapters.ErrServeDenied
-			}
-			if _, err := tenancyadapters.EnterServing(c, pool, *tc.HubID, tc.TenantID, user); err != nil {
-				return err
-			}
-		}
-		return fn(c)
-	})
+	return tenancyadapters.ShortSession(ctx, pool, user, fn)
 }
