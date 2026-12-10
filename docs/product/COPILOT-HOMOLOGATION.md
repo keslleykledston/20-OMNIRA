@@ -28,7 +28,7 @@ Complementa `COPILOT-WORKSPACE-STATUS.md` (história da homologação 2026-12-09
 | Assistente de atendimento (perguntas, fontes citadas, incerteza) | `OMNIRA_COPILOT_WORKSPACE_ENABLED` · desligado | POSTGRES + HTTP + E2E VERIFIED; Gemini real só por teste de integração (sintético) | CJ03, CJ04; `copilot_live_gemini_integration_test.go` |
 | Consulta de chamados do CRM (lista, detalhe, timeline) | sem flag (`ticket.read`/`ticket.create`) | E2E VERIFIED contra CRM simulado; CRM real homologado em 2026-12-09 (leituras e escritas privadas no chamado 28677) | CJ06, CJ07; relatório de 2026-12-09 |
 | Propostas com confirmação humana (nota privada, novo chamado, status) | idem | E2E VERIFIED; segunda confirmação não duplica; incerto nunca repete sozinho | CJ08, CJ09, CJ12 |
-| Copiloto delegado pelo Hub | `OMNIRA_COPILOT_DELEGATED_ENABLED` + preset `copiloto` · desligado | E2E VERIFIED (agente do Hub no navegador; revogação fecha leitura e escrita) | CJ02, CJ17 |
+| Copiloto delegado pelo Hub | `OMNIRA_COPILOT_DELEGATED_ENABLED` + preset `copiloto` · desligado | E2E VERIFIED no workspace da instância (agente do Hub no navegador; revogação fecha leitura e escrita) · **UNIT VERIFIED** na caixa do Hub (mesmo painel, alvo = empresa do item; opções do navegador + chave + admissão) · CJ21–CJ23 (lista "Todas as operações", grupo, revogação com a aba aberta, resposta em voo) escritas, **NOT RUN** | CJ02, CJ17; `CopilotPanelDelegated.test.tsx`, `HubInboxCopilot.test.tsx` |
 | Mídia sob demanda | `OMNIRA_COPILOT_MEDIA_ENABLED` · desligado | UNIT + POSTGRES + E2E VERIFIED (simulador recebe exatamente 1 arquivo; nada ao cliente) | CJ10, CJ11 |
 | Retenção por tenant (política, simulação, hold, apagamento só da memória do Copiloto) | `OMNIRA_RETENTION_EXECUTE_ENABLED` · desligado | POSTGRES + HTTP + E2E VERIFIED (apagamento recusado com a chave desligada) | CJ18 |
 | Varreduras de mídia pelo prazo da política | `OMNIRA_RETENTION_MEDIA_FROM_POLICY` · desligado | POSTGRES VERIFIED (corrida com hold provada) | `retention_hold_race_test.go` |
@@ -47,7 +47,11 @@ Complementa `COPILOT-WORKSPACE-STATUS.md` (história da homologação 2026-12-09
 | Confirmar proposta | reautoriza pelos serviços de chamado | idem; grant revogado ⇒ nada a confirmar (provado em CJ17) |
 | Auditoria | agente + conversa | agente + `hub_id` + tenant efetivo (`metadata->>'hub_id'`) |
 | Rotas | `Delegable(copilot.use, …)` com `DelegationGate`; lista de rotas delegáveis em `delegable_routes_test.go` | idem; chave desligada ⇒ `503 disabled` |
-| Fora de escopo | — | Alvo da caixa unificada do Hub (múltiplos tenants numa tela) **não** é coberto pelo painel web do Copiloto: o agente entra na instância (tenant) e usa o painel ali (é o que CJ02 faz) |
+| Onde o painel web aparece | `InboxWorkspace` da empresa (membro) | (a) o `InboxWorkspace` da instância em que o agente entrou pelo Hub — inclusive vindo da lista "Todas as operações" (CJ02; CJ21–CJ23 escritas); (b) **a caixa do Hub (`HubInboxPage`), no item aberto, para a empresa DO ITEM** (`detail.tenant.id`, nunca o tenant da sessão): o mesmo `CopilotPanel` com `target = {hubId, tenantId}`, cada requisição com `X-Omnira-Acting-As: hub:<id>` e a empresa na URL, caches por Hub + empresa + conversa |
+| Quando o painel é oferecido no item do Hub | — | **todas**: (1) as duas opções do navegador (`omnira.copilot.panel` **e** `omnira.copilot.delegated`, ou `VITE_COPILOT_PANEL`/`VITE_COPILOT_DELEGATED`); (2) o servidor disse que a concessão tem `copilot.use` (`access.keys` do item: concessão **e** teto do contrato); (3) `copilot/status` da conversa responde 200 (chave do servidor, contrato, concessão e visibilidade da conversa). Qualquer outra coisa mantém o painel "Detalhes do atendimento" de antes. Concessão perdida/servidor que deixa de admitir ⇒ o painel fecha e o que ele carregou daquela empresa sai da memória (próxima leitura, até 15 s). O frontend nunca concede `copilot.use` nem escolhe empresa |
+| Abas no item do Hub | — | **Contexto** guarda as seções que o item já tinha (`HubContextPane` / `DelegatedSections`, só as que as chaves permitem) · **Chamados** exige `ticket.read` **ou** `ticket.create` (a regra do servidor) · **Copiloto** mostra `desabilitado` / `sem autorização` / `indisponível` / `sem orçamento` (nunca erro cru: 404 do `DelegationGate` lê-se "desabilitado") |
+| Grupo da empresa | `group.read` do papel | `group.read` delegado (concessão **e** teto): sem ele a conversa do grupo não existe para o agente (nem o Copiloto); com ele o painel abre com o contexto do grupo (nome, "Grupo", empresa do grupo). Preset `copiloto` **não** inclui `group.read` |
+| Fora de escopo | — | Uma lista única que misture itens de várias empresas **dentro do painel** (a lista "Todas as operações" abre cada linha na sua operação; não há painel multiempresa). O painel só trabalha numa empresa por vez, a do item aberto |
 
 ## 4. Evidência das jornadas (CP.05)
 
@@ -83,6 +87,9 @@ Resultado do commit `36b67023`: 21/21 PASS (`…/cp05/final/journeys-summary.txt
 | CJ18 | retenção desabilitada por padrão | 2 |
 | CJ19 | layout responsivo (4 resoluções) | 2 |
 | CJ20 | rollback por chaves (API reiniciada com tudo desligado) | 2 |
+| CJ21 | caixa unificada: agente do Hub abre o atendimento privado da empresa A na lista "Todas as operações"; pergunta com fonte, consulta de chamado, proposta + confirmação | 2 — **escrita, não executada** |
+| CJ22 | grupo empresarial delegado: sem `group.read` recusado; com `group.read` abre com o contexto do grupo | 2 — **escrita, não executada** |
+| CJ23 | revogação com a aba aberta (leitura e escrita fecham) e troca de atendimento com resposta em voo (não vaza) | 2 — **escrita, não executada** |
 
 Capturas: `/data/cafegpt/tmp/omnira-evidence/copilot/cp05/final/screens/` (14 imagens, incluindo `cj20-painel-legado-com-chaves-desligadas.png` = "depois" do rollback e `cj01-…` = "antes/depois" do painel).
 
@@ -195,7 +202,7 @@ Antes de qualquer deploy: `scripts/migrate-sql.sh status` (somente leitura) cont
 | P5 | `proxy_read_timeout` no Nginx público | infra |
 | R1 | Duração de áudio/vídeo só é limitada por tamanho em bytes | aceito |
 | R2 | Limite de 20/min por processo (N réplicas ⇒ N×) | aceito; orçamento é o teto |
-| R3 | Painel web não cobre o alvo da caixa unificada do Hub | aceito |
+| R3 | ~~Painel web não cobre o alvo da caixa unificada do Hub~~ **coberto** (item aberto na caixa do Hub e linha aberta da lista "Todas as operações"). Resta: provado só por Vitest (item da caixa do Hub, atrás das duas opções do navegador) e por jornadas **escritas e ainda não executadas** (CJ21–CJ23, lista "Todas as operações"); nenhuma jornada do harness chega à visão de texto `HubInboxPage` (a concessão do harness tem contexto completo ⇒ abre o workspace). Padrão continua **desligado** | executar `--copilot` |
 | R4 | Cartão "Retenção de dados" ainda sem o bloco `media_sweep` | pequeno; backend já expõe |
 | R5 | SIGTERM durante confirmação e 2 réplicas não medidos | a medir antes do primeiro piloto multi-réplica |
 | R6 | `statement_timeout` e `public.*` nas funções de 239 | LOW |
