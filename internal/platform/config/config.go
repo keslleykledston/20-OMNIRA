@@ -462,6 +462,10 @@ func (c *Config) Validate() error {
 	if c.DatabaseURL == "" {
 		return fmt.Errorf("OMNIRA_DATABASE_URL não pode estar vazio")
 	}
+	// 0 is the only explicit "unlimited"; a negative value is a typo that would silently remove the protection of the database pool (Codex CP.07 r3)
+	if c.CopilotCRMConcurrency < 0 {
+		return fmt.Errorf("OMNIRA_COPILOT_CRM_CONCURRENCY=%d inválido: use 0 (sem limite) ou um inteiro positivo", c.CopilotCRMConcurrency)
+	}
 	if c.credentialsKeyErr != nil {
 		return c.credentialsKeyErr
 	}

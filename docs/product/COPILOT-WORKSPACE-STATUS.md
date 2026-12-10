@@ -1,5 +1,7 @@
 # OMNIRA Copilot Workspace — estado, ativação e riscos
 
+> **Estado consolidado e atual: `COPILOT-HOMOLOGATION.md`** (CP.01–CP.07: Copiloto no Hub, mídia sob demanda, retenção única, jornadas de navegador, capacidade, GO/NO-GO). Onde este arquivo divergir dele (delegação, multimodal, painel quando o Hub atua), vale o `COPILOT-HOMOLOGATION.md`.
+
 Branch: `feat/omnira-copilot-workspace` (a partir da RC1 `47585b2c`). **Sem merge na main, sem push, sem deploy.** Vocabulário do ADR-0036:
 IMPLEMENTED / NOT WIRED / UNIT, POSTGRES, HTTP, E2E VERIFIED / BLOCKED. A primeira versão foi medida só com CRM e modelo de fixture; a
 **homologação controlada de 2026-12-09** (seção abaixo) acrescentou chamadas reais ao Gemini (dados sintéticos, ≈ US$ 0,013 estimados) e duas escritas **privadas** reais no CRM
@@ -33,9 +35,9 @@ Backend (`omnira-api`), tudo **desligado por padrão**:
 
 Sem a flag as rotas existem, mas `copilot/status` responde `disabled` e **nada vai a um modelo**. O navegador de chamados (`crm/tickets`) não depende da flag.
 
-Frontend: painel novo só com `localStorage['omnira.copilot.panel']='1'` ou build com `VITE_COPILOT_PANEL=1`. Quem age pelo Hub (`isActing`) mantém o painel antigo.
+Frontend: painel novo só com `localStorage['omnira.copilot.panel']='1'` ou build com `VITE_COPILOT_PANEL=1`. Quem age pelo Hub: com `omnira.copilot.delegated` (opt-in do navegador) e a chave delegada ligada, o agente entra na instância e usa o **mesmo** painel (CJ02); sem isso mantém o painel antigo.
 
-Permissão: `copilot.use` (migration 238), concedida por padrão a todo papel que já tem `conversation.claim`; o admin pode retirá-la de um papel. Não é delegável.
+Permissão: `copilot.use` (migration 238), concedida por padrão a todo papel que já tem `conversation.claim`; o admin pode retirá-la de um papel. **Delegável a partir da migration 241 (CP.03)**, com `OMNIRA_COPILOT_DELEGATED_ENABLED` (padrão desligado) e o preset `copiloto` do Hub.
 
 **Reversão:** desligar as duas flags devolve o painel antigo e para qualquer chamada a modelo. As migrations 237/235 são aditivas (há `down`); as tabelas `copilot_*` podem ficar vazias.
 
@@ -49,12 +51,12 @@ Ordem sugerida para um piloto (depende do dono): (1) migrations; (2) deploy com 
 - Escrita só por **proposta**: `propose_*` apenas grava uma proposta; confirmação humana ligada ao hash do conteúdo exato e à empresa; editar recalcula o hash; `uncertain` nunca é reexecutado; chave de idempotência derivada da proposta (segunda confirmação não escreve de novo).
 - O executor só age no chamado **ativo do atendimento** (o mesmo que os serviços de nota/follow-up/status escolhem; o id esperado também vai no comando e é conferido dentro do serviço). Qualquer outro chamado da empresa — inclusive um vinculado e já encerrado — fica somente leitura (`capabilities` = chamado ativo).
 - Auditoria guarda só contagens e ids (nunca texto da pergunta/resposta).
-- Rotas do Copiloto e do navegador de chamados **não são delegáveis** (Hub atuando não as alcança).
+- Rotas do Copiloto **são delegáveis** desde a migration 241 (CP.03; RLS própria do contexto delegado e revalidação a cada linha — ver `COPILOT-HOMOLOGATION.md` §3). O navegador de chamados segue `ticket.read`/`ticket.create`.
 
 ## Limites conhecidos e riscos residuais
 
 1. **Gemini real: exercitado** na homologação (abaixo). Achados reais já corrigidos: chave inválida volta HTTP 400 `API_KEY_INVALID` (mapeada para não autorizado); marcadores de fonte deixavam pontuação órfã. A chave usada não prova o plano pago/gratuito (não observável); preço assumido é o publicado do modelo.
-2. **Multimodal parcial.** O adaptador aceita imagem/PDF/áudio/vídeo curto inline (provado ao vivo), mas o **Copiloto não os envia**: áudio e imagem entram pelo que o pipeline de mídia já analisou (`get_media_analysis`); sem vídeo sob demanda (`modalities: ["text"]`, `video_on_demand:false`). `attach_message_ids` é recusado (400).
+2. **Multimodal sob demanda (CP.04, atrás de `OMNIRA_COPILOT_MEDIA_ENABLED`, desligado):** o modelo pode pedir UM arquivo liberado da conversa (`inspect_media`); sem a chave, só o que o pipeline já analisou (`get_media_analysis`). Sem vídeo automático; duração de áudio/vídeo só é limitada por tamanho. Ver `COPILOT-HOMOLOGATION.md`.
 3. **Propostas não executáveis hoje:** nota interna da conversa (`internal_note`) e vincular chamado existente (`link_ticket`; `capabilities.link=false`). Confirmar responde 501 `not_enabled`; reply_draft só vira rascunho no compositor e nunca é enviado.
 4. **Chamados:** busca textual é só dentro da página lida (`q_scope:"page"`; o CRM não prova busca); o catálogo de status é o K3G (1–6) e o campo é digitado como código; sem streaming; edição de proposta usa `window.prompt` com JSON (UX crua).
 5. **Limite de taxa** (20 perguntas/min/usuário) é por processo; com mais de uma réplica da API vira 20×N. Orçamento do `aiusage` continua sendo o teto real.

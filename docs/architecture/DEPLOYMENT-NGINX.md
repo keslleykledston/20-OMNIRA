@@ -21,6 +21,8 @@ Rotas que **nunca** saem pela borda: `/internal/*` (o `web/nginx.conf` devolve o
 `/pprof/*` (não existem no binário). Health para a borda: `GET /healthz` no container. Encaminhar `Host`, `X-Forwarded-For`,
 `X-Forwarded-Proto`, `X-Request-ID`. SSE (`.../events`) já tem `proxy_buffering off` no `web/nginx.conf`.
 
+**Copiloto (CP.06):** `POST …/copilot/messages` e `POST …/copilot/proposals/{id}/confirm` podem levar bem mais de 15 s (laço de chamadas ao modelo e ao CRM; a API estende o prazo de escrita dessas duas rotas para 4 min). O `proxy_read_timeout` (padrão do Nginx: 60 s) deve ser ≥ 120 s para elas, senão o proxy corta uma resposta que a API ainda vai gravar.
+
 ## 2. Ambientes
 
 Um único `docker-compose.yml` serve todos os ambientes. O que muda é o `.env` (e, num host específico, um arquivo pequeno do

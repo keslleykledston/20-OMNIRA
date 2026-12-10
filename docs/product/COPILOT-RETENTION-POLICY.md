@@ -12,7 +12,7 @@ Não é uma segunda varredura: a varredura de arquivos de mídia, o arquivo de g
 | Categoria | Padrão | Faixa | O que o sistema faz hoje |
 |---|---|---|---|
 | Mensagens (histórico operacional) | 365 dias | 30–3650 | só relatório |
-| Mídia (arquivos) | 180 dias | 7–3650 | só relatório (a varredura existente de mídia tem o próprio prazo, hoje 60 dias — divergência abaixo) |
+| Mídia (arquivos) | 180 dias | 7–3650 | relatório **e**, só com `OMNIRA_RETENTION_MEDIA_FROM_POLICY=true` (desligado), as três varreduras de arquivo existentes (inbound, captura de grupos, saída enviada) usam este prazo por tenant; desligado, mantêm os 60 dias de antes. Retenção legal protege **sempre** (CP.02) |
 | Memória privada do Copiloto (sessão, mensagens, propostas) | 90 dias | 7–3650 | **apagável** (guardada) |
 | Resumos operacionais | 365 dias | 30–3650 | só relatório |
 | Análises/transcrições de mídia | 180 dias | 7–3650 | só relatório |
@@ -49,7 +49,7 @@ Escopo `tenant` (bloqueia todo apagamento) ou `conversation`. Registrada, libera
 ## Divergências e limites conhecidos
 
 - **A simulação é um retrato, não é serializada:** `retention_report` não pega o lock; uma retenção legal criada logo depois de uma simulação a deixa desatualizada (como qualquer relatório). Só o **apagamento** é serializado e relê holds/política/chave sob o lock (o Codex apontou o relatório na rodada 3; decisão: aceito e documentado).
-- **Varredura de mídia (60 dias) × política (180 dias):** a varredura existente apaga arquivos de mídia com prazo próprio de 60 dias, anterior a esta política. A política só **relata** mídia; ligar a varredura à política é decisão do dono (não alterada aqui).
+- **Varredura de mídia (60 dias) × política (180 dias) — resolvido por chave (CP.02):** há uma só fonte de prazo (a política do tenant) quando `OMNIRA_RETENTION_MEDIA_FROM_POLICY=true`; com a chave desligada (padrão) o comportamento é exatamente o legado de 60 dias. **Não ativado em produção**: ligar é decisão do dono (passa de 60 para 180 dias por padrão = mantém arquivos por mais tempo). Cada arquivo é reconferido sob o lock consultivo do tenant imediatamente antes de remover, então uma retenção legal criada durante a varredura protege o arquivo (achado HIGH do Codex, com teste). A varredura **não** propaga exclusão ao CRM e só remove o **arquivo** (`file_purged_at`), nunca a mensagem.
 - O cache de IA não tem armazenamento próprio hoje (24 h é configuração para quando existir).
 - Resumos/análises derivados de mensagens não são apagados por aqui; a erradicação segura de dados derivados além do Copiloto depende de decisão sobre o histórico de origem.
 - Estas funções SQL são `SECURITY DEFINER` e dependem de a migration ser aplicada pelo dono superusuário (mesmo padrão das demais funções de RLS do projeto).
