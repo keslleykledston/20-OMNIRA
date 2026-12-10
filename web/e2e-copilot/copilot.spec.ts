@@ -41,6 +41,14 @@ const askInPanel = async (page: import('@playwright/test').Page, text: string) =
 test.afterAll(async () => { for (const c of ctxs) await c.close().catch(() => {}); });
 // the ticket-open notice of CJ00 already went to the customer: only a NEW send during a journey could be the assistant's
 let sends0 = 0;
+test.afterEach(async ({ browser }) => {
+  if (!test.info().title.startsWith('CJ21')) return;
+  const admin = await open(browser, 'ADMINA');
+  const agent = await open(browser, 'AGENT1');
+  await admin.api.post(`${A}/inbox/conversations/${s.conv}/unassign`);
+  await agent.api.post(`${A}/inbox/conversations/${s.conv}/assign`);
+});
+
 test.beforeEach(async () => { sends0 = (await ctl('/waha/sends')).length; await geminiReset(); await ctl('/crm/mode', { down: false }); await ctl('/gemini/mode', { down: false }); });
 
 test('CJ00 preparação: linha WhatsApp (WAHA simulado), conversa do cliente, CRM K3G simulado conectado, chamado e empresa ligados à conversa', async ({ browser }) => {
@@ -481,8 +489,11 @@ test('CJ21 caixa unificada do Hub: o agente do Hub abre um atendimento privado d
   setHubAgentKeys();
   const hub = await open(browser, 'HUBAGENT');
   const agent = await open(browser, 'AGENT1');
-  // the Hub agent writes only to an attendance nobody else holds (the replying service answers 409 "assigned to another agent"): the instance's attendant hands it back first
+  // a ticket write needs the attendance to be HELD by the person confirming (ErrUnassigned / ErrNotAssignedToYou otherwise): the instance's attendant hands it back and the Hub
+  // agent takes it through the Hub's own claim (the afterEach below gives it back to the attendant so the next journeys find the state CJ00 left)
   expect((await agent.api.post(`${A}/inbox/conversations/${s.conv}/unassign`)).status).toBe(200);
+  const claim = await hub.api.post(`/hubs/${env.hub}/inbox/${s.conv}/claim`, { expected_tenant_id: env.ta });
+  expect(claim.status, JSON.stringify(claim.body)).toBeLessThan(300);
   const inbound = (await msgsOf(agent.api, s.conv!)).find((m: any) => m.body?.includes('sem internet'));
   expect(inbound).toBeTruthy();
   const seen = watchCopilotRequests(hub.page);
