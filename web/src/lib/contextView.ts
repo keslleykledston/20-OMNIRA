@@ -1,6 +1,6 @@
 import axios from 'axios'
-import { API_BASE } from './config'
-import { authHeaders, getTenantId, handleUnauthorized, isUnauthorized } from './session'
+import { handleUnauthorized, isUnauthorized } from './session'
+import { scopedHeaders, tenantBase, type DelegatedTarget } from './acting'
 
 // CONTEXT.2C: the server's own aggregation over CONTEXT.2B's structured analyses (internal/intelligence/adapters/
 // context_view_http.go) — never the model's own words taken as fact, and never something the UI decided on its own.
@@ -41,8 +41,9 @@ export interface ContextView {
   needs_customer_account_selection?: boolean
 }
 
-const base = () => `${API_BASE}/tenants/${getTenantId()}`
-const cfg = () => ({ headers: authHeaders() })
+// `target`: the instance and the Hub when the view is read from the Hub's own inbox (the session's tenant is another company); absent = the session's tenant, as before.
+const base = (target?: DelegatedTarget) => tenantBase(target)
+const cfg = (target?: DelegatedTarget) => ({ headers: scopedHeaders(target) })
 
 export class ContextViewError extends Error {
   status: number
@@ -62,9 +63,9 @@ async function call<T>(fn: () => Promise<{ data: T }>): Promise<T> {
 }
 
 export const contextViewAPI = {
-  get: (conversationId: string) => call<ContextView>(() => axios.get(`${base()}/inbox/conversations/${conversationId}/context-view`, cfg())),
-  refresh: (conversationId: string) =>
-    call<{ forced: boolean }>(() => axios.post(`${base()}/inbox/conversations/${conversationId}/context-analysis/refresh`, {}, cfg())),
+  get: (conversationId: string, target?: DelegatedTarget) => call<ContextView>(() => axios.get(`${base(target)}/inbox/conversations/${conversationId}/context-view`, cfg(target))),
+  refresh: (conversationId: string, target?: DelegatedTarget) =>
+    call<{ forced: boolean }>(() => axios.post(`${base(target)}/inbox/conversations/${conversationId}/context-analysis/refresh`, {}, cfg(target))),
 }
 
 export const factKindLabel: Record<FactKind, string> = {

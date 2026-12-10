@@ -15,6 +15,8 @@ import HubInboxList from '../components/hub/HubInboxList';
 import HubItemView from '../components/hub/HubItemView';
 import HubInboxToolbar, { segmentOf, type HubView } from '../components/hub/HubInboxToolbar';
 import HubContextPane from '../components/hub/HubContextPane';
+import CopilotPanel from '../components/copilot/CopilotPanel';
+import { useHubCopilot } from '../hooks/useHubCopilot';
 import HubOpenTabs, { type OpenAttendance } from '../components/hub/HubOpenTabs';
 import { Icon } from '../components/primitives';
 
@@ -44,6 +46,7 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
   const wide = useMediaQuery('(min-width: 1440px)', true);
   const [showContext, setShowContext] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [copilotSize, setCopilotSize] = useState<'collapsed' | 'normal' | 'expanded'>(() => (localStorage.getItem('omnira.copilot.size') as 'collapsed' | 'normal' | 'expanded') || 'normal');
   const [view, setView] = useState<HubView>('all');
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounced(search.trim(), 300);
@@ -166,6 +169,10 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
     retry: false,
   });
 
+  // The SAME Copilot panel in the details of the item, for that item's company through the Hub — only with both browser opt-ins, the key the server says the grant holds and
+  // the server's own admission of the Copilot for this conversation; otherwise the details stay as they were (hooks/useHubCopilot.ts).
+  const copilot = useHubCopilot(selected && !detail.isError ? detail.data : undefined);
+
   useEffect(() => {
     if ([hubs.error, inbox.error, detail.error].some(isUnauthorized)) handleUnauthorized();
   }, [hubs.error, inbox.error, detail.error]);
@@ -203,6 +210,25 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
     );
   }
 
+  // The details of the item: the Copilot panel (Contexto | Chamados | Copiloto, with this pane's own sections inside Contexto) when admitted, else the pane as it was.
+  // Keyed by Hub + company + conversation: nothing typed or loaded for one attendance is ever on screen for another.
+  const detailsPane = (d: HubItemDetail, inDrawer: boolean) => {
+    const pane = <HubContextPane detail={d} fullContext={fullContextOf(d)} onOpenFull={() => openFull(d)} />;
+    if (!copilot.enabled || !copilot.target) return pane;
+    return (
+      <CopilotPanel
+        key={`${copilot.target.hubId}:${copilot.target.tenantId}:${d.conversation.id}`}
+        inDrawer={inDrawer}
+        target={copilot.target}
+        can={copilot.can}
+        conversationId={d.conversation.id}
+        draftKey={`hub:${d.tenant.id}:${d.conversation.id}`}
+        onSizeChange={setCopilotSize}
+        detailsOpen
+        renderDetails={() => pane}
+      />
+    );
+  };
   const scopeLabel = companies.find((c) => c.id === onlyCompany)?.name ?? '1 instância';
   const showList = !isMobile || !selected;
   const showDetail = !isMobile || !!selected;
@@ -220,7 +246,15 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
       <div
         className={clsx(
           'grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[360px_minmax(0,1fr)]',
-          wide && showContext && detail.data && !detail.isError && selected && 'min-[1440px]:grid-cols-[360px_minmax(0,1fr)_320px]',
+          wide && showContext && detail.data && !detail.isError && selected && (
+            copilot.enabled
+              ? copilotSize === 'collapsed'
+                ? 'min-[1440px]:grid-cols-[360px_minmax(0,1fr)_44px]'
+                : copilotSize === 'expanded'
+                  ? 'min-[1440px]:grid-cols-[360px_minmax(0,1fr)_minmax(460px,30vw)]'
+                  : 'min-[1440px]:grid-cols-[360px_minmax(0,1fr)_minmax(340px,23vw)]'
+              : 'min-[1440px]:grid-cols-[360px_minmax(0,1fr)_320px]'
+          ),
         )}
       >
         {showList && (
@@ -267,13 +301,13 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
         {/* The details of the attendance: a third column when there is room, otherwise a drawer opened from the conversation header */}
         {wide && showContext && selected && detail.data && !detail.isError && (
           <div className="flex min-h-0 min-w-0 flex-col overflow-hidden border-l border-border-subtle">
-            <HubContextPane detail={detail.data} fullContext={fullContextOf(detail.data)} onOpenFull={() => openFull(detail.data!)} />
+            {detailsPane(detail.data, false)}
           </div>
         )}
       </div>
       {!wide && (
-        <Drawer open={drawerOpen && !!selected && !!detail.data && !detail.isError} title="Detalhes do atendimento" onClose={() => setDrawerOpen(false)}>
-          {detail.data && <HubContextPane detail={detail.data} fullContext={fullContextOf(detail.data)} onOpenFull={() => openFull(detail.data!)} />}
+        <Drawer open={drawerOpen && !!selected && !!detail.data && !detail.isError} title={copilot.enabled ? 'OMNIRA Copilot' : 'Detalhes do atendimento'} onClose={() => setDrawerOpen(false)} size={copilot.enabled ? 'lg' : undefined}>
+          {detail.data && detailsPane(detail.data, true)}
         </Drawer>
       )}
     </div>

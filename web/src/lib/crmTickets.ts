@@ -1,6 +1,6 @@
 import axios from 'axios'
-import { API_BASE } from './config'
-import { authHeaders, getTenantId, handleUnauthorized, isUnauthorized } from './session'
+import { handleUnauthorized, isUnauthorized } from './session'
+import { scopedHeaders, tenantBase, type DelegatedTarget } from './acting'
 
 export type CrmTicketState = 'ok' | 'crm_unavailable' | 'credential_invalid' | 'unauthorized' | 'not_configured'
 export interface CrmTicketSummary {
@@ -18,8 +18,9 @@ export interface CrmTicketDetail {
   capabilities: { add_note: boolean; add_followup: boolean; attach: boolean; change_status: boolean; link: boolean }
   fetched_at: string
 }
-const base = () => `${API_BASE}/tenants/${getTenantId()}/conversations`
-const cfg = () => ({ headers: authHeaders() })
+// `target` names the instance and the Hub the ticket browser works on (the Hub's own inbox); without it, the session's tenant exactly as before.
+const base = (target?: DelegatedTarget) => `${tenantBase(target)}/conversations`
+const cfg = (target?: DelegatedTarget) => ({ headers: scopedHeaders(target) })
 async function call<T>(fn: () => Promise<{ data: T }>): Promise<T> {
   try { return (await fn()).data } catch (err: any) {
     if (isUnauthorized(err)) handleUnauthorized()
@@ -32,10 +33,10 @@ async function call<T>(fn: () => Promise<{ data: T }>): Promise<T> {
   }
 }
 export const crmTicketsAPI = {
-  list: (conversationId: string, params: { company_id?: string; scope?: 'active' | 'history' | 'all'; page?: number; page_size?: number; q?: string }) =>
-    call<CrmTicketList>(() => axios.get(`${base()}/${conversationId}/crm/tickets`, { ...cfg(), params })),
-  detail: (conversationId: string, externalId: string, companyId?: string) =>
-    call<CrmTicketDetail>(() => axios.get(`${base()}/${conversationId}/crm/tickets/${encodeURIComponent(externalId)}`, { ...cfg(), params: companyId ? { company_id: companyId } : undefined })),
-  link: (conversationId: string, externalId: string, clientRequestId: string) =>
-    call<unknown>(() => axios.post(`${base()}/${conversationId}/crm/tickets/${encodeURIComponent(externalId)}/link`, { client_request_id: clientRequestId }, cfg())),
+  list: (conversationId: string, params: { company_id?: string; scope?: 'active' | 'history' | 'all'; page?: number; page_size?: number; q?: string }, target?: DelegatedTarget) =>
+    call<CrmTicketList>(() => axios.get(`${base(target)}/${conversationId}/crm/tickets`, { ...cfg(target), params })),
+  detail: (conversationId: string, externalId: string, companyId?: string, target?: DelegatedTarget) =>
+    call<CrmTicketDetail>(() => axios.get(`${base(target)}/${conversationId}/crm/tickets/${encodeURIComponent(externalId)}`, { ...cfg(target), params: companyId ? { company_id: companyId } : undefined })),
+  link: (conversationId: string, externalId: string, clientRequestId: string, target?: DelegatedTarget) =>
+    call<unknown>(() => axios.post(`${base(target)}/${conversationId}/crm/tickets/${encodeURIComponent(externalId)}/link`, { client_request_id: clientRequestId }, cfg(target))),
 }
