@@ -228,14 +228,57 @@ func linkedSet(linked []ports.LinkedTicket) map[string]bool {
 	return m
 }
 
+// SessionRunner runs fn inside a SHORT database session that carries the caller's tenant context and gives the connection back when fn returns. The Copilot uses
+// it so that no connection is held while the CRM answers (the pool is shared with every other request); the HTTP browse routes pass nil and keep working inside
+// the request's own transaction.
+type SessionRunner func(ctx context.Context, fn func(ctx context.Context) error) error
+
+func within(ctx context.Context, run SessionRunner, fn func(ctx context.Context) error) error {
+	if run == nil {
+		return fn(ctx)
+	}
+	return run(ctx, fn)
+}
+
+// revalidate runs after the CRM answered, in a new short session, only when the CRM call ran OUTSIDE a session: the answer is delivered only if the caller may
+// still read this conversation's tickets and the company is still one of its candidates (a permission or link revoked while the CRM was slow must not leak the
+// answer). It is a read: nothing external is repeated.
+func (s *CRMBrowseService) revalidate(ctx context.Context, tenantID, conversationID uuid.UUID, company string) error {
+	_, again, _, state, err := s.begin(ctx, tenantID, conversationID, company)
+	if err != nil {
+		return err
+	}
+	if state != BrowseStateOK || again != company {
+		return ErrCompanyNotAllowed
+	}
+	return nil
+}
+
 // List returns one page of the company's tickets.
 func (s *CRMBrowseService) List(ctx context.Context, tenantID, conversationID uuid.UUID, q BrowseQuery) (*BrowseResult, error) {
+	return s.list(ctx, nil, tenantID, conversationID, q)
+}
+
+// ListShort is List with the database touched only in short sessions (see SessionRunner): the CRM is called with no connection held.
+func (s *CRMBrowseService) ListShort(ctx context.Context, run SessionRunner, tenantID, conversationID uuid.UUID, q BrowseQuery) (*BrowseResult, error) {
+	return s.list(ctx, run, tenantID, conversationID, q)
+}
+
+func (s *CRMBrowseService) list(ctx context.Context, run SessionRunner, tenantID, conversationID uuid.UUID, q BrowseQuery) (*BrowseResult, error) {
 	codes, okScope := statusCodesFor(q.Scope)
 	if !okScope {
 		return nil, ErrInvalidBrowseScope
 	}
-	rt, company, linked, state, err := s.begin(ctx, tenantID, conversationID, q.CompanyID)
-	if err != nil {
+	var (
+		rt      *ports.TicketingRuntime
+		company string
+		linked  []ports.LinkedTicket
+		state   string
+	)
+	if err := within(ctx, run, func(c context.Context) (err error) {
+		rt, company, linked, state, err = s.begin(c, tenantID, conversationID, q.CompanyID)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	out := &BrowseResult{State: state, Page: q.Page, PageSize: q.PageSize, Items: []BrowseRow{}}
@@ -251,6 +294,11 @@ func (s *CRMBrowseService) List(ctx context.Context, tenantID, conversationID uu
 		out.State = stateOfError(err)
 		log.Printf("crm browse: list unavailable (tenant=%s conversation=%s): %s", tenantID, conversationID, errorCode(err))
 		return out, nil
+	}
+	if run != nil {
+		if err := run(ctx, func(c context.Context) error { return s.revalidate(c, tenantID, conversationID, company) }); err != nil {
+			return nil, err
+		}
 	}
 	out.FetchedAt = time.Now().UTC()
 	out.HasMore, out.Total = page.HasMore, page.Total
@@ -268,8 +316,25 @@ func (s *CRMBrowseService) List(ctx context.Context, tenantID, conversationID uu
 
 // Detail returns one ticket and its timeline, only when it belongs to the selected company (otherwise ErrTicketNotInCompany: shown as not found).
 func (s *CRMBrowseService) Detail(ctx context.Context, tenantID, conversationID uuid.UUID, companyID, externalTicketID string) (*DetailResult, error) {
-	rt, company, linked, state, err := s.begin(ctx, tenantID, conversationID, companyID)
-	if err != nil {
+	return s.detail(ctx, nil, tenantID, conversationID, companyID, externalTicketID)
+}
+
+// DetailShort is Detail with the database touched only in short sessions (see SessionRunner).
+func (s *CRMBrowseService) DetailShort(ctx context.Context, run SessionRunner, tenantID, conversationID uuid.UUID, companyID, externalTicketID string) (*DetailResult, error) {
+	return s.detail(ctx, run, tenantID, conversationID, companyID, externalTicketID)
+}
+
+func (s *CRMBrowseService) detail(ctx context.Context, run SessionRunner, tenantID, conversationID uuid.UUID, companyID, externalTicketID string) (*DetailResult, error) {
+	var (
+		rt      *ports.TicketingRuntime
+		company string
+		linked  []ports.LinkedTicket
+		state   string
+	)
+	if err := within(ctx, run, func(c context.Context) (err error) {
+		rt, company, linked, state, err = s.begin(c, tenantID, conversationID, companyID)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	out := &DetailResult{State: state}
@@ -292,14 +357,22 @@ func (s *CRMBrowseService) Detail(ctx context.Context, tenantID, conversationID 
 	if d.CompanyID != company {
 		return nil, ErrTicketNotInCompany
 	}
+	if run != nil {
+		if err := run(ctx, func(c context.Context) error { return s.revalidate(c, tenantID, conversationID, company) }); err != nil {
+			return nil, err
+		}
+	}
 	out.Detail, out.FetchedAt = d, time.Now().UTC()
 	out.Linked = linkedSet(linked)[d.ExternalID]
 	if f, ok := s.store.(interface {
 		FindActiveByConversation(ctx context.Context, conversationID uuid.UUID) (*ticketsdomain.Ticket, error)
 	}); ok {
-		if active, err := f.FindActiveByConversation(ctx, conversationID); err == nil && active != nil && active.ExternalTicketID != nil {
-			out.Acts = *active.ExternalTicketID == d.ExternalID
-		}
+		_ = within(ctx, run, func(c context.Context) error {
+			if active, err := f.FindActiveByConversation(c, conversationID); err == nil && active != nil && active.ExternalTicketID != nil {
+				out.Acts = *active.ExternalTicketID == d.ExternalID
+			}
+			return nil
+		})
 	}
 	return out, nil
 }

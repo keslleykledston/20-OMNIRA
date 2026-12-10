@@ -42,6 +42,13 @@ func (b *Backend) as(ctx context.Context, env application.Env, fn func(ctx conte
 	})
 }
 
+// shortSession adapts b.as to the browse service's SessionRunner: every call is its own short session as the author, so nothing is held while the CRM answers.
+func (b *Backend) shortSession(env application.Env) ticketsapplication.SessionRunner {
+	return func(ctx context.Context, fn func(ctx context.Context) error) error {
+		return b.as(ctx, env, func(ctx context.Context, _ platformdb.Querier) error { return fn(ctx) })
+	}
+}
+
 // CompanyAllowed asks the browse service (the conversation's own candidates) whether the company belongs to this conversation.
 func (b *Backend) CompanyAllowed(ctx context.Context, env application.Env) error {
 	if env.CompanyID == "" {
@@ -142,12 +149,9 @@ func (b *Backend) MediaAnalysis(ctx context.Context, env application.Env, messag
 }
 
 func (b *Backend) ListTickets(ctx context.Context, env application.Env, scope string, page int) (*application.TicketList, error) {
-	var res *ticketsapplication.BrowseResult
-	err := b.as(ctx, env, func(ctx context.Context, _ platformdb.Querier) error {
-		var err error
-		res, err = b.browse.List(ctx, env.TenantID, env.ConversationID, ticketsapplication.BrowseQuery{CompanyID: env.CompanyID, Scope: scope, Page: page, PageSize: 10})
-		return err
-	})
+	// the CRM is called with NO connection held: the browse service opens short sessions (through b.shortSession) only to authorize and, after the CRM answered, to
+	// revalidate; a permission or company link revoked meanwhile refuses the answer
+	res, err := b.browse.ListShort(ctx, b.shortSession(env), env.TenantID, env.ConversationID, ticketsapplication.BrowseQuery{CompanyID: env.CompanyID, Scope: scope, Page: page, PageSize: 10})
 	if err != nil {
 		return nil, err
 	}
@@ -159,12 +163,7 @@ func (b *Backend) ListTickets(ctx context.Context, env application.Env, scope st
 }
 
 func (b *Backend) GetTicket(ctx context.Context, env application.Env, externalID string) (*application.TicketDetailView, error) {
-	var res *ticketsapplication.DetailResult
-	err := b.as(ctx, env, func(ctx context.Context, _ platformdb.Querier) error {
-		var err error
-		res, err = b.browse.Detail(ctx, env.TenantID, env.ConversationID, env.CompanyID, externalID)
-		return err
-	})
+	res, err := b.browse.DetailShort(ctx, b.shortSession(env), env.TenantID, env.ConversationID, env.CompanyID, externalID)
 	if errors.Is(err, ticketsapplication.ErrTicketNotInCompany) {
 		return nil, nil // another company's ticket is indistinguishable from an unknown one
 	}
