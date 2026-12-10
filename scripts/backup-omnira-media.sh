@@ -16,14 +16,14 @@
 # lock the application's erasure uses (pg_advisory_lock 'omnira.retention.<tenant>', taken by the BEFORE INSERT trigger of retention_legal_holds): the script takes it for every tenant it is about to
 # prune, reads the list of held files WHILE holding it, deletes, and only then releases it. A hold either commits before (listed, protected) or waits until the prune is over (the file was
 # legitimately out of retention when it was removed). If the lock or the list cannot be obtained, nothing is pruned (a backup copy is never deleted blind); copying and verifying still run.
-# The list comes from the database (PG_CONTAINER, PG_OWNER, DB_NAME; scripts/sql/held-media-paths.sql) or, for tests/operators, from HELD_PATHS_FILE (static: no lock). A hold reference that has no
+# The list comes from the database (PG_CONTAINER, PG_OWNER, DB_NAME; scripts/sql/held-media-paths.sql); HELD_PATHS_FILE (a static list, no lock) is refused unless BACKUP_TEST_MODE=1. A hold reference that has no
 # copy in any store (source purged, backups aged out or never made) is reported: the hold cannot preserve evidence that no longer exists anywhere.
 # Markers in $STATE_DIR (.external-last-ok / .cloud-last-ok) feed scripts/backup-media-check.sh.
 #
 # Usage (cron, hourly at :35):
 #   cd /path/to/OMNIRA && ./scripts/backup-omnira-media.sh >> backups/omnira_media/backup.log 2>&1
 # BACKUP_LOCK_TIMEOUT_SECONDS (default 60): how long to wait for a hold being created before giving up (nothing is pruned then).
-# Test knobs: MEDIA_SRC STATE_DIR EXTERNAL_MOUNT REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF BACKUP_TEST_SLEEP_AFTER_LOCK=<seconds> (pause while the lock is held, to race a hold against the prune).
+# Test knobs: BACKUP_TEST_MODE=1 (required for HELD_PATHS_FILE) MEDIA_SRC STATE_DIR EXTERNAL_MOUNT REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF BACKUP_TEST_SLEEP_AFTER_LOCK=<seconds> (pause while the lock is held, to race a hold against the prune).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -39,6 +39,8 @@ PG_CONTAINER=${PG_CONTAINER:-omnira-postgres}
 PG_OWNER=${PG_OWNER:-omnira}
 DB_NAME=${DB_NAME:-omnira_dev}
 HELD_PATHS_FILE=${HELD_PATHS_FILE:-}
+TEST_MODE=${BACKUP_TEST_MODE:-0}
+NLOCKS=0
 RETENTION_BY_TENANT=${MEDIA_BACKUP_RETENTION_DAYS_BY_TENANT:-}
 SLEEP_AFTER_LOCK=${BACKUP_TEST_SLEEP_AFTER_LOCK:-0}
 LOCK_TIMEOUT_SECONDS=${BACKUP_LOCK_TIMEOUT_SECONDS:-60}
@@ -56,6 +58,10 @@ if [ "$RETENTION_DAYS" -lt 35 ]; then
   exit 1
 fi
 
+if [ -n "$HELD_PATHS_FILE" ] && [ "$TEST_MODE" != 1 ]; then
+  log "== media backup ABORTED: HELD_PATHS_FILE is a static list WITHOUT the retention lock and is accepted only for tests (BACKUP_TEST_MODE=1); production reads the database" >&2
+  exit 1
+fi
 for kv in $(echo "$RETENTION_BY_TENANT" | tr ',' ' '); do
   case "$kv" in
     [0-9a-fA-F]*-*:[0-9]*) d=${kv##*:}; case "$d" in ''|*[!0-9]*) d=0 ;; esac
@@ -173,17 +179,29 @@ PY
 retention_filter() { python3 -c "$RETENTION_PY" "$1" "$RETENTION_DAYS" "$RETENTION_BY_TENANT"; }
 list_external() { find "$EXTERNAL_MEDIA_DIR" -type f -printf '%T@ %P\n' | retention_filter epoch; }
 list_cloud() { _cloud_rc lsf "$dest" -R --files-only --format tp --separator ';' | retention_filter rclone; }
-del_external() { # $1 = file with the paths to remove; returns 1 when any of them is still there afterwards
-  local rel
+del_external() { # $1 = file with the paths to remove; the lock is verified with the server BEFORE EACH removal; returns 1 when any path is still there afterwards
+  local rel lost=0
   while IFS= read -r rel; do
+    if ! lock_verify; then log "== media external prune ABORTED: the retention lock session was lost; nothing more is deleted" >&2; lost=1; break; fi
     rm -f -- "${EXTERNAL_MEDIA_DIR:?}/${rel:?}" 2>/dev/null
     if [ -e "${EXTERNAL_MEDIA_DIR:?}/${rel:?}" ]; then log "== media external prune FAILED to remove $rel (it stays; the rest of the run continues)" >&2; else echo "== pruned external media: $rel"; fi
-  done < "$1" | head -50
+  done < "$1"
   find "$EXTERNAL_MEDIA_DIR" -mindepth 1 -type d -empty -delete 2>/dev/null
+  [ "$lost" = 0 ] || return 1
   while IFS= read -r rel; do [ -e "${EXTERNAL_MEDIA_DIR:?}/${rel:?}" ] && return 1; done < "$1"
   return 0
 }
-del_cloud() { _cloud_rc delete "$dest" --files-from "$1" >/dev/null 2>&1; }
+del_cloud() { # in chunks of 20 files, the lock verified with the server before each chunk
+  local chunk rc=0 dir; dir=$(mktemp -d "$STATE_DIR/.chunks.XXXXXX") || return 1
+  split -l 20 "$1" "$dir/c."
+  for chunk in "$dir"/c.*; do
+    [ -e "$chunk" ] || continue
+    if ! lock_verify; then log "== media cloud prune ABORTED: the retention lock session was lost; nothing more is deleted" >&2; rc=1; break; fi
+    _cloud_rc delete "$dest" --files-from "$chunk" >/dev/null 2>&1 || rc=1
+  done
+  rm -rf "$dir"
+  return $rc
+}
 
 # The retention lock: ONE database session that takes pg_advisory_lock('omnira.retention.<tenant>') for each tenant (sorted: two runs cannot deadlock; the hold trigger takes one at a time) and
 # keeps it until lock_close. Hold creation (BEFORE INSERT trigger of retention_legal_holds) takes the same lock, so it either committed before the list was read or waits for the prune.
@@ -214,6 +232,12 @@ lock_open() { # $@ = tenant uuids
   for t in "$@"; do lk_send "SELECT pg_advisory_lock(hashtextextended('omnira.retention.$t', 0));" || return 1; done
   return 0
 }
+lock_verify() { # the SERVER still reports this session holding every tenant lock (a dead client, a restarted server or a killed backend all fail it)
+  [ -n "$HELD_PATHS_FILE" ] && return 0
+  [ -n "$LKP" ] || return 1
+  lk_send "SELECT 'LOCKS=' || count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted;" || return 1
+  [ "$(printf '%s' "$LK_OUT" | grep -o 'LOCKS=[0-9]*' | head -1)" = "LOCKS=$NLOCKS" ]
+}
 lock_load_held() { # the list, read WHILE the locks are held
   LK_OUT=""
   printf '%s\n' "$(cat "$(dirname "$0")/sql/held-media-paths.sql")" >&"${LK[1]}" 2>/dev/null && printf "SELECT '__LK_END__';\n" >&"${LK[1]}" 2>/dev/null && lk_read || return 1
@@ -229,7 +253,7 @@ prune_store() { # $1 name  $2 list function  $3 delete function
     load_held || { log "== media $name prune SKIPPED: the legal hold list could not be refreshed before the prune" >&2; return 0; }
   else
     local tenants t
-    tenants=$(cut -d/ -f1 "$cand" | sort -u)
+    tenants=$(cut -d/ -f1 "$cand" | sort -u); NLOCKS=$(printf '%s\n' "$tenants" | grep -c .)
     for t in $tenants; do
       if ! [[ "$t" =~ $UUID_RE ]]; then log "== media $name prune SKIPPED: '$t' is not a tenant id (never delete what cannot be tied to the hold list)" >&2; return 0; fi
     done

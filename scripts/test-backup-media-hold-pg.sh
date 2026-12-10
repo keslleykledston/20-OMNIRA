@@ -152,6 +152,27 @@ check "7. the other tenant's file (150 days, global 90) is pruned" "$(exists "$E
 out=$(run MEDIA_BACKUP_RETENTION_DAYS_BY_TENANT="$TK:20"); rc=$?
 check "7. a per-tenant retention under 35 days aborts the run" "$rc" "1"
 
+# ===== 9. the lock session DIES after the list was read (backend terminated) and a hold is created meanwhile: nothing more is deleted (Codex review) =====
+CS=(); for i in 1 2 3 4 5; do c=$(conv "$TK"); m=$(media "$TK" "$c" 1); mkf "$EXTD/$TK/$m" "nine$i" "$(ago 200)"; CS+=("$c:$m"); done
+{ run BACKUP_TEST_SLEEP_AFTER_LOCK=6 > "$WORK/run9.log"; echo $? > "$WORK/run9.rc"; } &
+RUNNER=$!
+for _ in $(seq 1 40); do [ "$(P -c "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted")" -ge 1 ] && break; sleep 0.5; done
+P -c "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype='advisory' AND granted" >/dev/null
+hold "$TK" "${CS[2]%%:*}" "lost session"                  # the lock is free now: this hold commits at once
+wait "$RUNNER"
+left=0; for e in "${CS[@]}"; do [ -e "$EXTD/$TK/${e##*:}" ] && left=$((left + 1)); done
+check "9. the hold created after the session died committed" "$(holds 'lost session')" "1"
+check "9. none of the 5 candidates was deleted (the held one included)" "$left" "5"
+contains "9. the loss of the lock session is reported" "$(cat "$WORK/run9.log")" "lock session"
+check "9. the run ends as a partial failure (exit 3)" "$(cat "$WORK/run9.rc")" "3"
+
+# ===== 10. a static hold list is refused outside the test mode =====
+printf '' > "$WORK/static-held.txt"
+out=$(run HELD_PATHS_FILE="$WORK/static-held.txt"); rc=$?
+check "10. HELD_PATHS_FILE without BACKUP_TEST_MODE aborts the run (exit 1)" "$rc" "1"
+contains "10. the refusal is explained" "$out" "accepted only for tests"
+check "10. nothing was deleted" "$(exists "$EXTD/$TK/${CS[0]##*:}")" "yes"
+
 # ===== 8. the encrypted cloud copy goes through the same lock =====
 REAL_RCLONE=$(command -v rclone)
 if [ -n "$REAL_RCLONE" ]; then

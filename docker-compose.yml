@@ -444,6 +444,8 @@ services:
       context: .
       dockerfile: Dockerfile.api
     container_name: omnira-api
+    # CP.09: the application drains HTTP for 10 s and allows OMNIRA_GRACEFUL_SHUTDOWN (30 s) in total; Docker's default 10 s would SIGKILL at the very moment the drain ends.
+    stop_grace_period: 45s
     ports:
       # loopback only: the API also serves the unauthenticated provider webhook; expose publicly only via a
       # reverse proxy that does NOT forward /webhooks or /internal (see web/nginx.conf, omnira-nginx.conf)
@@ -489,6 +491,8 @@ services:
       context: .
       dockerfile: Dockerfile.worker
     container_name: omnira-worker
+    # CP.09: the application drains HTTP for 10 s and allows OMNIRA_GRACEFUL_SHUTDOWN (30 s) in total; Docker's default 10 s would SIGKILL at the very moment the drain ends.
+    stop_grace_period: 45s
     environment:
       <<: *omnira-runtime
     volumes:

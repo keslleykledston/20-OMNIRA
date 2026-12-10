@@ -42,7 +42,7 @@ chmod 600 "$CONF"
 
 : > "$WORK/held.txt"   # no legal hold: the list is known and empty (the real script asks the database; the test hands it a file)
 run() { # run <extra env...> -- uses the common knobs
-  env HELD_PATHS_FILE="$WORK/held.txt" MEDIA_SRC="$SRC" STATE_DIR="$STATE" EXTERNAL_MOUNT="$EXT" EXTERNAL_MEDIA_DIR="$EXT/Backup/omnira_media" \
+  env BACKUP_TEST_MODE=1 HELD_PATHS_FILE="$WORK/held.txt" MEDIA_SRC="$SRC" STATE_DIR="$STATE" EXTERNAL_MOUNT="$EXT" EXTERNAL_MEDIA_DIR="$EXT/Backup/omnira_media" \
     REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF="$WORK/none.conf" "$@" "$ROOT/scripts/backup-omnira-media.sh" 2>&1
 }
 
@@ -83,7 +83,7 @@ check "a 40-day-old backup file is kept" "$([ -e "$EXT/Backup/omnira_media/tenan
 check "source files are untouched" "$(find "$SRC" -type f | wc -l)" "2"
 mkdir -p "$WORK/elsewhere/omnira_media"
 mkfile "$WORK/elsewhere/omnira_media/ancient-outside" "300 days ago"
-out=$(env HELD_PATHS_FILE="$WORK/held.txt" MEDIA_SRC="$SRC" STATE_DIR="$STATE" EXTERNAL_MOUNT="$EXT" EXTERNAL_MEDIA_DIR="$WORK/elsewhere/omnira_media" REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF="$WORK/none.conf" "$ROOT/scripts/backup-omnira-media.sh" 2>&1)
+out=$(env BACKUP_TEST_MODE=1 HELD_PATHS_FILE="$WORK/held.txt" MEDIA_SRC="$SRC" STATE_DIR="$STATE" EXTERNAL_MOUNT="$EXT" EXTERNAL_MEDIA_DIR="$WORK/elsewhere/omnira_media" REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF="$WORK/none.conf" "$ROOT/scripts/backup-omnira-media.sh" 2>&1)
 contains "a backup directory outside the mount is never pruned" "$out" "is not under"
 check "the old file outside the mount is still there" "$([ -e "$WORK/elsewhere/omnira_media/ancient-outside" ] && echo yes || echo no)" "yes"
 
@@ -136,7 +136,7 @@ contains "cloud prune is skipped without the list" "$out" "media cloud prune SKI
 check "unknown list: all 3 files are in the external copy" "$(find "$EXT7/Backup/omnira_media" -type f | wc -l)" "3"
 check "unknown list: all 3 files are in the cloud copy" "$(find "$CLOUD7" -type f | wc -l)" "3"
 # 7b. the list is known: the held ancient file stays, the free ancient file is pruned from both
-out=$(run7 HELD_PATHS_FILE="$WORK/held7.txt"); check "known list: run exits 0" "$?" "0"
+out=$(run7 BACKUP_TEST_MODE=1 HELD_PATHS_FILE="$WORK/held7.txt"); check "known list: run exits 0" "$?" "0"
 contains "the held file count is logged" "$out" "1 file(s) protected from the prune"
 check "held ancient file survives in the external copy" "$([ -e "$EXT7/Backup/omnira_media/tenantA/held-ancient" ] && echo yes || echo no)" "yes"
 check "free ancient file is pruned from the external copy" "$([ -e "$EXT7/Backup/omnira_media/tenantA/free-ancient" ] && echo yes || echo no)" "no"
@@ -145,7 +145,7 @@ check "cloud keeps the held ancient file and the new one, drops the free ancient
 check "the source is never touched" "$(find "$SRC7" -type f | wc -l)" "3"
 # 7c. the hold is released: the ancient file ages out like any other (the source file is still there, so the next copy would bring it back: --ignore-existing, then pruned again)
 : > "$WORK/held7-empty.txt"
-out=$(run7 HELD_PATHS_FILE="$WORK/held7-empty.txt"); check "released: run exits 0" "$?" "0"
+out=$(run7 BACKUP_TEST_MODE=1 HELD_PATHS_FILE="$WORK/held7-empty.txt"); check "released: run exits 0" "$?" "0"
 check "released: the ancient file leaves the external copy" "$([ -e "$EXT7/Backup/omnira_media/tenantA/held-ancient" ] && echo yes || echo no)" "no"
 # 7d. a hold is created WHILE the copy runs (after the first read of the list): the list is read again right before the prune, so that file survives (Codex review, CP.09).
 mkfile "$SRC7/tenantA/late-hold" "200 days ago"
@@ -158,7 +158,7 @@ exit \$rc
 EOT
 chmod +x "$WORK/fakebin/rsync"
 : > "$WORK/held7-late.txt"
-out=$(PATH="$WORK/fakebin:$PATH" run7 HELD_PATHS_FILE="$WORK/held7-late.txt"); check "late hold: run exits 0" "$?" "0"
+out=$(PATH="$WORK/fakebin:$PATH" run7 BACKUP_TEST_MODE=1 HELD_PATHS_FILE="$WORK/held7-late.txt"); check "late hold: run exits 0" "$?" "0"
 contains "late hold: the first read saw an empty list" "$out" "0 file(s) protected from the prune"
 check "late hold: the file whose hold appeared during the copy survives in the external copy" "$([ -e "$EXT7/Backup/omnira_media/tenantA/late-hold" ] && echo yes || echo no)" "yes"
 
