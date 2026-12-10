@@ -11,7 +11,7 @@ test.skip(!process.env.COPILOT_CAPACITY, 'capacity measurement: set COPILOT_CAPA
 
 const A = T(env.ta);
 const STATE = `${process.env.E2E_OUT ?? '/tmp'}/copilot-state.json`;
-const st = JSON.parse(fs.readFileSync(STATE, 'utf8')) as { conv: string; company: string; ticket: string };
+const st = (process.env.COPILOT_CAPACITY ? JSON.parse(fs.readFileSync(STATE, 'utf8')) : {}) as { conv: string; company: string; ticket: string };
 const DELAY = Number(process.env.COPILOT_CRM_DELAY_MS ?? 6000);
 const ctxs: BrowserContext[] = [];
 const open = async (browser: Browser, who: Parameters<typeof session>[1]) => { const x = await session(browser, who); ctxs.push(x.ctx); return x; };
@@ -36,7 +36,8 @@ test('CP06-a baseline e leitura do CRM lento: conexões presas por pergunta e ef
   report.baseline_conns = conns();
 
   await ctl('/crm/mode', { delayMs: DELAY });
-  await geminiScript(askers.flatMap(() => [{ calls: [{ name: 'list_company_tickets', args: { scope: 'active' } }] }, { text: 'Há um chamado aberto.' }]));
+  // the replies are consumed in arrival order: both first model calls (tool call) arrive before either CRM read returns, then both second calls (text)
+  await geminiScript([...askers.map(() => ({ calls: [{ name: 'list_company_tickets', args: { scope: 'active' } }] })), ...askers.map(() => ({ text: 'Há um chamado aberto.' }))]);
   const asks = askers.map((a) => timed(() => ask(a.api, 'Há chamado aberto?')));
   await new Promise((r) => setTimeout(r, 2500));
   report.during_ask = { conns: conns(), probe_ms: [(await probe()).ms, (await probe()).ms, (await probe()).ms] };

@@ -39,7 +39,45 @@ type Service struct {
 
 	mu       sync.Mutex
 	inflight map[uuid.UUID]struct{}
+
+	// crmSlots bounds how many CRM-bound operations of the assistant (the two CRM read tools and the execution of a confirmed write) run at once in this process. Each of
+	// them holds ONE database connection while the CRM answers (CP.06 measured exactly that), so an unbounded number could occupy the whole pool and starve every other route.
+	// nil = unlimited (tests). A slot is waited for a short time, then the operation is refused as "capacity", never queued for minutes.
+	crmSlots chan struct{}
 }
+
+// crmSlotWait is how long an operation waits for a free slot before it is refused.
+var crmSlotWait = 8 * time.Second
+
+// WithCRMConcurrency sets the number of concurrent CRM-bound operations of the assistant in this process (<= 0: unlimited).
+func (s *Service) WithCRMConcurrency(n int) *Service {
+	if n > 0 {
+		s.crmSlots = make(chan struct{}, n)
+	} else {
+		s.crmSlots = nil
+	}
+	return s
+}
+
+// acquireCRM takes a slot (or reports ErrCapacity after crmSlotWait / when ctx ends). The returned func releases it.
+func (s *Service) acquireCRM(ctx context.Context) (func(), error) {
+	if s.crmSlots == nil {
+		return func() {}, nil
+	}
+	timer := time.NewTimer(crmSlotWait)
+	defer timer.Stop()
+	select {
+	case s.crmSlots <- struct{}{}:
+		return func() { <-s.crmSlots }, nil
+	case <-timer.C:
+		return nil, ErrCapacity
+	case <-ctx.Done():
+		return nil, ErrCapacity
+	}
+}
+
+// crmBoundTools are the tools whose run waits on the CRM while holding a connection.
+var crmBoundTools = map[string]bool{"list_company_tickets": true, "get_ticket": true}
 
 func NewService(store Store, backend Backend, chat aiports.ChatGenerator, enabled bool, maxOutputTokens int) *Service {
 	if maxOutputTokens <= 0 {
@@ -244,9 +282,19 @@ func (s *Service) runCalls(ctx context.Context, env Env, calls []aiports.ToolCal
 				break
 			}
 			acc.calls++
+			release := func() {}
+			if crmBoundTools[c.Name] {
+				var aerr error
+				if release, aerr = s.acquireCRM(ctx); aerr != nil {
+					acc.gaps++
+					fail("consulta ao CRM indisponível agora: há muitas consultas em andamento")
+					break
+				}
+			}
 			tctx, cancel := context.WithTimeout(ctx, toolTimeout)
 			run, err := t.run(tctx, s, env, c.Args, acc)
 			cancel()
+			release()
 			if err != nil {
 				if errors.Is(err, errToolBadArgs) {
 					fail("argumentos inválidos")
@@ -410,6 +458,14 @@ func (s *Service) ConfirmProposal(ctx context.Context, e Env, id uuid.UUID, payl
 		if err := s.backend.CompanyAllowed(ctx, e); err != nil {
 			return nil, err
 		}
+	}
+	// the execution waits on the CRM holding a connection: take a slot BEFORE the proposal leaves "proposed", so a refusal for capacity changes nothing and can be repeated
+	if p.Kind != domain.ProposalReplyDraft {
+		release, aerr := s.acquireCRM(ctx)
+		if aerr != nil {
+			return nil, aerr
+		}
+		defer release()
 	}
 	// the transition is bound to the confirmed content: an edit made meanwhile (another tab) makes it fail instead of running the old text
 	ok, err := s.store.BeginExecution(ctx, sess, id, payloadHash)

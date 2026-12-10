@@ -172,6 +172,15 @@ func (h *Handler) auditEvent(ctx context.Context, rc reqCtx, action auditdomain.
 	}
 }
 
+// longRequestBudget is how long an answer or a confirmed write may take to be WRITTEN back. The api server's WriteTimeout (15 s) is right for every other route, but a question
+// runs a bounded loop of model calls (45 s each) and CRM reads (25 s each) and a confirmation runs the CRM write (up to 2 min): with the global limit the connection was closed
+// before the answer, which was already stored, could be sent (CP.06 measurement: a 6 s CRM answered 500 after 48 s). Only these two routes extend their own deadline.
+const longRequestBudget = 4 * time.Minute
+
+func extendWriteDeadline(w http.ResponseWriter) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(longRequestBudget)) // a writer that cannot (tests, recorders) keeps the server default
+}
+
 func (h *Handler) Status(w http.ResponseWriter, r *http.Request) {
 	rc, ok := h.prep(w, r)
 	if !ok {
@@ -260,6 +269,7 @@ func (h *Handler) Ask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	extendWriteDeadline(w)
 	var b askBody
 	if !decode(w, r, &b) {
 		return
@@ -346,6 +356,9 @@ func writeProposalError(w http.ResponseWriter, err error) {
 		writeCode(w, http.StatusNotImplemented, "not_enabled")
 	case errors.Is(err, application.ErrDisabled):
 		writeCode(w, http.StatusServiceUnavailable, "disabled")
+	case errors.Is(err, application.ErrCapacity):
+		w.Header().Set("Retry-After", "10")
+		writeCode(w, http.StatusServiceUnavailable, "busy")
 	default:
 		log.Printf("copilot: proposal: %v", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -398,6 +411,7 @@ func (h *Handler) ConfirmProposal(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	extendWriteDeadline(w)
 	id, ok := h.proposalID(w, r)
 	if !ok {
 		return

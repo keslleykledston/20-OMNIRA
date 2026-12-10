@@ -29,3 +29,14 @@ func TestCopilotAndRetentionSwitchesAreReadFromTheEnvironmentAndDefaultOff(t *te
 		})
 	}
 }
+
+func TestCopilotCRMConcurrencyDefaultsToTwoAndIsConfigurable(t *testing.T) {
+	t.Setenv("OMNIRA_COPILOT_CRM_CONCURRENCY", "")
+	if got := Load().CopilotCRMConcurrency; got != 2 {
+		t.Fatalf("default = %d, want 2", got)
+	}
+	t.Setenv("OMNIRA_COPILOT_CRM_CONCURRENCY", "5")
+	if got := Load().CopilotCRMConcurrency; got != 5 {
+		t.Fatalf("configured = %d, want 5", got)
+	}
+}

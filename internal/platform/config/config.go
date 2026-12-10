@@ -216,7 +216,10 @@ type Config struct {
 	CopilotDelegatedEnabled bool
 	// CopilotMediaEnabled (OMNIRA_COPILOT_MEDIA_ENABLED, default false): the model may ask, during an answer, to look at ONE of the conversation's images, PDFs, audios or short
 	// videos (at most 2 per answer, small ceilings, cleared files only). It sends the file to the platform's AI provider, so it stays off until the processing policy is approved.
-	CopilotMediaEnabled   bool
+	CopilotMediaEnabled bool
+	// CopilotCRMConcurrency (OMNIRA_COPILOT_CRM_CONCURRENCY, default 2, 0 = unlimited): how many CRM-bound operations of the assistant (CRM reads and confirmed writes) may run at once
+	// in this process. Each holds one database connection while the CRM answers; the default keeps them at half of the smallest default pool (4).
+	CopilotCRMConcurrency int
 	CopilotModel          string
 	CopilotTimeoutSeconds int
 
@@ -395,6 +398,7 @@ func Load() *Config {
 		CopilotDelegatedEnabled:  getEnv("OMNIRA_COPILOT_DELEGATED_ENABLED", "false") == "true",
 		RetentionMediaFromPolicy: getEnv("OMNIRA_RETENTION_MEDIA_FROM_POLICY", "false") == "true",
 		CopilotMediaEnabled:      getEnv("OMNIRA_COPILOT_MEDIA_ENABLED", "false") == "true",
+		CopilotCRMConcurrency:    getEnvInt("OMNIRA_COPILOT_CRM_CONCURRENCY", 2),
 		CopilotModel:             strings.TrimSpace(os.Getenv("OMNIRA_AI_MODEL_COPILOT_CHAT")),
 		CopilotTimeoutSeconds:    getEnvInt("OMNIRA_COPILOT_TIMEOUT_SECONDS", 45),
 	}

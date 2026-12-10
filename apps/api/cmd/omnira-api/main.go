@@ -782,7 +782,7 @@ func main() {
 					log.Printf("copilot media disabled: %v", merr)
 				}
 			}
-			copilotSvc := copilotapp.NewService(copilotadapters.NewStore(dbPool), copilotBackend, chat, cfg.CopilotWorkspaceEnabled, 900).WithMedia(copilotMediaReady)
+			copilotSvc := copilotapp.NewService(copilotadapters.NewStore(dbPool), copilotBackend, chat, cfg.CopilotWorkspaceEnabled, 900).WithMedia(copilotMediaReady).WithCRMConcurrency(cfg.CopilotCRMConcurrency)
 			// Confirmed proposals run through the same services the Workspace buttons use. A nil follow-up service (no media directory) must stay a nil INTERFACE.
 			var followupExec interface {
 				AddExternalTicketFollowup(ctx context.Context, cmd ticketsapplication.AddFollowupCommand) (*ticketsapplication.FollowupResult, error)

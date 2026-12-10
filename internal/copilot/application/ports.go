@@ -22,6 +22,7 @@ var (
 	ErrHashMismatch   = errors.New("copilot: the confirmation does not match the proposal's content")
 	ErrNotEnabled     = errors.New("copilot: this action is not enabled yet")
 	ErrBusy           = errors.New("copilot: another question of this session is being answered")
+	ErrCapacity       = errors.New("copilot: too many CRM operations of the assistant are running on this server")
 	ErrToolLimit      = errors.New("copilot: tool limit reached")
 	errToolUnknown    = errors.New("copilot: unknown tool")
 	errToolBadArgs    = errors.New("copilot: invalid tool arguments")
