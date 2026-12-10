@@ -41,8 +41,19 @@ export default function WorkspaceShell({ list, chat, copilot, copilotVisible = t
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
-  const effectiveSize: WorkspaceCopilotSize = available > 0 && available < 260 + 420 + 320 + 44 ? 'collapsed' : copilotSize;
+  // too narrow for four areas side by side: the Copilot keeps a 44 px rail in the row and, when the person expands it, floats ABOVE the right edge of the conversation (no backdrop,
+  // the conversation stays visible and usable on its left; collapse brings it back to the rail). Never a modal: it does not darken or block anything.
+  const narrow = available > 0 && available < 260 + 420 + 320 + 44;
+  const overlay = narrow && copilotSize !== 'collapsed';
+  const effectiveSize: WorkspaceCopilotSize = narrow ? 'collapsed' : copilotSize;
   const copilotWidth = effectiveSize === 'collapsed' ? 44 : Math.min(width, Math.max(MIN_WIDTH, available - 260 - 420 - 8));
+  const overlayWidth = Math.max(MIN_WIDTH, Math.min(width, available - 96));
+  // entering the narrow range starts with the rail (the conversation keeps the room); the person may then expand it over the conversation
+  const wasNarrow = useRef(false);
+  useEffect(() => {
+    if (narrow && !wasNarrow.current && desktop && copilotVisible && copilotSize !== 'collapsed') onCopilotSizeChange('collapsed');
+    wasNarrow.current = narrow;
+  }, [narrow, desktop, copilotVisible, copilotSize, onCopilotSizeChange]);
   const columns = useMemo(() => `clamp(260px, 23vw, 320px) minmax(420px, 1fr) ${copilotWidth}px`, [copilotWidth]);
   const commitWidth = (next: number) => {
     const value = clamp(next);
@@ -50,9 +61,6 @@ export default function WorkspaceShell({ list, chat, copilot, copilotVisible = t
     try { localStorage.setItem(WIDTH_KEY, String(value)); } catch { /* retain this session's width */ }
   };
   const resizeBy = (delta: number) => commitWidth(width + delta);
-  useEffect(() => {
-    if (desktop && copilotVisible && available > 0 && available < 260 + 420 + 320 + 44 && copilotSize !== 'collapsed') onCopilotSizeChange('collapsed');
-  }, [available, copilotSize, copilotVisible, desktop, onCopilotSizeChange]);
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'ArrowLeft') { event.preventDefault(); resizeBy(-16); }
     else if (event.key === 'ArrowRight') { event.preventDefault(); resizeBy(16); }
@@ -92,7 +100,7 @@ export default function WorkspaceShell({ list, chat, copilot, copilotVisible = t
               style={{ left: `calc(100% - ${copilotWidth}px)` }}
             />
             </>}
-            <div className="min-h-0 min-w-0 overflow-hidden">{copilot}</div>
+            <div className={overlay ? 'absolute inset-y-0 right-0 z-20 min-h-0 overflow-hidden border-l border-border-subtle shadow-xl' : 'min-h-0 min-w-0 overflow-hidden'} style={overlay ? { width: overlayWidth } : undefined}>{copilot}</div>
           </>}
         </div>
       ) : <>

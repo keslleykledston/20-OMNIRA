@@ -512,7 +512,7 @@ test('CJ21 caixa unificada do Hub: o agente do Hub abre um atendimento privado d
 
   // 3. a proposal is prepared, but the Hub agent does NOT hold this attendance (the instance's attendant does): the server refuses the write (a ticket write needs the person
   //    confirming to hold the conversation: ErrNotAssignedToYou). Nothing reaches the CRM, the proposal ends FAILED and the card says so; never a silent success.
-  //    (The Hub agent cannot take the attendance from this list: `assign` is not a delegable route, the claim lives in the Hub inbox endpoint: see COPILOT-HOMOLOGATION.md R3.)
+  //    (CP.09: the Hub agent CAN take the attendance from this unified list: `assign` is delegable and resolves through the Hub's projection; see CJ24/CJ25.)
   await geminiReset();
   await geminiScript(answer('CJ21: preparei uma nota privada para você revisar.', [{ name: 'propose_ticket_followup', args: { external_ticket_id: s.ticket, text: 'CJ21: cliente confirmou queda total pela caixa unificada.', private: true } }]));
   await hub.page.getByRole('tab', { name: 'Copiloto' }).click();
@@ -524,7 +524,7 @@ test('CJ21 caixa unificada do Hub: o agente do Hub abre um atendimento privado d
   hub.page.once('dialog', async (d) => { dialogText = d.message(); await d.accept(); });
   await card.getByRole('button', { name: 'Confirmar' }).click();
   expect(dialogText).toBeDefined();
-  await expect(card.getByText('Falhou')).toBeVisible({ timeout: 30_000 });
+  await expect(card.getByText(/Assuma o atendimento/)).toBeVisible({ timeout: 30_000 }); // the closed code not_assigned, in plain language, with the safe next step
   expect((await ctl('/crm/notes')).length, 'a Hub agent who does not hold the attendance writes nothing to the CRM').toBe(notesBefore);
   const failed = (await hub.api.get(`${A}/conversations/${s.conv}/copilot/session?company_id=${s.company}`, ACTING)).body.proposals.find((p: any) => String(p.summary ?? '').includes('chamado') || p.kind === 'ticket_followup');
   expect(failed?.state, JSON.stringify(failed)).toBe('failed');
@@ -591,8 +591,7 @@ test('CJ23 revogação com a aba aberta e troca de atendimento em voo: leitura e
   await geminiScript(answer('CJ23: RESPOSTA ATRASADA DA CONVERSA UM'));
   await askInPanel(hub.page, 'Resuma o atendimento');
   await expect(panel.getByText('Consultando fontes autorizadas…')).toBeVisible();
-  // the details drawer is modal over the list: closing it is what a person does before choosing another attendance
-  await hub.page.getByRole('button', { name: /^Fechar/ }).first().click();
+  // the Copilot is a side column, not a modal: the list stays usable, so the person simply picks another attendance
   await hub.page.getByText('Cliente Dois').first().click({ timeout: 30_000 });
   await openCopilotTab(hub.page, null);
   await hub.page.waitForTimeout(9_000); // longer than the model's delay: the late answer has reached the browser by now
@@ -601,7 +600,6 @@ test('CJ23 revogação com a aba aberta e troca de atendimento em voo: leitura e
   expect(JSON.stringify((await hub.api.get(`${A}/conversations/${conv2}/copilot/session`, ACTING)).body), 'nothing of attendance one in attendance two').not.toContain('CJ23:');
   await ctl('/gemini/mode', { down: false, delayMs: 0 });
   // coming back to the first attendance, the answer is there: it was kept with its own attendance, not lost
-  await hub.page.getByRole('button', { name: /^Fechar/ }).first().click();
   await hub.page.getByText('Cliente Jornada').first().click({ timeout: 30_000 });
   const back = await openCopilotTab(hub.page, null);
   await expect(back.getByText('CJ23: RESPOSTA ATRASADA DA CONVERSA UM')).toBeVisible({ timeout: 30_000 });

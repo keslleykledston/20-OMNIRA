@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { test, type Browser, type BrowserContext } from '@playwright/test';
-import { ctl, enableCopilotPanel, env, eventually, expect, geminiRequests, geminiReset, geminiScript, openFromUnifiedList, person, session, setHubAgentKeys, shot, sql, T, type Api } from './support';
+import { ctl, enableCopilotPanel, env, eventually, expect, geminiRequests, geminiReset, geminiScript, openFromUnifiedList, person, session, setHubAgentKeys, setup, shot, sql, T, type Api } from './support';
 
 // CP.09 — product-experience journeys on the same real stack as copilot.spec.ts (scripts/e2e-journeys.sh --copilot): the Hub agent assumes an attendance FROM THE UNIFIED LIST and then
 // writes to the CRM with the confirmation, two people claim at the same moment, the agent points at a file and asks for its analysis, and a revocation closes the open Copilot
@@ -23,7 +23,7 @@ const askInPanel = async (page: import('@playwright/test').Page, text: string) =
 };
 const auditCount = (action: string) => Number(sql(`SELECT count(*) FROM audit_events WHERE tenant_id='${env.ta}' AND action='${action}'`));
 /** Puts the attendance back in the queue (nobody holds it), the state a conversation has before anyone assumes it. */
-const release = (conv: string) => sql(`UPDATE conversations SET assigned_to_user_id = NULL, assigned_at = NULL, control_kind = NULL, control_holder_id = NULL, control_since = NULL, control_origin = NULL, control_version = control_version + 1 WHERE id = '${conv}'`);
+const release = (conv: string) => setup(`UPDATE conversations SET assigned_to_user_id = NULL, assigned_at = NULL, control_kind = NULL, control_holder_id = NULL, control_since = NULL, control_origin = NULL, control_version = control_version + 1 WHERE id = '${conv}'`);
 const holderOf = async (api: Api, conv: string, headers: Record<string, string> = {}) => (await api.get(`${A}/inbox/conversations/${conv}`, headers)).body?.assigned_to_user_id ?? null;
 
 test.afterAll(async () => { for (const c of ctxs) await c.close().catch(() => {}); });

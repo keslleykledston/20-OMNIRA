@@ -44,4 +44,27 @@ describe('WorkspaceShell', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Expandir' }));
     expect(screen.getByRole('separator')).toHaveAttribute('aria-valuenow', '560');
   });
+
+  it('in a narrow desktop row it starts as the rail and, expanded, floats over the conversation without a backdrop or a dialog', () => {
+    vi.stubGlobal('ResizeObserver', class {
+      callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) { this.callback = callback; }
+      observe() { this.callback([{ contentRect: { width: 900 } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+      disconnect() {}
+      unobserve() {}
+    });
+    const sizes: WorkspaceCopilotSize[] = [];
+    function Narrow() {
+      const [size, setSize] = useState<WorkspaceCopilotSize>('normal');
+      sizes.push(size);
+      return <WorkspaceShell list={<div>Lista</div>} chat={<div>Conversa</div>} copilotSize={size} onCopilotSizeChange={setSize} copilot={<div data-testid="copilot"><button onClick={() => setSize('normal')}>Abrir</button></div>} />;
+    }
+    render(<Narrow />);
+    expect(sizes).toContain('collapsed'); // entering the narrow range starts with the rail
+    expect(screen.getByTestId('copilot').parentElement?.className).not.toContain('absolute');
+    fireEvent.click(screen.getByText('Abrir'));
+    expect(screen.getByTestId('copilot').parentElement?.className).toContain('absolute'); // expanded: over the conversation
+    expect(screen.getByText('Conversa')).toBeInTheDocument(); // the conversation is still there, usable
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
 });

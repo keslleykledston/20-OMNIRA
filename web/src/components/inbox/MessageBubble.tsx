@@ -69,7 +69,7 @@ export default function MessageBubble({ message, sender }: MessageBubbleProps) {
   );
 
   return (
-    <div id={`message-${message.id}`} className={clsx('flex', isOutbound ? 'flex-row-reverse' : 'flex-row')}>
+    <div className={clsx('flex', isOutbound ? 'flex-row-reverse' : 'flex-row')}>
       {/* Message Bubble */}
       <div className={clsx(
         'relative max-w-[85%] rounded-lg border px-2.5 py-1 text-[13.5px] leading-[1.35] sm:max-w-[75%]',

@@ -29,7 +29,8 @@ export async function enableCopilotPanel(page: Page, opts: { delegated?: boolean
 /** The Hub agent works INSIDE an instance the way a person does: Conversas > the instance of the Hub in the operations list > the conversation. */
 export async function enterInstanceAndOpen(page: Page, instanceName: string, contactName: string) {
   await page.goto('/inbox');
-  await page.getByText(instanceName, { exact: false }).first().click({ timeout: 30_000 });
+  // the operations rail: one button per operation, named "<operation>, <how it is attended>, <counters>"
+  await page.getByRole('button', { name: new RegExp(instanceName) }).first().click({ timeout: 30_000 });
   await page.getByText(contactName).first().click({ timeout: 30_000 });
 }
 
@@ -46,7 +47,12 @@ export async function openCopilotTab(page: Page, conv: string | null) {
   const details = page.getByRole('button', { name: 'Abrir detalhes do atendimento' });
   await expect(details.or(panel).first()).toBeVisible({ timeout: 30_000 });
   // the panel is inline on desktop once the server admits it (a delegated agent waits for that answer); only without it the details button is the way in
-  if (!(await panel.waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false))) await details.click();
+  if (!(await panel.waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false))) {
+    // a narrow desktop row starts with the rail: expanding it floats the panel over the conversation; on a phone the details button opens the drawer
+    const expand = page.getByRole('button', { name: 'Expandir OMNIRA Copilot' });
+    if (await expand.isVisible().catch(() => false)) await expand.click();
+    else await details.click();
+  }
   await expect(panel).toBeVisible({ timeout: 20_000 });
   await page.getByRole('tab', { name: 'Copiloto' }).click();
   return panel;
