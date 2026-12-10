@@ -10,12 +10,15 @@ const MIN_GAP_MS = 1000;
  * The change signal of the aggregated Hub tab (`GET /hubs/{id}/events`). The stream carries NO content: each frame only says "something changed in an
  * instance you serve", and the screen answers by re-reading its lists through the normal API, which decides what the person may see. It reconnects with
  * backoff, stops for good on 401 (sign-out) and on 403/404 (the access is gone: the screen's own reads show the notice), and tells the caller to refetch
- * after a drop (events may have been missed). The slow poll of the screen stays as the safety net.
+ * after a drop (events may have been missed). The slow poll of the screen stays as the safety net. `onAccess` (CP.09) runs at once on an `access` frame and when the stream
+ * is refused: the Copilot drops what it loaded for this Hub (lib/accessRevocation.ts); the server stays the authority and decides again on every request.
  */
-export function useHubEvents(hubId: string, onChanged: () => void, enabled = true) {
+export function useHubEvents(hubId: string, onChanged: () => void, enabled = true, onAccess?: () => void) {
   const onChangedRef = useRef(onChanged);
+  const onAccessRef = useRef(onAccess);
   useEffect(() => {
     onChangedRef.current = onChanged;
+    onAccessRef.current = onAccess;
   });
 
   useEffect(() => {
@@ -52,6 +55,7 @@ export function useHubEvents(hubId: string, onChanged: () => void, enabled = tru
             return;
           }
           if (res.status === 403 || res.status === 404) {
+            onAccessRef.current?.();
             changed(); // the access is gone (or the signal is not mounted): read once more so the screen shows the truth now, then stop asking
             return;
           }
@@ -60,8 +64,10 @@ export function useHubEvents(hubId: string, onChanged: () => void, enabled = tru
           dropped = true;
           const openedAt = Date.now();
           let frames = 0;
-          await readEvents(res.body, () => {
+          await readEvents(res.body, (_data, event) => {
             frames += 1;
+            // `access`: the server saw the person's reach change (grant, contract, membership, Hub). It is NOT throttled: what the Copilot loaded is dropped now, then the lists re-read
+            if (event === 'access') onAccessRef.current?.();
             changed();
           });
           // a connection that was useful (a frame came, or it lived a while) starts the backoff over; one that a proxy closes at once does not

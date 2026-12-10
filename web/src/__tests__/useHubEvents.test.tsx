@@ -112,4 +112,27 @@ describe('useHubEvents', () => {
     await tick();
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
+
+  it('runs onAccess at once on an `access` frame (not throttled) and when the stream is refused, never on a plain change', async () => {
+    const s = sseResponse();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(s.res));
+    const onChanged = vi.fn();
+    const onAccess = vi.fn();
+    renderHook(() => useHubEvents('hub-1', onChanged, true, onAccess));
+    await tick();
+    s.push('event: changed\ndata: {}\n\n');
+    await tick();
+    expect(onAccess).not.toHaveBeenCalled();
+    s.push('event: access\ndata: {}\n\n');
+    s.push('event: access\ndata: {}\n\n');
+    await tick();
+    expect(onAccess).toHaveBeenCalledTimes(2); // each revocation signal acts, no minimum gap
+
+    const refused = vi.fn().mockResolvedValue({ status: 403, ok: false, body: null } as unknown as Response);
+    vi.stubGlobal('fetch', refused);
+    const onAccess2 = vi.fn();
+    renderHook(() => useHubEvents('hub-2', vi.fn(), true, onAccess2));
+    await tick();
+    expect(onAccess2).toHaveBeenCalledTimes(1);
+  });
 });

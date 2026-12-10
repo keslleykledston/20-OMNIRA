@@ -103,7 +103,7 @@ export function useRealtimeEvents({ tenantId, conversationId, onEvent, onError, 
 }
 
 // Minimal SSE parser: events are separated by a blank line; "data:" lines are joined; ":" lines are comments.
-export async function readEvents(body: ReadableStream<Uint8Array>, onData: (data: string) => void): Promise<void> {
+export async function readEvents(body: ReadableStream<Uint8Array>, onData: (data: string, event: string) => void): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -120,7 +120,9 @@ export async function readEvents(body: ReadableStream<Uint8Array>, onData: (data
         .filter((line) => line.startsWith('data:'))
         .map((line) => line.slice(5).replace(/^ /, ''))
         .join('\n');
-      if (data) onData(data);
+      // the optional "event:" line names the frame ('message' when absent); callers that do not care keep ignoring the second argument
+      const event = frame.split('\n').find((line) => line.startsWith('event:'))?.slice(6).trim() || 'message';
+      if (data) onData(data, event);
     }
   }
 }

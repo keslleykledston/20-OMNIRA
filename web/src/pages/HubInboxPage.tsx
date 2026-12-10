@@ -10,6 +10,7 @@ import { useMyHubs } from '../hooks/useMyHubs';
 import { useMyTenants } from '../hooks/useMyTenants';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useHubEvents } from '../hooks/useHubEvents';
+import { dropCopilotStateOfHub } from '../lib/accessRevocation';
 import { Drawer, EmptyState, ErrorState, LoadingState } from '../components/primitives';
 import HubInboxList from '../components/hub/HubInboxList';
 import HubItemView from '../components/hub/HubItemView';
@@ -159,7 +160,7 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
     void queryClient.invalidateQueries({ queryKey: ['hub-inbox', hubId] });
     void queryClient.invalidateQueries({ queryKey: ['hub-item', hubId] });
     void queryClient.invalidateQueries({ queryKey: ['hub-companies-probe', hubId] }); // this Hub's only
-  });
+  }, true, () => void dropCopilotStateOfHub(queryClient, hubId));
 
   const detail = useQuery({
     queryKey: ['hub-item', hubId, selected],

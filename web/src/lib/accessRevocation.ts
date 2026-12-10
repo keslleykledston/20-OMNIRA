@@ -1,0 +1,22 @@
+import type { QueryClient } from '@tanstack/react-query';
+
+// CP.09: what the Copilot loaded for one Hub does not stay in the browser once the server says the person's reach changed (event `access` of the Hub's stream, or the stream refused).
+// The server decides again on every request; this only removes what the screen would otherwise keep rendering until the next poll (the slow poll stays as the safety net).
+const PANEL_CACHES = ['copilot-', 'inbox-context-view', 'crm-company-tickets', 'service-'];
+
+function isPanelKeyOf(hubId: string, key: readonly unknown[]): boolean {
+  return typeof key[0] === 'string' && PANEL_CACHES.some((p) => (key[0] as string).startsWith(p)) && (key.includes(hubId) || key.includes(`delegated:${hubId}`));
+}
+
+/**
+ * Drops, for one Hub: the in-flight reads of the panel (their late answers are discarded), what it already loaded (messages, tickets, context, proposals), and re-asks the
+ * admission so the panel closes when the server no longer admits it. Lists are re-read by the caller (useHubEvents' own refetch).
+ */
+export async function dropCopilotStateOfHub(qc: QueryClient, hubId: string): Promise<void> {
+  if (!hubId) return;
+  const predicate = (q: { queryKey: readonly unknown[] }) => isPanelKeyOf(hubId, q.queryKey);
+  await qc.cancelQueries({ predicate });
+  qc.removeQueries({ predicate });
+  void qc.invalidateQueries({ queryKey: ['hub-copilot-admission', hubId] });
+  void qc.invalidateQueries({ queryKey: ['copilot-delegated-admission'] });
+}
