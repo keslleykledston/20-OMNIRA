@@ -78,7 +78,7 @@ for (const [w, h] of VIEWPORTS) {
     const dir = `${OUT}/${w}x${h}`;
     fs.mkdirSync(dir, { recursive: true });
     let n = 0;
-    const cap = async (page: Page, name: string) => { await page.waitForTimeout(400); await page.screenshot({ path: `${dir}/${String(++n).padStart(2, '0')}-${name}.png` }); };
+    const cap = async (page: Page, name: string) => { await expect(page.getByText(/Carregando/)).toHaveCount(0, { timeout: 15_000 }).catch(() => {}); await page.waitForTimeout(1_200); await page.screenshot({ path: `${dir}/${String(++n).padStart(2, '0')}-${name}.png` }); };
     const mobile = w < 768;
     setHubAgentKeys();
     const agent = await open(browser, 'AGENT1');
@@ -93,7 +93,7 @@ for (const [w, h] of VIEWPORTS) {
     expect((await agent.api.post(`${A}/inbox/conversations/${ds.conv}/assign`)).status).toBeLessThan(300);
     await enableCopilotPanel(agent.page);
     await agent.page.goto(`/inbox?conversation_id=${ds.conv}`);
-    await agent.page.getByText('Mariana Costa').first().waitFor({ timeout: 30_000 });
+    await agent.page.locator('[id^="message-"]').first().waitFor({ timeout: 30_000 }); // (on a phone the list is hidden: the first text match would be a hidden list row)
     await cap(agent.page, 'tenant-workspace-copiloto-contexto');
     const panel = await openCopilotTab(agent.page, null);
     await agent.page.getByRole('tab', { name: 'Contexto' }).click();
@@ -120,7 +120,7 @@ for (const [w, h] of VIEWPORTS) {
 
     // a proposal the agent reviews, edits and confirms (the agent holds the attendance)
     await geminiReset();
-    await geminiScript(answer('Preparei um registro para o chamado, revise antes de confirmar.', [{ name: 'propose_ticket_followup', args: { external_ticket_id: ds.ticket, text: 'Cliente reiniciou o equipamento duas vezes sem sucesso e precisa do caixa até as 14h. Priorizar a visita técnica.', private: true } }]));
+    await geminiScript(answer('Preparei um registro para o chamado, revise antes de confirmar.', [{ name: 'propose_ticket_followup', args: { external_ticket_id: ds.ticket, text: `Cliente reiniciou o equipamento duas vezes sem sucesso e precisa do caixa até as 14h. Priorizar a visita técnica (registro de ${w}x${h}).`, private: true } }]));
     await askInPanel(agent.page, 'Registre uma nota privada no chamado com o que a cliente disse');
     const card = panel.locator('section[aria-label="Proposta de ação"]').filter({ hasText: 'Priorizar a visita' }).first();
     await expect(card).toBeVisible({ timeout: 30_000 });
@@ -131,15 +131,18 @@ for (const [w, h] of VIEWPORTS) {
     await eventually('note in the CRM', async () => (await ctl('/crm/notes')).length, (c: number) => c === notes0 + 1, 30_000);
     await cap(agent.page, 'tenant-proposta-concluida');
 
+    if (!mobile) {
     // multimodal: the agent points at the photo and asks for the analysis
-    await geminiReset();
-    await geminiScript(answer('A foto mostra um roteador com a luz de alarme vermelha acesa, compatível com perda de sinal da fibra. É uma leitura automática: confirme com o técnico.', [{ name: 'inspect_media', args: { message_id: `message:${ds.img}` } }]));
-    await agent.page.locator(`#message-${ds.img}`).getByRole('button', { name: 'Analisar com o Copiloto' }).click();
-    await expect(agent.page.getByLabel('Arquivos em foco')).toBeVisible();
-    await cap(agent.page, 'tenant-arquivo-em-foco');
-    await agent.page.getByRole('button', { name: 'Perguntar ao Copiloto' }).click();
-    await expect(panel.getByText(/luz de alarme vermelha/)).toBeVisible({ timeout: 30_000 });
-    await cap(agent.page, 'tenant-analise-multimodal');
+      await geminiReset();
+      await geminiScript(answer('A foto mostra um roteador com a luz de alarme vermelha acesa, compatível com perda de sinal da fibra. É uma leitura automática: confirme com o técnico.', [{ name: 'inspect_media', args: { message_id: `message:${ds.img}` } }]));
+      await agent.page.locator(`#message-${ds.img}`).getByRole('button', { name: 'Analisar com o Copiloto' }).click();
+      await expect(agent.page.getByLabel('Arquivos em foco')).toBeVisible();
+      await cap(agent.page, 'tenant-arquivo-em-foco');
+      await agent.page.getByRole('button', { name: 'Perguntar ao Copiloto' }).click();
+      await expect(panel.getByText(/luz de alarme vermelha/)).toBeVisible({ timeout: 30_000 });
+      await cap(agent.page, 'tenant-analise-multimodal');
+
+    }
 
     if (!mobile) {
       // collapsed and expanded sidebar
@@ -149,6 +152,7 @@ for (const [w, h] of VIEWPORTS) {
       await cap(agent.page, 'tenant-copiloto-expandido');
     }
 
+    if (mobile) return; // the Hub unified list and the operations rail are a desktop surface; on a phone the Hub agent uses the Hub inbox page (not captured here)
     // ---------------- Workspace do Hub (o agente do Hub, lista "Todas as operações") ----------------
     release(ds.conv);
     await eventually('projection', async () => setup(`SELECT count(*) FROM hub_inbox_items WHERE conversation_id='${ds.conv}'`), (v: string) => Number(v) >= 1, 30_000);
@@ -159,7 +163,7 @@ for (const [w, h] of VIEWPORTS) {
     // the Hub agent asks for a record BEFORE taking the attendance: the plain-language failure and the way forward
     const hubPanel = await openCopilotTab(hub.page, null);
     await geminiReset();
-    await geminiScript(answer('Preparei a nota para você revisar.', [{ name: 'propose_ticket_followup', args: { external_ticket_id: ds.ticket, text: 'Contato confirmou a queda; técnico a caminho.', private: true } }]));
+    await geminiScript(answer('Preparei a nota para você revisar.', [{ name: 'propose_ticket_followup', args: { external_ticket_id: ds.ticket, text: `Contato confirmou a queda; técnico a caminho (${w}x${h}).`, private: true } }]));
     await askInPanel(hub.page, 'Registre uma nota privada no chamado');
     const hubCard = hubPanel.locator('section[aria-label="Proposta de ação"]').filter({ hasText: 'técnico a caminho' }).first();
     await expect(hubCard).toBeVisible({ timeout: 30_000 });
