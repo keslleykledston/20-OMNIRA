@@ -99,6 +99,12 @@ Fatos importantes: (1) o contrato REAL da nota interna externa é `POST /externa
 - Limitação a decidir: agente do Hub não assume pela lista "Todas as operações" (`assign` não delegável); lá a escrita é recusada. Lista única de dependências do dono: 13.11.
 - Armadilhas do harness: rodar CJ21/CJ23 isoladas contra stack `--keep` já usada dá falso erro (sessões/estado acumulados): sempre rodada completa; os screenshots `test-failed-N` acumulam páginas de testes anteriores; `codex-companion status` só funciona com cwd na worktree; reruns do gate: um pacote de temporização (`platformrelease/agent`) falha sob carga e passa isolado.
 
+### CP.09 — experiência de produto e fechamento (2026-12-10) — leia a seção 14 de [product/COPILOT-HOMOLOGATION.md](product/COPILOT-HOMOLOGATION.md)
+- Branch `feat/omnira-copilot-product-experience` (worktree `/data/cafegpt/tmp/wt-copilot-px`; UI do Codex em `feat/omnira-copilot-px-ui`, já mesclada). Migrations até **244**. Nada enviado/mesclado/etiquetado/implantado.
+- Novo: sidebar não modal; claim do Hub pela lista unificada (o "assign não delegável" do CP.08 estava ERRADO: faltava `conversation.claim`); revogação por `pg_notify`+LISTEN (≈0,3 s); `focus_message_ids`; `error_code`; blocos estruturados do servidor; backup sem podar legal hold; docs do provedor Gemini.
+- Provado: CJ00–CJ28 + R1–R9 PASS no gate; capturas reais em 4 viewports. Revisão independente do Codex: 1 HIGH (backup×hold) corrigido com teste.
+- Armadilhas: capturas/jornadas repetidas numa stack `--keep` acumulam estado (use `release` / stack nova); `Edit` de `web/src` só em UMA worktree por vez (Codex × Claude); `ctl('/crm/ticket')` com `status` numérico quebra a lista do CRM ("CRM indisponível"); nunca `pkill -f` com padrão na própria linha.
+
 ## OMNIRA Copilot Workspace (branch `feat/omnira-copilot-workspace`, 2026-12-09) — NÃO mesclado, NÃO enviado, NÃO implantado
 
 Painel direito do Workspace virou "OMNIRA Copilot" (Contexto | Chamados | Copiloto) atrás de flag; assistente privado do agente com ferramentas de leitura e **propostas** que só viram escrita com confirmação humana. Estado, ativação/desativação, riscos e a revisão independente: `docs/product/COPILOT-WORKSPACE-STATUS.md`. Contratos: `…-API-CONTRACT.md` (com apêndice do que ficou) e `…-VISUAL-CONTRACT.md`.

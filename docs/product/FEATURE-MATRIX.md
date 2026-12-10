@@ -138,3 +138,15 @@ Sem prova estática conclusiva nesta revisão: lista completa de rotas runtime m
 
 Matriz completa de funcionalidades, autorização Tenant × Hub, medições de capacidade, procedimentos e GO/NO-GO: [COPILOT-HOMOLOGATION.md](COPILOT-HOMOLOGATION.md).
 Resumo: 21 jornadas de navegador real contra backend real (WhatsApp/CRM/Gemini simulados) PASS no commit final; Gemini real e CRM real só por testes de integração de 2026-12-09; WhatsApp real **NÃO EXECUTADO**. Tudo desligado por padrão; nada implantado.
+
+## Copilot — CP.09 (experiência de produto), 2026-12-10
+| Item | Estado |
+|---|---|
+| Sidebar do Copiloto não modal (recolher/expandir/redimensionar; flutuante em linha estreita; gaveta no celular) | E2E VERIFIED (CJ19, CJ21, capturas 1280/1440/1920/390) — flags OFF em produção |
+| Abas Contexto/Chamados/Copiloto, blocos estruturados do servidor, estados de falha em português | UNIT/POSTGRES/E2E VERIFIED (CJ06, CJ08–CJ13, CJ21) |
+| Assumir pela lista unificada do Hub (claim) e escrita no CRM depois de assumir | POSTGRES + E2E VERIFIED (CJ24, CJ25) |
+| Revogação por sinal do servidor (migration 243), 2 réplicas, operação externa em voo | E2E VERIFIED — 289/307 ms (1 réplica), 263/268 ms (réplica B); polling mantido como contingência |
+| "Analisar com o Copiloto" (`focus_message_ids`) | E2E VERIFIED (CJ26); mídia real/áudio/vídeo em navegador NOT EXECUTED |
+| Backup de mídia respeita legal hold (lista relida antes da poda) | UNIT (59/59) + POSTGRES VERIFIED; janela residual de ms documentada |
+| Gemini real, CRM real, WhatsApp real | NOT EXECUTED (dependem do dono) |
+Detalhe: [COPILOT-HOMOLOGATION.md](COPILOT-HOMOLOGATION.md) seção 14; provedor de IA: [COPILOT-GEMINI-PROVIDER.md](COPILOT-GEMINI-PROVIDER.md).
