@@ -11,6 +11,10 @@
 # Retention on both: MEDIA_BACKUP_RETENTION_DAYS (default 90 = the 60-day file retention plus 30 days of margin).
 # Per-tenant retention: MEDIA_BACKUP_RETENTION_DAYS is GLOBAL (every tenant shares this one backup). A tenant that keeps its media longer (K3G: 180 days => 210 here) must not drag the
 # others along (their 60-day promise would become 210 days in the backup), so MEDIA_BACKUP_RETENTION_DAYS_BY_TENANT="<tenant-uuid>:210,<tenant-uuid>:150" overrides the age for those tenants only.
+# PRUNE IS OFF BY DEFAULT (CP.09, owner decision): MEDIA_BACKUP_PRUNE=on is required for any removal from a backup copy. The serialization below closes the creation-vs-prune race except for one
+# residual that no session lock can close against an external disk/cloud: between the server's answer (the lock session is still alive) and the unlink/rclone call of the ONE file in progress
+# (milliseconds), a backend death plus a hold commit in that very instant would lose that copy. The owner does NOT accept a risk of losing a protected evidence, so until a durable prune state in the
+# database exists the prune stays disabled: copies and verification keep running, nothing is ever removed from the backup, and the growth is recorded in $STATE_DIR/storage-growth.tsv.
 # LEGAL HOLD (CP.09): a file under an active legal hold (tenant-wide or on its conversation: retention_media_held) is NEVER pruned from either copy, however old, whether or not the source
 # file still exists (a hold created AFTER the source was purged still protects the backup copy: the message_media row outlives the file). The prune is SERIALIZED with hold creation by the very
 # lock the application's erasure uses (pg_advisory_lock 'omnira.retention.<tenant>', taken by the BEFORE INSERT trigger of retention_legal_holds): the script takes it for every tenant it is about to
@@ -42,6 +46,7 @@ HELD_PATHS_FILE=${HELD_PATHS_FILE:-}
 TEST_MODE=${BACKUP_TEST_MODE:-0}
 NLOCKS=0
 RETENTION_BY_TENANT=${MEDIA_BACKUP_RETENTION_DAYS_BY_TENANT:-}
+PRUNE_MODE=${MEDIA_BACKUP_PRUNE:-off}   # DEFAULT OFF (CP.09): see the header; only the exact value 'on' enables the retention prune
 SLEEP_AFTER_LOCK=${BACKUP_TEST_SLEEP_AFTER_LOCK:-0}
 LOCK_TIMEOUT_SECONDS=${BACKUP_LOCK_TIMEOUT_SECONDS:-60}
 PRUNE_FAILED=0
@@ -277,7 +282,9 @@ prune_store() { # $1 name  $2 list function  $3 delete function
   lock_close
 }
 
-if [ "$HELD_KNOWN" != 1 ]; then
+if [ "$PRUNE_MODE" != on ]; then
+  log "== media prune DISABLED (MEDIA_BACKUP_PRUNE is not 'on'): nothing is removed from any backup copy and the retention is NOT being applied; the storage growth is recorded below"
+elif [ "$HELD_KNOWN" != 1 ]; then
   if [ "$external_ok" = 1 ]; then log "== media external prune SKIPPED: the legal hold list is unavailable" >&2; fi
   if [ "$cloud_ok" = 1 ]; then log "== media cloud prune SKIPPED: the legal hold list is unavailable" >&2; fi
 else
@@ -301,6 +308,20 @@ if [ "$HELD_KNOWN" = 1 ] && [ -s "$HELD_LIST" ]; then
   rm -f "$PRESENT"
 fi
 rm -f "$STATE_DIR"/.prune-external.cand "$STATE_DIR"/.prune-external.safe "$STATE_DIR"/.prune-cloud.cand "$STATE_DIR"/.prune-cloud.safe
+# --- 5. storage growth (the prune is off by default, so the backup only grows: watch it) -----------------------------------
+ext_n=0; ext_b=0; cl_n=""; cl_b=""
+if [ "$mounted" = 1 ] && [ -d "$EXTERNAL_MEDIA_DIR" ]; then
+  read -r ext_n ext_b < <(find "$EXTERNAL_MEDIA_DIR" -type f -printf '%s\n' 2>/dev/null | awk '{n++; b+=$1} END {print n+0, b+0}')
+fi
+if [ "$cloud_ok" = 1 ]; then
+  cs=$(_cloud_rc size "$dest" --json 2>/dev/null | tr -d ' \n'); cl_n=$(printf '%s' "$cs" | sed -n 's/.*"count":\([0-9]*\).*/\1/p'); cl_b=$(printf '%s' "$cs" | sed -n 's/.*"bytes":\([0-9]*\).*/\1/p')
+fi
+mkdir -p "$STATE_DIR"; printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -Is)" "${count:-0}" "$ext_n" "$ext_b" "${cl_n:-NA}" "${cl_b:-NA}" >> "$STATE_DIR/storage-growth.tsv"
+log "== media backup storage: source ${count:-0} file(s); external ${ext_n} file(s) ${ext_b} bytes; cloud ${cl_n:-NA} file(s) ${cl_b:-NA} bytes (history: $STATE_DIR/storage-growth.tsv)"
+if [ "$mounted" = 1 ] && [ -d "$EXTERNAL_MOUNT" ]; then
+  use=$(df -P "$EXTERNAL_MOUNT" 2>/dev/null | awk 'NR==2 {gsub("%","",$5); print $5}')
+  case "$use" in ''|*[!0-9]*) ;; *) if [ "$use" -ge 85 ]; then log "== media backup WARNING: the external disk is ${use}% full and the prune is $PRUNE_MODE" >&2; fi ;; esac
+fi
 log "== media backup end"
 [ "$PRUNE_FAILED" = 0 ] || exit 3
 exit 0

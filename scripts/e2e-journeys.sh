@@ -233,7 +233,8 @@ if [ "$COPILOT" = 1 ]; then
   psql_o -c "INSERT INTO ai_model_prices (provider, model, input_usd_per_mtok, output_usd_per_mtok) VALUES ('gemini', '$GEM_MODEL', $GEM_IN, $GEM_OUT)" -c "INSERT INTO ai_budget_limits (tenant_id, set_by, period, max_tokens) VALUES (NULL, 'operator', 'month', $GEM_CAP)" >/dev/null
 fi
 start_api() {
-  env "${COMMON[@]}" "$@" OMNIRA_AUTH_MODE=oidc OMNIRA_AUTH_ISSUER="$ISSUER" OMNIRA_AUTH_CLIENT_ID=omnira-web OMNIRA_AUTH_AUDIENCE=omnira-web OMNIRA_AUTH_CLIENT_SECRET="$CLIENT_SECRET" \
+  # application_name tells the processes apart in pg_stat_activity (CP.09: evidence for an intermittent idle-in-transaction; replicas inherit it)
+  env "${COMMON[@]}" "$@" OMNIRA_DATABASE_URL="$APPDB&application_name=omnira-api" OMNIRA_AUTH_MODE=oidc OMNIRA_AUTH_ISSUER="$ISSUER" OMNIRA_AUTH_CLIENT_ID=omnira-web OMNIRA_AUTH_AUDIENCE=omnira-web OMNIRA_AUTH_CLIENT_SECRET="$CLIENT_SECRET" \
     OMNIRA_AUTH_REDIRECT_URL="http://127.0.0.1:$WEBPORT/api/v1/auth/oidc/callback" OMNIRA_HTTP_ADDR="127.0.0.1:$APIPORT" \
     "$WORK/bin/api" >>"$OUT/api.log" 2>&1 &
   API_PID=$!
@@ -241,7 +242,7 @@ start_api() {
 }
 start_api "${COPILOT_ON[@]}"
 # the worker validates the same config as the api (the mock login must be explicit, so the OIDC settings are passed to it too)
-env "${COMMON[@]}" OMNIRA_AUTH_MODE=oidc OMNIRA_AUTH_ISSUER="$ISSUER" OMNIRA_AUTH_CLIENT_ID=omnira-web OMNIRA_AUTH_AUDIENCE=omnira-web OMNIRA_AUTH_CLIENT_SECRET="$CLIENT_SECRET" \
+env "${COMMON[@]}" OMNIRA_DATABASE_URL="$APPDB&application_name=omnira-worker" OMNIRA_AUTH_MODE=oidc OMNIRA_AUTH_ISSUER="$ISSUER" OMNIRA_AUTH_CLIENT_ID=omnira-web OMNIRA_AUTH_AUDIENCE=omnira-web OMNIRA_AUTH_CLIENT_SECRET="$CLIENT_SECRET" \
   OMNIRA_AUTH_REDIRECT_URL="http://127.0.0.1:$WEBPORT/api/v1/auth/oidc/callback" "$WORK/bin/worker" >"$OUT/worker.log" 2>&1 &
 PIDS+=($!)
 for i in $(seq 1 90); do curl -sf --max-time 2 "http://127.0.0.1:$APIPORT/internal/health/live" >/dev/null 2>&1 && break; sleep 0.5; done

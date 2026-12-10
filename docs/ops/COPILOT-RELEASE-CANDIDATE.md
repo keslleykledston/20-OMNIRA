@@ -1,0 +1,99 @@
+# OMNIRA Copiloto — release candidate e procedimento de homologação real (CP.09)
+
+**Estado: PREPARADO, NÃO PUBLICADO.** Nada foi enviado, mesclado na main, etiquetado, implantado ou alterado em produção. Complementa (não substitui) `docs/product/COPILOT-HOMOLOGATION.md` (matrizes, medições, GO/NO-GO, seção 14), `COPILOT-GEMINI-PROVIDER.md` §6, `docs/ops/K3G-CRM-HOMOLOGATION.md`, `docs/ops/COPILOT-WHATSAPP-HOMOLOGATION.md` e `docs/ops/HOMOLOGATION-ENV.md`. **Não existe mecanismo novo de deploy:** usa-se o módulo de atualização existente (`docs/release/runbooks/`, `updatectl`) e a receita de deploy do host (build de worktree limpo, `docker save/load`).
+
+## 1. Candidato
+| Item | Valor |
+|---|---|
+| Branch integradora | `integ/omnira-copilot-ops-readiness` (fast-forward local da branch CP.09; a branch original `feat/omnira-copilot-product-experience` é preservada) |
+| Commit candidato | o tip de `integ/omnira-copilot-ops-readiness` após o fast-forward (`git rev-parse integ/omnira-copilot-ops-readiness`; o hash vai no relatório de entrega — um documento não pode conter o hash do próprio commit) |
+| Último commit com gate completo | `b93ef6b2` (código de produto idêntico ao candidato, exceto o que 14.11 do documento mestre lista) |
+| Base | `fdcc712e` (CP.08); `950514ce` = main atual |
+| Estado | Implementado + Testado + Homologado em laboratório. **Não** homologado com fornecedor real; **não** aprovado visualmente; **não** liberado em piloto/produção |
+
+## 2. Migrations (relativas à main `950514ce`: 000208–000244; as do Copiloto são 237–244)
+Todas têm `down`. Aplicar na ordem, **antes** de subir o binário novo. Observação: 243 é só `pg_notify` e 244 uma coluna nova; a compatibilidade do binário **antigo** com o esquema novo (necessária para um rollback só do binário) **não foi testada** — testar no ensaio antes de depender dela. Conferir o ponto de partida do destino em `schema_migrations` (não consultado aqui: produção não foi tocada).
+| # | Nome |
+|---|---|
+| 000208 | operational_communities |
+| 000209 | community_classification |
+| 000210 | community_user_preferences |
+| 000211 | wa_group_reading_state |
+| 000212 | group_conversations |
+| 000213 | group_conversation_messages |
+| 000214 | tenant_agent_group_read |
+| 000215 | group_conversation_send |
+| 000216 | service_sessions_group_flag |
+| 000217 | hub_group_scope |
+| 000218 | service_receipts_acting_scope |
+| 000219 | hub_contract_queue_scope_modes |
+| 000220 | hub_delegate_completes_tasks |
+| 000221 | group_author_for_delegate |
+| 000222 | group_messages_single_store |
+| 000224 | group_guard_once_per_statement |
+| 000225 | membership_invitations_insert_system |
+| 000226 | ticket_create_attempt_reconciliation |
+| 000227 | message_special_content_types |
+| 000228 | quick_replies |
+| 000229 | hub_grant_serving_backfill |
+| 000230 | device_session_second_factor |
+| 000231 | ai_budget |
+| 000232 | flow_http_destinations |
+| 000233 | case_tickets_and_status_events |
+| 000234 | ticket_external_note_attempts |
+| 000235 | ticket_followup_files |
+| 000236 | ticket_followup_reads |
+| 000237 | copilot_workspace |
+| 000238 | copilot_use_permission |
+| 000239 | retention_policy |
+| 000240 | retention_media_sweeps |
+| 000241 | copilot_delegated_access |
+| 000242 | retention_media_explicit |
+| 000243 | hub_access_change_signal |
+| 000244 | copilot_message_blocks |
+
+## 3. Configuração e feature flags (TODAS desligadas por padrão no código)
+| Variável | Padrão | Efeito |
+|---|---|---|
+| `OMNIRA_COPILOT_ENABLED` | vazio/false | Copiloto base (pré-existente) |
+| `OMNIRA_COPILOT_WORKSPACE_ENABLED` | **false** | painel do Copiloto no Workspace do Tenant |
+| `OMNIRA_COPILOT_DELEGATED_ENABLED` | **false** | uso por agente do Hub (precisa da chave `copilot.use` e, para assumir, `conversation.claim`) |
+| `OMNIRA_COPILOT_MEDIA_ENABLED` | **false** | análise multimodal (imagem/PDF/áudio/vídeo curto), com limites `OMNIRA_COPILOT_MEDIA_*` |
+| `OMNIRA_COPILOT_CRM_CONCURRENCY`, `…_ASK_TIMEOUT_SECONDS`, `…_TIMEOUT_SECONDS` | ver `config.go` | limites por processo |
+| `OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST` | — | **obrigatória** em homologação com WhatsApp real |
+| `OMNIRA_RETENTION_MEDIA_FROM_POLICY` + política por tenant | — | só se o dono ativar retenção (180 dias na K3G); **nada ativado** |
+| `MEDIA_BACKUP_PRUNE` | **off** | a poda do backup só roda com o valor exato `on` (**não ligar**; ver 14.7) |
+| `MEDIA_BACKUP_RETENTION_DAYS`, `MEDIA_BACKUP_RETENTION_DAYS_BY_TENANT` | 90 / vazio | só têm efeito com a poda ligada |
+| Navegador | — | `omnira.copilot.panel=1` e `omnira.copilot.delegated=1` (localStorage) só na homologação |
+Ligar **uma chave por vez**, com `GET …/copilot/status` = `ok`; desligar uma chave remove a função **sem** migration down (14.4/seção 10 do documento mestre).
+
+## 4. Instalação, atualização, rollback, backup
+- **Primeira instalação / atualização:** módulo de atualização existente — `docs/release/runbooks/01-primeira-instalacao-agente.md`, `02-release-e-promocao.md` (manifesto, canais `dev → candidate → stable`) e `06-aprovacao-producao.md`. Receita do host de destino: memória `deploy-recipe-destination-host` (build **de worktree limpo**, `docker save/load`, host canônico, cadeia NPM). Ordem: backup → migrations 237–244 → api+worker+web da **mesma árvore** → `docker compose` com `stop_grace_period: 45s` (já no `docker-compose.yml`) → conferir saúde (`/healthz`, `scripts/homologation/status.sh` no ambiente de homologação) → chaves **desligadas**.
+- **Rollback:** (a) desligar as chaves (instantâneo, sem perda); (b) rollback do módulo de atualização (`03-rollback-e-recovery.md`); (c) só em último caso, migrations `down` 244 → 243 → … (as tabelas do Copiloto são privadas por RLS; derrubá-las apaga o histórico do assistente).
+- **Backup:** `scripts/backup-*.sh` existentes (ver `docs/ops/BACKUP-CLOUD.md`). **Banco:** política independente. **Mídia:** `scripts/backup-omnira-media.sh` copia e verifica; **a poda está desligada** (14.7); acompanhar `backups/omnira_media/storage-growth.tsv` e o aviso de disco ≥ 85 %. Restaurar um dump real em ensaio: `scripts/homologation/restore-rehearsal.sh`.
+
+## 5. Nginx e dimensionamento PostgreSQL
+- **Nginx público:** aplicar `deploy/nginx/omnira-copilot-timeouts.conf` (150 s **só** nas duas rotas do Copiloto; o container `web` já tem o equivalente, provado por `scripts/test-web-nginx-copilot-timeout.sh`). Nunca expor `/internal/*`. **Não aplicado em produção.**
+- **PostgreSQL:** fórmula e exemplo em 14.9 (pool **por processo**; +1 conexão `LISTEN` por api e por worker, fora do pool; outros serviços; reserva administrativa; `max_connections`). Não usar `pool_max_conns` como capacidade do servidor.
+
+## 6. Dependências externas (nenhuma exercitada de verdade ainda)
+Gemini (projeto pago + chave), K3G CRM (credencial dedicada), WAHA de homologação + número/grupo de teste, WhatsApp Oficial (Meta Cloud API; `docs/ops/META.md`) quando houver ambiente, Keycloak, ClamAV, Google Drive (backup cifrado), Nginx público.
+
+## 7. Procedimento de homologação real (em ordem; parar no primeiro "abortar"; guardar capturas + `evidence.sh <passo>`)
+**Onde entregar as credenciais (nunca pelo chat):** diretório `/data/cafegpt/omnira-hml/` (modo 700, fora de qualquer repositório; já contém `stack.env`): `gemini-homol.key` (modo 600; a chave do projeto **pago**) e `crm-homol.token` (modo 600; token do CRM de homologação). Eu leio o arquivo e repasso o valor ao `stack.env` com `hml_set` (o valor nunca vai a linha de comando, log ou chat); o `preflight.sh` recusa modo ≠ 600 e caminho dentro de repositório. Números/grupo/participantes do WhatsApp **não são segredos**: ficam na allowlist (`OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST`).
+**Estado do ambiente:** a configuração do `omnira-hml` existe em `/data/cafegpt/omnira-hml/stack.env` (criada em 2026-12-09), mas a pilha **não está no ar** e **não** foi reconstruída com esta árvore. Subir só quando as credenciais chegarem: `scripts/homologation/up.sh` (constrói da árvore atual, migra, semeia, roda `status.sh`), depois `up.sh apply` após editar o `stack.env` (flags do Copiloto, allowlist, modelo/preços/teto do Gemini) — **uma chave por vez**.
+**Ambiente:** `omnira-hml` (`scripts/homologation/up.sh`, `status.sh` PASS) com **esta árvore**, `OMNIRA_ENV` ≠ production, banco/NATS/mídia próprios, **sem dados reais de cliente**. Tudo sintético.
+1. **Gemini** (`COPILOT-GEMINI-PROVIDER.md` §6): chave em arquivo modo 600 (**você me informa só o caminho; nunca pelo chat**); modelo configurável (recomendado `gemini-3.5-flash-lite`); `ai_model_prices` ≥ preço do dia; `ai_budget_limits` com `max_cost_usd = 10` **só após sua autorização expressa**. Executar `scripts/e2e-journeys.sh --copilot --real-gemini` e depois, no `omnira-hml`: (a) perguntas sobre o contexto; (b) **function calling** (consulta de chamados, empresa, histórico) com **fontes**; (c) **análise multimodal** (imagem, PDF, áudio, vídeo curto sintéticos); (d) **preparação de ações** (proposta → nada gravado até a confirmação humana); (e) consumo medido ≤ teto e coerente com o faturamento.
+2. **K3G CRM** (`K3G-CRM-HOMOLOGATION.md`): credencial **dedicada de escopo mínimo** — leitura: empresas/contatos, chamados, timeline, anexos; escrita: criar chamado, alterar status, nota/follow-up na timeline, enviar anexo ao chamado; **sem** usuários, dispositivos, financeiro, nem outros ERPs. Validar no navegador: identificação da empresa; histórico de chamados; **criar** chamado; consulta; timeline; follow-up; anexos; **alteração de status**; reconciliação ("Conferir no CRM"); acesso **delegado pelo Hub** (claim → responder → revogar). As permissões da chave sobre `timeline`/`attachments` **não estão provadas** (confirmar no CRM de homologação). Não implementar IXC/SGP/MikWeb/HubSoft.
+3. **WhatsApp (WAHA)** (`COPILOT-WHATSAPP-HOMOLOGATION.md`, W1…): WAHA de homologação pareado a **número de teste**; **grupo exclusivo** com **2 participantes autorizados**; `OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST=<grupo>@g.us,<+E164 A>,<+E164 B>` e mais nada; agente **Tenant** e agente **Hub** (preset `copiloto`). Validar atendimento **privado** e **em grupo** com texto, **áudio, imagem, documento e vídeo suportado**; fluxo **WhatsApp → OMNIRA → Copiloto → K3G CRM**; análise multimodal no Workspace do Tenant e no do Hub. Nenhuma mensagem a cliente real.
+4. **WhatsApp Oficial (Meta Cloud API):** **BLOCKED_EXTERNAL** até haver número/app de teste e credenciais por conexão (`docs/ops/META.md`: webhook assinado, janela de 24 h, `uncertain` sem reenvio). Repetir os passos de texto/mídia recebida/estado de entrega e o Copiloto sobre a conversa Oficial.
+5. **Aceite:** invariantes (privado, com fonte, nada gravado sem confirmação, injeção inerte, revogação fecha o painel e recusa o agente), **R9 e CJ27 sem recorrência** (14.11/14.16), consumo Gemini ≤ teto, nenhum dado fora da allowlist.
+
+## 8. GO / NO-GO por ambiente
+| Ambiente | Decisão |
+|---|---|
+| Desenvolvimento / worktrees | **GO** |
+| Homologação **sintética** (simuladores) | **GO** (feita: gate b93ef6b2) |
+| Homologação interna com Gemini/CRM/WhatsApp **reais** (`omnira-hml`) | **NO-GO até** credenciais + participantes + autorização do teto (14.15) |
+| Piloto interno | **NO-GO** até a homologação real passar, aprovação visual do dono e decisão sobre R9/CJ27 |
+| Produção | **NO-GO** (nada implantado; chaves desligadas; poda do backup desligada por decisão do dono; proteção integral do legal hold **não** garantida; ordem explícita necessária para push/merge/tag/deploy) |

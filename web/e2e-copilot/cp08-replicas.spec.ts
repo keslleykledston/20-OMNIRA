@@ -158,12 +158,13 @@ test('R6 SIGTERM com o CRM mais rápido que a janela de 10 s do servidor: a conf
   await ctl('/crm/mode', { delayMs: 4000 });
   const inflight = R.post(confirmPath(prop.id), { payload_hash: prop.payload_hash, company_id: st.company, client_request_id: rid('term') });
   await new Promise((r) => setTimeout(r, 1200));
+  const sigAt = new Date().toISOString();
   process.kill(pid, 'SIGTERM');
   const res = await inflight;
   await ctl('/crm/mode', { delayMs: 0 });
   const exited = await waitDead(pid);
   const after = (await u.api.get(sessionPath())).body.proposals.find((p: any) => p.id === prop.id);
-  report.r6 = { confirm_status: res.status, exited, notes_added: (await notes()).length - before, state: after?.state };
+  report.r6 = { signal: 'SIGTERM', signal_at: sigAt, confirm_status: res.status, exited, notes_added: (await notes()).length - before, state: after?.state };
   expect(res.status, JSON.stringify(res.body)).toBe(200);
   expect(exited, 'the replica exits after draining').toBe(true);
   expect((await notes()).length - before).toBe(1);
@@ -210,6 +211,7 @@ test('R8 processo MORTO no meio da confirmação (SIGKILL: o que o orquestrador 
   await ctl('/crm/mode', { delayMs: 5000 });
   const inflight = R.post(confirmPath(prop.id), { payload_hash: prop.payload_hash, company_id: st.company, client_request_id: rid('kill') });
   await new Promise((r) => setTimeout(r, 1500));
+  const killAt = new Date().toISOString();
   process.kill(pid, 'SIGKILL');
   const res = await inflight;
   await new Promise((r) => setTimeout(r, 6000)); // the simulator finishes the request it had already received
@@ -218,7 +220,7 @@ test('R8 processo MORTO no meio da confirmação (SIGKILL: o que o orquestrador 
   const retryA = await u.api.post(confirmPath(prop.id), { payload_hash: prop.payload_hash, company_id: st.company, client_request_id: rid('rA') });
   const retryB = await at(u.ctx, PORT_B).post(confirmPath(prop.id), { payload_hash: prop.payload_hash, company_id: st.company, client_request_id: rid('rB') });
   const added = (await notes()).length - before;
-  report.r8 = { in_flight_status: res.status, state_after_kill: mid?.state, retry_on_replica_a: retryA.status, retry_on_replica_b: retryB.status, notes_added: added };
+  report.r8 = { signal: 'SIGKILL', signal_at: killAt, in_flight_status: res.status, state_after_kill: mid?.state, retry_on_replica_a: retryA.status, retry_on_replica_b: retryB.status, notes_added: added };
   expect(res.status, 'the client lost the connection').toBeLessThan(0);
   expect(mid.state, 'the in-flight execution is preserved as executing (becomes uncertain after its expiry), never back to proposed').toBe('executing');
   expect(retryA.status).toBe(409);
@@ -232,11 +234,14 @@ test('R9 conexões durante a leitura do CRM lento: com o pool da réplica em 2 e
   const port = PORT_B + 4;
   const base = process.env.E2E_APPDB ?? '';
   expect(base, 'E2E_APPDB comes from the env.sh of the kept stack').not.toBe('');
-  const pool2 = `${base}${base.includes('?') ? '&' : '?'}pool_max_conns=2`;
+  const pool2 = `${base}${base.includes('?') ? '&' : '?'}pool_max_conns=2&application_name=replica-r9`;
   startReplica(port, [`OMNIRA_DATABASE_URL=${pool2}`, 'OMNIRA_COPILOT_CRM_CONCURRENCY=0']);
   const askers = [at(u1.ctx, port), at(u2.ctx, port)];
   const prober = at(u1.ctx, port);
   const q = (where: string) => Number(sql(`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND usename='omnira_app' AND ${where}`));
+  // CP.09 evidence for an intermittent miss (cause NOT proven; hypothesis: residue of R8's SIGKILL): who holds the transaction, since when, doing what. Existing observability only (pg_stat_activity).
+  const who = () => { try { return JSON.parse(sql(`SELECT coalesce(json_agg(json_build_object('pid',pid,'app',application_name,'state',state,'xact_age_s',round(extract(epoch from now()-xact_start)::numeric,1),'state_age_s',round(extract(epoch from now()-state_change)::numeric,1),'backend_age_s',round(extract(epoch from now()-backend_start)::numeric,1),'wait',wait_event,'client_port',client_port,'query',left(query,160))),'[]') FROM pg_stat_activity WHERE datname=current_database() AND usename='omnira_app' AND pid<>pg_backend_pid() AND (state<>'idle' OR xact_start IS NOT NULL)`) || '[]'); } catch { return 'unavailable'; } };
+  const residueBefore = who();
   const timed = async <T extends { status: number }>(fn: () => Promise<T>) => { const t0 = Date.now(); const r = await fn(); return { ms: Date.now() - t0, status: r.status }; };
   const probe = () => timed(() => prober.get(`${A}/conversations/${st.conv}/copilot/status`));
   const baseline = await probe();
@@ -244,11 +249,11 @@ test('R9 conexões durante a leitura do CRM lento: com o pool da réplica em 2 e
   await geminiScript([...askers.map(() => ({ calls: [{ name: 'list_company_tickets', args: { scope: 'active' } }] })), ...askers.map(() => ({ text: 'Há um chamado aberto.' }))]);
   const asks = askers.map((a) => timed(() => a.post(msgsPath(), { text: 'Há chamado aberto? (r9)', company_id: st.company, client_request_id: rid('cap') })));
   await new Promise((r) => setTimeout(r, 2500));
-  const during = { idle_in_tx: q("state='idle in transaction'"), probe_ms: [(await probe()).ms, (await probe()).ms, (await probe()).ms] };
+  const during = { at: new Date().toISOString(), idle_in_tx: q("state='idle in transaction'"), sessions: who(), probe_ms: [(await probe()).ms, (await probe()).ms, (await probe()).ms] };
   const results = await Promise.all(asks);
   await ctl('/crm/mode', { delayMs: 0 });
-  report.r9 = { pool_max_conns: 2, crm_delay_ms: 6000, baseline_probe_ms: baseline.ms, during, ask_results: results };
+  report.r9 = { pool_max_conns: 2, crm_delay_ms: 6000, baseline_probe_ms: baseline.ms, residue_before: residueBefore, during, ask_results: results };
   expect(results.map((r) => r.status), JSON.stringify(results)).toEqual([200, 200]);
-  expect(during.idle_in_tx, 'a CRM READ holds no connection while the CRM answers (was 2 before CP.08)').toBe(0);
+  expect(during.idle_in_tx, `a CRM READ holds no connection while the CRM answers (was 2 before CP.08); sessions: ${JSON.stringify(during.sessions)}; residue before: ${JSON.stringify(residueBefore)}`).toBe(0);
   expect(Math.max(...during.probe_ms), 'an unrelated request is not starved').toBeLessThan(2000);
 });

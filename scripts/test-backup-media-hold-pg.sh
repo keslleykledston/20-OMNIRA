@@ -49,7 +49,7 @@ mkdir -p "$SRC" "$EXTD" "$STATE"
 mkf() { mkdir -p "$(dirname "$1")"; { printf 'EVIDENCE-%s\n' "$2"; head -c 2000 /dev/urandom; } > "$1"; touch -d "$3" "$1"; }
 NOCLOUD=$WORK/none.conf
 run() { env MEDIA_SRC="$SRC" STATE_DIR="$STATE" EXTERNAL_MOUNT="$EXT" EXTERNAL_MEDIA_DIR="$EXTD" REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF="${CLOUD_CONF:-$NOCLOUD}" BACKUP_CLOUD_REMOTE=omnira-backup \
-  PG_CONTAINER="$PG" PG_OWNER=omnira DB_NAME=journeys MEDIA_BACKUP_RETENTION_DAYS=90 "$@" "$ROOT/scripts/backup-omnira-media.sh" 2>&1; }
+  PG_CONTAINER="$PG" PG_OWNER=omnira DB_NAME=journeys MEDIA_BACKUP_PRUNE=on MEDIA_BACKUP_RETENTION_DAYS=90 "$@" "$ROOT/scripts/backup-omnira-media.sh" 2>&1; }
 ago() { echo "$1 days ago"; }
 
 # ===== 1. hold created WHILE the copy runs (a real hold inserted by the rsync wrapper after the copy): the list is read under the lock, after it =====
@@ -203,6 +203,14 @@ EOT
 else
   echo "SKIP: 8. rclone is not installed"
 fi
+
+# ===== 11. the prune is OFF BY DEFAULT even with the database reachable and nothing held (owner decision: no residual accepted) =====
+C11=$(conv "$TO"); M11=$(media "$TO" "$C11" 1); mkf "$EXTD/$TO/$M11" eleven "$(ago 400)"
+out=$(run MEDIA_BACKUP_PRUNE=off)
+check "11. MEDIA_BACKUP_PRUNE=off: the 400-day copy survives with the database up and no hold" "$(exists "$EXTD/$TO/$M11")" "yes"
+contains "11. the disabled prune is announced" "$out" "prune DISABLED"
+out=$(run)                                                  # the helper turns it on explicitly
+check "11. with the explicit opt-in the same copy is pruned (no hold on it)" "$(exists "$EXTD/$TO/$M11")" "no"
 
 echo
 echo "passed: $pass  failed: $fail"

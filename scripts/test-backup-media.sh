@@ -42,7 +42,7 @@ chmod 600 "$CONF"
 
 : > "$WORK/held.txt"   # no legal hold: the list is known and empty (the real script asks the database; the test hands it a file)
 run() { # run <extra env...> -- uses the common knobs
-  env BACKUP_TEST_MODE=1 HELD_PATHS_FILE="$WORK/held.txt" MEDIA_SRC="$SRC" STATE_DIR="$STATE" EXTERNAL_MOUNT="$EXT" EXTERNAL_MEDIA_DIR="$EXT/Backup/omnira_media" \
+  env MEDIA_BACKUP_PRUNE=on BACKUP_TEST_MODE=1 HELD_PATHS_FILE="$WORK/held.txt" MEDIA_SRC="$SRC" STATE_DIR="$STATE" EXTERNAL_MOUNT="$EXT" EXTERNAL_MEDIA_DIR="$EXT/Backup/omnira_media" \
     REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF="$WORK/none.conf" "$@" "$ROOT/scripts/backup-omnira-media.sh" 2>&1
 }
 
@@ -83,7 +83,7 @@ check "a 40-day-old backup file is kept" "$([ -e "$EXT/Backup/omnira_media/tenan
 check "source files are untouched" "$(find "$SRC" -type f | wc -l)" "2"
 mkdir -p "$WORK/elsewhere/omnira_media"
 mkfile "$WORK/elsewhere/omnira_media/ancient-outside" "300 days ago"
-out=$(env BACKUP_TEST_MODE=1 HELD_PATHS_FILE="$WORK/held.txt" MEDIA_SRC="$SRC" STATE_DIR="$STATE" EXTERNAL_MOUNT="$EXT" EXTERNAL_MEDIA_DIR="$WORK/elsewhere/omnira_media" REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF="$WORK/none.conf" "$ROOT/scripts/backup-omnira-media.sh" 2>&1)
+out=$(env MEDIA_BACKUP_PRUNE=on BACKUP_TEST_MODE=1 HELD_PATHS_FILE="$WORK/held.txt" MEDIA_SRC="$SRC" STATE_DIR="$STATE" EXTERNAL_MOUNT="$EXT" EXTERNAL_MEDIA_DIR="$WORK/elsewhere/omnira_media" REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF="$WORK/none.conf" "$ROOT/scripts/backup-omnira-media.sh" 2>&1)
 contains "a backup directory outside the mount is never pruned" "$out" "is not under"
 check "the old file outside the mount is still there" "$([ -e "$WORK/elsewhere/omnira_media/ancient-outside" ] && echo yes || echo no)" "yes"
 
@@ -126,7 +126,7 @@ password2 = $(printf 'pw-two' | "$REAL_RCLONE" obscure -)
 EOT
 chmod 600 "$CONF7"
 printf 'tenantA/held-ancient\n' > "$WORK/held7.txt"
-run7() { env MEDIA_SRC="$SRC7" STATE_DIR="$ST7" EXTERNAL_MOUNT="$EXT7" EXTERNAL_MEDIA_DIR="$EXT7/Backup/omnira_media" REQUIRE_MOUNTPOINT=0 \
+run7() { env MEDIA_BACKUP_PRUNE=on MEDIA_SRC="$SRC7" STATE_DIR="$ST7" EXTERNAL_MOUNT="$EXT7" EXTERNAL_MEDIA_DIR="$EXT7/Backup/omnira_media" REQUIRE_MOUNTPOINT=0 \
   BACKUP_CLOUD_CONF="$CONF7" BACKUP_CLOUD_REMOTE=omnira-backup MEDIA_BACKUP_RETENTION_DAYS=90 "$@" "$ROOT/scripts/backup-omnira-media.sh" 2>&1; }
 # 7a. the list cannot be obtained (no file, no database container): copy and verify run, nothing is pruned in either copy
 out=$(run7 PG_CONTAINER=omnira-no-such-container); check "unknown hold list: run exits 0" "$?" "0"
@@ -164,5 +164,22 @@ check "late hold: the file whose hold appeared during the copy survives in the e
 
 
 echo
+
+# 8. the prune is OFF BY DEFAULT: an ancient copy survives a run WITHOUT MEDIA_BACKUP_PRUNE=on, copying still works, the growth is recorded
+SRC8=$WORK/src8; EXT8=$WORK/ext8; ST8=$WORK/st8; mkdir -p "$SRC8/tenantA" "$EXT8/Backup/omnira_media/tenantA" "$ST8"
+printf new > "$SRC8/tenantA/fresh"; printf old > "$EXT8/Backup/omnira_media/tenantA/ancient"; touch -d "400 days ago" "$EXT8/Backup/omnira_media/tenantA/ancient"
+: > "$WORK/held8.txt"
+out=$(env BACKUP_TEST_MODE=1 HELD_PATHS_FILE="$WORK/held8.txt" MEDIA_SRC="$SRC8" STATE_DIR="$ST8" EXTERNAL_MOUNT="$EXT8" EXTERNAL_MEDIA_DIR="$EXT8/Backup/omnira_media" REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF="$WORK/none.conf" MEDIA_BACKUP_RETENTION_DAYS=90 "$ROOT/scripts/backup-omnira-media.sh" 2>&1); rc=$?
+check "8. default (no MEDIA_BACKUP_PRUNE): exit 0" "$rc" "0"
+check "8. default: the 400-day-old copy is NOT removed" "$([ -e "$EXT8/Backup/omnira_media/tenantA/ancient" ] && echo yes || echo no)" "yes"
+contains "8. default: the run says the prune is disabled" "$out" "prune DISABLED"
+check "8. default: the new file is still copied to the external disk" "$([ -e "$EXT8/Backup/omnira_media/tenantA/fresh" ] && echo yes || echo no)" "yes"
+contains "8. default: the storage is reported" "$out" "media backup storage: source 1 file(s); external 2 file(s)"
+check "8. default: the growth history has a line" "$(wc -l < "$ST8/storage-growth.tsv")" "1"
+out=$(env MEDIA_BACKUP_PRUNE=yes BACKUP_TEST_MODE=1 HELD_PATHS_FILE="$WORK/held8.txt" MEDIA_SRC="$SRC8" STATE_DIR="$ST8" EXTERNAL_MOUNT="$EXT8" EXTERNAL_MEDIA_DIR="$EXT8/Backup/omnira_media" REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF="$WORK/none.conf" "$ROOT/scripts/backup-omnira-media.sh" 2>&1)
+check "8. only the exact value 'on' enables it ('yes' does not)" "$([ -e "$EXT8/Backup/omnira_media/tenantA/ancient" ] && echo yes || echo no)" "yes"
+out=$(env MEDIA_BACKUP_PRUNE=on BACKUP_TEST_MODE=1 HELD_PATHS_FILE="$WORK/held8.txt" MEDIA_SRC="$SRC8" STATE_DIR="$ST8" EXTERNAL_MOUNT="$EXT8" EXTERNAL_MEDIA_DIR="$EXT8/Backup/omnira_media" REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF="$WORK/none.conf" MEDIA_BACKUP_RETENTION_DAYS=90 "$ROOT/scripts/backup-omnira-media.sh" 2>&1)
+check "8. with MEDIA_BACKUP_PRUNE=on the copy is pruned (the explicit opt-in works)" "$([ -e "$EXT8/Backup/omnira_media/tenantA/ancient" ] && echo yes || echo no)" "no"
+
 echo "passed: $pass  failed: $fail"
 [ "$fail" = 0 ]
