@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/omnira/omnira/internal/aiusage"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"regexp"
@@ -528,6 +529,11 @@ func (h *AIIntegrationHandler) DeleteKey(w http.ResponseWriter, r *http.Request)
 
 // Test checks the stored key against the provider's model list. The key travels in a header (never a URL),
 // the target is a fixed host, redirects are refused, and the provider's body never reaches the client.
+//
+// CP.09 R9: the probe (up to ~12 s) must not run inside the request transaction, with tenant_ai_integrations locked. (A) the request session locks the row,
+// applies the 3 s throttle and CLAIMS the test (last_test_at = now), then is committed and released; (B) the probe runs with no connection; (C) a new short
+// session re-authorizes and records the verdict only while the claim is still the row's last_test_at AND the key is still the one that was probed (replaced or
+// removed meanwhile: 409, nothing recorded).
 func (h *AIIntegrationHandler) Test(w http.ResponseWriter, r *http.Request) {
 	tc, ok := h.authorize(w, r)
 	if !ok {
@@ -537,9 +543,9 @@ func (h *AIIntegrationHandler) Test(w http.ResponseWriter, r *http.Request) {
 	q := platformdb.QuerierFromContext(ctx, h.pool)
 	var blob []byte
 	var model string
-	var lastTest *time.Time
-	err := q.QueryRow(ctx, `SELECT secret_ciphertext, model, last_test_at FROM tenant_ai_integrations WHERE tenant_id=$1 AND provider=$2 FOR UPDATE`,
-		tc.TenantID, aiProvider).Scan(&blob, &model, &lastTest)
+	var lastTest, keySetAt *time.Time
+	err := q.QueryRow(ctx, `SELECT secret_ciphertext, model, last_test_at, secret_set_at FROM tenant_ai_integrations WHERE tenant_id=$1 AND provider=$2 FOR UPDATE`,
+		tc.TenantID, aiProvider).Scan(&blob, &model, &lastTest, &keySetAt)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && len(blob) == 0) {
 		http.Error(w, "nenhuma chave configurada", http.StatusConflict)
 		return
@@ -557,11 +563,46 @@ func (h *AIIntegrationHandler) Test(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read the key", http.StatusInternalServerError)
 		return
 	}
+	claim := h.now().UTC().Truncate(time.Microsecond) // the column keeps microseconds: the claim must compare equal
+	if _, err := q.Exec(ctx, `UPDATE tenant_ai_integrations SET last_test_at=$3, updated_at=now() WHERE tenant_id=$1 AND provider=$2`, tc.TenantID, aiProvider, claim); err != nil {
+		http.Error(w, "failed to read the integration", http.StatusInternalServerError)
+		return
+	}
+	if err := platformdb.ReleaseSession(ctx, w); err != nil { // commits the claim and gives the connection back
+		log.Printf("ai integration test: release session: %v", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
 	ok2, available, msg := h.probe(ctx, string(key), model)
-	now := h.now().UTC()
-	_, _ = q.Exec(ctx, `UPDATE tenant_ai_integrations SET last_test_at=$3, last_test_ok=$4, last_test_message=$5, updated_at=now() WHERE tenant_id=$1 AND provider=$2`,
-		tc.TenantID, aiProvider, now, ok2, msg)
-	res := aiTestResult{At: now.Format(time.RFC3339), OK: ok2, Message: msg}
+
+	var recorded bool
+	err = ShortSession(ctx, h.pool, tc.ActorID, func(c context.Context) error {
+		// still allowed to manage the integration after the wait? a revoked member records and learns nothing
+		if _, aerr := (&TeamHandler{pool: h.pool}).authorize(r.WithContext(c), "tenant.manage"); aerr != nil {
+			return aerr
+		}
+		tag, uerr := platformdb.QuerierFromContext(c, h.pool).Exec(c, `
+			UPDATE tenant_ai_integrations SET last_test_ok=$4, last_test_message=$5, updated_at=now()
+			WHERE tenant_id=$1 AND provider=$2 AND last_test_at=$3 AND secret_ciphertext IS NOT NULL AND secret_set_at IS NOT DISTINCT FROM $6::timestamptz`,
+			tc.TenantID, aiProvider, claim, ok2, msg, keySetAt)
+		recorded = uerr == nil && tag.RowsAffected() == 1
+		return uerr
+	})
+	if err != nil {
+		if errors.Is(err, errPermissionDenied) {
+			respondAuthzError(w, err)
+			return
+		}
+		log.Printf("ai integration test: record: %v", err)
+		http.Error(w, "failed to record the test", http.StatusInternalServerError)
+		return
+	}
+	if !recorded {
+		http.Error(w, "a chave foi alterada durante o teste; teste novamente", http.StatusConflict)
+		return
+	}
+	res := aiTestResult{At: claim.Format(time.RFC3339), OK: ok2, Message: msg}
 	if ok2 {
 		res.ModelAvailable = &available
 	}
