@@ -110,73 +110,104 @@ func isDefinitiveNoteRejection(code connectors.TicketingErrorCode) bool {
 //   - the same Idempotency-Key is a replay (it answers what happened, it never sends); the same text to the same ticket under another key right after a
 //     confirmed one is refused as a duplicate.
 func (s *AddExternalTicketNoteService) AddExternalTicketNote(ctx context.Context, cmd AddExternalTicketNoteCommand) (*NoteResult, error) {
+	nc, res, err := s.begin(ctx, cmd)
+	if err != nil || res != nil {
+		return res, err
+	}
+	return s.sendAndRecord(ctx, nil, cmd, nc)
+}
+
+// noteCall is what phase A leaves for the call: the attempt this request owns (state in_flight) and what to send where.
+type noteCall struct {
+	ticket  *ticketsdomain.Ticket
+	noter   connectors.TicketNoter
+	content string
+	chars   int
+	attempt *ticketsdomain.ExternalNoteAttempt
+}
+
+// authorize is everything the note asks of the caller before anything durable or provider-facing, in the order of the status change: the command, the context,
+// ticket.update, the ownership of the conversation, the text, and the conversation's active, consistently linked ticket (never one the caller names). It reads
+// the database through ctx; the short-session variant runs it again after the CRM answered (phase C).
+func (s *AddExternalTicketNoteService) authorize(ctx context.Context, cmd AddExternalTicketNoteCommand) (*ticketsdomain.Ticket, string, error) {
 	if cmd.TenantID == uuid.Nil || cmd.ConversationID == uuid.Nil || cmd.ActorUserID == uuid.Nil || strings.TrimSpace(cmd.Content) == "" {
-		return nil, ErrInvalidNoteCommand
+		return nil, "", ErrInvalidNoteCommand
 	}
 	if !idempotencyKeyPattern.MatchString(cmd.IdempotencyKey) {
-		return nil, ErrInvalidIdempotencyKey
+		return nil, "", ErrInvalidIdempotencyKey
 	}
 	tc, err := tenancydomain.FromContext(ctx)
 	if err != nil || tc.TenantID == uuid.Nil || tc.TenantID != cmd.TenantID || tc.ActorID != cmd.ActorUserID || !servesTickets(tc) {
-		return nil, ErrForbidden
+		return nil, "", ErrForbidden
 	}
 	// Authorization BEFORE anything durable or provider-facing, in the order of the status change.
 	canWrite, err := s.perms.HasPermission(ctx, cmd.ActorUserID, PermissionTicketNote)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if !canWrite {
-		return nil, ErrForbidden
+		return nil, "", ErrForbidden
 	}
 	assignedTo, found, err := s.conversation.LoadAssignment(ctx, cmd.ConversationID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if !found {
-		return nil, ErrConversationNotFound
+		return nil, "", ErrConversationNotFound
 	}
 	if assignedTo == nil {
-		return nil, ErrUnassigned
+		return nil, "", ErrUnassigned
 	}
 	if *assignedTo != cmd.ActorUserID {
 		canManage, err := s.perms.HasPermission(ctx, cmd.ActorUserID, PermissionConversationManage)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if !canManage {
-			return nil, ErrNotAssignedToYou
+			return nil, "", ErrNotAssignedToYou
 		}
 	}
 	content, err := connectors.ValidateTicketNote(cmd.Content)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrNoteInvalid, err)
+		return nil, "", fmt.Errorf("%w: %v", ErrNoteInvalid, err)
 	}
 
 	ticket, err := s.localTickets.FindActiveByConversation(ctx, cmd.ConversationID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if ticket == nil {
-		return nil, ErrNoActiveTicket
+		return nil, "", ErrNoActiveTicket
 	}
 	hasProvider := ticket.Provider != nil && strings.TrimSpace(*ticket.Provider) != ""
 	hasExternalID := ticket.ExternalTicketID != nil && strings.TrimSpace(*ticket.ExternalTicketID) != ""
 	if hasProvider != hasExternalID {
-		return nil, ErrInconsistentExternalLink
+		return nil, "", ErrInconsistentExternalLink
 	}
 	if !hasProvider {
-		return nil, ErrTicketNotLinked
+		return nil, "", ErrTicketNotLinked
+	}
+	return ticket, content, nil
+}
+
+// begin is phase A: authorize, resolve the runtime, Acquire the attempt and, when this request owns it, write the audit of the submission. Everything it
+// writes is in the session ctx belongs to, so the caller commits it BEFORE the request leaves. A non-nil result means "answered without sending" (a replay, a
+// duplicate, a mismatch is an error); otherwise the returned noteCall is the one request this caller may make.
+func (s *AddExternalTicketNoteService) begin(ctx context.Context, cmd AddExternalTicketNoteCommand) (*noteCall, *NoteResult, error) {
+	ticket, content, err := s.authorize(ctx, cmd)
+	if err != nil {
+		return nil, nil, err
 	}
 	rt, err := s.runtime.Resolve(ctx, cmd.TenantID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if rt.TicketingConnector.Name() != *ticket.Provider {
-		return nil, ErrProviderMismatch
+		return nil, nil, ErrProviderMismatch
 	}
 	noter, ok := rt.TicketingConnector.(connectors.TicketNoter)
 	if !ok {
-		return nil, ErrNoteNotSupported
+		return nil, nil, ErrNoteNotSupported
 	}
 
 	chars := utf8.RuneCountInString(content)
@@ -186,30 +217,52 @@ func (s *AddExternalTicketNoteService) AddExternalTicketNote(ctx context.Context
 		ContentChars: chars, Private: cmd.Private, Provider: *ticket.Provider, ExternalTicketID: *ticket.ExternalTicketID,
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	switch outcome {
 	case ports.AcquireIdempotencyMismatch:
-		return nil, ErrNoteIdempotencyMismatch
+		return nil, nil, ErrNoteIdempotencyMismatch
 	case ports.AcquireBlockedByUnresolvedOperation:
-		return resultOf(NoteDuplicate, attempt), nil
+		return nil, resultOf(NoteDuplicate, attempt), nil
 	case ports.AcquireExistingSameIntent:
-		return replayNote(attempt), nil
+		return nil, replayNote(attempt), nil
 	case ports.AcquireAcquired:
 	default:
-		return nil, fmt.Errorf("tickets: unknown acquire outcome %q", outcome)
+		return nil, nil, fmt.Errorf("tickets: unknown acquire outcome %q", outcome)
 	}
 
 	// No audit, no send: the record of who sends what (sizes and ids, never the text) is written before the request leaves, in the same transaction.
 	if err := s.auditSubmitted(ctx, cmd, ticket, attempt, chars); err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	return &noteCall{ticket: ticket, noter: noter, content: content, chars: chars, attempt: attempt}, nil, nil
+}
+
+// sendAndRecord is phase B: exactly one request, then the outcome written by attempt id (inline when settle is nil, in a system session of the attempt's tenant
+// otherwise). The request is never repeated.
+func (s *AddExternalTicketNoteService) sendAndRecord(ctx context.Context, settle SettleRunner, cmd AddExternalTicketNoteCommand, nc *noteCall) (*NoteResult, error) {
+	attempt, noter, content := nc.attempt, nc.noter, nc.content
+	mark := func(fn func(c context.Context) (*ticketsdomain.ExternalNoteAttempt, error)) (*ticketsdomain.ExternalNoteAttempt, error) {
+		var out *ticketsdomain.ExternalNoteAttempt
+		err := settleIn(ctx, settle, attempt.TenantID, func(c context.Context) (e error) {
+			out, e = fn(c)
+			return e
+		})
+		return out, err
 	}
 
-	res, sendErr := noter.AddTicketNote(ctx, attempt.ExternalTicketID, content, cmd.Private)
+	callCtx, stop := ctx, context.CancelFunc(func() {})
+	if settle != nil {
+		callCtx, stop = detachedExternalCall(ctx)
+	}
+	res, sendErr := noter.AddTicketNote(callCtx, attempt.ExternalTicketID, content, cmd.Private)
+	stop()
 	if sendErr != nil {
 		code := connectors.TicketingErrorCodeOf(sendErr)
 		if isDefinitiveNoteRejection(code) {
-			marked, err := s.attempts.MarkConfirmedFailure(ctx, attempt.ID, string(code))
+			marked, err := mark(func(c context.Context) (*ticketsdomain.ExternalNoteAttempt, error) {
+				return s.attempts.MarkConfirmedFailure(c, attempt.ID, string(code))
+			})
 			if err != nil {
 				return s.uncertain(attempt, "RECORD_FAILED"), fmt.Errorf("tickets: note refused by the provider but the attempt could not be recorded: %w", err)
 			}
@@ -217,7 +270,9 @@ func (s *AddExternalTicketNoteService) AddExternalTicketNote(ctx context.Context
 			r.FailureCode = string(code)
 			return r, nil
 		}
-		marked, err := s.attempts.MarkOutcomeUnknown(ctx, attempt.ID, string(code))
+		marked, err := mark(func(c context.Context) (*ticketsdomain.ExternalNoteAttempt, error) {
+			return s.attempts.MarkOutcomeUnknown(c, attempt.ID, string(code))
+		})
 		if err != nil {
 			return s.uncertain(attempt, string(code)), fmt.Errorf("tickets: note outcome unknown and the attempt could not be recorded: %w", err)
 		}
@@ -227,7 +282,9 @@ func (s *AddExternalTicketNoteService) AddExternalTicketNote(ctx context.Context
 	}
 	if res == nil || res.ExternalTicketID != attempt.ExternalTicketID || strings.TrimSpace(res.FollowupID) == "" {
 		// a success answer that does not name the ticket we wrote to, or carries no follow-up: not trusted, not repeated
-		marked, err := s.attempts.MarkOutcomeUnknown(ctx, attempt.ID, string(connectors.TicketingWriteOutcomeUnknown))
+		marked, err := mark(func(c context.Context) (*ticketsdomain.ExternalNoteAttempt, error) {
+			return s.attempts.MarkOutcomeUnknown(c, attempt.ID, string(connectors.TicketingWriteOutcomeUnknown))
+		})
 		if err != nil {
 			return s.uncertain(attempt, "RECORD_FAILED"), fmt.Errorf("tickets: note answer unusable and the attempt could not be recorded: %w", err)
 		}
@@ -235,7 +292,9 @@ func (s *AddExternalTicketNoteService) AddExternalTicketNote(ctx context.Context
 		r.FailureCode = string(connectors.TicketingWriteOutcomeUnknown)
 		return r, nil
 	}
-	confirmed, err := s.attempts.MarkConfirmedSuccess(ctx, attempt.ID, res.FollowupID)
+	confirmed, err := mark(func(c context.Context) (*ticketsdomain.ExternalNoteAttempt, error) {
+		return s.attempts.MarkConfirmedSuccess(c, attempt.ID, res.FollowupID)
+	})
 	if err != nil {
 		// the CRM has the note, OMNIRA could not record it: never send again; the request fails loudly (and the person is told to check, not to retry)
 		r := resultOf(NoteUncertain, attempt)
@@ -243,6 +302,49 @@ func (s *AddExternalTicketNoteService) AddExternalTicketNote(ctx context.Context
 		return r, fmt.Errorf("tickets: note confirmed by the provider but could not be durably recorded: %w", err)
 	}
 	return resultOf(NoteSent, confirmed), nil
+}
+
+// AddExternalTicketNoteShort is AddExternalTicketNote WITHOUT a transaction held while the CRM answers (CP.09 R9; the three phases are in settle.go). ctx carries
+// the caller's TenantContext but the request's own transaction must already be released (platformdb.ReleaseSession).
+//
+//	A (act)    authorize, resolve, Acquire (in_flight) and the audit of the submission, COMMITTED before the request leaves. A second request with the same key, or
+//	           the same text, meets that row: it is answered (in progress / duplicate / replay) and never sent.
+//	B (settle) one request with no connection; the outcome is written by attempt id in a system session of the attempt's tenant, even if the agent lost access.
+//	C (act)    revalidate: an agent that lost access gets the error (403/404) and no data; the outcome stays recorded.
+//
+// A process that dies between B's request and its record leaves the row in_flight: the same key answers "in progress" (young) and then, once older than
+// noteInFlightStale, outcome_unknown - "check the CRM" - and is never sent again.
+func (s *AddExternalTicketNoteService) AddExternalTicketNoteShort(ctx context.Context, act SessionRunner, settle SettleRunner, cmd AddExternalTicketNoteCommand) (*NoteResult, error) {
+	if act == nil || settle == nil {
+		return nil, ErrShortRunnersRequired
+	}
+	var (
+		nc  *noteCall
+		res *NoteResult
+	)
+	if err := act(ctx, func(c context.Context) (err error) {
+		nc, res, err = s.begin(c, cmd)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if res != nil {
+		return res, nil // answered from the row: nothing was sent, nothing waited for
+	}
+	res, err := s.sendAndRecord(ctx, settle, cmd, nc)
+	if rerr := act(ctx, func(c context.Context) error {
+		again, _, e := s.authorize(c, cmd)
+		if e != nil {
+			return e
+		}
+		if again.ID != nc.ticket.ID {
+			return ErrNoActiveTicket
+		}
+		return nil
+	}); rerr != nil {
+		return nil, rerr
+	}
+	return res, err
 }
 
 func (s *AddExternalTicketNoteService) uncertain(a *ticketsdomain.ExternalNoteAttempt, code string) *NoteResult {
