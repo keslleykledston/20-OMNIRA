@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,6 +40,14 @@ import (
 // asks for exactly that connection (ErrNoConnection if it is not an active connection of THIS tenant).
 type Directory interface {
 	List(ctx context.Context, tenantID, connectionID uuid.UUID) (resolvedConnectionID uuid.UUID, groups []channeldomain.ProviderGroup, err error)
+}
+
+// SplitDirectory is a Directory whose two steps can be run apart: Choose reads the database (which connection), ListChosen only talks to WhatsApp.
+// The handlers use it to ask WhatsApp with no transaction open (CP.09 R9); a Directory that is not split is called in one piece, inside the caller's session.
+type SplitDirectory interface {
+	Directory
+	Choose(ctx context.Context, tenantID, connectionID uuid.UUID) (channeldomain.ChannelConnection, error)
+	ListChosen(ctx context.Context, conn channeldomain.ChannelConnection) ([]channeldomain.ProviderGroup, error)
 }
 
 // Errors a Directory may return; the handler maps them to HTTP statuses.
@@ -408,6 +417,131 @@ func (h *Handler) directory(ctx context.Context, tenantID, hint uuid.UUID) (uuid
 	return conn, groups, nil
 }
 
+// directoryAhead is the first half of "ask WhatsApp for the groups" (CP.09 R9). With a split directory and no fresh cache entry it only CHOOSES the
+// connection (database, in the caller's session) and returns fetch, to be called after the session was released: it asks WhatsApp and fills the cache.
+// With a cache hit, or a directory that is not split, it answers in one piece (fetch is nil).
+func (h *Handler) directoryAhead(ctx context.Context, tenantID, hint uuid.UUID) (conn uuid.UUID, groups []channeldomain.ProviderGroup, fetch func(ctx context.Context) ([]channeldomain.ProviderGroup, error), err error) {
+	key := directoryCacheKey{tenant: tenantID, hint: hint}
+	h.mu.Lock()
+	e, hit := h.cache[key]
+	fresh := hit && h.now().Sub(e.at) < directoryTTL
+	h.mu.Unlock()
+	split, ok := h.dir.(SplitDirectory)
+	if fresh || !ok || h.dir == nil {
+		conn, groups, err = h.directory(ctx, tenantID, hint)
+		return conn, groups, nil, err
+	}
+	chosen, err := split.Choose(ctx, tenantID, hint)
+	if err != nil {
+		return uuid.Nil, nil, nil, err
+	}
+	return chosen.ID, nil, func(c context.Context) ([]channeldomain.ProviderGroup, error) {
+		g, err := split.ListChosen(c, chosen)
+		if err != nil {
+			return nil, err
+		}
+		h.mu.Lock()
+		h.cache[key] = directoryEntry{at: h.now(), conn: chosen.ID, groups: g}
+		h.mu.Unlock()
+		return g, nil
+	}, nil
+}
+
+// capturedResponse holds a handler's answer until the transaction it was produced in has committed.
+type capturedResponse struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func newCapturedResponse() *capturedResponse { return &capturedResponse{header: http.Header{}} }
+
+func (c *capturedResponse) Header() http.Header { return c.header }
+func (c *capturedResponse) WriteHeader(code int) {
+	if c.status == 0 {
+		c.status = code
+	}
+}
+func (c *capturedResponse) Write(b []byte) (int, error) {
+	if c.status == 0 {
+		c.status = http.StatusOK
+	}
+	return c.body.Write(b)
+}
+
+func (c *capturedResponse) flush(w http.ResponseWriter) {
+	for k, v := range c.header {
+		w.Header()[k] = v
+	}
+	if c.status == 0 {
+		c.status = http.StatusOK
+	}
+	w.WriteHeader(c.status)
+	_, _ = w.Write(c.body.Bytes())
+}
+
+// inShortSession runs the database half of a handler (CP.09 R9) in a NEW short session of the actor, after the request's transaction was released
+// to wait for WhatsApp or the CRM: ShortSession re-admits a Hub delegate, and the permission is asked again, so access lost during the wait answers 403
+// with nothing written. The handler's answer is held and sent only after the COMMIT: a commit that fails is a 500, never the answer of the body.
+func (h *Handler) inShortSession(w http.ResponseWriter, r *http.Request, tc *tenancydomain.TenantContext, permission string, body func(w http.ResponseWriter, r *http.Request)) {
+	out := newCapturedResponse()
+	denied := false
+	err := tenancyadapters.ShortSession(r.Context(), h.pool, tc.ActorID, func(ctx context.Context) error {
+		ok, err := h.hasPermission(ctx, tc, permission)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			denied = true
+			return nil
+		}
+		body(out, r.WithContext(ctx))
+		return nil
+	})
+	switch {
+	case denied, errors.Is(err, tenancyadapters.ErrServeDenied):
+		http.Error(w, "forbidden", http.StatusForbidden)
+	case err != nil:
+		log.Printf("groups: short session: %v", err)
+		http.Error(w, "failed to save group", http.StatusInternalServerError)
+	default:
+		out.flush(w)
+	}
+}
+
+// stillAllowed asks again, in a new short session, whether the actor still holds the permission (0 = yes; otherwise the status and message to answer with).
+func (h *Handler) stillAllowed(r *http.Request, tc *tenancydomain.TenantContext, permission string) (int, string) {
+	allowed := false
+	err := tenancyadapters.ShortSession(r.Context(), h.pool, tc.ActorID, func(ctx context.Context) error {
+		ok, err := h.hasPermission(ctx, tc, permission)
+		allowed = ok
+		return err
+	})
+	switch {
+	case errors.Is(err, tenancyadapters.ErrServeDenied):
+		return http.StatusForbidden, "forbidden"
+	case err != nil:
+		return http.StatusInternalServerError, "failed to check permission"
+	case !allowed:
+		return http.StatusForbidden, "forbidden"
+	}
+	return 0, ""
+}
+
+// afterRelease is the call context for the wait: no request transaction, the pool instead of the finished one.
+func (h *Handler) afterRelease(r *http.Request) context.Context {
+	return platformdb.WithQuerier(r.Context(), h.pool)
+}
+
+// release commits the request's transaction and gives its connection back; on failure it has answered.
+func release(w http.ResponseWriter, r *http.Request) bool {
+	if err := platformdb.ReleaseSession(r.Context(), w); err != nil {
+		http.Error(w, "failed to commit", http.StatusInternalServerError)
+		return false
+	}
+	return true
+}
+
 // connectionHint reads an optional connection_id query/body value, used to pick which WhatsApp instance's
 // groups to work with when a tenant runs more than one at once. Empty means "let the directory decide"
 // (uuid.Nil); an invalid id is reported to the caller rather than silently ignored.
@@ -683,7 +817,7 @@ func (h *Handler) Available(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid connection_id", http.StatusBadRequest)
 		return
 	}
-	conn, groups, err := h.directory(r.Context(), tc.TenantID, hint)
+	conn, groups, fetch, err := h.directoryAhead(r.Context(), tc.TenantID, hint)
 	if err != nil {
 		directoryError(w, err)
 		return
@@ -699,7 +833,6 @@ func (h *Handler) Available(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to list groups", http.StatusInternalServerError)
 		return
 	}
-	defer rows.Close()
 	for rows.Next() {
 		var pid string
 		var s struct {
@@ -708,10 +841,31 @@ func (h *Handler) Available(w http.ResponseWriter, r *http.Request) {
 			state   string
 		}
 		if err := rows.Scan(&pid, &s.id, &s.enabled, &s.state); err != nil {
+			rows.Close()
 			http.Error(w, "failed to read groups", http.StatusInternalServerError)
 			return
 		}
 		stored[pid] = s
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		http.Error(w, "failed to read groups", http.StatusInternalServerError)
+		return
+	}
+	if fetch != nil {
+		// a pure read: the database has been read, so the connection goes back BEFORE WhatsApp is asked (CP.09 R9). The permission is asked again in a
+		// new short session before the list is handed over.
+		if !release(w, r) {
+			return
+		}
+		if groups, err = fetch(h.afterRelease(r)); err != nil {
+			directoryError(w, err)
+			return
+		}
+		if code, msg := h.stillAllowed(r, tc, permManage); code != 0 {
+			http.Error(w, msg, code)
+			return
+		}
 	}
 	matches := make([]availableItem, 0, len(groups))
 	for _, g := range groups {
@@ -765,10 +919,20 @@ func (h *Handler) Enable(w http.ResponseWriter, r *http.Request) {
 		}
 		hint = id
 	}
-	conn, groups, err := h.directory(r.Context(), tc.TenantID, hint)
+	conn, groups, fetch, err := h.directoryAhead(r.Context(), tc.TenantID, hint)
 	if err != nil {
 		directoryError(w, err)
 		return
+	}
+	if fetch != nil {
+		// WhatsApp is asked with no transaction open (CP.09 R9); the write below runs in a new short session that asks the permission again
+		if !release(w, r) {
+			return
+		}
+		if groups, err = fetch(h.afterRelease(r)); err != nil {
+			directoryError(w, err)
+			return
+		}
 	}
 	var name string
 	found := false
@@ -785,15 +949,26 @@ func (h *Handler) Enable(w http.ResponseWriter, r *http.Request) {
 	if r := []rune(name); len(r) > 200 {
 		name = string(r[:200])
 	}
+	if fetch != nil {
+		h.inShortSession(w, r, tc, permManage, func(w http.ResponseWriter, r *http.Request) {
+			h.enableWrite(w, r, tc, conn, *req.ProviderGroupID, name)
+		})
+		return
+	}
+	h.enableWrite(w, r, tc, conn, *req.ProviderGroupID, name)
+}
+
+// enableWrite is the database half of Enable: upsert the group, audit, answer with it.
+func (h *Handler) enableWrite(w http.ResponseWriter, r *http.Request, tc *tenancydomain.TenantContext, conn uuid.UUID, providerGroupID, name string) {
 	q := platformdb.QuerierFromContext(r.Context(), h.pool)
 	var id uuid.UUID
 	var created bool
-	err = q.QueryRow(r.Context(), `
+	err := q.QueryRow(r.Context(), `
 		INSERT INTO wa_groups (tenant_id, channel_connection_id, provider_group_id, name, enabled, enabled_by, enabled_at)
 		VALUES ($1,$2,$3,$4,true,$5,now())
 		ON CONFLICT (tenant_id, channel_connection_id, provider_group_id)
 		DO UPDATE SET enabled = true, reading_state = 'enabled', name = EXCLUDED.name, enabled_by = EXCLUDED.enabled_by, enabled_at = now(), updated_at = now()
-		RETURNING id, (xmax = 0)`, tc.TenantID, conn, *req.ProviderGroupID, name, tc.ActorID).Scan(&id, &created)
+		RETURNING id, (xmax = 0)`, tc.TenantID, conn, providerGroupID, name, tc.ActorID).Scan(&id, &created)
 	if err != nil {
 		http.Error(w, "failed to enable group", http.StatusInternalServerError)
 		return
@@ -1179,47 +1354,78 @@ func (h *Handler) DeleteHistory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": tag.RowsAffected()})
 }
 
-// resolveDirectoryAccount finds-or-creates the local account for a company picked straight from the tenant's own
-// CRM directory (ADR-0059 addendum 3): a groups-only tenant (customer_accounts starts empty — no contacts/tickets
-// ever created one) can link a group to a REAL CRM company without first registering a local account by hand. The
-// directory id is revalidated against the tenant's own CompanyDirectory here — a name, CNPJ or status sent by the
-// browser is never trusted — exactly like contact classification
-// (internal/contacts/adapters.ClassificationHandler.resolveRef), and the same statuses/messages are used for
-// consistency. A status of 0 means success.
-func (h *Handler) resolveDirectoryAccount(ctx context.Context, tenantID uuid.UUID, dirID string) (accountID uuid.UUID, status int, message string) {
+// directoryPick is the company a directory id named, read from the tenant's own CRM with no transaction open.
+type directoryPick struct {
+	connectionID uuid.UUID
+	company      ticketsports.Company
+}
+
+// prefetchDirectoryPick is the first half of "link to a company of the CRM directory" (ADR-0059 addendum 3), split for CP.09 R9: the tenant's CRM
+// runtime is read in the request's transaction, which is COMMITTED and released, and only then is the CRM asked (never while a row of the group is locked
+// or a connection is held). The directory id is revalidated against the tenant's own CompanyDirectory — a name, CNPJ or status sent by the browser is
+// never trusted — exactly like contact classification, with the same statuses/messages. After it the handler must not touch the database through the
+// request's context; the database half (ensureDirectoryAccount) runs in a new short session. On failure it has already answered.
+func (h *Handler) prefetchDirectoryPick(w http.ResponseWriter, r *http.Request, tc *tenancydomain.TenantContext, dirID string) (*directoryPick, bool) {
 	if h.resolver == nil {
-		return uuid.Nil, http.StatusServiceUnavailable, "company directory is not configured"
+		http.Error(w, "company directory is not configured", http.StatusServiceUnavailable)
+		return nil, false
 	}
-	rt, err := h.resolver.Resolve(ctx, tenantID)
+	rt, err := h.resolver.Resolve(r.Context(), tc.TenantID)
 	if err != nil {
 		var resErr *ticketsports.ResolutionError
 		if errors.As(err, &resErr) {
-			return uuid.Nil, http.StatusServiceUnavailable, "company directory is not available"
+			http.Error(w, "company directory is not available", http.StatusServiceUnavailable)
+			return nil, false
 		}
 		log.Printf("groups: resolve company directory: %v", err)
-		return uuid.Nil, http.StatusInternalServerError, "internal error"
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return nil, false
 	}
-	companies, err := rt.CompanyDirectory.ListCompanies(ctx)
+	if !release(w, r) {
+		return nil, false
+	}
+	companies, err := rt.CompanyDirectory.ListCompanies(h.afterRelease(r))
 	if err != nil {
 		log.Printf("groups: list companies: %v", err)
-		return uuid.Nil, http.StatusBadGateway, "company directory failed"
+		http.Error(w, "company directory failed", http.StatusBadGateway)
+		return nil, false
 	}
-	var picked *ticketsports.Company
 	for i := range companies {
 		if companies[i].ExternalID == dirID {
-			picked = &companies[i]
-			break
+			if !companies[i].Active {
+				break
+			}
+			return &directoryPick{connectionID: rt.ConnectionID, company: companies[i]}, true
 		}
 	}
-	if picked == nil || !picked.Active {
-		return uuid.Nil, http.StatusUnprocessableEntity, "company not found or inactive in the directory"
-	}
-	id, err := h.accounts.EnsureFromDirectoryPick(ctx, tenantID, rt.ConnectionID, picked.ExternalID, picked.Name)
+	http.Error(w, "company not found or inactive in the directory", http.StatusUnprocessableEntity)
+	return nil, false
+}
+
+// ensureDirectoryAccount is the second half: finds-or-creates the local account for the picked company, in ctx's session (shared with contact
+// classification through accountsadapters.PostgresRepository.EnsureFromDirectoryPick, so a repeated pick never creates a second account).
+// A status of 0 means success.
+func (h *Handler) ensureDirectoryAccount(ctx context.Context, tenantID uuid.UUID, pick *directoryPick) (accountID uuid.UUID, status int, message string) {
+	id, err := h.accounts.EnsureFromDirectoryPick(ctx, tenantID, pick.connectionID, pick.company.ExternalID, pick.company.Name)
 	if err != nil {
 		log.Printf("groups: ensure account from directory pick: %v", err)
 		return uuid.Nil, http.StatusInternalServerError, "failed to save account"
 	}
 	return id, 0, ""
+}
+
+// groupExists is the cheap existence check that keeps "404 group not found" ahead of any CRM answer.
+func (h *Handler) groupExists(w http.ResponseWriter, r *http.Request, tc *tenancydomain.TenantContext, id uuid.UUID) bool {
+	var ok bool
+	if err := platformdb.QuerierFromContext(r.Context(), h.pool).QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM wa_groups WHERE tenant_id = $1 AND id = $2)`, tc.TenantID, id).Scan(&ok); err != nil {
+		http.Error(w, "failed to read group", http.StatusInternalServerError)
+		return false
+	}
+	if !ok {
+		http.Error(w, "group not found", http.StatusNotFound)
+		return false
+	}
+	return true
 }
 
 // LinkAccount sets which "cliente final" (customer_accounts, ADR-0018) a group belongs to. The request names the
@@ -1266,6 +1472,26 @@ func (h *Handler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if dirID != "" {
+		// the CRM is asked with no transaction open and no row locked (CP.09 R9): the request's transaction is committed first, and the write runs in a
+		// new short session that asks group.manage again
+		if !h.groupExists(w, r, tc, id) {
+			return
+		}
+		pick, ok := h.prefetchDirectoryPick(w, r, tc, dirID)
+		if !ok {
+			return
+		}
+		h.inShortSession(w, r, tc, permManage, func(w http.ResponseWriter, r *http.Request) {
+			h.linkAccountWrite(w, r, tc, id, localAccountID, dirID, pick)
+		})
+		return
+	}
+	h.linkAccountWrite(w, r, tc, id, localAccountID, dirID, nil)
+}
+
+// linkAccountWrite is the database half of LinkAccount (pick is set when the account comes from the CRM directory).
+func (h *Handler) linkAccountWrite(w http.ResponseWriter, r *http.Request, tc *tenancydomain.TenantContext, id, localAccountID uuid.UUID, dirID string, pick *directoryPick) {
 	q := platformdb.QuerierFromContext(r.Context(), h.pool)
 	var prev *uuid.UUID
 	var prevState string
@@ -1281,7 +1507,7 @@ func (h *Handler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 	accountID := localAccountID
 	viaDirectory := dirID != ""
 	if viaDirectory {
-		resolved, status, msg := h.resolveDirectoryAccount(r.Context(), tc.TenantID, dirID)
+		resolved, status, msg := h.ensureDirectoryAccount(r.Context(), tc.TenantID, pick)
 		if msg != "" {
 			http.Error(w, msg, status)
 			return
@@ -1431,6 +1657,25 @@ func (h *Handler) AddAdditionalAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if dirID != "" {
+		// same split as LinkAccount: the CRM is asked with no transaction open and no row locked (CP.09 R9)
+		if !h.groupExists(w, r, tc, id) {
+			return
+		}
+		pick, ok := h.prefetchDirectoryPick(w, r, tc, dirID)
+		if !ok {
+			return
+		}
+		h.inShortSession(w, r, tc, permManage, func(w http.ResponseWriter, r *http.Request) {
+			h.addAdditionalAccountWrite(w, r, tc, id, req.AccountID, dirID, pick)
+		})
+		return
+	}
+	h.addAdditionalAccountWrite(w, r, tc, id, req.AccountID, dirID, nil)
+}
+
+// addAdditionalAccountWrite is the database half of AddAdditionalAccount (pick is set when the account comes from the CRM directory).
+func (h *Handler) addAdditionalAccountWrite(w http.ResponseWriter, r *http.Request, tc *tenancydomain.TenantContext, id uuid.UUID, accountIDRaw *string, dirID string, pick *directoryPick) {
 	q := platformdb.QuerierFromContext(r.Context(), h.pool)
 	var primary *uuid.UUID
 	var prevState string
@@ -1446,7 +1691,7 @@ func (h *Handler) AddAdditionalAccount(w http.ResponseWriter, r *http.Request) {
 	var accountID uuid.UUID
 	viaDirectory := dirID != ""
 	if viaDirectory {
-		resolved, status, msg := h.resolveDirectoryAccount(r.Context(), tc.TenantID, dirID)
+		resolved, status, msg := h.ensureDirectoryAccount(r.Context(), tc.TenantID, pick)
 		if msg != "" {
 			http.Error(w, msg, status)
 			return
@@ -1454,7 +1699,7 @@ func (h *Handler) AddAdditionalAccount(w http.ResponseWriter, r *http.Request) {
 		accountID = resolved
 	} else {
 		var err error
-		accountID, err = uuid.Parse(*req.AccountID)
+		accountID, err = uuid.Parse(*accountIDRaw)
 		if err != nil {
 			http.Error(w, "account_id must be a valid id", http.StatusBadRequest)
 			return
@@ -1776,6 +2021,39 @@ func (h *Handler) SetParticipantCompany(w http.ResponseWriter, r *http.Request) 
 		}
 		role = &rr
 	}
+	if dirID != "" {
+		// the CRM is asked with no transaction open (CP.09 R9); the write runs in a new short session that asks group.manage again
+		if !h.participantExists(w, r, tc, id) {
+			return
+		}
+		pick, ok := h.prefetchDirectoryPick(w, r, tc, dirID)
+		if !ok {
+			return
+		}
+		h.inShortSession(w, r, tc, permManage, func(w http.ResponseWriter, r *http.Request) {
+			h.setParticipantCompanyWrite(w, r, tc, id, req.AccountID, role, req.IsDownstreamClient, pick)
+		})
+		return
+	}
+	h.setParticipantCompanyWrite(w, r, tc, id, req.AccountID, role, req.IsDownstreamClient, nil)
+}
+
+// participantExists keeps "404 participant not found" ahead of any CRM answer.
+func (h *Handler) participantExists(w http.ResponseWriter, r *http.Request, tc *tenancydomain.TenantContext, id uuid.UUID) bool {
+	var ok bool
+	if err := platformdb.QuerierFromContext(r.Context(), h.pool).QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM channel_participants WHERE tenant_id = $1 AND id = $2)`, tc.TenantID, id).Scan(&ok); err != nil {
+		http.Error(w, "failed to read participant", http.StatusInternalServerError)
+		return false
+	}
+	if !ok {
+		http.Error(w, "participant not found", http.StatusNotFound)
+		return false
+	}
+	return true
+}
+
+// setParticipantCompanyWrite is the database half of SetParticipantCompany (pick is set when the company comes from the CRM directory).
+func (h *Handler) setParticipantCompanyWrite(w http.ResponseWriter, r *http.Request, tc *tenancydomain.TenantContext, id uuid.UUID, accountIDRaw *string, role *string, downstream bool, pick *directoryPick) {
 	q := platformdb.QuerierFromContext(r.Context(), h.pool)
 	var exists bool
 	if err := q.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM channel_participants WHERE tenant_id = $1 AND id = $2)`, tc.TenantID, id).Scan(&exists); err != nil {
@@ -1787,9 +2065,9 @@ func (h *Handler) SetParticipantCompany(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var accountID uuid.UUID
-	if req.AccountID != nil {
+	if accountIDRaw != nil {
 		var err error
-		accountID, err = uuid.Parse(*req.AccountID)
+		accountID, err = uuid.Parse(*accountIDRaw)
 		if err != nil {
 			http.Error(w, "account_id must be a valid id", http.StatusBadRequest)
 			return
@@ -1804,7 +2082,7 @@ func (h *Handler) SetParticipantCompany(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	} else {
-		resolved, status, msg := h.resolveDirectoryAccount(r.Context(), tc.TenantID, dirID)
+		resolved, status, msg := h.ensureDirectoryAccount(r.Context(), tc.TenantID, pick)
 		if msg != "" {
 			http.Error(w, msg, status)
 			return
@@ -1813,11 +2091,11 @@ func (h *Handler) SetParticipantCompany(w http.ResponseWriter, r *http.Request) 
 	}
 	if _, err := q.Exec(r.Context(), `
 		UPDATE channel_participants SET company_account_id = $3, company_role = $4, is_downstream_client = $5, profile_set_by = $6, profile_set_at = now(), updated_at = now()
-		WHERE tenant_id = $1 AND id = $2`, tc.TenantID, id, accountID, role, req.IsDownstreamClient, tc.ActorID); err != nil {
+		WHERE tenant_id = $1 AND id = $2`, tc.TenantID, id, accountID, role, downstream, tc.ActorID); err != nil {
 		http.Error(w, "failed to save participant", http.StatusInternalServerError)
 		return
 	}
-	h.recordParticipant(r, tc, id, auditdomain.ActionGroupParticipantCompanyLinked, map[string]any{"account_id": accountID, "is_downstream_client": req.IsDownstreamClient})
+	h.recordParticipant(r, tc, id, auditdomain.ActionGroupParticipantCompanyLinked, map[string]any{"account_id": accountID, "is_downstream_client": downstream})
 	it, err := h.scanParticipant(r.Context(), q, tc.TenantID, id)
 	if err != nil {
 		http.Error(w, "failed to read participant", http.StatusInternalServerError)
