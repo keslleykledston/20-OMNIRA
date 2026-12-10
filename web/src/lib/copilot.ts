@@ -9,6 +9,10 @@ export interface CopilotProposal { id: string; kind: string; state: string; comp
 export interface CopilotStatus { state: CopilotState; modalities: string[]; video_on_demand: boolean }
 export interface CopilotSession { session_id: string; company_id: string; messages: CopilotMessage[]; proposals: CopilotProposal[] }
 
+/** Browser opt-ins (a localStorage key or a build-time variable); absent = the panel/Details that existed before. Display switches only: they authorize nothing. */
+export const copilotPanelFlag = (): boolean => localStorage.getItem('omnira.copilot.panel') === '1' || import.meta.env.VITE_COPILOT_PANEL === '1'
+export const copilotDelegatedFlag = (): boolean => localStorage.getItem('omnira.copilot.delegated') === '1' || import.meta.env.VITE_COPILOT_DELEGATED === '1'
+
 // Every call may name the instance and the Hub it works on (the Hub's own inbox, where the session's tenant is another company): `target` puts that company in the URL and
 // the Hub in the acting header. Without it nothing changes (the session's own tenant; inside an instance entered as a Hub agent the global interceptor adds the header).
 // The header grants nothing: the server proves hub -> contract -> grant -> `copilot.use` (and the conversation's visibility) on every request.
