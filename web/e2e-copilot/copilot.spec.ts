@@ -242,9 +242,13 @@ test('CJ09 confirmação humana + segunda confirmação sem duplicar: a pessoa c
   const panel = await openCopilotTab(agent.page, s.conv!);
   const card = panel.locator('section[aria-label="Proposta de ação"]').first();
   await expect(card).toBeVisible({ timeout: 30_000 });
+  // the panel asks the person to confirm the exact content in a native dialog before anything is sent: the test is that person, and reads what the dialog shows
+  let dialogText = '';
+  agent.page.once('dialog', async (d) => { dialogText = d.message(); await d.accept(); });
   const before = (await ctl('/crm/notes')).length;
   await card.getByRole('button', { name: 'Confirmar' }).click();
   await eventually('note in the CRM', () => ctl('/crm/notes'), (n: any[]) => n.length === before + 1);
+  expect(dialogText).toContain('Cliente confirmou queda total');
   const note = (await ctl('/crm/notes')).at(-1);
   expect(JSON.stringify(note)).toContain('Cliente confirmou queda total');
   expect(Boolean(note.private ?? note.isPrivate), 'the note stays private in the CRM').toBe(true);
