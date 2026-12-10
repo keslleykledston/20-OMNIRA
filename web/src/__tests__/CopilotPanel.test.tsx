@@ -40,6 +40,7 @@ describe('CopilotPanel', () => {
   it('offers exactly the three contracted tabs and loads context by default', async () => {
     renderPanel()
     await screen.findByText('[SINTÉTICO] Ana')
+    expect(screen.getByText('Operação: membro do Tenant')).toBeInTheDocument()
     expect(screen.getByRole('tablist', { name: 'OMNIRA Copilot' }).querySelectorAll('[role="tab"]')).toHaveLength(3)
     expect(screen.getByRole('tab', { name: 'Contexto' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByText('Resumo operacional')).toBeInTheDocument()

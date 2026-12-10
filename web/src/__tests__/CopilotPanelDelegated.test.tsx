@@ -121,6 +121,7 @@ describe('CopilotPanel for a Hub item', () => {
   it('asks the item\'s company through the Hub for everything, and never the session\'s own /me/access', async () => {
     mount()
     await screen.findAllByText(/Contato de company-a/)
+    expect(screen.getByText('Operação: delegada pelo Hub')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: 'Chamados' }))
     await waitFor(() => expect(getUrls().some((u) => u.endsWith('/crm/tickets'))).toBe(true))
     ask('O que o cliente pede?')

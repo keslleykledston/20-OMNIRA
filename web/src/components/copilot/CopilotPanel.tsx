@@ -301,7 +301,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
         <section aria-label="Identificação" className="border-b border-border-subtle pb-2">
           <div className="flex items-center justify-between gap-2"><h3 className="text-xs font-semibold text-text-primary">{displayName}</h3><span className="truncate text-[11px] text-text-secondary">{conversation.data?.conversation_kind === 'group' ? 'Grupo' : 'Contato'}</span></div>
           <p className="mt-1 truncate text-xs text-text-secondary">{companyName}{conversation.data?.group_account_name ? ` · ${conversation.data.group_account_name}` : ''}</p>
-          <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-tertiary"><span>Operação: operação atual</span><span>CRM: {conversation.data?.crm_contact_id ? 'vínculo existente' : 'sem vínculo'}</span></div>
+          <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-tertiary"><span>Operação: {delegatedMode ? 'delegada pelo Hub' : 'membro do Tenant'}</span><span>CRM: {conversation.data?.crm_contact_id ? 'vínculo existente' : 'sem vínculo'}</span></div>
         </section>
         <ServiceSessionPanel conversationId={conversationId} can={can} hub={target} delegated={!target && delegatedMode} group={conversation.data?.conversation_kind === 'group'} groupCompanyName={conversation.data?.group_account_name} conversationClosed={conversation.data?.status === 'closed'} />
         <section aria-label="Resumo operacional"><div className="flex items-center justify-between"><h3 className="text-xs font-semibold text-text-primary">Resumo operacional</h3>{context.data?.stale && <span className="text-[10px] text-status-warning">Desatualizado</span>}</div>
