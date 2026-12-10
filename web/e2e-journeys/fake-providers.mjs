@@ -167,7 +167,9 @@ const crmServer = http.createServer(async (req, res) => {
       const n = state.notes.length;
       return json(res, 200, { ok: true, source: 'fake-crm', followup: { id: `fake-fu-${n}`, eventId: `fake-fu-${n}` } });
     }
-    const events = [{ id: 'ev-1', eventId: 'ev-1', type: 'ticket.created', author: 'Sistema', date: '2026-11-30T09:00:00Z', content: 'aberto (fake)', isPrivate: false, attachments: [] },
+    // /crm/timeline (control) seeds a realistic history for a ticket (the CP.09 screenshots); without it the one default event below
+    const seeded = state.crm.seedEvents?.[m[1]];
+    const events = [...(seeded ?? [{ id: 'ev-1', eventId: 'ev-1', type: 'ticket.created', author: 'Sistema', date: '2026-11-30T09:00:00Z', content: 'aberto (fake)', isPrivate: false, attachments: [] }]),
       ...state.notes.filter((n) => n.ticket === m[1]).map((n, i) => ({ id: `fake-fu-${i + 1}`, eventId: `fake-fu-${i + 1}`, type: 'ITILFollowup', author: 'OMNIRA (fake)', date: new Date(n.at).toISOString(), content: n.content ?? n.text ?? '', isPrivate: Boolean(n.private ?? n.isPrivate), attachments: [] }))];
     return json(res, 200, { source: 'fake-crm', timeline: events });
   }
@@ -288,6 +290,7 @@ const ctlServer = http.createServer(async (req, res) => {
     if (p === '/gemini/requests') return json(res, 200, state.gemini.requests);
     if (p === '/gemini/reset') { state.gemini.requests = []; state.gemini.script = []; return json(res, 200, { ok: true }); }
     if (p === '/gemini/mode') { Object.assign(state.gemini, { down: Boolean(r.down), delayMs: r.delayMs ?? 0 }); return json(res, 200, { down: state.gemini.down }); }
+    if (p === '/crm/timeline') { (state.crm.seedEvents ??= {})[String(r.ticket)] = (r.events ?? []).map((e, i) => ({ id: `seed-${r.ticket}-${i + 1}`, eventId: `seed-${r.ticket}-${i + 1}`, attachments: [], isPrivate: false, ...e })); return json(res, 200, { ok: true }); }
     if (p === '/crm/notes') return json(res, 200, state.notes);
     if (p === '/crm/ticket') { const t = state.crm.tickets.get(String(r.id)); if (t) Object.assign(t, r.patch ?? {}); return json(res, 200, { ok: Boolean(t) }); }
     json(res, 404, { error: 'unknown control path' });
