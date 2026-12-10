@@ -186,7 +186,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
   useEffect(() => {
     const onFocus = (event: Event) => {
       const d = (event as CustomEvent<CopilotFocusDetail>).detail
-      if (!d || d.conversationId !== conversationId || copilotState !== 'ok') return
+      if (!d || d.conversationId !== conversationId || (copilotState !== 'ok' && copilotState !== 'loading')) return
       d.handled = true
       setFocusIds((ids) => (ids.includes(d.messageId) ? ids : [...ids, d.messageId].slice(-MAX_FOCUS_MESSAGES)))
       setQuestion((q) => q.trim() ? q : 'Analise este arquivo e diga o que é relevante para o atendimento.')

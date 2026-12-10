@@ -88,6 +88,7 @@ test('CJ26 mídia no Hub: o agente aponta um arquivo da conversa ("Analisar com 
   const hub = await open(browser, 'HUBAGENT');
   await enableCopilotPanel(hub.page, { delegated: true });
   await openFromUnifiedList(hub.page, 'Cliente Jornada', UNIFIED_OPERATION);
+  await expect(hub.page.getByTestId('copilot-panel')).toBeVisible({ timeout: 30_000 });
   const bubble = hub.page.locator(`#message-${s.imgMsg}`);
   await expect(bubble).toBeVisible({ timeout: 30_000 });
   await bubble.getByRole('button', { name: 'Analisar com o Copiloto' }).click();
