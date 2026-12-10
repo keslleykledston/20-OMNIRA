@@ -36,7 +36,7 @@ func TestGroupMediaSweepFollowsPolicyAndHonoursHolds(t *testing.T) {
 	}
 	var _ mediaports.Work
 	m100, m400 := mk(gFree, 100), mk(gFree, 400)
-	e.exec(`INSERT INTO tenant_retention_policies(tenant_id, media_days) VALUES($1,365)`, tenant)
+	e.exec(`INSERT INTO tenant_retention_policies(tenant_id, media_days, media_days_explicit) VALUES($1,365,true)`, tenant)
 
 	if got := eligible(false); !got[m100] || !got[m400] {
 		t.Fatalf("switch off keeps the 60-day window: %v", got)

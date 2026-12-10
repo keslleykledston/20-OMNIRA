@@ -49,9 +49,9 @@ func mapErr(err error) error {
 
 func (s *Store) GetPolicy(ctx context.Context, tenant uuid.UUID) (domain.Policy, bool, error) {
 	var p domain.Policy
-	err := s.q(ctx).QueryRow(ctx, `SELECT messages_days, media_days, copilot_private_days, summaries_days, media_analysis_days, ai_cache_hours, audit_days, enforcement_enabled
+	err := s.q(ctx).QueryRow(ctx, `SELECT messages_days, media_days, media_days_explicit, copilot_private_days, summaries_days, media_analysis_days, ai_cache_hours, audit_days, enforcement_enabled
 		FROM tenant_retention_policies WHERE tenant_id = $1`, tenant).
-		Scan(&p.MessagesDays, &p.MediaDays, &p.CopilotPrivateDays, &p.SummariesDays, &p.MediaAnalysisDays, &p.AICacheHours, &p.AuditDays, &p.EnforcementEnabled)
+		Scan(&p.MessagesDays, &p.MediaDays, &p.MediaDaysExplicit, &p.CopilotPrivateDays, &p.SummariesDays, &p.MediaAnalysisDays, &p.AICacheHours, &p.AuditDays, &p.EnforcementEnabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Defaults(), false, nil
 	}
@@ -59,11 +59,11 @@ func (s *Store) GetPolicy(ctx context.Context, tenant uuid.UUID) (domain.Policy,
 }
 
 func (s *Store) UpsertPolicy(ctx context.Context, tenant, actor uuid.UUID, p domain.Policy) error {
-	_, err := s.q(ctx).Exec(ctx, `INSERT INTO tenant_retention_policies (tenant_id, messages_days, media_days, copilot_private_days, summaries_days, media_analysis_days, ai_cache_hours, audit_days, enforcement_enabled, updated_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+	_, err := s.q(ctx).Exec(ctx, `INSERT INTO tenant_retention_policies (tenant_id, messages_days, media_days, copilot_private_days, summaries_days, media_analysis_days, ai_cache_hours, audit_days, enforcement_enabled, updated_by, media_days_explicit)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
 		ON CONFLICT (tenant_id) DO UPDATE SET messages_days=$2, media_days=$3, copilot_private_days=$4, summaries_days=$5, media_analysis_days=$6, ai_cache_hours=$7, audit_days=$8,
-		  enforcement_enabled=$9, updated_by=$10, updated_at=now()`,
-		tenant, p.MessagesDays, p.MediaDays, p.CopilotPrivateDays, p.SummariesDays, p.MediaAnalysisDays, p.AICacheHours, p.AuditDays, p.EnforcementEnabled, actor)
+		  enforcement_enabled=$9, updated_by=$10, media_days_explicit=$11, updated_at=now()`,
+		tenant, p.MessagesDays, p.MediaDays, p.CopilotPrivateDays, p.SummariesDays, p.MediaAnalysisDays, p.AICacheHours, p.AuditDays, p.EnforcementEnabled, actor, p.MediaDaysExplicit)
 	return mapErr(err)
 }
 
