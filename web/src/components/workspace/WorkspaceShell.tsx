@@ -79,8 +79,8 @@ export default function WorkspaceShell({ list, chat, copilot, copilotVisible = t
     <div ref={rootRef} className={`relative flex h-full min-h-0 min-w-0 overflow-hidden ${className}`}>
       {desktop ? (
         <div className="grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,1fr)]" style={{ gridTemplateColumns: copilotVisible ? columns : 'clamp(260px, 23vw, 320px) minmax(420px, 1fr)' }}>
-          <div className="min-h-0 min-w-0 overflow-hidden">{list}</div>
-          <div className="min-h-0 min-w-0 overflow-hidden">{chat}</div>
+          <div className="h-full min-h-0 min-w-0 overflow-hidden">{list}</div>
+          <div className="h-full min-h-0 min-w-0 overflow-hidden">{chat}</div>
           {copilotVisible && <>
             {effectiveSize !== 'collapsed' && <>
             <div
@@ -100,7 +100,7 @@ export default function WorkspaceShell({ list, chat, copilot, copilotVisible = t
               style={{ left: `calc(100% - ${copilotWidth}px)` }}
             />
             </>}
-            <div className={overlay ? 'absolute inset-y-0 right-0 z-20 min-h-0 overflow-hidden border-l border-border-subtle shadow-xl' : 'min-h-0 min-w-0 overflow-hidden'} style={overlay ? { width: overlayWidth } : undefined}>{copilot}</div>
+            <div className={overlay ? 'absolute inset-y-0 right-0 z-20 h-full min-h-0 overflow-hidden border-l border-border-subtle shadow-xl' : 'h-full min-h-0 min-w-0 overflow-hidden'} style={overlay ? { width: overlayWidth } : undefined}>{copilot}</div>
           </>}
         </div>
       ) : <>

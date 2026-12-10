@@ -55,6 +55,7 @@ describe('Drawer', () => {
     const trigger = screen.getByText('abrir')
     await user.click(trigger)
     expect(screen.getByRole('dialog', { name: 'Detalhes do atendimento' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toHaveFocus()
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(trigger).toHaveFocus()

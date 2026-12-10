@@ -40,7 +40,7 @@ beforeEach(() => { vi.resetAllMocks(); localStorage.clear(); setSession(); mockB
 describe('CopilotPanel', () => {
   it('offers exactly the three contracted tabs and loads context by default', async () => {
     renderPanel()
-    await screen.findByText('[SINTÉTICO] Ana')
+    await screen.findByText('[SINTÉTICO] Ana · Empresa não selecionada')
     expect(screen.getByText('Operação: membro do Tenant')).toBeInTheDocument()
     expect(screen.getByRole('tablist', { name: 'OMNIRA Copilot' }).querySelectorAll('[role="tab"]')).toHaveLength(3)
     expect(screen.getByRole('tab', { name: 'Contexto' })).toHaveAttribute('aria-selected', 'true')
@@ -50,13 +50,15 @@ describe('CopilotPanel', () => {
 
   it('changes to Copiloto on send, renders sources and requires confirmation for a proposal', async () => {
     renderPanel()
-    await screen.findByText('[SINTÉTICO] Ana')
+    await screen.findByText('[SINTÉTICO] Ana · Empresa não selecionada')
     fireEvent.click(screen.getByRole('tab', { name: 'Copiloto' }))
     fireEvent.change(screen.getByLabelText('Assistência privada — não vai ao WhatsApp'), { target: { value: 'O que aconteceu?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Perguntar ao Copiloto' }))
     expect(await screen.findByText('Resposta [SINTÉTICA]')).toBeInTheDocument()
     expect(screen.getByText('Mensagem [SINTÉTICA] · Relatado')).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Proposta de ação' })).toBeInTheDocument()
+    expect(screen.getByText('Ver detalhes')).toBeInTheDocument()
+    expect(screen.queryByText(/hash-[\da-z]+/i)).not.toBeInTheDocument()
     vi.stubGlobal('confirm', vi.fn(() => true))
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar' }))
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith(expect.stringContaining('/proposals/p-1/confirm'), { payload_hash: 'hash-1234567890', client_request_id: expect.any(String), company_id: expect.any(String) }, expect.anything()))
@@ -67,7 +69,7 @@ describe('CopilotPanel', () => {
     vi.mocked(axios.post).mockImplementationOnce(() => new Promise((resolve) => { resolveSend = resolve }))
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const view = render(<QueryClientProvider client={queryClient}><CopilotPanel conversationId={A} draftKey="tenant:member:conversation-a" /></QueryClientProvider>)
-    await screen.findByText('[SINTÉTICO] Ana')
+    await screen.findByText('[SINTÉTICO] Ana · Empresa não selecionada')
     fireEvent.click(screen.getByRole('tab', { name: 'Copiloto' }))
     fireEvent.change(screen.getByLabelText('Assistência privada — não vai ao WhatsApp'), { target: { value: 'Pergunta antiga' } })
     fireEvent.click(screen.getByRole('button', { name: 'Perguntar ao Copiloto' }))
@@ -89,7 +91,7 @@ describe('CopilotPanel', () => {
       return Promise.reject({ response: { status: 404 } })
     })
     renderPanel()
-    await screen.findByText('[SINTÉTICO] Ana')
+    await screen.findByText('[SINTÉTICO] Ana · Empresa não selecionada')
     fireEvent.click(screen.getByRole('tab', { name: 'Chamados' }))
     expect(await screen.findByText(/CRM indisponível/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: 'Copiloto' }))
@@ -98,7 +100,7 @@ describe('CopilotPanel', () => {
 
   it('"Analisar com o Copiloto": the file is put in focus (not sent), named on the next question and cleared after it; another attendance is not touched', async () => {
     renderPanel()
-    await screen.findByText('[SINTÉTICO] Ana')
+    await screen.findByText('[SINTÉTICO] Ana · Empresa não selecionada')
     // an event for ANOTHER attendance is not taken
     expect(requestCopilotFocus(B, 'media-other')).toBe(false)
     expect(screen.queryByLabelText('Arquivos em foco')).not.toBeInTheDocument()

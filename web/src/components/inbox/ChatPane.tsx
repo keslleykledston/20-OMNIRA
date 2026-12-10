@@ -28,7 +28,7 @@ import TenantContextBar from './TenantContextBar';
 import ProtocolTag from '../service/ProtocolTag';
 import ExternalHoldPanel, { HOLDER_LABEL, isHeldExternally } from './ExternalHoldPanel';
 import { senderLabel, sameSpeaker } from '../../lib/senderLabel';
-import { knownEvents, mergeTimeline, type TimelineEvent } from '../../lib/timelineEvents';
+import { collapseAdjacentEvents, knownEvents, mergeTimeline, type TimelineEvent } from '../../lib/timelineEvents';
 import TimelineEventLine from './TimelineEventLine';
 
 interface ChatPaneProps {
@@ -130,7 +130,7 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
     refetchInterval: isActing() ? 15_000 : false,
   });
   const selfId = currentUserId() || null;
-  const thread = useMemo(() => mergeTimeline(messages, timelineData ?? [], !!hasNextPage), [messages, timelineData, hasNextPage]);
+  const thread = useMemo(() => collapseAdjacentEvents(mergeTimeline(messages, timelineData ?? [], !!hasNextPage), selfId), [messages, timelineData, hasNextPage, selfId]);
 
   useEffect(() => {
     if (conversationData) setConversation(conversationData);

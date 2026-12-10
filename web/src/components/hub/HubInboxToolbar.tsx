@@ -53,18 +53,18 @@ export default function HubInboxToolbar({ view, onViewChange, search, onSearchCh
       </div>
       <label className="relative block">
         <span className="sr-only">Buscar cliente</span>
-        <Icon name="search" size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-tertiary" />
+        <Icon name="search" size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-secondary" />
         <input
           type="search"
           value={search}
           maxLength={80}
           onChange={(e) => onSearchChange(e.target.value)}
           placeholder="Buscar cliente..."
-          className="w-full rounded-control border border-transparent bg-surface-muted py-1.5 pl-8 pr-3 text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none focus:ring-2 focus:ring-accent-primary"
+          className="w-full rounded-control border border-transparent bg-surface-muted py-1.5 pl-8 pr-3 text-sm text-text-primary placeholder:text-text-secondary focus:outline-none focus:ring-2 focus:ring-accent-primary"
         />
       </label>
       {!closed && (
-        <div className="grid grid-cols-3 rounded-control bg-surface-muted p-1" role="tablist" aria-label="Filtro de conversas">
+        <div className="grid grid-cols-3 gap-1 rounded-control bg-surface-muted p-1" role="tablist" aria-label="Filtro de conversas">
           {FILTERS.map((f) => {
             const n = counts?.[f.count];
             return (
@@ -76,13 +76,13 @@ export default function HubInboxToolbar({ view, onViewChange, search, onSearchCh
                 aria-label={typeof n === 'number' && n > 0 ? `${f.label} (${n > 99 ? '99+' : n})` : f.label}
                 onClick={() => onViewChange(f.id)}
                 className={clsx(
-                  'flex h-7 items-center justify-center gap-1 rounded-control px-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary',
-                  view === f.id ? 'bg-surface text-text-primary shadow-sm' : 'text-text-secondary hover:text-text-primary',
+                  'flex h-8 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-control px-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary',
+                  view === f.id ? 'bg-surface text-text-primary shadow-sm' : 'text-text-secondary hover:bg-surface-secondary hover:text-text-primary',
                 )}
               >
                 {f.label}
                 {typeof n === 'number' && n > 0 && (
-                  <span aria-hidden="true" className={clsx('rounded-pill px-1.5 text-xs font-semibold', f.id === 'waiting' ? 'bg-accent-primary text-white' : 'bg-surface-secondary text-text-secondary')}>
+                  <span aria-hidden="true" className={clsx('rounded-pill px-1.5 text-xs font-semibold', f.id === 'waiting' ? 'bg-accent-primary text-white' : 'bg-surface-secondary text-text-primary')}>
                     {n > 99 ? '99+' : n}
                   </span>
                 )}

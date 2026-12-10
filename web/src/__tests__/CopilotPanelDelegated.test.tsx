@@ -151,7 +151,7 @@ describe('CopilotPanel for a Hub item', () => {
     const view = mount({ can: canOf(['conversation.read', 'ticket.create']) })
     await screen.findAllByText(/Contato de company-a/)
     fireEvent.click(screen.getByRole('tab', { name: 'Chamados' }))
-    expect(await screen.findByText('Nenhum chamado nesta página.')).toBeInTheDocument()
+    expect(await screen.findByText('Nenhum chamado ligado a este atendimento')).toBeInTheDocument()
     view.unmount()
     vi.mocked(axios.get).mockClear()
     mount({ can: canOf(['conversation.read']) })

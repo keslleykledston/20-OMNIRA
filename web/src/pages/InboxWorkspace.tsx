@@ -254,7 +254,7 @@ export default function InboxWorkspace() {
         list={(
         <div
           className={clsx(
-            'min-h-0 min-w-0 md:border-r md:border-border-subtle md:flex md:flex-col overflow-hidden',
+            'h-full min-h-0 min-w-0 md:border-r md:border-border-subtle md:flex md:flex-col overflow-hidden',
             hasSelection ? 'hidden' : 'flex flex-col'
           )}
         >
