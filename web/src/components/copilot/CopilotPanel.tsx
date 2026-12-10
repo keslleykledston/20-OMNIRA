@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import axios from 'axios'
 import clsx from 'clsx'
-import { API_BASE } from '../../lib/config'
-import { authHeaders, getTenantId, handleUnauthorized, isUnauthorized } from '../../lib/session'
+import { getTenantId } from '../../lib/session'
+import { getActingHub, scopedHeaders, tenantBase, type DelegatedTarget } from '../../lib/acting'
 import { SESSION_STATUS_LABEL, serviceAPI } from '../../lib/serviceContext'
 import { contextViewAPI } from '../../lib/contextView'
 import { topicsAPI } from '../../lib/topics'
@@ -13,6 +13,7 @@ import { addConversationTicketNote, updateConversationTicketStatus } from '../..
 import { useAccess } from '../../lib/useAccess'
 import { Button, Icon } from '../primitives'
 import ContextPane from '../inbox/ContextPane'
+import DelegatedContextPane from '../inbox/DelegatedContextPane'
 import ServiceSessionPanel from '../service/ServiceSessionPanel'
 import UnsavedChangesGuard from '../UnsavedChangesGuard'
 import { TicketFollowupDialog } from '../TicketFollowupDialog'
@@ -50,15 +51,41 @@ function pendingLabel(kind: string, status: string) {
   return 'Pendente'
 }
 
-interface Props { conversationId: string; onOpenConversation?: (id: string) => void; onSentToQueue?: () => void; draftKey: string; onSizeChange?: (size: Size) => void; inDrawer?: boolean }
-export default function CopilotPanel({ conversationId, onOpenConversation, onSentToQueue, draftKey, onSizeChange, inDrawer = false }: Props) {
-  const tenantId = getTenantId()
-  const { can } = useAccess()
+/** What a refused/failed Copilot request means for the person. Inside a Hub context a 404 is the server's own switch for the delegated Copilot being off (the same answer an unmarked route gives). */
+function copilotFailureState(err: any, delegated: boolean): CopilotStatus['state'] {
+  if (err?.status === 403) return 'not_permitted'
+  if (err?.code === 'disabled' || (delegated && err?.status === 404)) return 'disabled'
+  if (err?.code === 'no_budget') return 'no_budget'
+  return 'unavailable'
+}
+
+interface Props {
+  conversationId: string; onOpenConversation?: (id: string) => void; onSentToQueue?: () => void; draftKey: string; onSizeChange?: (size: Size) => void; inDrawer?: boolean
+  /** The instance and the Hub this panel works on when it is NOT the session's own tenant (the Hub's inbox): every request names both and every cache is keyed by both. Absent = the session's tenant, as always. */
+  target?: DelegatedTarget
+  /** The keys the server says the person holds in that instance (HubItemDetail.access.keys). Absent = the session's own /me/access. The server still decides every request. */
+  can?: (key: string) => boolean
+  /** What the "Detalhes" area of the Contexto tab shows. Absent = the member's ContextPane (or, inside an instance entered as a Hub agent, its delegated card). */
+  renderDetails?: () => React.ReactNode
+  /** The "Detalhes" area starts open (the Hub's item keeps its useful sections one glance away). */
+  detailsOpen?: boolean
+}
+export default function CopilotPanel({ conversationId, onOpenConversation, onSentToQueue, draftKey, onSizeChange, inDrawer = false, target: targetProp, can: canProp, renderDetails, detailsOpen = false }: Props) {
+  // a stable object: the effects below depend on WHICH company and Hub, never on the identity of the prop
+  const target = useMemo(() => (targetProp ? { tenantId: targetProp.tenantId, hubId: targetProp.hubId } : undefined), [targetProp?.tenantId, targetProp?.hubId]) // eslint-disable-line react-hooks/exhaustive-deps
+  const tenantId = target?.tenantId ?? getTenantId()
+  // the Hub this panel acts through (the target's, or the one the whole tab is acting for): part of every cache key and of the context identity
+  const ctxHub = target?.hubId ?? getActingHub()
+  const delegatedMode = !!ctxHub
+  const scope: string[] = ctxHub ? [ctxHub] : []
+  const access = useAccess(!canProp)
+  const can = canProp ?? access.can
+  const canTickets = can('ticket.read') || can('ticket.create')
   const [storedSize, setSize] = useState<Size>(() => (localStorage.getItem(SIZE_KEY) as Size) || 'normal')
   // inside the drawer (narrow screens) the size controls make no sense and would sit under the drawer's own close button
   const size: Size = inDrawer ? 'normal' : storedSize
   const [tab, setTab] = useState<Tab>('Contexto')
-  const [details, setDetails] = useState(false)
+  const [details, setDetails] = useState(detailsOpen)
   const [ticketFilter, setTicketFilter] = useState<'all' | 'active' | 'history'>('all')
   const [ticketSearch, setTicketSearch] = useState('')
   const [ticketPage, setTicketPage] = useState(1)
@@ -81,29 +108,31 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
   const currentContext = useRef('')
   const requestVersion = useRef(0)
   const scrollRef = useRef<HTMLDivElement>(null)
-  const contextKey = `${tenantId}:${conversationId}`
   const setPanelSize = (next: Size) => { setSize(next); localStorage.setItem(SIZE_KEY, next); onSizeChange?.(next) }
 
+  // The identity of what is on screen: Hub (when delegated), company of the instance, conversation, company of the attendance. Every answer that arrives for another identity is discarded.
+  const contextKey = `${ctxHub}:${tenantId}:${conversationId}`
   const conversation = useQuery({
-    queryKey: ['copilot-conversation', tenantId, conversationId],
-    queryFn: async () => (await axios.get(`${API_BASE}/tenants/${tenantId}/inbox/conversations/${conversationId}`, { headers: authHeaders() })).data as { contact_name?: string; group_name?: string; conversation_kind?: string; group_account_name?: string; assigned_to_name?: string; status?: string; contact_id?: string; crm_contact_id?: string },
-    enabled: !!tenantId && !!conversationId,
+    queryKey: ['copilot-conversation', tenantId, conversationId, ...scope],
+    queryFn: async () => (await axios.get(`${tenantBase(target)}/inbox/conversations/${conversationId}`, { headers: scopedHeaders(target) })).data as { contact_name?: string; group_name?: string; conversation_kind?: string; group_account_name?: string; assigned_to_name?: string; status?: string; contact_id?: string; crm_contact_id?: string },
+    enabled: !!tenantId && !!conversationId && (!target || can('conversation.read')),
   })
-  const service = useQuery({ queryKey: serviceSessionKey(conversationId), queryFn: () => serviceAPI.ofConversation(conversationId), enabled: !!tenantId && !!conversationId, retry: false })
-  const companyContext = useQuery({ queryKey: ['copilot-contact-company-context', tenantId, conversation.data?.contact_id], queryFn: () => serviceAPI.contactContext(conversation.data!.contact_id!), enabled: !!conversation.data?.contact_id, retry: false })
-  const context = useQuery({ queryKey: ['inbox-context-view', tenantId, conversationId], queryFn: () => contextViewAPI.get(conversationId), enabled: !!tenantId && !!conversationId, retry: false })
-  const topics = useQuery({ queryKey: ['copilot-topics', tenantId, conversationId], queryFn: () => topicsAPI.listForConversation(conversationId), enabled: !!tenantId && !!conversationId, retry: false })
+  const service = useQuery({ queryKey: serviceSessionKey(conversationId, target, !target && delegatedMode), queryFn: () => serviceAPI.ofConversation(conversationId, target), enabled: !!tenantId && !!conversationId && (!target || can('service.read')), retry: false })
+  const companyContext = useQuery({ queryKey: ['copilot-contact-company-context', tenantId, conversation.data?.contact_id, ...scope], queryFn: () => serviceAPI.contactContext(conversation.data!.contact_id!, target), enabled: !!conversation.data?.contact_id && (!target || can('service.read')), retry: false })
+  const context = useQuery({ queryKey: ['inbox-context-view', tenantId, conversationId, ...scope], queryFn: () => contextViewAPI.get(conversationId, target), enabled: !!tenantId && !!conversationId && (!target || can('conversation.read')), retry: false })
+  // topics are the member's own routes (not delegable): a Hub context never asks for them
+  const topics = useQuery({ queryKey: ['copilot-topics', tenantId, conversationId, ...scope], queryFn: () => topicsAPI.listForConversation(conversationId), enabled: !!tenantId && !!conversationId && !delegatedMode, retry: false })
   const companyId = service.data?.customer_id || undefined
   const tickets = useQuery({
-    queryKey: ['crm-company-tickets', tenantId, conversationId, companyId, ticketFilter, ticketPage, ticketSearch],
-    queryFn: () => crmTicketsAPI.list(conversationId, { company_id: companyId, scope: ticketFilter, page: ticketPage, page_size: 20, q: ticketSearch.trim() || undefined }),
-    enabled: !!tenantId && !!conversationId && can('ticket.read'), retry: false,
+    queryKey: ['crm-company-tickets', tenantId, conversationId, companyId, ticketFilter, ticketPage, ticketSearch, ...scope],
+    queryFn: () => crmTicketsAPI.list(conversationId, { company_id: companyId, scope: ticketFilter, page: ticketPage, page_size: 20, q: ticketSearch.trim() || undefined }, target),
+    enabled: !!tenantId && !!conversationId && canTickets, retry: false,
   })
 
-  // A session belongs to the active conversation/company. Incrementing the generation makes every late result inert.
+  // A session belongs to the active Hub/instance/conversation/company. Incrementing the generation makes every late result inert (a late answer never shows in another attendance).
   useEffect(() => {
     const generation = ++requestVersion.current
-    const key = `${tenantId}:${conversationId}:${companyId || ''}`
+    const key = `${contextKey}:${companyId || ''}`
     currentContext.current = key
     setSession(null); setMessages([]); setProposals([]); setCopilotState('loading')
     setTicket(null); setTicketDetail(null)
@@ -111,20 +140,26 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
     if (!tenantId || !conversationId) return () => { requestVersion.current++ }
     void (async () => {
       try {
-        const status = await copilotAPI.status(conversationId)
+        const status = await copilotAPI.status(conversationId, target)
         if (generation !== requestVersion.current || currentContext.current !== key) return
         if (status.state !== 'ok') { setCopilotState(status.state); return }
-        const data = await copilotAPI.session(conversationId, companyId)
+        const data = await copilotAPI.session(conversationId, companyId, target)
         if (generation !== requestVersion.current || currentContext.current !== key) return
         if ((data.company_id || '') !== (companyId || '')) { setCopilotState('unavailable'); return }
         setSession(data); setMessages(data.messages ?? []); setProposals(data.proposals ?? []); setCopilotState('ok')
       } catch (err: any) {
         if (generation !== requestVersion.current) return
-        setCopilotState(err?.status === 403 ? 'not_permitted' : err?.code === 'disabled' ? 'disabled' : err?.code === 'no_budget' ? 'no_budget' : 'unavailable')
+        setCopilotState(copilotFailureState(err, delegatedMode))
       }
     })()
     return () => { requestVersion.current++ }
-  }, [tenantId, conversationId, companyId])
+  }, [tenantId, ctxHub, conversationId, companyId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Another attendance (or company/operation) starts clean: what was typed for the previous one (question, ticket note, status code, search) is NOT carried over.
+  // The company of the SAME attendance resolving later does not clear what is being typed.
+  useEffect(() => {
+    setQuestion(''); setTicketActionText(''); setTicketStatusText(''); setTicketActionState(''); setFollowupOpen(false); setTicketSearch(''); setTicketPage(1)
+  }, [tenantId, ctxHub, conversationId])
 
   // the conversation scrolls to its newest message; Contexto and Chamados always open at the top
   useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = tab === 'Copiloto' ? scrollRef.current.scrollHeight : 0 }, [messages, proposals, tab])
@@ -145,23 +180,23 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
     const userMessage: CopilotMessage = { id: `local-${crypto.randomUUID()}`, role: 'user', text: text.trim(), created_at: new Date().toISOString(), sources: [], uncertainty: 'none' }
     setMessages((list) => [...list, userMessage]); setQuestion(''); setSending(true); setTab('Copiloto')
     try {
-      const result = await copilotAPI.send(conversationId, { session_id: session?.session_id, text: text.trim(), company_id: companyId, client_request_id: crypto.randomUUID() })
+      const result = await copilotAPI.send(conversationId, { session_id: session?.session_id, text: text.trim(), company_id: companyId, client_request_id: crypto.randomUUID() }, target)
       if (generation !== requestVersion.current || key !== currentContext.current) return
       setMessages((list) => [...list, result.message]); setProposals((list) => [...list, ...(result.proposals ?? [])])
     } catch (err: any) {
       if (generation !== requestVersion.current || key !== currentContext.current) return
       if (err?.status === 429 || err?.status === 409) { setMessages((list) => [...list, { id: `local-${crypto.randomUUID()}`, role: 'assistant', text: err.status === 429 ? 'Aguarde a resposta anterior terminar antes de enviar outra pergunta.' : 'O contexto mudou (outra empresa ou sessão). Atualize o painel e pergunte de novo.', created_at: new Date().toISOString(), sources: [], uncertainty: 'none' }]); return }
-      const state = err?.status === 503 ? err?.code === 'no_budget' ? 'no_budget' : err?.code === 'disabled' ? 'disabled' : 'unavailable' : err?.status === 403 ? 'not_permitted' : 'unavailable'
-      setCopilotState(state)
+      setCopilotState(copilotFailureState(err, delegatedMode))
     } finally { if (generation === requestVersion.current) setSending(false) }
   }
 
   async function openTicket(item: CrmTicketSummary) {
+    const key = currentContext.current
     setTicket(item); setTicketDetail(null); setTicketActionState('')
     try {
-      const data = await crmTicketsAPI.detail(conversationId, item.external_id, companyId)
-      if (currentContext.current === `${tenantId}:${conversationId}:${companyId || ''}`) setTicketDetail(data)
-    } catch (err: any) { setTicketActionState(crmError(err)) }
+      const data = await crmTicketsAPI.detail(conversationId, item.external_id, companyId, target)
+      if (currentContext.current === key) setTicketDetail(data)
+    } catch (err: any) { if (currentContext.current === key) setTicketActionState(crmError(err)) }
   }
   function crmError(err: any) {
     if (err?.status === 403) return 'Sem autorização para esta ação.'
@@ -171,28 +206,39 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
   }
   async function ticketAction(kind: 'note' | 'status') {
     if (!ticket) return
+    const key = currentContext.current // an answer for another attendance/company/operation is dropped
+    const stale = () => key !== currentContext.current
     setTicketActionState('Salvando…')
     try {
       const requestId = crypto.randomUUID()
       if (kind === 'note') {
         if (!ticketActionText.trim()) return
-        const result = await addConversationTicketNote({ conversationId, content: ticketActionText.trim(), isPrivate: true, idempotencyKey: requestId })
+        const result = await addConversationTicketNote({ conversationId, content: ticketActionText.trim(), isPrivate: true, idempotencyKey: requestId, target })
+        if (stale()) return
         if (result.kind !== 'ok') { setTicketActionState(result.kind === 'uncertain' ? 'Resultado incerto. Confira o histórico no CRM antes de tentar novamente.' : result.kind === 'forbidden' ? 'Sem autorização para adicionar nota.' : 'Não foi possível registrar a nota.'); return }
         setTicketActionText('')
       } else {
         if (!ticketStatusText.trim()) return
-        const result = await updateConversationTicketStatus({ conversationId, targetStatus: ticketStatusText.trim(), idempotencyKey: requestId })
+        const result = await updateConversationTicketStatus({ conversationId, targetStatus: ticketStatusText.trim(), idempotencyKey: requestId, target })
+        if (stale()) return
         if (result.kind !== 'ok') { setTicketActionState(result.kind === 'network_error' || result.kind === 'reconciliation_required' ? 'Resultado incerto. Confira o chamado no CRM antes de tentar novamente.' : result.kind === 'forbidden' ? 'Sem autorização para alterar o status.' : 'Não foi possível alterar o status.'); return }
         setTicketStatusText('')
       }
-      setTicketActionState('Alteração registrada.'); setTicketDetail(await crmTicketsAPI.detail(conversationId, ticket.external_id, companyId))
-    } catch (err: any) { setTicketActionState(crmError(err)) }
+      setTicketActionState('Alteração registrada.'); const fresh = await crmTicketsAPI.detail(conversationId, ticket.external_id, companyId, target)
+      if (!stale()) setTicketDetail(fresh)
+    } catch (err: any) { if (!stale()) setTicketActionState(crmError(err)) }
   }
   async function linkTicket() {
     if (!ticket) return
     if (!window.confirm(`Vincular o chamado #${ticket.number} a este atendimento?`)) return
-    try { await crmTicketsAPI.link(conversationId, ticket.external_id, crypto.randomUUID()); setTicketActionState('Chamado vinculado.'); setTicketDetail(await crmTicketsAPI.detail(conversationId, ticket.external_id, companyId)) }
-    catch (err) { setTicketActionState(crmError(err)) }
+    const key = currentContext.current
+    try {
+      await crmTicketsAPI.link(conversationId, ticket.external_id, crypto.randomUUID(), target)
+      if (key !== currentContext.current) return
+      setTicketActionState('Chamado vinculado.')
+      const fresh = await crmTicketsAPI.detail(conversationId, ticket.external_id, companyId, target)
+      if (key === currentContext.current) setTicketDetail(fresh)
+    } catch (err) { if (key === currentContext.current) setTicketActionState(crmError(err)) }
   }
   function useProposalDraft(proposal: CopilotProposal) {
     if (proposal.kind !== 'reply_draft') return
@@ -205,22 +251,29 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
     setConfirmReplace(false); setDraftProposal(null)
   }
   async function proposalAction(proposal: CopilotProposal, action: 'edit' | 'confirm' | 'cancel') {
+    const generation = requestVersion.current
+    const key = currentContext.current
+    const stale = () => generation !== requestVersion.current || key !== currentContext.current // another attendance/company/operation is on screen now
     setBusyProposal(proposal.id)
     try {
       let updated: CopilotProposal
       if (action === 'edit') {
         const raw = window.prompt('Edite o payload JSON da proposta. A confirmação usará o hash recalculado.', JSON.stringify(proposal.payload, null, 2))
         if (raw === null) return
-        updated = await copilotAPI.edit(conversationId, proposal.id, JSON.parse(raw), companyId)
-      } else if (action === 'cancel') { await copilotAPI.cancel(conversationId, proposal.id, companyId); updated = { ...proposal, state: 'cancelled' } }
+        updated = await copilotAPI.edit(conversationId, proposal.id, JSON.parse(raw), companyId, target)
+      } else if (action === 'cancel') { await copilotAPI.cancel(conversationId, proposal.id, companyId, target); updated = { ...proposal, state: 'cancelled' } }
       else {
         if (!window.confirm(`Confirmar “${proposal.summary}” para ${companyName}?\n\n${proposalBody(proposal).map(([k, v]) => `${k}: ${v}`).join('\n\n')}`)) return
-        updated = await copilotAPI.confirm(conversationId, proposal.id, proposal.payload_hash, crypto.randomUUID(), companyId)
+        updated = await copilotAPI.confirm(conversationId, proposal.id, proposal.payload_hash, crypto.randomUUID(), companyId, target)
       }
+      if (stale()) return
       setProposals((list) => list.map((item) => item.id === updated.id ? updated : item))
-    } catch (err: any) { setTicketActionState(err?.code === 'not_enabled' ? 'A execução desta ação ainda não está habilitada. Nada foi enviado.' : err?.status === 409 ? 'A proposta mudou ou expirou. Revise o conteúdo antes de confirmar.' : err instanceof SyntaxError ? 'JSON inválido. Nada foi alterado.' : crmError(err)) }
-    finally { setBusyProposal(null) }
+    } catch (err: any) { if (stale()) return; setTicketActionState(err?.code === 'not_enabled' ? 'A execução desta ação ainda não está habilitada. Nada foi enviado.' : err?.status === 409 ? 'A proposta mudou ou expirou. Revise o conteúdo antes de confirmar.' : err instanceof SyntaxError ? 'JSON inválido. Nada foi alterado.' : crmError(err)) }
+    finally { if (!stale()) setBusyProposal(null) }
   }
+
+  // The "Detalhes" area: the caller's own (the Hub's item keeps its sections), else the member's pane, else — inside an instance entered as a Hub agent — the delegated card
+  const detailsContent = renderDetails ? renderDetails() : target ? null : delegatedMode ? <DelegatedContextPane conversationId={conversationId} /> : <ContextPane conversationId={conversationId} onOpenConversation={onOpenConversation} onSentToQueue={onSentToQueue} />
 
   if (size === 'collapsed') return <aside className="flex h-full min-h-0 flex-col items-center border-l border-border-subtle bg-surface px-1 py-2" aria-label="OMNIRA Copilot recolhido">
     <button type="button" aria-label="Expandir OMNIRA Copilot" onClick={() => setPanelSize('normal')} className="rounded-control p-2 text-accent-primary hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent-primary"><Icon name="sparkles" size={18} /></button>
@@ -250,7 +303,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
           <p className="mt-1 truncate text-xs text-text-secondary">{companyName}{conversation.data?.group_account_name ? ` · ${conversation.data.group_account_name}` : ''}</p>
           <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-tertiary"><span>Operação: operação atual</span><span>CRM: {conversation.data?.crm_contact_id ? 'vínculo existente' : 'sem vínculo'}</span></div>
         </section>
-        <ServiceSessionPanel conversationId={conversationId} can={can} group={conversation.data?.conversation_kind === 'group'} groupCompanyName={conversation.data?.group_account_name} conversationClosed={conversation.data?.status === 'closed'} />
+        <ServiceSessionPanel conversationId={conversationId} can={can} hub={target} delegated={!target && delegatedMode} group={conversation.data?.conversation_kind === 'group'} groupCompanyName={conversation.data?.group_account_name} conversationClosed={conversation.data?.status === 'closed'} />
         <section aria-label="Resumo operacional"><div className="flex items-center justify-between"><h3 className="text-xs font-semibold text-text-primary">Resumo operacional</h3>{context.data?.stale && <span className="text-[10px] text-status-warning">Desatualizado</span>}</div>
           {context.isLoading ? <p className="mt-1 text-xs text-text-tertiary">Carregando contexto…</p> : context.data?.summary ? <p className="mt-1 text-xs leading-5 text-text-secondary">{context.data.summary}</p> : <p className="mt-1 text-xs leading-5 text-text-secondary">Sem resumo de IA. Use os dados operacionais disponíveis e confirme informações com o contato.</p>}
           {summaryFacts.length > 0 && <ul className="mt-2 space-y-1.5">{summaryFacts.slice(0, 5).map((fact) => <li key={fact.id} className="flex gap-2 text-xs"><span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] text-text-secondary bg-surface-muted">{truthLabel(fact.truth_level)}</span><span className="min-w-0 text-text-secondary">{fact.text}</span></li>)}</ul>}</section>
@@ -266,7 +319,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
           {can('attendance.history') && <button type="button" onClick={() => setDetails(true)} className="rounded-control border border-border-subtle px-2 py-1 text-[11px] text-text-secondary hover:bg-surface-hover">Consultar histórico</button>}
         </section>
         <button type="button" aria-expanded={details} onClick={() => setDetails(!details)} className="flex w-full items-center justify-between border-t border-border-subtle pt-2 text-xs font-medium text-text-secondary hover:text-text-primary">Detalhes <Icon name="chevron-down" size={14} /></button>
-        {details && <div className="-mx-3 h-[560px] min-h-[400px] overflow-hidden border-t border-border-subtle"><ContextPane conversationId={conversationId} onOpenConversation={onOpenConversation} onSentToQueue={onSentToQueue} /></div>}
+        {details && <div className="-mx-3 h-[560px] min-h-[400px] overflow-hidden border-t border-border-subtle">{detailsContent}</div>}
       </div>}
 
       {tab === 'Chamados' && <div className="space-y-3 p-3">
@@ -287,7 +340,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
         </div> : <>
           <div className="flex gap-1" aria-label="Filtro de chamados">{([['all', 'Todos'], ['active', 'Ativos'], ['history', 'Resolvidos']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={ticketFilter === value} onClick={() => { setTicketFilter(value); setTicketPage(1) }} className={clsx('rounded-control px-2 py-1 text-[11px]', ticketFilter === value ? 'bg-accent-primary text-white' : 'bg-surface-muted text-text-secondary')}>{label}</button>)}</div>
           <label className="sr-only" htmlFor="crm-ticket-search">Buscar chamados nesta página</label><input id="crm-ticket-search" value={ticketSearch} onChange={(e) => { setTicketSearch(e.target.value); setTicketPage(1) }} placeholder="Buscar por número ou título" className="w-full rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary" />
-          {!can('ticket.read') ? <p className="rounded-control bg-surface-muted p-3 text-xs text-text-secondary">Sem autorização para consultar chamados.</p> : tickets.isLoading ? <p role="status" className="text-xs text-text-secondary">Carregando chamados…</p> : tickets.isError ? <p role="alert" className="rounded-control bg-status-warning-soft p-3 text-xs text-text-secondary">{stateLabel[(tickets.error as any)?.code] || ((tickets.error as any)?.status === 403 ? 'Sem autorização para consultar o CRM.' : (tickets.error as any)?.status === 401 ? 'Credencial inválida.' : 'CRM indisponível. A conversa e o contexto continuam disponíveis.')}</p> : tickets.data?.state !== 'ok' ? <p role="status" className="rounded-control bg-status-warning-soft p-3 text-xs text-text-secondary">{stateLabel[tickets.data?.state || ''] || 'CRM indisponível.'}</p> : <>
+          {!canTickets ? <p className="rounded-control bg-surface-muted p-3 text-xs text-text-secondary">Sem autorização para consultar chamados.</p> : tickets.isLoading ? <p role="status" className="text-xs text-text-secondary">Carregando chamados…</p> : tickets.isError ? <p role="alert" className="rounded-control bg-status-warning-soft p-3 text-xs text-text-secondary">{stateLabel[(tickets.error as any)?.code] || ((tickets.error as any)?.status === 403 ? 'Sem autorização para consultar o CRM.' : (tickets.error as any)?.status === 401 ? 'Credencial inválida.' : 'CRM indisponível. A conversa e o contexto continuam disponíveis.')}</p> : tickets.data?.state !== 'ok' ? <p role="status" className="rounded-control bg-status-warning-soft p-3 text-xs text-text-secondary">{stateLabel[tickets.data?.state || ''] || 'CRM indisponível.'}</p> : <>
             {tickets.data.stale && <p role="status" className="rounded-control bg-status-warning-soft px-2 py-1.5 text-[11px] text-text-secondary">Dados desatualizados · consulta de {tickets.data.fetched_at ? new Date(tickets.data.fetched_at).toLocaleString('pt-BR') : 'horário não informado'}.</p>}
             <p className="text-[10px] text-text-tertiary">Busca por número/título dentro da página consultada pelo CRM.</p>
             {tickets.data.items.length === 0 ? <p className="rounded-control bg-surface-muted p-3 text-xs text-text-secondary">Nenhum chamado nesta página.</p> : <ul className="divide-y divide-border-subtle">{tickets.data.items.map((item) => <li key={item.external_id}><button type="button" onClick={() => void openTicket(item)} className="w-full py-2 text-left hover:bg-surface-hover"><div className="flex items-center justify-between gap-2"><span className="truncate text-xs font-medium text-text-primary">#{item.number} · {item.title}</span><span className="shrink-0 text-[10px] text-text-secondary">{item.status_label}</span></div><div className="mt-1 flex justify-between gap-2 text-[10px] text-text-tertiary"><span className="truncate">{item.assignee || 'Sem responsável'}</span><span>{item.linked ? 'Vinculado' : item.active ? 'Ativo da empresa' : 'Histórico'}</span></div></button></li>)}</ul>}
@@ -313,7 +366,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
       <label className="mb-1 block text-[10px] font-medium text-text-secondary" htmlFor="copilot-question">Assistência privada ao agente</label>
       <div className="flex items-end gap-2"><textarea id="copilot-question" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Pergunte sobre este cliente, atendimento ou chamado..." rows={2} className="min-h-10 min-w-0 flex-1 resize-y rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary" /><button type="submit" disabled={!question.trim() || sending || copilotState !== 'ok'} aria-label="Enviar pergunta ao Copiloto" className="rounded-control bg-accent-primary p-2 text-white disabled:opacity-40"><Icon name="arrow-up" size={16} /></button></div>
     </form>
-    {ticket && <TicketFollowupDialog open={followupOpen} onClose={() => setFollowupOpen(false)} conversationId={conversationId} customerName={ticketDetail?.ticket.company.name} />}
+    {ticket && <TicketFollowupDialog open={followupOpen} onClose={() => setFollowupOpen(false)} conversationId={conversationId} target={target} customerName={ticketDetail?.ticket.company.name} />}
     <UnsavedChangesGuard dirty={contextDirty} />
   </aside>
 }
