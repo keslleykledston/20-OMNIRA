@@ -640,6 +640,10 @@ test('CJ23 revogação com a aba aberta e troca de atendimento em voo: leitura e
       return refused ? 'refused' : 'open';
     }, (v) => v !== 'open', 60_000);
     expect((await geminiRequests()).length, 'still no model call after the tab tried').toBe(0);
+    // the SERVER refuses at once (above); the open tab notices at its next admission look (refetchInterval 15 s) and drops the panel and what it loaded. Evidence of the FINAL state:
+    await expect(hub.page.getByTestId('copilot-panel'), 'the open tab drops the Copilot panel after the revocation').toHaveCount(0, { timeout: 40_000 });
+    await expect(hub.page.getByRole('button', { name: 'Confirmar' }), 'no confirm button of a lost grant stays on screen').toHaveCount(0);
+    await expect(hub.page.getByText(/CJ23: nota que não pode mais ser confirmada/)).toHaveCount(0);
     await shot(hub.page, 'cj23-revogacao-aba-aberta');
     // a fresh look at the unified list: the operation's conversation is no longer there
     await hub.page.goto('/inbox?visao=todas');
