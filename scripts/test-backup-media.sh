@@ -147,6 +147,21 @@ check "the source is never touched" "$(find "$SRC7" -type f | wc -l)" "3"
 : > "$WORK/held7-empty.txt"
 out=$(run7 HELD_PATHS_FILE="$WORK/held7-empty.txt"); check "released: run exits 0" "$?" "0"
 check "released: the ancient file leaves the external copy" "$([ -e "$EXT7/Backup/omnira_media/tenantA/held-ancient" ] && echo yes || echo no)" "no"
+# 7d. a hold is created WHILE the copy runs (after the first read of the list): the list is read again right before the prune, so that file survives (Codex review, CP.09).
+mkfile "$SRC7/tenantA/late-hold" "200 days ago"
+REAL_RSYNC=$(command -v rsync); mkdir -p "$WORK/fakebin"
+cat > "$WORK/fakebin/rsync" <<EOT
+#!/bin/bash
+"$REAL_RSYNC" "\$@"; rc=\$?
+printf 'tenantA/late-hold\n' >> "$WORK/held7-late.txt"
+exit \$rc
+EOT
+chmod +x "$WORK/fakebin/rsync"
+: > "$WORK/held7-late.txt"
+out=$(PATH="$WORK/fakebin:$PATH" run7 HELD_PATHS_FILE="$WORK/held7-late.txt"); check "late hold: run exits 0" "$?" "0"
+contains "late hold: the first read saw an empty list" "$out" "0 file(s) protected from the prune"
+check "late hold: the file whose hold appeared during the copy survives in the external copy" "$([ -e "$EXT7/Backup/omnira_media/tenantA/late-hold" ] && echo yes || echo no)" "yes"
+
 
 echo
 echo "passed: $pass  failed: $fail"

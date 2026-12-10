@@ -57,14 +57,20 @@ log "== media backup start: $count file(s) in $MEDIA_SRC"
 # Paths relative to the media area (<tenant>/<media id>), as the file store names them. HELD_KNOWN=0 means "could not be asked": nothing is pruned then.
 HELD_LIST="$STATE_DIR/.held-paths"
 HELD_KNOWN=0
-if [ -n "$HELD_PATHS_FILE" ]; then
-  if [ -r "$HELD_PATHS_FILE" ] && cp "$HELD_PATHS_FILE" "$HELD_LIST.tmp" 2>/dev/null; then mv "$HELD_LIST.tmp" "$HELD_LIST"; HELD_KNOWN=1; fi
-elif docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$PG_CONTAINER"; then
-  if docker exec -i "$PG_CONTAINER" psql -U "$PG_OWNER" -d "$DB_NAME" -v ON_ERROR_STOP=1 -tA < "$(dirname "$0")/sql/held-media-paths.sql" > "$HELD_LIST.tmp" 2>/dev/null; then
-    mv "$HELD_LIST.tmp" "$HELD_LIST"; HELD_KNOWN=1
+# load_held: (re)reads the hold list into $HELD_LIST; returns 0 when it could be asked. It runs again RIGHT BEFORE each prune (a hold created while the copy/upload ran
+# must protect its file: the window shrinks from the whole run - minutes to hours of rsync/upload - to the milliseconds between this read and the removal).
+load_held() {
+  if [ -n "$HELD_PATHS_FILE" ]; then
+    [ -r "$HELD_PATHS_FILE" ] && cp "$HELD_PATHS_FILE" "$HELD_LIST.tmp" 2>/dev/null && mv "$HELD_LIST.tmp" "$HELD_LIST" && return 0
+  elif docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$PG_CONTAINER"; then
+    if docker exec -i "$PG_CONTAINER" psql -U "$PG_OWNER" -d "$DB_NAME" -v ON_ERROR_STOP=1 -tA < "$(dirname "$0")/sql/held-media-paths.sql" > "$HELD_LIST.tmp" 2>/dev/null; then
+      mv "$HELD_LIST.tmp" "$HELD_LIST"; return 0
+    fi
   fi
-fi
-rm -f "$HELD_LIST.tmp"
+  rm -f "$HELD_LIST.tmp"
+  return 1
+}
+if load_held; then HELD_KNOWN=1; fi
 if [ "$HELD_KNOWN" = 1 ]; then
   log "== legal hold list: $(grep -c . "$HELD_LIST" || true) file(s) protected from the prune"
 else
@@ -96,6 +102,9 @@ else
 fi
 
 # Retention on the external copy: only inside the media directory, only under the mount point, never a file under legal hold, never without the hold list.
+if [ "$external_ok" = 1 ] && [ "$HELD_KNOWN" = 1 ] && ! load_held; then
+  HELD_KNOWN=0; log "== media external prune SKIPPED: the legal hold list could not be refreshed before the prune" >&2
+fi
 if [ "$external_ok" = 1 ] && [ "$HELD_KNOWN" = 1 ]; then
   case "$EXTERNAL_MEDIA_DIR" in
     "$EXTERNAL_MOUNT"/*omnira_media*)
@@ -124,8 +133,9 @@ else
   elif ! _cloud_rc cryptcheck "$MEDIA_SRC" "$dest" --one-way --max-age "${VERIFY_RECENT_DAYS}d" >/dev/null 2>&1; then
     log "== media cloud copy FAILED: checksum verification of the recent files did not pass" >&2
   else
+    if [ "$HELD_KNOWN" = 1 ] && ! load_held; then HELD_KNOWN=0; fi # fresh read right before the cloud prune (the upload may have taken long)
     if [ "$HELD_KNOWN" != 1 ]; then
-      log "== media cloud prune SKIPPED: the legal hold list is unavailable" >&2
+      log "== media cloud prune SKIPPED: the legal hold list is unavailable or could not be refreshed" >&2
     elif ! _cloud_rc delete "$dest" --min-age "${RETENTION_DAYS}d" --exclude-from "$HELD_LIST" >/dev/null 2>&1; then
       log "== media cloud copy OK (verified) but retention cleanup failed - will retry next run" >&2
     fi
