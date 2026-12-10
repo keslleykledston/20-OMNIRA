@@ -191,9 +191,9 @@ del_external() { # $1 = file with the paths to remove; the lock is verified with
   while IFS= read -r rel; do [ -e "${EXTERNAL_MEDIA_DIR:?}/${rel:?}" ] && return 1; done < "$1"
   return 0
 }
-del_cloud() { # in chunks of 20 files, the lock verified with the server before each chunk
+del_cloud() { # ONE file per rclone call, the lock verified with the server right before each (Codex: a batch would outlive the check). RESIDUAL LIMIT (documented, not eliminated): between the server answer and the unlink/rclone call, milliseconds, a backend death plus a hold commit would still lose that single file
   local chunk rc=0 dir; dir=$(mktemp -d "$STATE_DIR/.chunks.XXXXXX") || return 1
-  split -l 20 "$1" "$dir/c."
+  split -l 1 -a 6 "$1" "$dir/c."
   for chunk in "$dir"/c.*; do
     [ -e "$chunk" ] || continue
     if ! lock_verify; then log "== media cloud prune ABORTED: the retention lock session was lost; nothing more is deleted" >&2; rc=1; break; fi
