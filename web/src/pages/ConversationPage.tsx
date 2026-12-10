@@ -333,7 +333,7 @@ export function ConversationPage({ conversationId }: ConversationPageProps) {
           background: none;
           cursor: pointer;
           font-weight: 500;
-          color: #007AFF;
+          color: var(--color-accent-primary);
           flex-shrink: 0;
         }
         .header-info {
@@ -387,7 +387,7 @@ export function ConversationPage({ conversationId }: ConversationPageProps) {
         }
         .message-outbound {
           align-self: flex-end;
-          background: #007AFF;
+          background: var(--color-accent-primary);
           color: white;
         }
         .message-body {
@@ -439,7 +439,7 @@ export function ConversationPage({ conversationId }: ConversationPageProps) {
         }
         .send-button {
           padding: 10px 20px;
-          background: #007AFF;
+          background: var(--color-accent-primary);
           color: white;
           border: none;
           border-radius: 6px;
@@ -447,7 +447,7 @@ export function ConversationPage({ conversationId }: ConversationPageProps) {
           font-weight: 600;
         }
         .send-button:hover {
-          background: #0051d5;
+          background: var(--color-accent-primary-hover);
         }
         .loading {
           padding: 20px;

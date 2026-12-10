@@ -3,28 +3,30 @@
 
 :root {
   /* Color — Surfaces */
-  --color-canvas: #F6F8FB;
+  --color-canvas: #F4F7F7;
   --color-surface: #FFFFFF;
-  --color-surface-muted: #F9FAFB;
-  --color-surface-tertiary: #F2F4F7;
+  --color-surface-muted: #F7F9F9;
+  --color-surface-tertiary: #F0F4F4;
   --color-surface-overlay: rgba(0, 0, 0, 0.5);
 
   /* Color — Text */
-  --color-text-primary: #101828;
-  --color-text-secondary: #667085;
-  --color-text-tertiary: #98A2B3;
+  --color-text-primary: #23343D;
+  --color-text-secondary: #60747D;
+  /* Also used for tertiary text: 4.6:1 or better on surface, canvas and muted surface. */
+  --color-text-tertiary: #60747D;
   --color-text-on-primary: #FFFFFF;
   --color-text-on-danger: #FFFFFF;
 
   /* Color — Borders */
-  --color-border-subtle: #E5EAF0;
-  --color-border-light: #D0D5DD;
-  --color-border-strong: #B5BAC1;
+  --color-border-subtle: #DCE5E5;
+  --color-border-light: #A3B4B5;
+  --color-border-strong: #82999A;
 
   /* Color — Accents */
-  --color-accent-primary: #1683FF;
-  --color-accent-primary-soft: #F0F4FF;
-  --color-accent-primary-hover: #0D5FD7;
+  --color-graphite: #20383E;
+  --color-accent-primary: #167E7A;
+  --color-accent-primary-soft: #E0F1EF;
+  --color-accent-primary-hover: #106661;
   --color-accent-secondary: #2E90FA;
 
   /* Tenant context (a small, consistent identity layer; never recolours the app and never the only signal) */
@@ -33,23 +35,27 @@
 
   /* Color — Status (base / soft fill / border / hover) */
   --color-status-success: #12B76A;
+  --color-status-success-text: #067647;
   --color-status-success-soft: #ECFDF5;
   --color-status-success-border: #A6F4C5;
   --color-status-success-hover: #0E9455;
   --color-status-warning: #F79009;
+  --color-status-warning-text: #B54708;
   --color-status-warning-soft: #FFFAEB;
   --color-status-warning-border: #FEDF89;
   --color-status-warning-strong: #B54708;
   --color-status-danger: #F04438;
+  --color-status-danger-text: #B42318;
   --color-status-danger-soft: #FEE4E2;
   --color-status-danger-border: #FECDCA;
   --color-status-danger-hover: #C4332A;
   --color-status-info: #2E90FA;
+  --color-status-info-text: #175CD3;
   --color-status-info-soft: #EFF8FF;
   --color-status-info-border: #B2DDFF;
 
   /* Interaction surfaces */
-  --color-surface-hover: #F2F4F7;
+  --color-surface-hover: #EDF2F2;
 
   /* Categorical chart hue — for a series that needs to stay distinguishable
      from the status colours (e.g. a 4th donut slice next to two blues) */

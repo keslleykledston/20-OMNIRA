@@ -143,7 +143,7 @@ export function InboxPage() {
           width: 48px;
           height: 48px;
           border-radius: 50%;
-          background: #007AFF;
+          background: var(--color-accent-primary);
           color: white;
           display: flex;
           align-items: center;
@@ -189,7 +189,7 @@ export function InboxPage() {
         .assigned-badge {
           margin: 4px 0 0;
           font-size: 11px;
-          background: #007AFF;
+          background: var(--color-accent-primary);
           color: white;
           padding: 2px 6px;
           border-radius: 3px;
@@ -205,7 +205,7 @@ export function InboxPage() {
           width: 100%;
           padding: 12px;
           margin-top: 16px;
-          background: #007AFF;
+          background: var(--color-accent-primary);
           color: white;
           border: none;
           border-radius: 8px;
@@ -213,7 +213,7 @@ export function InboxPage() {
           font-weight: 600;
         }
         .load-more:hover {
-          background: #0051d5;
+          background: var(--color-accent-primary-hover);
         }
       `}</style>
     </div>
