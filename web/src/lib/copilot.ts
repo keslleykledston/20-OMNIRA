@@ -38,8 +38,9 @@ export const copilotAPI = {
   status: (conversationId: string, target?: DelegatedTarget) => call<CopilotStatus>(() => axios.get(`${base(target)}/${conversationId}/copilot/status`, cfg(target))),
   session: (conversationId: string, companyId?: string, target?: DelegatedTarget) => call<CopilotSession>(() => axios.get(`${base(target)}/${conversationId}/copilot/session`, cfg(target, { params: company(companyId) }))),
   clearSession: (conversationId: string, target?: DelegatedTarget) => call<unknown>(() => axios.delete(`${base(target)}/${conversationId}/copilot/session`, cfg(target))),
-  send: (conversationId: string, body: { session_id?: string; text: string; company_id?: string; client_request_id: string; attach_message_ids?: string[]; focus_message_ids?: string[] }, target?: DelegatedTarget) =>
-    call<{ message: CopilotMessage; proposals: CopilotProposal[]; state: 'ok' }>(() => axios.post(`${base(target)}/${conversationId}/copilot/messages`, body, cfg(target))),
+  send: (conversationId: string, body: { session_id?: string; text: string; company_id?: string; client_request_id: string; attach_message_ids?: string[]; focus_message_ids?: string[] }, target?: DelegatedTarget, signal?: AbortSignal) =>
+    // `signal`: aborting it cancels the request, and the server then cancels the question's own calls (model, CRM reads) on ITS side. It says nothing about what the provider does with a call it already received.
+    call<{ message: CopilotMessage; proposals: CopilotProposal[]; state: 'ok' }>(() => axios.post(`${base(target)}/${conversationId}/copilot/messages`, body, cfg(target, signal ? { signal } : {}))),
   edit: (conversationId: string, proposalId: string, payload: Record<string, unknown>, companyId?: string, target?: DelegatedTarget) =>
     call<{ proposal: CopilotProposal }>(() => axios.post(`${base(target)}/${conversationId}/copilot/proposals/${proposalId}/edit`, { payload }, cfg(target, { params: company(companyId) }))).then((r) => r.proposal),
   confirm: (conversationId: string, proposalId: string, payloadHash: string, clientRequestId: string, companyId?: string, target?: DelegatedTarget) =>

@@ -30,12 +30,14 @@ Confirmado por leitura: `Handler.prep` (copilot/adapters/http.go) re-checa permi
 - Recheck com falha -> `access` + fechamento: ~100 ms. Vínculo removido -> `access` + fechamento: ~260 ms.
 - A meta "<= 1 s com canal saudável" vale para o **servidor** até o frame. O fechamento visível no navegador soma o refetch da admissão (`hub-copilot-admission`, uma ida e volta) e não foi medido nesta etapa.
 
-## Chamadas externas em voo (avaliação, NÃO implementado)
+## Chamadas externas em voo: cancelamento da pergunta (autorizado pelo dono)
 
-- Cancelar a pergunta do Copiloto quando o aviso confirma revogação é tecnicamente possível: o `Ask` usa `r.Context()`; cancelar o contexto aborta a chamada HTTP do nosso lado (o ramo `context.Canceled` já existe). Exigiria (a) o handler assinar o aviso do Hub (hoje só o stream usa `AccessSignals`) ou (b) o cliente abortar o `axios.post` (falta parâmetro `signal` em `lib/copilot.ts`). Ambos ficam fora dos arquivos autorizados desta tarefa.
-- **Não afirmamos cancelamento no fornecedor**: abortar a conexão não prova que o Gemini deixou de processar nem de cobrar; o dado já enviado ao provedor não volta (§15.3 (i)).
-- **Escritas no CRM (confirmar proposta) NÃO devem ser canceladas por revogação**: a operação externa pode já ter sido executada; cancelar o contexto deixaria execução sem registro. Reconciliação ("Conferir no CRM") e auditoria permanecem como estão.
-- Defesa que já existe e continua: nada gravado nem devolvido (404) e, no cliente agora, resposta tardia descartada.
+- **Cliente:** `copilotAPI.send(..., signal)` (`lib/copilot.ts`); `CopilotPanel` guarda um `AbortController` da pergunta em voo e o aborta quando `dropCopilotStateOfHub` anuncia mudança de acesso do **mesmo Hub** (outro Hub não aborta). Resposta abortada não mostra erro (a geração já é inerte). Confirmar/editar/cancelar proposta **não** usam esse sinal e nunca são abortados.
+- **Servidor:** o `Ask` já usa `r.Context()`; o aborto do cliente cancela o contexto. Acrescentado em `application/service.go`: depois de `runCalls` e antes de `SaveExchange`, contexto cancelado devolve `context.Canceled` (sem nova rodada do modelo, sem gravar mensagem nem proposta, mesmo se o modelo/ferramenta ignorou o cancelamento). `http.go` registra o cancelamento (sem conteúdo).
+- **Redação obrigatória:** a chamada ao Gemini e as leituras do CRM são **canceladas do nosso lado, sem confirmação do fornecedor** (o fornecedor pode ter recebido e processado/cobrado; dado já enviado não volta). Um `ask` só faz leituras e prepara propostas: não inicia escrita externa.
+- **Escrita externa preservada:** `ConfirmProposal` executa com `context.WithoutCancel` (timeout 2 min) e grava o desfecho (`done/failed/uncertain`) mesmo que o cliente saia; reconciliação ("Conferir no CRM") e auditoria intactas. `executor.go` e serviços de chamados não foram tocados.
+- **Provas:** `application/ask_cancel_test.go` (modelo bloqueado; CRM bloqueado com proposta no mesmo turno; resposta tardia de modelo que ignora o cancelamento; confirmação não cortada pelo cliente) — os 2 testes de CRM e de resposta tardia **falham** sem a mudança em `service.go`. `copilot_ask_cancel_integration_test.go` (PostgreSQL real, porta delegada, grant revogado + cancelamento): handler volta em ms, nenhuma conexão retida (inclusive durante a chamada ao modelo), pool inteiro depois, 0 mensagens/propostas/auditorias de `copilot.ask`; é guarda (o servidor já tratava contexto cancelado quando o modelo o respeita). Vitest: sinal presente e abortado só para o Hub revogado, e sem erro na tela.
+- **Limites:** o painel só aborta quando recebe o sinal do Hub (stream `access`, reconexão, 404); se só o polling de admissão notar a revogação, a pergunta termina no servidor e é barrada na gravação (404), como antes.
 
 ## Riscos residuais
 

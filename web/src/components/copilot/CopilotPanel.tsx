@@ -124,6 +124,8 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
   // HML.04: bumped when the Hub says this person's access changed (lib/accessRevocation.ts). Like another attendance, it makes everything the panel holds, and every answer still on its way, inert;
   // the server then decides again what the panel may show.
   const [accessEpoch, setAccessEpoch] = useState(0)
+  // the question on its way: aborted when the Hub says the access changed (the server then cancels its own model/CRM calls; never anything the person confirmed: confirmations are not aborted)
+  const askAbort = useRef<AbortController | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const setPanelSize = (next: Size) => { setSize(next); localStorage.setItem(SIZE_KEY, next); onSizeChange?.(next) }
 
@@ -175,7 +177,10 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
   useEffect(() => {
     if (!ctxHub) return
     const onDropped = (event: Event) => {
-      if ((event as CustomEvent<{ hubId?: string }>).detail?.hubId === ctxHub) setAccessEpoch((n) => n + 1)
+      if ((event as CustomEvent<{ hubId?: string }>).detail?.hubId !== ctxHub) return
+      askAbort.current?.abort()
+      askAbort.current = null
+      setAccessEpoch((n) => n + 1)
     }
     window.addEventListener(COPILOT_ACCESS_DROPPED_EVENT, onDropped)
     return () => window.removeEventListener(COPILOT_ACCESS_DROPPED_EVENT, onDropped)
@@ -221,8 +226,10 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
     const key = currentContext.current
     const userMessage: CopilotMessage = { id: `local-${crypto.randomUUID()}`, role: 'user', text: text.trim(), created_at: new Date().toISOString(), sources: [], uncertainty: 'none' }
     setMessages((list) => [...list, userMessage]); setQuestion(''); setSending(true); setTab('Copiloto')
+    const abort = new AbortController()
+    askAbort.current = abort
     try {
-      const result = await copilotAPI.send(conversationId, { session_id: session?.session_id, text: text.trim(), company_id: companyId, client_request_id: crypto.randomUUID(), ...(focusIds.length ? { focus_message_ids: focusIds } : {}) }, target)
+      const result = await copilotAPI.send(conversationId, { session_id: session?.session_id, text: text.trim(), company_id: companyId, client_request_id: crypto.randomUUID(), ...(focusIds.length ? { focus_message_ids: focusIds } : {}) }, target, abort.signal)
       setFocusIds([])
       if (generation !== requestVersion.current || key !== currentContext.current) return
       setMessages((list) => [...list, result.message]); setProposals((list) => [...list, ...(result.proposals ?? [])])
@@ -230,7 +237,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
       if (generation !== requestVersion.current || key !== currentContext.current) return
       if (err?.status === 429 || err?.status === 409) { setMessages((list) => [...list, { id: `local-${crypto.randomUUID()}`, role: 'assistant', text: err.status === 429 ? 'Aguarde a resposta anterior terminar antes de enviar outra pergunta.' : 'O contexto mudou (outra empresa ou sessão). Atualize o painel e pergunte de novo.', created_at: new Date().toISOString(), sources: [], uncertainty: 'none' }]); return }
       setCopilotState(copilotFailureState(err, delegatedMode)); setTicketActionState(copilotFailureMessage({ code: err?.code, status: err?.status }))
-    } finally { if (generation === requestVersion.current) setSending(false) }
+    } finally { if (askAbort.current === abort) askAbort.current = null; if (generation === requestVersion.current) setSending(false) }
   }
 
   async function openTicket(item: CrmTicketSummary) {

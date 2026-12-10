@@ -251,6 +251,10 @@ func (s *Service) Ask(ctx context.Context, in AskInput) (*Answer, error) {
 			break
 		}
 		results := s.runCalls(lctx, in.Env, resp.Calls, acc)
+		if errors.Is(ctx.Err(), context.Canceled) {
+			// the caller gave up (the screen closed or dropped the question: access revoked, tab closed): no further model round, nothing is saved or proposed
+			return nil, context.Canceled
+		}
 		turns = append(turns, aiports.ChatTurn{Role: aiports.ChatRoleModel, Text: resp.Text, Calls: resp.Calls}, aiports.ChatTurn{Role: aiports.ChatRoleTool, Results: results})
 		if len(acc.media) > 0 {
 			// the files the model asked to look at travel in ONE user turn right after the tool results, labelled as third-party data; they are never stored
@@ -259,6 +263,10 @@ func (s *Service) Ask(ctx context.Context, in AskInput) (*Answer, error) {
 		}
 	}
 
+	if errors.Is(ctx.Err(), context.Canceled) {
+		// a model or tool that did not honour the cancellation answered anyway: that answer is not stored and no proposal is created
+		return nil, context.Canceled
+	}
 	clean, cited, invalid := domain.ResolveCitations(final, acc.consulted)
 	if strings.TrimSpace(clean) == "" {
 		return nil, ErrUnavailable

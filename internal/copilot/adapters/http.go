@@ -329,7 +329,9 @@ func (h *Handler) Ask(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, application.ErrContextChanged):
 			writeCode(w, http.StatusConflict, "context_changed")
 		case errors.Is(err, context.Canceled):
-			// the agent gave up: nothing to answer
+			// the agent gave up (or the screen dropped the question because the access changed): nothing to answer, nothing was stored. The calls in flight were cancelled
+			// on OUR side only (the provider's own processing is not confirmed to have stopped); reads only: a write is never started by an ask.
+			log.Printf("copilot: ask cancelled by the client before it finished")
 		case errors.Is(err, tenancyadapters.ErrServeDenied):
 			// the grant was revoked while the answer was being prepared (the re-authorization at the next step of the same call): the same refusal a stranger gets, not a server error
 			http.Error(w, "not found", http.StatusNotFound)

@@ -105,4 +105,35 @@ describe('CopilotPanel — the Hub says the access changed', () => {
     expect(vi.mocked(axios.get).mock.calls.filter((c) => String(c[0]).endsWith('/copilot/status')).length).toBe(before)
     expect(screen.getByText('HISTORICO ANTERIOR')).toBeInTheDocument()
   })
+  // HML.04: the question on its way is aborted (the server then cancels its own calls); it is not aborted for another Hub, nor without a revocation signal
+  it('aborts the question that is on its way when the Hub says the access changed, and only then', async () => {
+    vi.mocked(axios.post).mockImplementation(() => new Promise(() => {}))
+    const { qc } = mount()
+    fireEvent.click(await screen.findByRole('tab', { name: 'Copiloto' }))
+    await screen.findByText('HISTORICO ANTERIOR')
+    ask('pergunta em voo')
+    await screen.findByText('Consultando fontes autorizadas…')
+    const signal = (vi.mocked(axios.post).mock.calls.find((c) => String(c[0]).endsWith('/copilot/messages'))![2] as { signal?: AbortSignal }).signal
+    expect(signal).toBeDefined()
+    expect(signal!.aborted).toBe(false)
+    await act(async () => { await dropCopilotStateOfHub(qc, OTHER_HUB) })
+    expect(signal!.aborted).toBe(false) // another Hub's revocation does not cut this question
+    await act(async () => { await dropCopilotStateOfHub(qc, HUB) })
+    expect(signal!.aborted).toBe(true)
+  })
+
+  it('an aborted question shows no error and leaves the panel usable (the abort is the screen\'s own decision)', async () => {
+    vi.mocked(axios.post).mockImplementation((_url: string, _body?: unknown, config?: any) => new Promise((_res, rej) => {
+      (config?.signal as AbortSignal | undefined)?.addEventListener('abort', () => rej(Object.assign(new Error('canceled'), { code: 'ERR_CANCELED' })))
+    }))
+    const { qc } = mount()
+    fireEvent.click(await screen.findByRole('tab', { name: 'Copiloto' }))
+    await screen.findByText('HISTORICO ANTERIOR')
+    ask('pergunta em voo')
+    await screen.findByText('Consultando fontes autorizadas…')
+    await act(async () => { await dropCopilotStateOfHub(qc, HUB) })
+    await waitFor(() => expect(screen.queryByText('Consultando fontes autorizadas…')).not.toBeInTheDocument())
+    expect(screen.queryByText(/Assistência de IA indisponível/)).not.toBeInTheDocument()
+    expect(await screen.findByText('HISTORICO ANTERIOR')).toBeInTheDocument() // reloaded from the server, which still admits
+  })
 })
