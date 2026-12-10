@@ -12,8 +12,8 @@ Complementa `COPILOT-WORKSPACE-STATUS.md` (história da homologação 2026-12-09
 
 | Item | Resultado |
 |---|---|
-| CP.01 consolidação | Branch integradora a partir da main; migrations 208–241 sem número duplicado (Copilot = 237 workspace, 238 `copilot.use`, 239 retenção, 240 varreduras de mídia, 241 acesso delegado); teste de integração completo no commit final (seção 5). |
-| CP.02 retenção única | Varreduras de mídia (inbound, grupos, saída enviada) passam a ler o prazo **da política do tenant** (`media_days`, padrão 180) quando `OMNIRA_RETENTION_MEDIA_FROM_POLICY=true`; **desligada** (padrão) o prazo legado de 60 dias é exatamente o de antes. Retenção legal protege **sempre**, nos dois modos. Cada arquivo é reconferido sob o lock consultivo por tenant (`PurgeFile`) imediatamente antes de remover (achado HIGH do Codex, corrigido com teste que falha sem a correção). Nenhuma exclusão é propagada ao CRM. **Não ativado em produção.** |
+| CP.01 consolidação | Branch integradora a partir da main; migrations 208–242 sem número duplicado (Copilot = 237 workspace, 238 `copilot.use`, 239 retenção, 240 varreduras de mídia, 241 acesso delegado, 242 prazo de mídia explícito); teste de integração completo no commit final (seção 5). |
+| CP.02 retenção única | Varreduras de mídia (inbound, grupos, saída enviada) passam a ler o prazo **da política do tenant** quando `OMNIRA_RETENTION_MEDIA_FROM_POLICY=true` **e** a organização salvou o prazo de mídia explicitamente (migration 242; ver "Retenção de mídia — decisão do dono"); **desligada** (padrão), ou sem prazo explícito, o prazo legado de 60 dias é exatamente o de antes. Retenção legal protege **sempre**, nos dois modos. Cada arquivo é reconferido sob o lock consultivo por tenant (`PurgeFile`) imediatamente antes de remover (achado HIGH do Codex, corrigido com teste que falha sem a correção). Nenhuma exclusão é propagada ao CRM. **Não ativado em produção.** |
 | CP.03 Copiloto no Hub | O mesmo Copiloto, por delegação (`X-Omnira-Acting-As: hub:<id>`): chave `copilot.use` delegável (migration 241), políticas RLS próprias do contexto delegado + trava restritiva por tenant, revalidação a cada linha (inclusive na confirmação), auditoria com agente + Hub + tenant efetivo. Sem segundo Copiloto, sem membership artificial, sem bypass de RLS. Preset `copiloto` no Hub. Padrão **desligado** (`OMNIRA_COPILOT_DELEGATED_ENABLED`). |
 | CP.04 multimodal sob demanda | Ferramenta `inspect_media`: o modelo pede UM arquivo da conversa atual (máx. 2 por resposta); só arquivo liberado (limpo); recusa quarentena/infectado/outra conversa; tetos de MIME/tamanho; vai ao provedor só naquela resposta, nunca ao cliente; conteúdo tratado como dado. Padrão **desligado** (`OMNIRA_COPILOT_MEDIA_ENABLED`). **Achado da jornada de navegador, corrigido:** essa chave tinha campo e consumidor mas **nenhuma linha que a lesse do ambiente** — a mídia nunca poderia ser ligada (teste `TestCopilotAndRetentionSwitches…`). |
 | CP.05 jornadas | 21 jornadas (CJ00–CJ20) em navegador real (Chromium) contra backend real; seção 4. |
@@ -33,7 +33,7 @@ Complementa `COPILOT-WORKSPACE-STATUS.md` (história da homologação 2026-12-09
 | Retenção por tenant (política, simulação, hold, apagamento só da memória do Copiloto) | `OMNIRA_RETENTION_EXECUTE_ENABLED` · desligado | POSTGRES + HTTP + E2E VERIFIED (apagamento recusado com a chave desligada) | CJ18 |
 | Varreduras de mídia pelo prazo da política | `OMNIRA_RETENTION_MEDIA_FROM_POLICY` · desligado | POSTGRES VERIFIED (corrida com hold provada) | `retention_hold_race_test.go` |
 | Limite de CRM simultâneo do assistente | `OMNIRA_COPILOT_CRM_CONCURRENCY` · 2 | UNIT + medição em stack real | seção 6.1 |
-| Cartão "Retenção de dados" (`media_sweep` / `automatic_sweep`) | — | UNIT; **a tela ainda não mostra o bloco `media_sweep`** (ver riscos) | — |
+| Cartão "Retenção de dados" (`media_sweep` / `automatic_sweep`) | — | UNIT (Vitest); mostra prazo efetivo de mídia, origem, se a varredura segue a política e o aviso de retenção legal | `RetentionCard.test.tsx` |
 
 ## 3. Matriz de autorização (Tenant × Hub)
 
@@ -163,26 +163,26 @@ Evidência: `/data/cafegpt/tmp/omnira-evidence/copilot/codex/`. Revisões anteri
 
 ## 8. Impacto das migrations e independência das chaves
 
-Migrations 237–241 são aditivas (`up`/`down` com roundtrip). **Mesmo com todas as chaves desligadas** ficam ativos: tabelas `copilot_*` (vazias), RLS FORCE e políticas (membro, delegada e `*_acting_pin`),
+Migrations 237–242 são aditivas (`up`/`down` com roundtrip). **Mesmo com todas as chaves desligadas** ficam ativos: tabelas `copilot_*` (vazias), RLS FORCE e políticas (membro, delegada e `*_acting_pin`),
 triggers `copilot_proposals_guard_session`, `retention_legal_holds_*` e `tenant_retention_policies_*` (lock por tenant), funções `retention_*` (`SECURITY DEFINER` as de 239; `INVOKER` as de 240),
 a chave `copilot.use` concedida a todo papel que atende e a delegável em `permission_domains`. Nada disso muda a leitura ou a escrita das tabelas existentes. O preset `copiloto` só vale para contratos novos.
 Antes de qualquer deploy: `scripts/migrate-sql.sh status` (somente leitura) contra o ledger do alvo. Se um banco de dev/homologação já aplicou versões renomeadas, ajustar o ledger daquele banco (não o de produção).
 
 ## 9. Procedimento de ativação (somente após ordem do dono)
 
-1. Backup do banco; `migrate-sql.sh status`; aplicar 208–241 (as que faltarem).
+1. Backup do banco; `migrate-sql.sh status`; aplicar 208–242 (as que faltarem).
 2. Deploy com **todas** as chaves desligadas; conferir `GET …/copilot/status` = `disabled` e o painel antigo.
 3. Credencial dedicada do CRM (6.5); orçamento de IA e preço do modelo definidos (`ai_budget_limits`, `ai_model_prices`).
 4. Conferir `pool_max_conns` e `OMNIRA_COPILOT_CRM_CONCURRENCY`; Nginx com `proxy_read_timeout` ≥ 120 s nas rotas do Copiloto.
 5. Ligar `OMNIRA_COPILOT_WORKSPACE_ENABLED=true` (e IA da plataforma pronta) **só no tenant de teste**; opt-in no navegador (`omnira.copilot.panel`).
 6. Uma pergunta real com chave Gemini autorizada e **sem dados de cliente**; conferir fontes e orçamento.
-7. (Opcional, depois) `OMNIRA_COPILOT_DELEGATED_ENABLED` + preset `copiloto` num contrato de teste; `OMNIRA_COPILOT_MEDIA_ENABLED`; `OMNIRA_RETENTION_MEDIA_FROM_POLICY` só com decisão do dono sobre 60 × 180 dias.
+7. (Opcional, depois) `OMNIRA_COPILOT_DELEGATED_ENABLED` + preset `copiloto` num contrato de teste; `OMNIRA_COPILOT_MEDIA_ENABLED`; `OMNIRA_RETENTION_MEDIA_FROM_POLICY` só depois de a K3G salvar o prazo de mídia de 180 dias explicitamente (as demais organizações seguem em 60).
 
 ## 10. Procedimento de rollback
 
 - Desligar `OMNIRA_COPILOT_WORKSPACE_ENABLED` (e as demais) e reiniciar a API: perguntas e confirmações recusadas, painel antigo volta (CJ20). Sem perda de dados.
 - Retenção: `OMNIRA_RETENTION_EXECUTE_ENABLED` e `enforcement_enabled` desligados ⇒ nada apaga. `OMNIRA_RETENTION_MEDIA_FROM_POLICY` desligado ⇒ prazo legado de 60 dias.
-- Migrations: `*.down.sql` (237–241) provados em roundtrip; as tabelas podem permanecer vazias.
+- Migrations: `*.down.sql` (237–242) provados em roundtrip; as tabelas podem permanecer vazias.
 
 ## 11. Pendências externas e riscos residuais
 
@@ -191,14 +191,20 @@ Antes de qualquer deploy: `scripts/migrate-sql.sh status` (somente leitura) cont
 | P1 | Passagem com WhatsApp real e número de teste (nunca feita) | dono |
 | P2 | Gemini real no laço completo do navegador, sem dados de cliente | dono (chave/orçamento) |
 | P3 | Credencial dedicada de escopo mínimo do CRM (6.5) | dono do CRM |
-| P4 | Prazo de mídia 60 × 180 dias (liga `OMNIRA_RETENTION_MEDIA_FROM_POLICY`) | dono |
+| P4 | Ligar `OMNIRA_RETENTION_MEDIA_FROM_POLICY` e salvar 180 dias na K3G (decidido: 60 dias nas demais; ver abaixo); `MEDIA_BACKUP_RETENTION_DAYS` (90) ≥ prazo + margem; apagar análises/transcrições | dono |
 | P5 | `proxy_read_timeout` no Nginx público | infra |
 | R1 | Duração de áudio/vídeo só é limitada por tamanho em bytes | aceito |
 | R2 | Limite de 20/min por processo (N réplicas ⇒ N×) | aceito; orçamento é o teto |
 | R3 | Painel web não cobre o alvo da caixa unificada do Hub | aceito |
-| R4 | Cartão "Retenção de dados" ainda sem o bloco `media_sweep` | pequeno; backend já expõe |
+| R4 | (resolvido) O cartão mostra o bloco `media_sweep` | — |
 | R5 | SIGTERM durante confirmação e 2 réplicas não medidos | a medir antes do primeiro piloto multi-réplica |
 | R6 | `statement_timeout` e `public.*` nas funções de 239 | LOW |
+
+## Retenção de mídia — decisão do dono
+
+Decidido: (a) as instalações existentes **preservam os 60 dias**; (b) o prazo é **configurável por organização**; (c) para a K3G (K3G_Solutions) **180 dias** é a referência inicial, **só por configuração explícita**; (d) **não** aplicar 180 dias a todos; (e) **retenção legal prevalece sempre**.
+Implementado (migration 242): a política só vale para quem **salvou** o prazo de mídia (`media_days_explicit`); sem isso, mesmo com a chave ligada, vale 60. `GET /retention` mostra `media_sweep` (prazo efetivo e origem `legacy_60d` | `policy`); simulação e varredura usam a mesma regra.
+Falha parcial banco × armazenamento provada nas três varreduras (um arquivo preso deixou de bloquear os demais). Inventário de derivados (transcrições/análises **permanecem**; nada propaga ao CRM; backups expiram à parte) e o que depende do dono: `docs/product/COPILOT-RETENTION-POLICY.md`, seção "Retenção de mídia (arquivos) — decisão do dono".
 
 ## 12. GO / NO-GO por ambiente
 
