@@ -17,6 +17,10 @@
 #   --copilot       the CP.05 Copilot journeys (web/e2e-copilot) INSTEAD of the 22 operational ones: Copilot + delegated Copilot + media flags ON, platform AI = the SIMULATED
 #                   Gemini (OMNIRA_AI_GEMINI_BASE_URL, honoured only with OMNIRA_ENV=test), a platform token budget, Hub grant with the `copiloto` preset; a second phase
 #                   restarts the api with every Copilot flag OFF (rollback by flags). No real Gemini, CRM or WhatsApp is ever contacted.
+#   --real-gemini   with --copilot: the platform AI is the REAL Gemini instead of the simulator (WhatsApp, CRM and clamd stay simulated; every conversation is synthetic).
+#                   The key comes ONLY from a file (never the chat, never argv): E2E_GEMINI_KEY_FILE=<path, mode 600>, plus E2E_GEMINI_MODEL (a model id the owner chose; none is
+#                   fixed in the code), E2E_GEMINI_PRICE_IN / E2E_GEMINI_PRICE_OUT (USD per 1M tokens, AT OR ABOVE the published price of the day: the guard over-reserves) and
+#                   E2E_GEMINI_CAP_TOKENS (hard stop of the platform budget; default 200000). Run only the real spec: `-g REAL`. Costs real money, within that cap.
 #   --ref <commit>  run against that commit: `git archive` of it into the work dir; only the harness (web/e2e-journeys, the Playwright config)
 #                   is taken from this checkout. Default: the working tree of this checkout.
 #   --keep          leave the stack running and print how to re-run Playwright against it (stop it with: docker rm -fv $(docker ps -aq -f name=jrn-<run>))
@@ -25,13 +29,14 @@
 set -euo pipefail
 umask 077   # the run's output (api/worker logs, screenshots, state) can hold simulator credentials and test data: owner-only, also in the /tmp copy
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-REF=""; KEEP=0; SCRIPTS=1; COPILOT=0; NOROLL=0; PWARGS=()
+REF=""; KEEP=0; SCRIPTS=1; COPILOT=0; NOROLL=0; REAL_GEMINI=0; PWARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --ref) REF="$2"; shift 2 ;;
     --keep) KEEP=1; shift ;;
     --no-scripts) SCRIPTS=0; shift ;;
     --copilot) COPILOT=1; SCRIPTS=0; shift ;;
+    --real-gemini) COPILOT=1; SCRIPTS=0; NOROLL=1; REAL_GEMINI=1; shift ;;   # CP.08: the REAL Gemini (synthetic data only); see the block below
     --no-rollback) NOROLL=1; shift ;;   # with --copilot: skip phase 2 (the api restarted with the flags OFF), e.g. to iterate on a --keep stack with the flags ON
     -g) PWARGS+=(-g "$2"); shift 2 ;;
     --) shift; PWARGS+=("$@"); break ;;
@@ -208,10 +213,21 @@ COMMON=(OMNIRA_DATABASE_URL="$APPDB" OMNIRA_ENV=test OMNIRA_NATS_URL="nats://127
 COPILOT_ON=()
 if [ "$COPILOT" = 1 ]; then
   # CP.05: platform AI = the simulated Gemini (the base URL override is honoured only with OMNIRA_ENV=test); every Copilot flag ON for the first phase
-  COMMON+=(OMNIRA_AI_ENABLED=true OMNIRA_AI_PROVIDER=gemini OMNIRA_AI_API_KEY=fake-e2e-gemini-key OMNIRA_AI_MODEL=gemini-fake OMNIRA_AI_GEMINI_BASE_URL="http://127.0.0.1:$GEMPORT")
+  if [ "$REAL_GEMINI" = 1 ]; then
+    : "${E2E_GEMINI_KEY_FILE:?--real-gemini needs E2E_GEMINI_KEY_FILE (a file, mode 600; never paste the key in the chat)}" "${E2E_GEMINI_MODEL:?E2E_GEMINI_MODEL}" "${E2E_GEMINI_PRICE_IN:?E2E_GEMINI_PRICE_IN}" "${E2E_GEMINI_PRICE_OUT:?E2E_GEMINI_PRICE_OUT}"
+    [ -f "$E2E_GEMINI_KEY_FILE" ] && [ "$(stat -c %a "$E2E_GEMINI_KEY_FILE")" = 600 ] || { echo "E2E_GEMINI_KEY_FILE must be a regular file with mode 600"; exit 1; }
+    case "$E2E_GEMINI_MODEL$E2E_GEMINI_PRICE_IN$E2E_GEMINI_PRICE_OUT$E2E_GEMINI_CAP_TOKENS" in *[\'\"\;\ ]*) echo "bad characters in the Gemini settings"; exit 1 ;; esac
+    # the key is exported into the environment of the api/worker (never put on a command line: `ps` shows argv) and is not written anywhere by this script
+    OMNIRA_AI_API_KEY="$(tr -d '\r\n' < "$E2E_GEMINI_KEY_FILE")"; export OMNIRA_AI_API_KEY
+    COMMON+=(OMNIRA_AI_ENABLED=true OMNIRA_AI_PROVIDER=gemini OMNIRA_AI_MODEL="$E2E_GEMINI_MODEL")
+    GEM_MODEL="$E2E_GEMINI_MODEL"; GEM_IN="$E2E_GEMINI_PRICE_IN"; GEM_OUT="$E2E_GEMINI_PRICE_OUT"; GEM_CAP="${E2E_GEMINI_CAP_TOKENS:-200000}"
+  else
+    COMMON+=(OMNIRA_AI_ENABLED=true OMNIRA_AI_PROVIDER=gemini OMNIRA_AI_API_KEY=fake-e2e-gemini-key OMNIRA_AI_MODEL=gemini-fake OMNIRA_AI_GEMINI_BASE_URL="http://127.0.0.1:$GEMPORT")
+    GEM_MODEL=gemini-fake; GEM_IN=0.10; GEM_OUT=0.40; GEM_CAP=5000000
+  fi
   COPILOT_ON=(OMNIRA_COPILOT_WORKSPACE_ENABLED=true OMNIRA_COPILOT_DELEGATED_ENABLED=true OMNIRA_COPILOT_MEDIA_ENABLED=true)
   # the guard refuses a model it has no price for ("OMNIRA does not invent prices"): a synthetic price for the simulated model, platform token limit 5M/month
-  psql_o -c "INSERT INTO ai_model_prices (provider, model, input_usd_per_mtok, output_usd_per_mtok) VALUES ('gemini', 'gemini-fake', 0.10, 0.40)" -c "INSERT INTO ai_budget_limits (tenant_id, set_by, period, max_tokens) VALUES (NULL, 'operator', 'month', 5000000)" >/dev/null
+  psql_o -c "INSERT INTO ai_model_prices (provider, model, input_usd_per_mtok, output_usd_per_mtok) VALUES ('gemini', '$GEM_MODEL', $GEM_IN, $GEM_OUT)" -c "INSERT INTO ai_budget_limits (tenant_id, set_by, period, max_tokens) VALUES (NULL, 'operator', 'month', $GEM_CAP)" >/dev/null
 fi
 start_api() {
   env "${COMMON[@]}" "$@" OMNIRA_AUTH_MODE=oidc OMNIRA_AUTH_ISSUER="$ISSUER" OMNIRA_AUTH_CLIENT_ID=omnira-web OMNIRA_AUTH_AUDIENCE=omnira-web OMNIRA_AUTH_CLIENT_SECRET="$CLIENT_SECRET" \
