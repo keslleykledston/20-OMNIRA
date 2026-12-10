@@ -133,3 +133,8 @@ Escopo executado: leitura estática de `internal/**` Go excluindo testes, `inter
 ### Itens não verificados
 
 Sem prova estática conclusiva nesta revisão: lista completa de rotas runtime montadas dinamicamente; se alguma rota de negócio não tem consumidor externo; auditoria individual de todos os botões, acessos condicionais e páginas; ausência global de fixtures/mock fora de testes; grafo completo de dependências; grants e uso do Hub legado em produção; aplicação das decisões operacionais do dono; todos os detalhes/estados históricos dos ADRs. Não foram removidas rotas, permissões, tabelas, flags ou dependências.
+
+## Copilot — consolidação (CP.01–CP.07)
+
+Matriz completa de funcionalidades, autorização Tenant × Hub, medições de capacidade, procedimentos e GO/NO-GO: [COPILOT-HOMOLOGATION.md](COPILOT-HOMOLOGATION.md).
+Resumo: 21 jornadas de navegador real contra backend real (WhatsApp/CRM/Gemini simulados) PASS no commit final; Gemini real e CRM real só por testes de integração de 2026-12-09; WhatsApp real **NÃO EXECUTADO**. Tudo desligado por padrão; nada implantado.
