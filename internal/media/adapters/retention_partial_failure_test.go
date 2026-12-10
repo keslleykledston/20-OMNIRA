@@ -320,3 +320,30 @@ func TestOutboundPurgeKeepsGoingPastAFileItCannotRemoveAndRetriesItLater(t *test
 		t.Fatal("the retry must erase and mark the previously stuck file")
 	}
 }
+
+// CP.09 §12 — text derived from a file (transcript, description, document text) belongs to the MESSAGE, not to the file (migration 062): when the file sweep erases the
+// bytes after the retention window, the derived analysis stays readable on the conversation and the row only carries file_purged_at. Only deleting the message cascades.
+func TestDerivedAnalysisSurvivesTheFilePurge(t *testing.T) {
+	e := newMEnv(t)
+	tenant, conv := e.tenant()
+	store, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, _, path := e.agedInboundFile(store, tenant, conv, 400)
+	e.exec(`INSERT INTO message_media_analysis (tenant_id, message_id, kind, status, engine, model, body) VALUES ($1,$2,'description','done','gemini','test-model','roteador com luz vermelha')`, tenant, msg)
+	p := newPurgeProcessor(t, e, store)
+
+	if _, err := p.PurgeExpired(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("test premise: the file bytes were erased (stat err=%v)", statErr)
+	}
+	if !e.purgedMark(msg) {
+		t.Fatal("test premise: the row is marked as purged")
+	}
+	if n := e.count(`SELECT count(*) FROM message_media_analysis WHERE message_id=$1 AND status='done' AND body='roteador com luz vermelha'`, msg); n != 1 {
+		t.Fatalf("the derived analysis must survive the file purge, found %d", n)
+	}
+}
