@@ -9,6 +9,10 @@
 #   2. Google Drive   $BACKUP_CLOUD_REMOTE:omnira_media     (rclone crypt, client-side encrypted; same config and
 #                                                            library as the database dumps)
 # Retention on both: MEDIA_BACKUP_RETENTION_DAYS (default 90 = the 60-day file retention plus 30 days of margin).
+# LEGAL HOLD (CP.09): a file under an active legal hold (tenant-wide or on its conversation: retention_media_held) is NEVER pruned from either copy, however old,
+# so the evidence the application keeps stays recoverable from the backup. The list of held files comes from the database (same container/owner as
+# scripts/backup-omnira-db.sh: PG_CONTAINER, PG_OWNER, DB_NAME) or, for tests/operators, from HELD_PATHS_FILE (one `tenant/media-id` per line). If the list
+# cannot be obtained the prune is SKIPPED (a backup copy is never deleted blind): copying and verifying still run. Releasing a hold lets the files age out again.
 # Markers in $STATE_DIR (.external-last-ok / .cloud-last-ok) feed scripts/backup-media-check.sh.
 #
 # Usage (cron, hourly at :35):
@@ -25,6 +29,10 @@ REQUIRE_MOUNTPOINT=${REQUIRE_MOUNTPOINT:-1}
 RETENTION_DAYS=${MEDIA_BACKUP_RETENTION_DAYS:-90}
 VERIFY_RECENT_DAYS=${MEDIA_BACKUP_VERIFY_DAYS:-3}
 export BACKUP_CLOUD_PATH=${BACKUP_CLOUD_PATH_MEDIA:-omnira_media}
+PG_CONTAINER=${PG_CONTAINER:-omnira-postgres}
+PG_OWNER=${PG_OWNER:-omnira}
+DB_NAME=${DB_NAME:-omnira_dev}
+HELD_PATHS_FILE=${HELD_PATHS_FILE:-}
 
 log() { echo "$(date +%Y-%m-%dT%H:%M:%S%z) $*"; }
 
@@ -44,6 +52,26 @@ if [ ! -d "$MEDIA_SRC" ]; then
 fi
 count=$(find "$MEDIA_SRC" -type f | wc -l)
 log "== media backup start: $count file(s) in $MEDIA_SRC"
+
+# --- legal hold list: what must survive the prune ---------------------------------------------------------------
+# Paths relative to the media area (<tenant>/<media id>), as the file store names them. HELD_KNOWN=0 means "could not be asked": nothing is pruned then.
+HELD_LIST="$STATE_DIR/.held-paths"
+HELD_KNOWN=0
+if [ -n "$HELD_PATHS_FILE" ]; then
+  if [ -r "$HELD_PATHS_FILE" ] && cp "$HELD_PATHS_FILE" "$HELD_LIST.tmp" 2>/dev/null; then mv "$HELD_LIST.tmp" "$HELD_LIST"; HELD_KNOWN=1; fi
+elif docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$PG_CONTAINER"; then
+  if docker exec "$PG_CONTAINER" psql -U "$PG_OWNER" -d "$DB_NAME" -v ON_ERROR_STOP=1 -tA -c \
+    "SELECT mm.tenant_id || '/' || mm.id FROM message_media mm LEFT JOIN messages m ON m.tenant_id = mm.tenant_id AND m.id = mm.message_id
+      WHERE mm.file_purged_at IS NULL AND retention_media_held(mm.tenant_id, m.conversation_id)" > "$HELD_LIST.tmp" 2>/dev/null; then
+    mv "$HELD_LIST.tmp" "$HELD_LIST"; HELD_KNOWN=1
+  fi
+fi
+rm -f "$HELD_LIST.tmp"
+if [ "$HELD_KNOWN" = 1 ]; then
+  log "== legal hold list: $(grep -c . "$HELD_LIST" || true) file(s) protected from the prune"
+else
+  log "== legal hold list UNAVAILABLE (set HELD_PATHS_FILE or make $PG_CONTAINER reachable): backup copies will NOT be pruned this run" >&2
+fi
 
 # --- 1. external disk ------------------------------------------------------------------------------------------
 external_ok=0
@@ -69,15 +97,19 @@ else
   log "== media external copy SKIPPED: $EXTERNAL_MOUNT is not mounted"
 fi
 
-# Retention on the external copy: only inside the media directory, only under the mount point.
-if [ "$external_ok" = 1 ]; then
+# Retention on the external copy: only inside the media directory, only under the mount point, never a file under legal hold, never without the hold list.
+if [ "$external_ok" = 1 ] && [ "$HELD_KNOWN" = 1 ]; then
   case "$EXTERNAL_MEDIA_DIR" in
     "$EXTERNAL_MOUNT"/*omnira_media*)
-      find "$EXTERNAL_MEDIA_DIR" -type f -mtime "+$RETENTION_DAYS" -print -delete | sed 's/^/== pruned external media: /' | head -50
+      find "$EXTERNAL_MEDIA_DIR" -type f -mtime "+$RETENTION_DAYS" -printf '%P\n' | grep -vxFf "$HELD_LIST" | while IFS= read -r rel; do
+        rm -f -- "$EXTERNAL_MEDIA_DIR/$rel" && echo "== pruned external media: $rel"
+      done | head -50
       find "$EXTERNAL_MEDIA_DIR" -mindepth 1 -type d -empty -delete 2>/dev/null
       ;;
     *) log "== media external prune SKIPPED: $EXTERNAL_MEDIA_DIR is not under $EXTERNAL_MOUNT" >&2 ;;
   esac
+elif [ "$external_ok" = 1 ]; then
+  log "== media external prune SKIPPED: the legal hold list is unavailable" >&2
 fi
 
 # --- 2. encrypted cloud copy -----------------------------------------------------------------------------------
@@ -94,7 +126,9 @@ else
   elif ! _cloud_rc cryptcheck "$MEDIA_SRC" "$dest" --one-way --max-age "${VERIFY_RECENT_DAYS}d" >/dev/null 2>&1; then
     log "== media cloud copy FAILED: checksum verification of the recent files did not pass" >&2
   else
-    if ! _cloud_rc delete "$dest" --min-age "${RETENTION_DAYS}d" >/dev/null 2>&1; then
+    if [ "$HELD_KNOWN" != 1 ]; then
+      log "== media cloud prune SKIPPED: the legal hold list is unavailable" >&2
+    elif ! _cloud_rc delete "$dest" --min-age "${RETENTION_DAYS}d" --exclude-from "$HELD_LIST" >/dev/null 2>&1; then
       log "== media cloud copy OK (verified) but retention cleanup failed - will retry next run" >&2
     fi
     touch "$STATE_DIR/.cloud-last-ok"

@@ -40,8 +40,9 @@ password2 = $(printf 'pw-two' | "$REAL_RCLONE" obscure -)
 EOT
 chmod 600 "$CONF"
 
+: > "$WORK/held.txt"   # no legal hold: the list is known and empty (the real script asks the database; the test hands it a file)
 run() { # run <extra env...> -- uses the common knobs
-  env MEDIA_SRC="$SRC" STATE_DIR="$STATE" EXTERNAL_MOUNT="$EXT" EXTERNAL_MEDIA_DIR="$EXT/Backup/omnira_media" \
+  env HELD_PATHS_FILE="$WORK/held.txt" MEDIA_SRC="$SRC" STATE_DIR="$STATE" EXTERNAL_MOUNT="$EXT" EXTERNAL_MEDIA_DIR="$EXT/Backup/omnira_media" \
     REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF="$WORK/none.conf" "$@" "$ROOT/scripts/backup-omnira-media.sh" 2>&1
 }
 
@@ -82,7 +83,7 @@ check "a 40-day-old backup file is kept" "$([ -e "$EXT/Backup/omnira_media/tenan
 check "source files are untouched" "$(find "$SRC" -type f | wc -l)" "2"
 mkdir -p "$WORK/elsewhere/omnira_media"
 mkfile "$WORK/elsewhere/omnira_media/ancient-outside" "300 days ago"
-out=$(env MEDIA_SRC="$SRC" STATE_DIR="$STATE" EXTERNAL_MOUNT="$EXT" EXTERNAL_MEDIA_DIR="$WORK/elsewhere/omnira_media" REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF="$WORK/none.conf" "$ROOT/scripts/backup-omnira-media.sh" 2>&1)
+out=$(env HELD_PATHS_FILE="$WORK/held.txt" MEDIA_SRC="$SRC" STATE_DIR="$STATE" EXTERNAL_MOUNT="$EXT" EXTERNAL_MEDIA_DIR="$WORK/elsewhere/omnira_media" REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF="$WORK/none.conf" "$ROOT/scripts/backup-omnira-media.sh" 2>&1)
 contains "a backup directory outside the mount is never pruned" "$out" "is not under"
 check "the old file outside the mount is still there" "$([ -e "$WORK/elsewhere/omnira_media/ancient-outside" ] && echo yes || echo no)" "yes"
 
@@ -108,6 +109,44 @@ rm -f "$STATE/.cloud-last-ok"
 out=$(chk "$CONF" $((now + 8 * 3600))); check "never-succeeded with old unprotected files is FAIL" "$?" "1"
 EMPTY=$WORK/empty; mkdir -p "$EMPTY"
 out=$(env MEDIA_SRC="$EMPTY" STATE_DIR="$STATE" STATE_FILE="$WORK/check.log" "$ROOT/scripts/backup-media-check.sh" 2>&1); check "no media means nothing to protect (exit 0)" "$?" "0"; contains "OK no media" "$out" "no_media_to_protect"
+
+echo "=== 7. legal hold (CP.09): held evidence survives the prune in BOTH copies; an unknown hold list prunes nothing ==="
+SRC7=$WORK/m7/clean; EXT7=$WORK/usb7; ST7=$WORK/state7; CLOUD7=$WORK/cloud7
+mkdir -p "$SRC7/tenantA" "$EXT7" "$ST7"
+mkfile "$SRC7/tenantA/held-ancient" "200 days ago"
+mkfile "$SRC7/tenantA/free-ancient" "200 days ago"
+mkfile "$SRC7/tenantA/new" "1 hour ago"
+CONF7=$WORK/rclone7.conf
+cat > "$CONF7" <<EOT
+[omnira-backup]
+type = crypt
+remote = $CLOUD7
+password = $(printf 'pw-one' | "$REAL_RCLONE" obscure -)
+password2 = $(printf 'pw-two' | "$REAL_RCLONE" obscure -)
+EOT
+chmod 600 "$CONF7"
+printf 'tenantA/held-ancient\n' > "$WORK/held7.txt"
+run7() { env MEDIA_SRC="$SRC7" STATE_DIR="$ST7" EXTERNAL_MOUNT="$EXT7" EXTERNAL_MEDIA_DIR="$EXT7/Backup/omnira_media" REQUIRE_MOUNTPOINT=0 \
+  BACKUP_CLOUD_CONF="$CONF7" BACKUP_CLOUD_REMOTE=omnira-backup MEDIA_BACKUP_RETENTION_DAYS=90 "$@" "$ROOT/scripts/backup-omnira-media.sh" 2>&1; }
+# 7a. the list cannot be obtained (no file, no database container): copy and verify run, nothing is pruned in either copy
+out=$(run7 PG_CONTAINER=omnira-no-such-container); check "unknown hold list: run exits 0" "$?" "0"
+contains "unknown hold list is announced" "$out" "legal hold list UNAVAILABLE"
+contains "external prune is skipped without the list" "$out" "media external prune SKIPPED: the legal hold list is unavailable"
+contains "cloud prune is skipped without the list" "$out" "media cloud prune SKIPPED: the legal hold list is unavailable"
+check "unknown list: all 3 files are in the external copy" "$(find "$EXT7/Backup/omnira_media" -type f | wc -l)" "3"
+check "unknown list: all 3 files are in the cloud copy" "$(find "$CLOUD7" -type f | wc -l)" "3"
+# 7b. the list is known: the held ancient file stays, the free ancient file is pruned from both
+out=$(run7 HELD_PATHS_FILE="$WORK/held7.txt"); check "known list: run exits 0" "$?" "0"
+contains "the held file count is logged" "$out" "1 file(s) protected from the prune"
+check "held ancient file survives in the external copy" "$([ -e "$EXT7/Backup/omnira_media/tenantA/held-ancient" ] && echo yes || echo no)" "yes"
+check "free ancient file is pruned from the external copy" "$([ -e "$EXT7/Backup/omnira_media/tenantA/free-ancient" ] && echo yes || echo no)" "no"
+check "recent file is kept in the external copy" "$([ -e "$EXT7/Backup/omnira_media/tenantA/new" ] && echo yes || echo no)" "yes"
+check "cloud keeps the held ancient file and the new one, drops the free ancient one" "$(find "$CLOUD7" -type f | wc -l)" "2"
+check "the source is never touched" "$(find "$SRC7" -type f | wc -l)" "3"
+# 7c. the hold is released: the ancient file ages out like any other (the source file is still there, so the next copy would bring it back: --ignore-existing, then pruned again)
+: > "$WORK/held7-empty.txt"
+out=$(run7 HELD_PATHS_FILE="$WORK/held7-empty.txt"); check "released: run exits 0" "$?" "0"
+check "released: the ancient file leaves the external copy" "$([ -e "$EXT7/Backup/omnira_media/tenantA/held-ancient" ] && echo yes || echo no)" "no"
 
 echo
 echo "passed: $pass  failed: $fail"
