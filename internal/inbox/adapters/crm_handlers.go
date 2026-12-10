@@ -1229,6 +1229,14 @@ func (h *CRMHandlers) ListCompanies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The credential read above ran in the request's transaction. The runtime is resolved and the rest is the CRM's answer (up to its 15 s
+	// timeout) and a JSON body: commit and give the connection back now, so a slow CRM never leaves a session idle in transaction (CP.09, R9).
+	if err := platformdb.ReleaseSession(ctx, w); err != nil {
+		log.Printf("crm list companies: release session: %v", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
 	companies, err := rt.CompanyDirectory.ListCompanies(ctx)
 	if err != nil {
 		log.Printf("crm list companies: %v", err)
