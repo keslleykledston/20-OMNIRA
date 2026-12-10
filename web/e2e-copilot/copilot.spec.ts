@@ -119,7 +119,7 @@ test('CJ02 atendimento delegado pelo Hub: o agente do Hub usa o MESMO Copiloto n
   expect(Number(hubCtx), 'the audit row carries the Hub').toBeGreaterThan(0);
   // the private session is the Hub agent's own: the instance's attendant does not see it
   const agent = await open(browser, 'AGENT1');
-  const mine = await agent.api.get(`${A}/conversations/${s.conv}/copilot/session`);
+  const mine = await agent.api.get(`${A}/conversations/${s.conv}/copilot/session?company_id=${s.company}`);
   expect(JSON.stringify(mine.body)).not.toContain('queda total de internet.');
   // browser: the same panel inside the Hub's context (delegated flag + acting tab)
   await enableCopilotPanel(hub.page, { delegated: true });
@@ -146,7 +146,7 @@ test('CJ03 conversa individual + pergunta contextual (navegador): o modelo consu
   expect(reqs[0].body.tools?.[0]?.functionDeclarations?.map((d: any) => d.name)).toEqual(expect.arrayContaining(['get_recent_messages', 'list_company_tickets', 'propose_internal_note']));
   expect(functionResults(reqs)).toContain('sem internet');
   expect(reqs.every((r) => r.inline.length === 0), 'no media is sent unless the model asks for it').toBe(true);
-  const stored = (await agent.api.get(`${A}/conversations/${s.conv}/copilot/session`)).body;
+  const stored = (await agent.api.get(`${A}/conversations/${s.conv}/copilot/session?company_id=${s.company}`)).body;
   expect(stored.messages.find((m: any) => m.role === 'assistant').sources.length).toBeGreaterThan(0);
   // the assistant answer never became a customer message
   expect((await ctl('/waha/sends')).length).toBe(sends0);
@@ -214,7 +214,7 @@ test('CJ07 timeline do chamado: o detalhe do chamado traz as últimas atualizaç
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   const crmReqs: any[] = await ctl('/crm/requests');
   expect(crmReqs.some((x) => x.method === 'GET' && x.path.includes(`/api/support/tickets/${s.ticket}/timeline`)), 'timeline read').toBe(true);
-  expect(r.body.message.sources.some((x: any) => x.kind === 'ticket')).toBe(true);
+  expect(r.body.message.sources.some((x: any) => x.kind === 'ticket'), JSON.stringify(r.body)).toBe(true);
 });
 
 test('CJ08 proposta de nota privada: o modelo só PREPARA; nada vai ao CRM nem ao cliente antes da pessoa decidir', async ({ browser }) => {
@@ -231,7 +231,7 @@ test('CJ08 proposta de nota privada: o modelo só PREPARA; nada vai ao CRM nem a
   await shot(agent.page, 'cj08-proposta-nota-privada');
   expect((await ctl('/crm/notes')).length, 'nothing written before the human confirms').toBe(notesBefore);
   expect((await ctl('/waha/sends')).length).toBe(sends0);
-  const props = (await agent.api.get(`${A}/conversations/${s.conv}/copilot/session`)).body.proposals;
+  const props = (await agent.api.get(`${A}/conversations/${s.conv}/copilot/session?company_id=${s.company}`)).body.proposals;
   expect(props.some((p: any) => p.kind === 'ticket_followup' && p.state === 'proposed')).toBe(true);
 });
 
@@ -249,7 +249,7 @@ test('CJ09 confirmação humana + segunda confirmação sem duplicar: a pessoa c
   expect(JSON.stringify(note)).toContain('Cliente confirmou queda total');
   expect(Boolean(note.private ?? note.isPrivate), 'the note stays private in the CRM').toBe(true);
   await shot(agent.page, 'cj09-confirmacao-humana');
-  const prop = (await agent.api.get(`${A}/conversations/${s.conv}/copilot/session`)).body.proposals.find((p: any) => p.kind === 'ticket_followup');
+  const prop = (await agent.api.get(`${A}/conversations/${s.conv}/copilot/session?company_id=${s.company}`)).body.proposals.find((p: any) => p.kind === 'ticket_followup');
   expect(prop.state).toBe('done');
   // second confirmation of the same proposal: refused as a state conflict, nothing new written
   const again = await agent.api.post(`${A}/conversations/${s.conv}/copilot/proposals/${prop.id}/confirm`, { payload_hash: prop.payload_hash, client_request_id: `cj09-${env.run}` });
@@ -310,7 +310,7 @@ test('CJ12 resultado incerto e reconciliação: a confirmação cai com o CRM se
   const c = await agent.api.post(`${A}/conversations/${s.conv}/copilot/proposals/${prop.id}/confirm`, { payload_hash: prop.payload_hash, client_request_id: `cj12-${env.run}` });
   await ctl('/crm/mode', { down: false });
   expect(c.status, JSON.stringify(c.body)).toBeLessThan(500);
-  const after = (await agent.api.get(`${A}/conversations/${s.conv}/copilot/session`)).body.proposals.find((p: any) => p.id === prop.id);
+  const after = (await agent.api.get(`${A}/conversations/${s.conv}/copilot/session?company_id=${s.company}`)).body.proposals.find((p: any) => p.id === prop.id);
   expect(['uncertain', 'failed'], JSON.stringify(after)).toContain(after.state);
   // reconciliation: the proposal is NOT executed again by itself; the person checks the CRM (the note count is unchanged) and decides
   expect((await ctl('/crm/notes')).length).toBe(notes);
