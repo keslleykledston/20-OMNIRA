@@ -271,7 +271,7 @@ func (s *Service) Ask(ctx context.Context, in AskInput) (*Answer, error) {
 		unc = domain.UncertaintyPartial
 	}
 	domain.SortSources(cited)
-	answer := domain.Message{Role: domain.RoleAssistant, Text: clean, Sources: cited, Uncertainty: unc, CompanyID: in.CompanyID}
+	answer := domain.Message{Role: domain.RoleAssistant, Text: clean, Sources: cited, Uncertainty: unc, CompanyID: in.CompanyID, Blocks: domain.CleanBlocks(acc.blocks)}
 	if answer.Sources == nil {
 		answer.Sources = []domain.Source{}
 	}
@@ -347,6 +347,7 @@ func (s *Service) runCalls(ctx context.Context, env Env, calls []aiports.ToolCal
 			for _, src := range run.sources {
 				acc.note(src, run.empty)
 			}
+			acc.blocks = append(acc.blocks, run.blocks...)
 			if run.gap {
 				acc.gaps++
 			}

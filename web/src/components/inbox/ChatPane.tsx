@@ -595,6 +595,9 @@ function claimErrorMessage(err: any): string {
       return 'Você não é atendente desta instância. Peça a um administrador para ativar "Atende" na sua ficha, em Pessoas.'
     case 403:
       return 'Você não tem permissão para assumir atendimentos nesta instância.'
+    case 404:
+      // through a Hub the claim resolves the item in the unified list, which the worker fills a few seconds after the attendance appears (or the access ended meanwhile)
+      return isActing() ? 'Este atendimento ainda está sendo sincronizado na lista da operação, ou seu acesso a ele terminou. Aguarde alguns segundos e tente de novo.' : 'Atendimento não encontrado.'
     default:
       return 'Não foi possível assumir o atendimento.'
   }

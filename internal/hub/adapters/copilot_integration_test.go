@@ -121,6 +121,28 @@ func TestCopilotPrivateSessionToolsAndProposalsOnRealPostgres(t *testing.T) {
 		if !strings.Contains(b, `"uncertainty":"partial"`) {
 			t.Fatalf("a dropped invented reference lowers certainty: %s", b)
 		}
+		// CP.09: the ticket list reaches the screen as a block the SERVER built from the tool result, and it survives a reload of the session (stored, validated on the way out)
+		if !strings.Contains(b, `"type":"ticket_list"`) || !strings.Contains(b, `"external_id":"29001"`) || strings.Contains(b, "77777") {
+			t.Fatalf("expected a ticket_list block built from the tool result: %s", b)
+		}
+		if _, _, sb := do(api, m1, "GET", "/session", ""); !strings.Contains(sb, `"type":"ticket_list"`) {
+			t.Fatalf("the block must come back with the session: %s", sb)
+		}
+	})
+	t.Run("focus_message_ids: bad ids and a switch that is off are refused before the model", func(t *testing.T) {
+		before := chat.calls
+		if code, _, b := ask(api, m1, "analise", "req-0000000011", `,"focus_message_ids":["not-a-uuid"]`); code != 400 {
+			t.Fatalf("a malformed id: %d %s", code, b)
+		}
+		if code, _, b := ask(api, m1, "analise", "req-0000000012", `,"focus_message_ids":["`+uuid.NewString()+`","`+uuid.NewString()+`","`+uuid.NewString()+`","`+uuid.NewString()+`"]`); code != 400 {
+			t.Fatalf("more than the bound: %d %s", code, b)
+		}
+		if code, m, b := ask(api, m1, "analise", "req-0000000013", `,"focus_message_ids":["`+uuid.NewString()+`"]`); code != 422 || m["code"] != "media_disabled" {
+			t.Fatalf("media switch off: %d %s", code, b)
+		}
+		if chat.calls != before {
+			t.Fatal("the model was called")
+		}
 	})
 	t.Run("the session is private to its author", func(t *testing.T) {
 		code, m, _ := do(api, m1, "GET", "/session", "")

@@ -92,3 +92,40 @@ func TestFailureCodesRoundTripAndOnlyTheClosedSetIsAccepted(t *testing.T) {
 		t.Errorf("encoded failure has %d characters", len([]rune(got)))
 	}
 }
+
+func TestBlocksFollowAClosedSchemaAndAreBounded(t *testing.T) {
+	good := TicketBlock("123", "Link caiu", "Em atendimento", "Empresa A")
+	if !ValidBlock(good) {
+		t.Fatalf("a ticket block must be valid: %v", good)
+	}
+	list := TicketListBlock([]Block{good, good})
+	if !ValidBlock(list) {
+		t.Fatalf("a list block must be valid: %v", list)
+	}
+	if !ValidBlock(MediaAnalysisBlock("m1", "audio", "o cliente diz que o link caiu")) || !ValidBlock(MediaAnalysisBlock("m1", "weird", "x")) {
+		t.Fatal("a media analysis block must be valid (an unknown kind falls back to document)")
+	}
+	for name, bad := range map[string]Block{
+		"unknown type":   {"type": "html", "html": "<b>x</b>"},
+		"no type":        {"title": "x"},
+		"ticket w/o id":  {"type": "ticket", "title": "x", "number": "1", "status_label": "s"},
+		"huge title":     {"type": "ticket", "external_id": "1", "number": "1", "title": strings.Repeat("x", 500), "status_label": "s"},
+		"list of junk":   {"type": "ticket_list", "items": []any{"not a map"}},
+		"summary (text)": {"type": "summary", "text": "model wrote it"}, // reserved: not produced by the server
+	} {
+		if ValidBlock(bad) {
+			t.Errorf("%s must be rejected: %v", name, bad)
+		}
+	}
+	many := make([]Block, 0, 40)
+	for i := 0; i < 40; i++ {
+		many = append(many, good)
+	}
+	many = append(many, Block{"type": "html"})
+	if got := CleanBlocks(many); len(got) != MaxBlocks {
+		t.Errorf("CleanBlocks kept %d, want %d", len(got), MaxBlocks)
+	}
+	if got := CleanBlocks(nil); got == nil || len(got) != 0 {
+		t.Error("CleanBlocks never returns nil")
+	}
+}

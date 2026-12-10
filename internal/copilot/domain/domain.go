@@ -73,6 +73,8 @@ type Message struct {
 	Uncertainty Uncertainty `json:"uncertainty"`
 	CompanyID   string      `json:"company_id,omitempty"`
 	CreatedAt   time.Time   `json:"created_at"`
+	// Blocks: structured parts the server built from its tools' results (domain.CleanBlocks); empty on user messages and older rows.
+	Blocks []Block `json:"blocks"`
 }
 
 type Session struct {

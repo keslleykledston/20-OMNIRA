@@ -43,8 +43,8 @@ func scanMessage(row pgx.Row) (domain.Message, error) {
 	var m domain.Message
 	var role, unc string
 	var company *string
-	var src []byte
-	if err := row.Scan(&m.ID, &role, &m.Text, &src, &unc, &company, &m.CreatedAt); err != nil {
+	var src, blk []byte
+	if err := row.Scan(&m.ID, &role, &m.Text, &src, &unc, &company, &m.CreatedAt, &blk); err != nil {
 		return m, err
 	}
 	m.Role, m.Uncertainty = domain.Role(role), domain.Uncertainty(unc)
@@ -54,10 +54,13 @@ func scanMessage(row pgx.Row) (domain.Message, error) {
 	if err := json.Unmarshal(src, &m.Sources); err != nil || m.Sources == nil {
 		m.Sources = []domain.Source{}
 	}
+	var blocks []domain.Block
+	_ = json.Unmarshal(blk, &blocks)
+	m.Blocks = domain.CleanBlocks(blocks) // what was stored is validated again on the way out
 	return m, nil
 }
 
-const msgCols = `id, role, text, sources, uncertainty, company_id, created_at`
+const msgCols = `id, role, text, sources, uncertainty, company_id, created_at, blocks`
 
 func (s *Store) History(ctx context.Context, sess domain.Session, companyID string, limit int) ([]domain.Message, error) {
 	var out []domain.Message
@@ -155,9 +158,10 @@ func (s *Store) SaveExchange(ctx context.Context, sess domain.Session, requestID
 			return err
 		}
 		src, _ := json.Marshal(answer.Sources)
-		got, err := scanMessage(q.QueryRow(ctx, `INSERT INTO copilot_messages (tenant_id, user_id, session_id, role, text, sources, uncertainty, client_request_id, company_id)
-			VALUES ($1,$2,$3,'assistant',$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING `+msgCols,
-			sess.TenantID, sess.UserID, sess.ID, answer.Text, src, string(answer.Uncertainty), requestID, nullIfEmpty(companyID)))
+		blk, _ := json.Marshal(domain.CleanBlocks(answer.Blocks))
+		got, err := scanMessage(q.QueryRow(ctx, `INSERT INTO copilot_messages (tenant_id, user_id, session_id, role, text, sources, uncertainty, client_request_id, company_id, blocks)
+			VALUES ($1,$2,$3,'assistant',$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING `+msgCols,
+			sess.TenantID, sess.UserID, sess.ID, answer.Text, src, string(answer.Uncertainty), requestID, nullIfEmpty(companyID), blk))
 		if errors.Is(err, pgx.ErrNoRows) {
 			// a concurrent retry of the same request already stored the answer: return that one
 			saved, err = scanMessage(q.QueryRow(ctx, `SELECT `+msgCols+` FROM copilot_messages WHERE tenant_id=$1 AND session_id=$2 AND client_request_id=$3 AND role='assistant'`, sess.TenantID, sess.ID, requestID))
