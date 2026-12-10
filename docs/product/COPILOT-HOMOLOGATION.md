@@ -376,6 +376,18 @@ Codex independente (CP.09): `adversarial-review --base fdcc712e` → 1 **HIGH** 
 
 **GO/NO-GO (CP.09):** *GO* para homologação interna controlada **com todas as chaves desligadas** e para continuar a validação do responsável do produto sobre as capturas. **NO-GO** para ligar em produção enquanto estiverem pendentes: Gemini real, CRM real e WhatsApp real (13.11), aplicação do `proxy_read_timeout` ≥ 120 s no Nginx público (P5) e decisões do dono abaixo. Nenhuma alteração em produção, nenhuma mídia real apagada, nenhum push/merge/tag/deploy.
 
+**Gate final no tip `b93ef6b2` (2026-12-10, evidência em `omnira-evidence/copilot/cp09/gates-final/`, `summary.txt` + um log por etapa):**
+| Etapa | Resultado |
+|---|---|
+| `go build ./...`, `go vet ./...`, `tsc --noEmit` | PASS |
+| Vitest completo | **1581/1581 PASS** |
+| Integração Go (`scripts/test-integration.sh`, PG/NATS reais, migrations 243/244) | **50 de 50 `ok`** (~43 min) |
+| Backup: `test-backup-media.sh` 59/59 + `test-backup-media-hold-pg.sh` 40/40 | PASS |
+| Jornadas `--copilot` (fase 1 chaves ligadas + fase 2 rollback por chaves) | PASS |
+| Réplicas: CJ00 + R1–R9 + CJ28 (`--keep --no-rollback`) | 1ª execução **10/11: R9 falhou** (1 conexão `idle in transaction` durante a leitura lenta do CRM, esperado 0); R9 isolado na mesma stack **passou 2×**; **2ª execução completa em stack nova: 11/11 PASS** |
+| Unitários Go (`./internal/... ./apps/...`) | 1 falha **intermitente sob carga** em `internal/platformrelease/agent` `TestLockAcrossTwoProcesses` (pacote **não tocado** por esta branch; host com carga ~20); o teste isolado e o pacote inteiro passaram em seguida; os demais pacotes `ok` |
+**Honestidade sobre o R9:** a falha da 1ª execução **não foi explicada** — hipótese não provada: resíduo do R8 (processo morto por SIGKILL no meio da confirmação) ainda com sessão no PostgreSQL quando o R9 contou `idle in transaction`. Não relaxei a expectativa. Se voltar a ocorrer, tratar como regressão de conexões presas (6.1/13.4) e investigar `pg_stat_activity` no instante da contagem. Simuladores: Gemini/CRM/WhatsApp/clamd; fornecedores reais: nenhum.
+
 ### 14.12 Lista única do que depende do usuário (substitui 13.11 onde divergir)
 Ver a lista consolidada e atualizada em 14.15 (fechamento da aceitação final). Itens de infra: Nginx público com `omnira-copilot-timeouts.conf` (150 s) e `stop_grace_period` do compose (14.9) — **não aplicados em produção**.
 
@@ -388,7 +400,7 @@ Ver a lista consolidada e atualizada em 14.15 (fechamento da aceitação final).
 
 **Roteiro WhatsApp real (ambiente `omnira-hml`, nunca produção):** número de teste autorizado, **grupo exclusivo**, ≥ 2 participantes de teste, WAHA de homologação, `OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST` só com o grupo e os 2 números; atendimento privado e em grupo; texto, **áudio, imagem, documento e vídeo suportado**; análise multimodal no Workspace do Tenant e no do Hub; sem cliente real. Passos W1…: `docs/ops/COPILOT-WHATSAPP-HOMOLOGATION.md`.
 
-**Gates desta etapa:** os já executados foram preservados (14.11); nesta etapa rodaram, no commit `49812c60`: backup 59/59, hold em PG real 40/40, teste Go da lista, `tsc` após o merge do tema; capturas regeneradas (14.10). **Pendente, no candidato efetivo de integração (14.14):** gate completo (build/vet/unit, `scripts/test-integration.sh`, Vitest, `scripts/e2e-journeys.sh --copilot`, `scripts/e2e-replica.sh`). Ignorados por desenho: jornadas `real-gemini` e de capacidade. Simuladores: Gemini, CRM, WhatsApp, clamd nas jornadas. Fornecedores reais: nenhum nesta etapa.
+**Gates desta etapa:** os já executados foram preservados (14.11); nesta etapa rodaram, no commit `49812c60`: backup 59/59, hold em PG real 40/40, teste Go da lista, `tsc` após o merge do tema; capturas regeneradas (14.10). **Gate completo no tip `b93ef6b2`: executado (tabela em 14.11, "Gate final"); o tip de integração = esse + commits só de documentação/memória.** Ignorados por desenho: jornadas `real-gemini` e de capacidade. Simuladores: Gemini, CRM, WhatsApp, clamd nas jornadas. Fornecedores reais: nenhum nesta etapa.
 
 ### 14.14 Procedimento de publicação/integração — PREPARADO, NÃO EXECUTADO (precisa de ordem explícita)
 1. Conferir que o tip testado é o que será integrado (`git rev-parse feat/omnira-copilot-product-experience`; os arquivos de produto devem corresponder aos commits dos gates de 14.11 — arquivos de produto mudados depois: `scripts/backup-omnira-media.sh`, `scripts/sql/held-media-paths.sql`, `docker-compose.yml` (`stop_grace_period`), tokens/CSS do tema; cada um com teste direcionado acima).
