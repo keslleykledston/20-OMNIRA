@@ -21,8 +21,8 @@ test.afterAll(async () => {
   fs.writeFileSync(`${OUT}/cp08-real-gemini.json`, JSON.stringify({ ...prev, ...obs }, null, 2));
 });
 const askInPanel = async (page: Page, text: string) => {
-  await page.getByLabel('Assistência privada ao agente', { exact: true }).fill(text);
-  await page.getByRole('button', { name: 'Enviar pergunta ao Copiloto' }).click();
+  await page.getByLabel('Assistência privada — não vai ao WhatsApp', { exact: true }).fill(text);
+  await page.getByRole('button', { name: 'Perguntar ao Copiloto' }).click();
 };
 const notes = async () => (await ctl('/crm/notes')) as any[];
 const sends = async () => (await ctl('/waha/sends')) as any[];

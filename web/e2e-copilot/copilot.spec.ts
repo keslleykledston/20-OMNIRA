@@ -34,8 +34,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 
 /** Types the question in the panel and presses send (works with or without the quick-question chips, which only show on an empty session). */
 const askInPanel = async (page: import('@playwright/test').Page, text: string) => {
-  await page.getByLabel('Assistência privada ao agente', { exact: true }).fill(text);
-  await page.getByRole('button', { name: 'Enviar pergunta ao Copiloto' }).click();
+  await page.getByLabel('Assistência privada — não vai ao WhatsApp', { exact: true }).fill(text);
+  await page.getByRole('button', { name: 'Perguntar ao Copiloto' }).click();
 };
 
 test.afterAll(async () => { for (const c of ctxs) await c.close().catch(() => {}); });
@@ -94,7 +94,7 @@ test('CJ01 atendimento na operação (navegador): o agente abre o painel, a aba 
   expect(st.body.modalities).toContain('image');
   await enableCopilotPanel(agent.page);
   await openCopilotTab(agent.page, s.conv!);
-  await expect(agent.page.getByText('Assistência privada ao agente · sessão deste atendimento')).toBeVisible();
+  await expect(agent.page.getByText('Assistência privada — não vai ao WhatsApp').first()).toBeVisible();
   await shot(agent.page, 'cj01-painel-copiloto-operacao');
   // another company's administrator has no such conversation: the door is closed (and nothing reached the model)
   const other = await open(browser, 'ADMINB');
@@ -125,7 +125,7 @@ test('CJ02 atendimento delegado pelo Hub: o agente do Hub usa o MESMO Copiloto n
   await enableCopilotPanel(hub.page, { delegated: true });
   await enterInstanceAndOpen(hub.page, 'ISP Roraima', 'Cliente Jornada');
   await openCopilotTab(hub.page, null);
-  await expect(hub.page.getByText('Assistência privada ao agente · sessão deste atendimento')).toBeVisible();
+  await expect(hub.page.getByText('Assistência privada — não vai ao WhatsApp').first()).toBeVisible();
   await shot(hub.page, 'cj02-painel-copiloto-hub-delegado');
 });
 
@@ -487,7 +487,7 @@ test('CJ21 caixa unificada do Hub: o agente do Hub abre um atendimento privado d
   await enableCopilotPanel(hub.page, { delegated: true });
   await openFromUnifiedList(hub.page, 'Cliente Jornada', UNIFIED_OPERATION);
   const panel = await openCopilotTab(hub.page, null);
-  await expect(panel.getByText('Assistência privada ao agente · sessão deste atendimento')).toBeVisible();
+  await expect(panel.getByText('Assistência privada — não vai ao WhatsApp').first()).toBeVisible();
   await shot(hub.page, 'cj21-caixa-unificada-copiloto');
 
   // 1. a question with a cited source
@@ -631,10 +631,10 @@ test('CJ23 revogação com a aba aberta e troca de atendimento em voo: leitura e
     // and the open tab ends up with no usable Copilot: the panel is gone (access lost) or says so, never a raw error and never the old content as if still allowed
     await eventually('the open tab no longer offers the Copilot', async () => {
       if ((await hub.page.getByTestId('copilot-panel').count()) === 0) return 'closed';
-      const box = hub.page.getByLabel('Assistência privada ao agente', { exact: true });
+      const box = hub.page.getByLabel('Assistência privada — não vai ao WhatsApp', { exact: true });
       if (await box.isVisible().catch(() => false)) {
         await box.fill('ainda posso?');
-        await hub.page.getByRole('button', { name: 'Enviar pergunta ao Copiloto' }).click({ timeout: 2_000 }).catch(() => {});
+        await hub.page.getByRole('button', { name: 'Perguntar ao Copiloto' }).click({ timeout: 2_000 }).catch(() => {});
       }
       const refused = await hub.page.getByText(/não tem autorização para usar o Copiloto|desabilitada|indisponível/).first().isVisible().catch(() => false);
       return refused ? 'refused' : 'open';
