@@ -577,6 +577,18 @@ func (s *Server) RegisterHubHandlers(dbPool *pgxpool.Pool, adminAPI, accessAPI, 
 	if s.natsConn != nil {
 		// the change signal of the aggregated tab (no content; see hub/adapters/events.go). Authentication only: a stream never sits behind the request transaction.
 		h = h.WithEvents(s.natsConn, hubadapters.EventsOptions{SessionRecheck: s.streamCredentialRecheck()})
+		// CP.09: the database nudges the streams when the Hub's authorization rows change (migration 243), so a revoked screen learns in about a second; the periodic re-check stays
+		signals := hubadapters.NewAccessSignals(dbPool)
+		go func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() {
+				<-s.Done()
+				cancel()
+			}()
+			signals.Run(ctx)
+		}()
+		h = h.WithAccessSignals(signals)
 		s.mux.Handle("GET /api/v1/hubs/{hub_id}/events", authnMiddleware(h.LegacyInbox("events", http.HandlerFunc(h.StreamEvents))))
 	}
 	s.mux.Handle("GET /api/v1/hubs", authnMiddleware(userSession(http.HandlerFunc(h.ListMyHubs))))

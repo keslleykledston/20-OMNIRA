@@ -25,7 +25,11 @@ type evAPI struct {
 	w   *world
 	srv *httptest.Server
 	nc  *nats.Conn
+	h   *hubadapters.HTTPHandler
 }
+
+// withSignals gives the handler the database's access nudge (CP.09); the streams opened afterwards use it.
+func (a *evAPI) withSignals(s *hubadapters.AccessSignals) { a.h.WithAccessSignals(s) }
 
 func (w *world) eventsAPI(t *testing.T, opts hubadapters.EventsOptions) *evAPI {
 	t.Helper()
@@ -43,7 +47,7 @@ func (w *world) eventsAPI(t *testing.T, opts hubadapters.EventsOptions) *evAPI {
 	}))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return &evAPI{w: w, srv: srv, nc: nc}
+	return &evAPI{w: w, srv: srv, nc: nc, h: h}
 }
 
 type evStream struct {

@@ -56,8 +56,9 @@ var (
 )
 
 type eventsConfig struct {
-	nc   *nats.Conn
-	opts EventsOptions
+	nc      *nats.Conn
+	opts    EventsOptions
+	signals *AccessSignals // optional (CP.09): the database's "access rows of this Hub changed" nudge; nil keeps the periodic re-check alone
 
 	mu      sync.Mutex
 	perUser map[uuid.UUID]int
@@ -97,6 +98,15 @@ func (h *HTTPHandler) WithEvents(nc *nats.Conn, opts EventsOptions) *HTTPHandler
 		opts.MaxCompanies = 100
 	}
 	h.events = &eventsConfig{nc: nc, opts: opts, perUser: map[uuid.UUID]int{}}
+	return h
+}
+
+// WithAccessSignals lets the streams re-check the person's access the moment the database says the Hub's authorization rows changed (CP.09: a revoked agent's open screen
+// learns in about a second instead of at the next periodic re-check). It only shortens the delay: the re-check it triggers is the same one the timer runs. Call after WithEvents.
+func (h *HTTPHandler) WithAccessSignals(a *AccessSignals) *HTTPHandler {
+	if h.events != nil {
+		h.events.signals = a
+	}
 	return h
 }
 
@@ -352,6 +362,7 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The relationship is asked again APART from the event loop, so a slow write or a backlog of events cannot postpone a revocation.
+	accessChanged := make(chan struct{}, 1) // the watchdog asks the event loop (the only writer) to tell the screen that the access rows changed
 	watchdog.Add(1)
 	go func() {
 		defer watchdog.Done()
@@ -361,29 +372,60 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		tick := time.NewTicker(every)
 		defer tick.Stop()
+		// the database's nudge (CP.09): the Hub's authorization rows changed; the same re-check runs now, after a short settle so a burst of changes costs one
+		var nudge <-chan struct{}
+		if ev.signals != nil {
+			ch, unsubscribe := ev.signals.Subscribe(hubID)
+			defer unsubscribe()
+			nudge = ch
+		}
+		var settle <-chan time.Time
+		recheck := func() (alive bool) {
+			c, cancel := context.WithTimeout(ctx, ev.opts.DatabaseTimeout)
+			defer cancel()
+			alive = true
+			if ev.opts.SessionRecheck != nil {
+				if err := ev.opts.SessionRecheck(c, principal); err != nil && !errors.Is(err, context.Canceled) {
+					alive = false
+				}
+			}
+			if alive {
+				now, err := h.reachOf(c, actor, hubID)
+				alive = err == nil && apply(now) // fail closed: a membership that cannot be confirmed ends the stream
+			}
+			return alive
+		}
+		end := func() {
+			eventsOpened.Inc("ended_access_lost")
+			closing.Store(true)
+			stop()
+			_ = rc.SetWriteDeadline(time.Now()) // a write blocked on a client that is not reading fails now
+		}
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				c, cancel := context.WithTimeout(ctx, ev.opts.DatabaseTimeout)
-				alive := true
-				if ev.opts.SessionRecheck != nil {
-					if err := ev.opts.SessionRecheck(c, principal); err != nil && !errors.Is(err, context.Canceled) {
-						alive = false
-					}
-				}
-				if alive {
-					now, err := h.reachOf(c, actor, hubID)
-					alive = err == nil && apply(now) // fail closed: a membership that cannot be confirmed ends the stream
-				}
-				cancel()
-				if !alive && ctx.Err() == nil {
-					eventsOpened.Inc("ended_access_lost")
-					closing.Store(true)
-					stop()
-					_ = rc.SetWriteDeadline(time.Now()) // a write blocked on a client that is not reading fails now
+				if !recheck() && ctx.Err() == nil {
+					end()
 					return
+				}
+			case <-nudge:
+				if settle == nil {
+					settle = time.After(250 * time.Millisecond)
+				}
+			case <-settle:
+				settle = nil
+				if !recheck() {
+					if ctx.Err() == nil {
+						end()
+					}
+					return
+				}
+				// still served: the screen is told to ask the API again (a change may have narrowed what it may do without ending the stream)
+				select {
+				case accessChanged <- struct{}{}:
+				default:
 				}
 			}
 		}
@@ -479,6 +521,12 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		case <-flush:
 			if pending && !signal() {
+				return
+			}
+		case <-accessChanged:
+			// not subject to the minimum interval of ordinary signals: it is what closes a revoked screen
+			eventsSignals.Inc("")
+			if !write([]byte("event: access\ndata: {}\n\n")) {
 				return
 			}
 		case <-keepalive.C:
