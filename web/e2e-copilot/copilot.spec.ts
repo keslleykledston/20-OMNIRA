@@ -492,7 +492,8 @@ test('CJ21 caixa unificada do Hub: o agente do Hub abre um atendimento privado d
   // a ticket write needs the attendance to be HELD by the person confirming (ErrUnassigned / ErrNotAssignedToYou otherwise): the instance's attendant hands it back and the Hub
   // agent takes it through the Hub's own claim (the afterEach below gives it back to the attendant so the next journeys find the state CJ00 left)
   expect((await agent.api.post(`${A}/inbox/conversations/${s.conv}/unassign`)).status).toBe(200);
-  const claim = await hub.api.post(`/hubs/${env.hub}/inbox/${s.conv}/claim`, { expected_tenant_id: env.ta });
+  const item = await eventually('the attendance in the Hub inbox', async () => (await hub.api.get(`/hubs/${env.hub}/inbox?limit=100&segment=open`)).body?.items ?? [], (i: any[]) => i.some((x) => x.conversation_id === s.conv));
+  const claim = await hub.api.post(`/hubs/${env.hub}/inbox/${item.find((x: any) => x.conversation_id === s.conv).id}/claim`, { expected_tenant_id: env.ta });
   expect(claim.status, JSON.stringify(claim.body)).toBeLessThan(300);
   const inbound = (await msgsOf(agent.api, s.conv!)).find((m: any) => m.body?.includes('sem internet'));
   expect(inbound).toBeTruthy();
@@ -624,6 +625,7 @@ test('CJ23 revogação com a aba aberta e troca de atendimento em voo: leitura e
   const card = back.locator('section[aria-label="Proposta de ação"]').filter({ hasText: 'não pode mais ser confirmada' }).first();
   await expect(card).toBeVisible({ timeout: 30_000 });
   const notes = (await ctl('/crm/notes')).length;
+  await geminiReset(); // count only what the revoked agent asks from here on
   const op = await open(browser, 'OPERATOR');
   const rv = await op.api.put(`/hubs/${env.hub}/access/agents/${person('HUBAGENT').id}/instances/${env.ta}`, { mode: 'none' });
   try {
