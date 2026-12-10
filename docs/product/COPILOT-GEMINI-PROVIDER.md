@@ -32,3 +32,31 @@ Arquivo (se um dia for usado): `files.delete`. Cache explícito: `caches.delete`
 
 ## 5. Decisão pendente do dono (retenção do provedor para bytes de mídia)
 Manter **inline** (recomendado; zero retenção de arquivo) e exigir chave de projeto **pago**; avaliar Vertex AI regional se o jurídico exigir ZDR/residência. Nada foi alterado em produção.
+
+## 6. Preparação da homologação com Gemini real (CP.09 — aceitação final, 2026-12-10)
+
+**Estado: preparada, NÃO executada.** Nenhum gasto real, nenhuma chave recebida. Preços e modelos abaixo foram lidos hoje nas páginas oficiais do Google (`ai.google.dev/gemini-api/docs/pricing` e `/models`, que redirecionam para `aistudio.google.com/docs/...`); **as páginas não trazem data de atualização**, então reconferir no dia do gasto.
+
+### 6.1 Modelo (Flash estável e configurável)
+| Modelo (ID) | Estado na página | Entrada texto/imagem/vídeo | Entrada áudio | Saída (inclui thinking) | Observação |
+|---|---|---|---|---|---|
+| `gemini-3.5-flash-lite` | Stable | US$ 0,30 / 1M | US$ 0,30 / 1M | US$ 2,50 / 1M | preço único por modalidade; sem alteração anunciada; **já é o modelo da IA da plataforma em produção** |
+| `gemini-3.6-flash` | Stable | US$ 0,75 até 31/12/2026; **US$ 1,50 a partir de 01/01/2027** | linha única | US$ 3,75 → **7,50** em 01/01/2027 | preço dobra daqui a 3 semanas |
+| `gemini-3.8-flash` | Stable | idem 3.6 | idem | idem | idem |
+| `gemini-2.5-flash` | **desligado em 01/12/2026** (roteado para 3.5-flash-lite) | — | — | — | não usar |
+| `gemini-3-flash-preview` | Preview | — | — | — | não usar (não é estável) |
+
+**Recomendação (a confirmar pelo dono):** `gemini-3.5-flash-lite` para a homologação — estável, aceita imagem/áudio/vídeo, o menor preço, sem aumento anunciado e já em uso. É **configuração** (`E2E_GEMINI_MODEL` / `ai_model_prices`), nunca fixo em código; trocar por `3.6/3.8-flash` é só mudar o ID e o preço. **Não confirmado nas páginas:** quais modalidades cada Flash aceita (a lista só aparece nos cartões do Gemini 4) — a confirmação é a própria execução com arquivo sintético de cada tipo (imagem, áudio, PDF, vídeo), que falha de forma visível.
+
+### 6.2 Orçamento obrigatório e dados
+- Projeto **comercial pago** (nunca o gratuito: no gratuito o Google pode usar o conteúdo para melhoria dos produtos; no pago não — seção 2).
+- **Dados 100 % sintéticos** (frases combinadas, imagem/áudio/PDF/vídeo de teste). Nenhum dado de cliente real até a aprovação do dono sobre privacidade/retenção (seção 5).
+- **Teto inicial: US$ 10**, **sujeito a configuração e autorização antes de qualquer gasto real**: registrar em `ai_budget_limits` (`max_cost_usd = 10`, janela mês) e o preço em `ai_model_prices` com valor **igual ou acima** do publicado no dia (a guarda reserva por cima; `docs/ops/INTELLIGENCE.md`). Teto em tokens adicional (`E2E_GEMINI_CAP_TOKENS`, padrão 200 000) no harness. Sem preço cadastrado ⇒ `price_missing` (bloqueia). Alerta de orçamento também no console do Google AI Studio/Cloud Billing (o OMNIRA estima; quem fatura é o Google).
+- **Limites de mídia existentes mantidos** (bytes, tipos, `OMNIRA_COPILOT_MEDIA_*`; duração de áudio/vídeo só por bytes — risco R conhecido).
+- **Independência de provedor preservada:** o Copiloto fala com a interface de IA da plataforma (`ai_model_prices`/`ai_budget_limits` por `provider`); trocar para outro provedor não altera o Copiloto.
+
+### 6.3 Execução (quando houver chave e autorização)
+`E2E_GEMINI_KEY_FILE=<arquivo modo 600> E2E_GEMINI_MODEL=gemini-3.5-flash-lite E2E_GEMINI_PRICE_IN=0.30 E2E_GEMINI_PRICE_OUT=2.50 scripts/e2e-journeys.sh --copilot --real-gemini` (pilha descartável em loopback; WhatsApp/CRM/clamd simulados; spec `cp08-real-gemini.spec.ts`). Depois, no ambiente de homologação isolado (`omnira-hml`), repetir com o laço do navegador dos itens de mídia (imagem, áudio, PDF, vídeo suportado; Tenant e Hub). Aceite: invariantes de segurança (privado, com fonte, nada gravado sem confirmação, injeção inerte) + consumo medido ≤ teto + `ai_usage` coerente com o faturamento do Google.
+
+### 6.4 O que preciso (única entrada indispensável)
+Caminho de um **arquivo modo 600** com a chave do projeto pago (**nunca pelo chat**), o **ID do modelo escolhido**, e a **autorização explícita do teto** (US$ 10 ou outro). Confirmação de privacidade/retenção para a modalidade contratada: ver seção 5 (inline + chave paga ⇒ 55 dias de log de abuso; ZDR/DPA/regional só via Vertex AI).
