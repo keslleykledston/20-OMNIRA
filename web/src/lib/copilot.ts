@@ -4,8 +4,17 @@ import { scopedHeaders, tenantBase, type DelegatedTarget } from './acting'
 
 export type CopilotState = 'ok' | 'disabled' | 'no_budget' | 'unavailable' | 'not_permitted'
 export interface CopilotSource { kind: 'message' | 'ticket' | 'summary' | 'topic' | 'media'; ref: string; label: string; consulted_at: string; trust: 'proven' | 'reported' | 'inference' | 'suggestion' | 'unavailable' }
-export interface CopilotMessage { id: string; role: 'user' | 'assistant'; text: string; company_id?: string; created_at: string; sources: CopilotSource[]; uncertainty: 'none' | 'partial' | 'insufficient' }
-export interface CopilotProposal { id: string; kind: string; state: string; company_id?: string; summary: string; payload: Record<string, unknown>; payload_hash: string; attachments?: Array<{ message_id: string; name: string }>; visibility?: 'private' | 'public' | null; expires_at: string }
+export type CopilotTicketBlock = { external_id: string; number: string; title: string; status_label: string; company?: string }
+export type CopilotBlock =
+  | { type: 'summary'; title?: string; text: string }
+  | ({ type: 'ticket' } & CopilotTicketBlock)
+  | { type: 'ticket_list'; items: CopilotTicketBlock[] }
+  | { type: 'evidence'; label: string; quote?: string; source: { kind: 'message' | 'ticket' | 'media' | 'summary'; ref: string }; trust: string }
+  | { type: 'pending'; text: string; status: string }
+  | { type: 'suggestion'; text: string; purpose?: string }
+  | { type: 'media_analysis'; media_id?: string; kind: 'image' | 'audio' | 'document' | 'video'; summary: string; transcript?: string; uncertainty: string }
+export interface CopilotMessage { id: string; role: 'user' | 'assistant'; text: string; company_id?: string; created_at: string; sources: CopilotSource[]; uncertainty: 'none' | 'partial' | 'insufficient'; blocks?: CopilotBlock[] }
+export interface CopilotProposal { id: string; kind: string; state: string; error?: string; code?: string; company_id?: string; summary: string; payload: Record<string, unknown>; payload_hash: string; attachments?: Array<{ message_id: string; name: string }>; visibility?: 'private' | 'public' | null; expires_at: string }
 export interface CopilotStatus { state: CopilotState; modalities: string[]; video_on_demand: boolean }
 export interface CopilotSession { session_id: string; company_id: string; messages: CopilotMessage[]; proposals: CopilotProposal[] }
 

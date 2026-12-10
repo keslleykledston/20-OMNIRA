@@ -252,6 +252,7 @@ describe('InboxWorkspace — list paging, search and filters', () => {
           ? { data: { items: [conversation('page-2', { contact_name: 'Antiga' })], has_more: false } }
           : { data: { items: [conversation('page-1', { contact_name: 'Recente' })], has_more: true, next_cursor: 'CUR1' } };
       }
+      if ((url as string).endsWith('/tenants')) return { data: [] };
       if ((url as string).includes('/messages')) return { data: { items: [], has_more: false } };
       return { data: conversation('page-1') };
     });

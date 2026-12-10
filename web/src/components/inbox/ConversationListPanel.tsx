@@ -101,7 +101,7 @@ export default function ConversationListPanel({
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <h1 className="text-lg font-semibold leading-tight text-text-primary">Conversas</h1>
-            <p className="mt-0.5 text-[11px] text-text-tertiary">
+            <p className="mt-0.5 text-xs text-text-tertiary">
               {isLoading ? 'Carregando…' : `${conversations.length}${hasMore ? '+' : ''} ${segment === 'closed' ? 'encerradas' : 'em andamento'}`}
             </p>
           </div>
@@ -119,7 +119,7 @@ export default function ConversationListPanel({
                 aria-selected={active}
                 onClick={() => onSegmentChange(sc.id === 'closed' ? 'closed' : segment === 'closed' ? 'all' : segment)}
                 className={clsx(
-                  'h-8 rounded-control px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary',
+                  'h-8 rounded-control px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary',
                   active ? 'bg-surface-secondary text-text-primary' : 'text-text-secondary hover:bg-surface-muted'
                 )}
               >
@@ -168,7 +168,7 @@ export default function ConversationListPanel({
                 value={MORE_IDS.includes(segment) ? segment : ''}
                 onChange={(e) => e.target.value && onSegmentChange(e.target.value as InboxSegment)}
                 className={clsx(
-                  'h-9 w-[5.5rem] rounded-control border px-1.5 text-[11px] focus:outline-none focus:ring-2 focus:ring-accent-primary',
+                  'h-9 w-[5.5rem] rounded-control border px-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-accent-primary',
                   MORE_IDS.includes(segment) ? 'border-accent-primary bg-accent-primary-soft text-accent-primary' : 'border-transparent bg-surface-muted text-text-secondary'
                 )}
               >
@@ -236,7 +236,7 @@ export default function ConversationListPanel({
 // What the conversation is, when it is not plain customer service (ADR-0018). A customer conversation shows nothing: it is
 // the normal case. "Não classificado" tells the attendant to say who this is before treating it as a customer.
 function kindBadge(conv: ConversationItem) {
-  const base = 'flex-shrink-0 rounded-pill px-1.5 text-[11px] font-medium leading-4'
+  const base = 'flex-shrink-0 rounded-pill px-1.5 text-xs font-medium leading-4'
   // a contact an operator declared internal (team on a personal number, partner, supplier): say which, instead of "Outros"
   if (conv.contact_kind === 'internal' && conv.conversation_kind !== 'internal') {
     const role = conv.contact_internal_role
@@ -311,20 +311,20 @@ function ConversationRow({
             <span className="min-w-0 truncate text-sm font-semibold text-text-primary">{name}</span>
             <time
               dateTime={conv.last_message_at ?? conv.updated_at}
-              className={clsx('flex-shrink-0 text-[11px] tabular-nums', wait ? 'text-accent-primary' : 'text-text-tertiary')}
+              className={clsx('flex-shrink-0 text-xs tabular-nums', wait ? 'text-accent-primary' : 'text-text-tertiary')}
             >
               {inboxTimeLabel(conv.last_message_at ?? conv.updated_at, now)}
             </time>
           </span>
           <WhatsAppName principal={name} whatsapp={conv.contact_whatsapp_name} />
-          {conv.contact_phone && conv.contact_phone !== name && <span className="truncate text-[11px] text-text-tertiary">{conv.contact_phone}</span>}
+          {conv.contact_phone && conv.contact_phone !== name && <span className="truncate text-xs text-text-tertiary">{conv.contact_phone}</span>}
           <span className="flex items-center justify-between gap-2">
             <span className="truncate text-xs text-text-secondary">{previewText(conv)}</span>
             {wait && (
               <span
                 title="Cliente aguardando resposta"
                 className={clsx(
-                  'inline-flex flex-shrink-0 items-center gap-0.5 rounded-pill px-1.5 text-[11px] font-medium leading-4 tabular-nums',
+                  'inline-flex flex-shrink-0 items-center gap-0.5 rounded-pill px-1.5 text-xs font-medium leading-4 tabular-nums',
                   WAIT_STYLE[wait.tone]
                 )}
               >
@@ -333,7 +333,7 @@ function ConversationRow({
               </span>
             )}
           </span>
-          <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-text-tertiary">
+          <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-text-tertiary">
             <ChannelOrigin source={origin?.provider ?? 'whatsapp'} detail={origin?.label} />
             <ChannelBadge line={line} />
             <span className={clsx(unassigned && 'font-medium text-status-warning')}>{state}</span>

@@ -42,7 +42,7 @@ export default function HubInboxToolbar({ view, onViewChange, search, onSearchCh
               aria-selected={active}
               onClick={() => onViewChange(sc.id === 'closed' ? 'closed' : 'all')}
               className={clsx(
-                'h-8 rounded-control px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary',
+                'h-8 rounded-control px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary',
                 active ? 'bg-surface-secondary text-text-primary' : 'text-text-secondary hover:bg-surface-muted',
               )}
             >
@@ -82,7 +82,7 @@ export default function HubInboxToolbar({ view, onViewChange, search, onSearchCh
               >
                 {f.label}
                 {typeof n === 'number' && n > 0 && (
-                  <span aria-hidden="true" className={clsx('rounded-pill px-1.5 text-[11px] font-semibold', f.id === 'waiting' ? 'bg-accent-primary text-white' : 'bg-surface-secondary text-text-secondary')}>
+                  <span aria-hidden="true" className={clsx('rounded-pill px-1.5 text-xs font-semibold', f.id === 'waiting' ? 'bg-accent-primary text-white' : 'bg-surface-secondary text-text-secondary')}>
                     {n > 99 ? '99+' : n}
                   </span>
                 )}

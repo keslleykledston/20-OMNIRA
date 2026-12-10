@@ -1,0 +1,103 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
+
+export type WorkspaceCopilotSize = 'collapsed' | 'normal' | 'expanded';
+
+interface Props {
+  list: React.ReactNode;
+  chat: React.ReactNode;
+  copilot?: React.ReactNode;
+  copilotVisible?: boolean;
+  copilotSize: WorkspaceCopilotSize;
+  onCopilotSizeChange: (size: WorkspaceCopilotSize) => void;
+  className?: string;
+}
+
+const WIDTH_KEY = 'omnira.copilot.width';
+const MIN_WIDTH = 320;
+const MAX_WIDTH = 560;
+const clamp = (value: number) => Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, value));
+
+/** Shared responsive shell for the inbox and the Hub text inbox. */
+export default function WorkspaceShell({ list, chat, copilot, copilotVisible = true, copilotSize, onCopilotSizeChange, className = '' }: Props) {
+  const desktop = useMediaQuery('(min-width: 1024px)', true);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ startX: number; width: number } | null>(null);
+  const [available, setAvailable] = useState(0);
+  const [width, setWidth] = useState(() => {
+    const saved = Number(localStorage.getItem(WIDTH_KEY));
+    return Number.isFinite(saved) && saved > 0 ? clamp(saved) : 360;
+  });
+  useEffect(() => {
+    const node = rootRef.current;
+    if (!node) return;
+    if (typeof ResizeObserver === 'undefined') {
+      const update = () => setAvailable(node.getBoundingClientRect().width);
+      update();
+      window.addEventListener('resize', update);
+      return () => window.removeEventListener('resize', update);
+    }
+    const observer = new ResizeObserver(([entry]) => setAvailable(entry.contentRect.width));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  const effectiveSize: WorkspaceCopilotSize = available > 0 && available < 260 + 420 + 320 + 44 ? 'collapsed' : copilotSize;
+  const copilotWidth = effectiveSize === 'collapsed' ? 44 : Math.min(width, Math.max(MIN_WIDTH, available - 260 - 420 - 8));
+  const columns = useMemo(() => `clamp(260px, 23vw, 320px) minmax(420px, 1fr) ${copilotWidth}px`, [copilotWidth]);
+  const commitWidth = (next: number) => {
+    const value = clamp(next);
+    setWidth(value);
+    try { localStorage.setItem(WIDTH_KEY, String(value)); } catch { /* retain this session's width */ }
+  };
+  const resizeBy = (delta: number) => commitWidth(width + delta);
+  useEffect(() => {
+    if (desktop && copilotVisible && available > 0 && available < 260 + 420 + 320 + 44 && copilotSize !== 'collapsed') onCopilotSizeChange('collapsed');
+  }, [available, copilotSize, copilotVisible, desktop, onCopilotSizeChange]);
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowLeft') { event.preventDefault(); resizeBy(-16); }
+    else if (event.key === 'ArrowRight') { event.preventDefault(); resizeBy(16); }
+    else if (event.key === 'Home') { event.preventDefault(); commitWidth(MIN_WIDTH); }
+    else if (event.key === 'End') { event.preventDefault(); commitWidth(MAX_WIDTH); }
+  };
+  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    dragRef.current = { startX: event.clientX, width };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (dragRef.current) commitWidth(dragRef.current.width + dragRef.current.startX - event.clientX);
+  };
+
+  return (
+    <div ref={rootRef} className={`relative flex h-full min-h-0 min-w-0 overflow-hidden ${className}`}>
+      {desktop ? (
+        <div className="grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,1fr)]" style={{ gridTemplateColumns: copilotVisible ? columns : 'clamp(260px, 23vw, 320px) minmax(420px, 1fr)' }}>
+          <div className="min-h-0 min-w-0 overflow-hidden">{list}</div>
+          <div className="min-h-0 min-w-0 overflow-hidden">{chat}</div>
+          {copilotVisible && <>
+            {effectiveSize !== 'collapsed' && <>
+            <div
+              role="separator"
+              aria-label="Redimensionar painel do Copiloto"
+              aria-orientation="vertical"
+              aria-valuemin={MIN_WIDTH}
+              aria-valuemax={MAX_WIDTH}
+              aria-valuenow={copilotWidth}
+              tabIndex={0}
+              onKeyDown={handleKeyDown}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={() => { dragRef.current = null; }}
+              onPointerCancel={() => { dragRef.current = null; }}
+              className="absolute z-10 hidden h-full w-2 -translate-x-1/2 cursor-col-resize touch-none bg-transparent outline-none hover:bg-accent-primary/20 focus-visible:bg-accent-primary/30 lg:block"
+              style={{ left: `calc(100% - ${copilotWidth}px)` }}
+            />
+            </>}
+            <div className="min-h-0 min-w-0 overflow-hidden">{copilot}</div>
+          </>}
+        </div>
+      ) : <>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">{list}{chat}</div>
+      </>}
+    </div>
+  );
+}

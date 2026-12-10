@@ -433,10 +433,11 @@ describe('Conversas tabs', () => {
       ];
       renderAt(<ConversationsEntry />);
       const panel = await screen.findByRole('navigation', { name: 'Operações' });
-      const limited = await within(panel).findByRole('region', { name: 'Beta Hub via K3G' });
-      expect(within(limited).getByLabelText('3 esperando resposta')).toBeInTheDocument();
-      expect(within(limited).getByText(/só texto/)).toBeInTheDocument();
-      await userEvent.click(within(limited).getAllByRole('button').find((b) => !b.hasAttribute('aria-expanded'))!);
+      expect(within(panel).getByLabelText('3 esperando resposta')).toBeInTheDocument();
+      await userEvent.click(within(panel).getByRole('button', { name: 'Expandir operações' }));
+      expect(within(panel).getByText(/só texto/)).toBeInTheDocument();
+      expect(within(panel).queryByRole('list')).not.toBeInTheDocument();
+      await userEvent.click(within(panel).getByRole('button', { name: /Beta Hub, delegado pelo Hub/ }));
       expect(await screen.findByTestId('hub-inbox')).toHaveTextContent('hub:hub-1 only:B');
       expect(enterDelegatedInstance).not.toHaveBeenCalled();
       // the limited operation is never read through the tenant routes (it would be refused): no list request for B

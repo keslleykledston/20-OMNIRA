@@ -16,13 +16,16 @@ import { useMediaQuery } from '../hooks/useMediaQuery';
 import { Drawer } from '../components/primitives';
 import type { ConversationItem } from '../types/api';
 import { useChannelLines } from '../lib/channelLines';
-import { getActingHub, isActing } from '../lib/acting';
+import { getActingHub, getActingName, isActing } from '../lib/acting';
 import { useAccess } from '../lib/useAccess';
 import DelegatedContextPane from '../components/inbox/DelegatedContextPane';
 import type { RealtimeEvent } from '../types/api';
 import { showToast } from '../lib/toast';
 import CopilotPanel from '../components/copilot/CopilotPanel';
 import { copilotAPI } from '../lib/copilot';
+import WorkspaceShell from '../components/workspace/WorkspaceShell';
+import { useMyTenants } from '../hooks/useMyTenants';
+import { tenantDisplayName } from '../lib/tenants';
 
 // ADR-0057: SLA alerts reuse the realtime_emit() the message/conversation triggers already use (migration
 // 000026) — no new transport. Broadcast to the whole tenant (every agent, not just supervisors — explicit
@@ -62,6 +65,9 @@ type DeepLinkState = 'idle' | 'resolving' | 'not_found';
  */
 export default function InboxWorkspace() {
   const tenantId = getTenantId();
+  const tenantRows = useMyTenants().data;
+  const operationRow = Array.isArray(tenantRows) ? tenantRows.find((item) => item.id === tenantId) : undefined;
+  const operationName = isActing() ? getActingName() || 'Operação' : operationRow ? tenantDisplayName(operationRow) || 'Operação' : 'Operação';
   const queryClient = useQueryClient();
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
   const [segment, setSegment] = useState<InboxSegment>('all');
@@ -72,9 +78,10 @@ export default function InboxWorkspace() {
   const [showContext, setShowContext] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [copilotSize, setCopilotSize] = useState<'collapsed' | 'normal' | 'expanded'>(() => (localStorage.getItem('omnira.copilot.size') as 'collapsed' | 'normal' | 'expanded') || 'normal');
+  const changeCopilotSize = (size: 'collapsed' | 'normal' | 'expanded') => { setCopilotSize(size); try { localStorage.setItem('omnira.copilot.size', size); } catch { /* keep the current in-memory preference */ } };
   // Three panes only when the space left AFTER the app sidebar can hold them (the sidebar takes ~224px): below 1440px the
   // details open in a drawer instead of squeezing the conversation.
-  const wide = useMediaQuery('(min-width: 1440px)', true);
+  const desktop = useMediaQuery('(min-width: 1024px)', true);
   const channelLines = useChannelLines();
 
   // PRODUCT.6-O2D2 deep link: conversation_id is UNTRUSTED navigation
@@ -227,23 +234,21 @@ export default function InboxWorkspace() {
   });
   const copilotEnabled = copilotFlag && (!isActing() || (delegatedCopilotFlag && delegatedCopilot.isSuccess));
   const Context = isActing() ? DelegatedContextPane : ContextPane;
+  const navigateToMessage = (messageId: string) => {
+    const target = document.getElementById(`message-${messageId}`);
+    if (!target) return;
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    target.focus({ preventScroll: true });
+    target.classList.add('bg-accent-primary-soft', 'ring-2', 'ring-accent-primary');
+    window.setTimeout(() => target.classList.remove('bg-accent-primary-soft', 'ring-2', 'ring-accent-primary'), 1800);
+  };
   return (
     <div className="inbox-workspace">
-      <div
-        className={clsx(
-          'grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[300px_minmax(0,1fr)]',
-          showContext && selectedConversationId
-            ? copilotEnabled
-              ? copilotSize === 'collapsed'
-                ? 'min-[1440px]:grid-cols-[300px_minmax(0,1fr)_44px] min-[1700px]:grid-cols-[340px_minmax(0,1fr)_44px]'
-                : copilotSize === 'expanded'
-                  ? 'min-[1440px]:grid-cols-[300px_minmax(0,1fr)_minmax(460px,30vw)] min-[1700px]:grid-cols-[340px_minmax(0,1fr)_minmax(460px,30vw)]'
-                  : 'min-[1440px]:grid-cols-[300px_minmax(0,1fr)_minmax(340px,23vw)] min-[1700px]:grid-cols-[340px_minmax(0,1fr)_minmax(340px,23vw)]'
-              : 'min-[1440px]:grid-cols-[300px_minmax(0,1fr)_320px] min-[1700px]:grid-cols-[340px_minmax(0,1fr)_340px]'
-            : 'min-[1440px]:grid-cols-[300px_minmax(0,1fr)] min-[1700px]:grid-cols-[340px_minmax(0,1fr)]'
-        )}
-      >
-        {/* ConversationList: full width on mobile when nothing selected; own column on desktop */}
+      <WorkspaceShell
+        copilotVisible={showContext && !!selectedConversationId && desktop}
+        copilotSize={copilotSize}
+        onCopilotSizeChange={changeCopilotSize}
+        list={(
         <div
           className={clsx(
             'min-h-0 min-w-0 md:border-r md:border-border-subtle md:flex md:flex-col overflow-hidden',
@@ -267,15 +272,15 @@ export default function InboxWorkspace() {
             canReadInternal={can('conversation.read_internal')}
           />
         </div>
+        )}
 
-        {/* ChatPane column: full width on mobile when selected; own column on desktop
-            (placeholder in the same cell when nothing is selected, never a second grid item) */}
-        <div className={clsx('min-h-0 min-w-0 md:flex md:flex-col', hasSelection ? 'flex flex-col' : 'hidden md:flex')}>
+        chat={<div className={clsx('min-h-0 min-w-0 lg:flex lg:flex-col', hasSelection ? 'flex flex-col' : 'hidden lg:flex')}>
           {selectedConversationId ? (
             <ChatPane
               conversationId={selectedConversationId}
               onBack={() => setSelectedConversationId(null)}
-              onToggleContext={() => (wide ? setShowContext(!showContext) : setDrawerOpen(true))}
+              onToggleContext={() => (desktop ? setShowContext(!showContext) : setDrawerOpen(true))}
+              onNavigateToMessage={navigateToMessage}
             />
           ) : deepLinkState === 'resolving' ? (
             <div className="flex-1 flex items-center justify-center text-text-secondary">
@@ -290,25 +295,24 @@ export default function InboxWorkspace() {
               Selecione uma conversa
             </div>
           )}
-        </div>
+        </div>}
 
-        {/* Details: a third column when there is room, otherwise a drawer opened from the conversation header */}
-        {wide && showContext && selectedConversationId && (
-          <div className="flex min-h-0 min-w-0 flex-col overflow-hidden border-l border-border-subtle">
+        copilot={selectedConversationId && showContext ? (
+          <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
             {copilotEnabled ? (
-              <CopilotPanel conversationId={selectedConversationId} onOpenConversation={setSelectedConversationId} onSentToQueue={() => setSelectedConversationId(null)} draftKey={`${tenantId}:${getActingHub() || 'member'}:${selectedConversationId}`} onSizeChange={setCopilotSize} />
+              <CopilotPanel conversationId={selectedConversationId} operationName={operationName} onOpenConversation={setSelectedConversationId} onSentToQueue={() => setSelectedConversationId(null)} draftKey={`${tenantId}:${getActingHub() || 'member'}:${selectedConversationId}`} onSizeChange={changeCopilotSize} sizeOverride={copilotSize} onNavigateToMessage={navigateToMessage} />
             ) : (
               <Context conversationId={selectedConversationId} onOpenConversation={setSelectedConversationId} onSentToQueue={() => setSelectedConversationId(null)} />
             )}
           </div>
-        )}
-      </div>
+        ) : null}
+      />
 
-      {!wide && (
+      {!desktop && (
         <Drawer open={drawerOpen && !!selectedConversationId} title={copilotEnabled ? 'OMNIRA Copilot' : 'Detalhes do atendimento'} onClose={() => setDrawerOpen(false)} size={copilotEnabled ? 'lg' : 'sm'}>
           {selectedConversationId && (
             copilotEnabled ? (
-              <CopilotPanel inDrawer conversationId={selectedConversationId} draftKey={`${tenantId}:${getActingHub() || 'member'}:${selectedConversationId}`} onSizeChange={setCopilotSize} onSentToQueue={() => { setSelectedConversationId(null); setDrawerOpen(false); }} onOpenConversation={(id) => { setSelectedConversationId(id); setDrawerOpen(false); }} />
+              <CopilotPanel inDrawer conversationId={selectedConversationId} operationName={operationName} draftKey={`${tenantId}:${getActingHub() || 'member'}:${selectedConversationId}`} onSizeChange={changeCopilotSize} onNavigateToMessage={navigateToMessage} onSentToQueue={() => { setSelectedConversationId(null); setDrawerOpen(false); }} onOpenConversation={(id) => { setSelectedConversationId(id); setDrawerOpen(false); }} />
             ) : (
               <Context conversationId={selectedConversationId} onSentToQueue={() => { setSelectedConversationId(null); setDrawerOpen(false); }} onOpenConversation={(id) => { setSelectedConversationId(id); setDrawerOpen(false); }} />
             )

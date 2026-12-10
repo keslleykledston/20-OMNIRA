@@ -48,12 +48,12 @@ export default function HubInboxList({ items, selectedId, onSelect, hasMore, loa
               >
                 <span className="flex items-baseline justify-between gap-2">
                   <span className="truncate text-sm font-semibold text-text-primary">{it.customer_name || 'Sem nome'}</span>
-                  <time className="flex-shrink-0 text-[11px] text-text-tertiary">{when(it.last_activity_at)}</time>
+                  <time className="flex-shrink-0 text-xs text-text-tertiary">{when(it.last_activity_at)}</time>
                 </span>
-                <span className="flex items-center gap-2 text-[11px]">
+                <span className="flex items-center gap-2 text-xs">
                   <TenantBadge name={it.tenant_name || 'Instância não identificada'} />
                 </span>
-                <span className="flex items-center gap-2 text-[11px] text-text-secondary">
+                <span className="flex items-center gap-2 text-xs text-text-secondary">
                   <ChannelOrigin source={it.channel} />
                   <span>{channelLabel(it.channel)}</span>
                   {it.status === 'closed' ? (

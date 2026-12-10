@@ -35,9 +35,10 @@ interface ChatPaneProps {
   conversationId: string;
   onBack?: () => void;
   onToggleContext?: () => void;
+  onNavigateToMessage?: (messageId: string) => void;
 }
 
-export default function ChatPane({ conversationId, onBack, onToggleContext }: ChatPaneProps) {
+export default function ChatPane({ conversationId, onBack, onToggleContext, onNavigateToMessage }: ChatPaneProps) {
   const tenantId = getTenantId();
   const queryClient = useQueryClient();
   const [conversation, setConversation] = useState<ConversationItem | null>(null);
@@ -410,7 +411,7 @@ export default function ChatPane({ conversationId, onBack, onToggleContext }: Ch
                 // the speaker is named once, on the first bubble of a run from the same side
                 const firstOfRun = !prev || showDay || !sameSpeaker(prev, msg);
                 return (
-                  <div key={msg.id} className={turn ? 'mt-1' : undefined}>
+                  <div id={`message-${msg.id}`} key={msg.id} tabIndex={-1} className={clsx(turn && 'mt-1', 'rounded-control focus:outline-none')} onClick={() => onNavigateToMessage?.(msg.id)}>
                     {dayRule}
                     <MessageBubble message={msg} sender={firstOfRun ? senderLabel(msg, conversation?.contact_name, conversation?.conversation_kind === 'group') : undefined} />
                     {canAnswerGroup && msg.status !== 'queued' && (
