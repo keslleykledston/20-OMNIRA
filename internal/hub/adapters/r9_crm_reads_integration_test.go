@@ -378,3 +378,96 @@ func TestR9RefreshAcrossTenantsAnswersNothing(t *testing.T) {
 		t.Fatalf("projection = %s", got)
 	}
 }
+
+// CP.09 R9: the worker's StatusPoller kept one system session of the tenant open for the whole batch, CRM reads included.
+func newR9Poller(t *testing.T) (*r9Reads, uuid.UUID, func() chan struct{ checked, changed, failed int }) {
+	t.Helper()
+	w, appName := r9World(t)
+	crm := newFakeK3G(t)
+	_, resolver := w.crmAPI(t)
+	w.k3gFor(t, "A", crm)
+	crm.set(func(f *fakeK3G) { f.status["29001"], f.company["29001"] = 5, "co-1" })
+	ticket := w.linkedTicket("A", "29001")
+	r := &r9Reads{w: w, crm: crm, appName: appName, conv: w.conv["A"], entered: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(r.letGo)
+	poller := w.pollerFor(resolver)
+	poller.Batch = 5000 // the database is shared with the other tests of the package: whatever they left due is read (and backs off) too; only this ticket matters here
+	tick := func() chan struct{ checked, changed, failed int } {
+		done := make(chan struct{ checked, changed, failed int }, 1)
+		go func() {
+			res := poller.Tick(context.Background())
+			done <- struct{ checked, changed, failed int }{res.Checked, res.Changed, res.Failed}
+		}()
+		return done
+	}
+	return r, ticket, tick
+}
+
+func TestR9StatusPollerHoldsNoSessionWhileTheCRMAnswers(t *testing.T) {
+	r, ticket, tick := newR9Poller(t)
+	r.block()
+	done := tick()
+	r.awaitCRM(t)
+	r.during(t)
+	r.letGo()
+	select {
+	case res := <-done:
+		if res.changed != 1 {
+			t.Fatalf("tick = %+v", res)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the tick never finished")
+	}
+	if got := r.projection(ticket); got != "5:synced" {
+		t.Fatalf("projection = %s", got)
+	}
+	if n := r.w.count(`SELECT count(*) FROM ticket_external_status_events WHERE ticket_id = $1 AND source = 'poll'`, ticket); n != 1 {
+		t.Fatalf("status events = %d, want 1", n)
+	}
+}
+
+// the link moved to another external ticket while the CRM answered: what was read is not written onto it
+func TestR9StatusPollerWritesNothingWhenTheLinkMovedDuringTheRead(t *testing.T) {
+	r, ticket, tick := newR9Poller(t)
+	r.block()
+	done := tick()
+	r.awaitCRM(t)
+	r.w.exec(`UPDATE tickets SET external_ticket_id = '29777', external_status = '3' WHERE id = $1`, ticket)
+	r.letGo()
+	select {
+	case res := <-done:
+		if res.changed != 0 {
+			t.Fatalf("tick = %+v", res)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the tick never finished")
+	}
+	if got := r.projection(ticket); got != "3:synced" {
+		t.Fatalf("the read of 29001 was written onto the ticket that moved to 29777: %s", got)
+	}
+}
+
+// a CRM that fails: the ticket backs off (in a session of its own, after the read) and nothing stays open
+func TestR9StatusPollerBacksOffAFailedReadWithNoSessionHeld(t *testing.T) {
+	r, ticket, tick := newR9Poller(t)
+	r.crm.set(func(f *fakeK3G) { f.down = true })
+	r.block()
+	done := tick()
+	r.awaitCRM(t)
+	r.during(t)
+	r.letGo()
+	select {
+	case res := <-done:
+		if res.failed < 1 {
+			t.Fatalf("tick = %+v", res)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the tick never finished")
+	}
+	if got := r.projection(ticket); got != "1:synced" {
+		t.Fatalf("projection = %s", got)
+	}
+	if n := r.w.count(`SELECT count(*) FROM tickets WHERE id = $1 AND external_poll_failures > 0`, ticket); n != 1 {
+		t.Fatalf("the failed read was not backed off")
+	}
+}
