@@ -25,7 +25,7 @@ export default function TimelineEventLine({ event, selfId }: { event: TimelineEv
   return (
     <p data-event-kind={event.kind} className="my-1.5 flex items-center justify-center gap-1.5 px-6 text-center text-[11px] text-text-tertiary">
       <Icon name={ICON[event.kind]} size={12} />
-      <span>{timelineText(event, selfId)}</span>
+      <span>{timelineText(event, selfId)}{(event.repeatCount ?? 1) > 1 ? ` ×${event.repeatCount}` : ''}</span>
       <span aria-hidden="true">· {time}</span>
     </p>
   )

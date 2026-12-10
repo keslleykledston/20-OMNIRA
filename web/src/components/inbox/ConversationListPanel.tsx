@@ -130,7 +130,7 @@ export default function ConversationListPanel({
         </div>
         <label className="relative block">
           <span className="sr-only">Buscar contato</span>
-          <Icon name="search" size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-tertiary" />
+          <Icon name="search" size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-secondary" />
           <input
             type="search"
             value={search}
@@ -138,14 +138,14 @@ export default function ConversationListPanel({
             placeholder="Buscar contato..."
             className={clsx(
               'w-full pl-8 pr-3 py-1.5 text-sm rounded-control',
-              'bg-surface-muted text-text-primary placeholder:text-text-tertiary',
+              'bg-surface-muted text-text-primary placeholder:text-text-secondary',
               'focus:outline-none focus:ring-2 focus:ring-accent-primary border border-transparent'
             )}
           />
         </label>
         {segment !== 'closed' && (
-          <div className="flex items-center gap-1.5">
-            <div className="grid flex-1 grid-cols-3 rounded-control bg-surface-muted p-1" role="tablist" aria-label="Filtro de conversas">
+          <div className="flex min-w-0 items-center rounded-control bg-surface-muted p-1" role="group" aria-label="Filtros de conversas">
+            <div className="grid min-w-0 flex-1 grid-cols-3 gap-1" role="tablist" aria-label="Filtros principais">
               {SEGMENTS.slice(0, 3).map((x) => (
                 <button
                   key={x.id}
@@ -154,22 +154,22 @@ export default function ConversationListPanel({
                   aria-selected={segment === x.id}
                   onClick={() => onSegmentChange(x.id)}
                   className={clsx(
-                    'h-7 rounded-control px-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary',
-                    segment === x.id ? 'bg-surface text-text-primary shadow-sm' : 'text-text-secondary hover:text-text-primary'
+                    'h-8 min-w-0 whitespace-nowrap rounded-control px-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary',
+                    segment === x.id ? 'bg-surface text-text-primary shadow-sm' : 'text-text-secondary hover:bg-surface-secondary hover:text-text-primary'
                   )}
                 >
                   {x.label}
                 </button>
               ))}
             </div>
-            <label className="flex-shrink-0">
+            <label className="ml-1 flex-shrink-0">
               <span className="sr-only">Mais filtros</span>
               <select
                 value={MORE_IDS.includes(segment) ? segment : ''}
                 onChange={(e) => e.target.value && onSegmentChange(e.target.value as InboxSegment)}
                 className={clsx(
-                  'h-9 w-[5.5rem] rounded-control border px-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-accent-primary',
-                  MORE_IDS.includes(segment) ? 'border-accent-primary bg-accent-primary-soft text-accent-primary' : 'border-transparent bg-surface-muted text-text-secondary'
+                  'h-8 w-[4.5rem] rounded-control border border-transparent bg-transparent px-1 text-xs font-medium text-text-secondary focus:outline-none focus:ring-2 focus:ring-accent-primary',
+                  MORE_IDS.includes(segment) ? 'bg-surface text-accent-primary shadow-sm' : 'hover:bg-surface-secondary hover:text-text-primary'
                 )}
               >
                 <option value="">Mais…</option>

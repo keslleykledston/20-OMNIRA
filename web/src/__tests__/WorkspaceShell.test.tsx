@@ -26,6 +26,9 @@ describe('WorkspaceShell', () => {
     render(<Harness />);
     expect(screen.getByText('Conversa')).toBeInTheDocument();
     expect(screen.getByTestId('copilot')).toBeInTheDocument();
+    expect(screen.getByText('Lista').parentElement).toHaveClass('h-full');
+    expect(screen.getByText('Conversa').parentElement).toHaveClass('h-full');
+    expect(screen.getByTestId('copilot').parentElement).toHaveClass('h-full');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByRole('separator', { name: 'Redimensionar painel do Copiloto' })).toHaveAttribute('aria-orientation', 'vertical');
   });

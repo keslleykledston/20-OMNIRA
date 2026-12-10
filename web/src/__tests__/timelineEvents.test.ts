@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { knownEvents, mergeTimeline, timelineText, type TimelineEvent } from '../lib/timelineEvents'
+import { collapseAdjacentEvents, knownEvents, mergeTimeline, timelineText, type TimelineEvent } from '../lib/timelineEvents'
 import type { MessageItem } from '../types/api'
 
 const ev = (over: Partial<TimelineEvent>): TimelineEvent => ({ id: 'e1', kind: 'claimed', at: '2026-10-18T10:00:00Z', ...over })
@@ -46,6 +46,29 @@ describe('mergeTimeline', () => {
 
   it('shows the events of an attendance that has no messages yet', () => {
     expect(mergeTimeline([], [ev({})], false)).toHaveLength(1)
+  })
+})
+
+describe('collapseAdjacentEvents', () => {
+  it('folds adjacent identical event lines and keeps the latest event timestamp', () => {
+    const items = mergeTimeline([], [
+      ev({ id: 'first', at: '2026-10-18T10:00:00Z', actor_id: 'unknown' }),
+      ev({ id: 'second', at: '2026-10-18T10:02:00Z', actor_id: 'unknown' }),
+      ev({ id: 'third', at: '2026-10-18T10:03:00Z', kind: 'released' }),
+    ], false)
+    const collapsed = collapseAdjacentEvents(items, 'self')
+    expect(collapsed).toHaveLength(2)
+    expect(collapsed[0]).toMatchObject({ type: 'event', at: '2026-10-18T10:02:00Z', event: { id: 'second', repeatCount: 2 } })
+    expect(collapsed[1]).toMatchObject({ type: 'event', event: { repeatCount: 1 } })
+  })
+
+  it('does not fold identical events separated by a message', () => {
+    const items = [
+      { type: 'event' as const, at: '2026-10-18T10:00:00Z', event: ev({ id: 'first' }) },
+      { type: 'message' as const, at: '2026-10-18T10:01:00Z', message: msg('m1', '2026-10-18T10:01:00Z') },
+      { type: 'event' as const, at: '2026-10-18T10:02:00Z', event: ev({ id: 'second', at: '2026-10-18T10:02:00Z' }) },
+    ]
+    expect(collapseAdjacentEvents(items, null)).toHaveLength(3)
   })
 })
 

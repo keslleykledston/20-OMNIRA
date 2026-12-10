@@ -434,6 +434,7 @@ describe('Conversas tabs', () => {
       renderAt(<ConversationsEntry />);
       const panel = await screen.findByRole('navigation', { name: 'Operações' });
       expect(within(panel).getByLabelText('3 esperando resposta')).toBeInTheDocument();
+      expect(within(panel).getByRole('button', { name: /Beta Hub, delegado pelo Hub, 3 aguardando/ })).toHaveAttribute('title', 'Beta Hub, delegado pelo Hub, 3 aguardando');
       await userEvent.click(within(panel).getByRole('button', { name: 'Expandir operações' }));
       expect(within(panel).getByText(/só texto/)).toBeInTheDocument();
       expect(within(panel).queryByRole('list')).not.toBeInTheDocument();

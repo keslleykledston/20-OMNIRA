@@ -20,16 +20,19 @@ interface DrawerProps {
 export function Drawer({ open, title, onClose, children, size = 'sm' }: DrawerProps) {
   const panelRef = useRef<HTMLDivElement>(null)
   const restoreTo = useRef<HTMLElement | null>(null)
+  const onCloseRef = useRef(onClose)
+
+  useEffect(() => { onCloseRef.current = onClose }, [onClose])
 
   useEffect(() => {
     if (!open) return
     restoreTo.current = document.activeElement as HTMLElement
     const panel = panelRef.current
-    panel?.querySelector<HTMLElement>(FOCUSABLE)?.focus()
+    panel?.focus()
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation()
-        onClose()
+        onCloseRef.current()
         return
       }
       if (e.key !== 'Tab' || !panel) return
@@ -50,7 +53,7 @@ export function Drawer({ open, title, onClose, children, size = 'sm' }: DrawerPr
       document.removeEventListener('keydown', onKey)
       restoreTo.current?.focus()
     }
-  }, [open, onClose])
+  }, [open])
 
   if (!open) return null
   return (
@@ -60,7 +63,7 @@ export function Drawer({ open, title, onClose, children, size = 'sm' }: DrawerPr
       style={{ backgroundColor: 'var(--color-surface-overlay)', margin: 0 }}
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div ref={panelRef} role="dialog" aria-modal="true" aria-label={title} className={`relative flex h-dvh w-full ${size === 'lg' ? 'max-w-[540px]' : 'max-w-[360px]'} flex-col bg-surface shadow-lg`}>
+      <div ref={panelRef} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} className={`relative flex h-dvh w-full ${size === 'lg' ? 'max-w-[540px]' : 'max-w-[360px]'} flex-col bg-surface shadow-lg focus:outline-none`}>
         <button
           type="button"
           onClick={onClose}

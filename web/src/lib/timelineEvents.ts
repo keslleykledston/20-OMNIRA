@@ -37,6 +37,7 @@ export interface TimelineEvent {
   system?: boolean
   ticket?: string
   files?: number // confirmed files on a follow-up of the CRM ticket (never a name)
+  repeatCount?: number // UI projection for adjacent identical events; never received from the API
 }
 
 const FINALIZE_REASON: Record<string, string> = {
@@ -113,6 +114,21 @@ export function mergeTimeline(messages: MessageItem[], events: TimelineEvent[], 
     .map((item, i) => ({ item, i, t: Date.parse(item.at) }))
     .sort((a, b) => a.t - b.t || a.i - b.i)
     .map((x) => x.item)
+}
+
+/** Fold only adjacent event lines with the same visible wording, keeping the newest timestamp. */
+export function collapseAdjacentEvents(items: TimelineItem[], selfId: string | null): TimelineItem[] {
+  const result: TimelineItem[] = []
+  for (const item of items) {
+    const previous = result[result.length - 1]
+    if (item.type === 'event' && previous?.type === 'event' && timelineText(item.event, selfId) === timelineText(previous.event, selfId)) {
+      previous.at = item.at
+      previous.event = { ...item.event, repeatCount: (previous.event.repeatCount ?? 1) + 1 }
+    } else {
+      result.push(item.type === 'event' ? { ...item, event: { ...item.event, repeatCount: 1 } } : item)
+    }
+  }
+  return result
 }
 
 /** Keeps only what this screen knows how to draw: a newer server may send a kind this build has no words for, and a line with no words is worse than none. */

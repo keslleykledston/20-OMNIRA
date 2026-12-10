@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import ConversationListPanel from '../components/inbox/ConversationListPanel';
 import type { ConversationItem } from '../types/api';
@@ -146,6 +146,9 @@ describe('ConversationListPanel — Spam inbox', () => {
   it('offers the scope (in progress / finalized), the three primary filters and the rest under "Mais…", Spam last', () => {
     renderPanel([conv('a')]);
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Em andamento', 'Encerradas', 'Todas', 'Aguardando', 'Minhas']);
+    const filterGroup = screen.getByRole('group', { name: 'Filtros de conversas' });
+    expect(within(filterGroup).getByRole('tablist', { name: 'Filtros principais' })).toBeInTheDocument();
+    expect(within(filterGroup).getByLabelText('Mais filtros')).toBeInTheDocument();
     const more = screen.getByLabelText('Mais filtros') as HTMLSelectElement;
     expect(Array.from(more.options).map((o) => o.textContent)).toEqual(['Mais…', 'Minhas filas', 'Não classif.', 'Internas', 'Spam']);
   });
