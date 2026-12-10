@@ -11,7 +11,7 @@
 # Retention on both: MEDIA_BACKUP_RETENTION_DAYS (default 90 = the 60-day file retention plus 30 days of margin).
 # LEGAL HOLD (CP.09): a file under an active legal hold (tenant-wide or on its conversation: retention_media_held) is NEVER pruned from either copy, however old,
 # so the evidence the application keeps stays recoverable from the backup. The list of held files comes from the database (same container/owner as
-# scripts/backup-omnira-db.sh: PG_CONTAINER, PG_OWNER, DB_NAME) or, for tests/operators, from HELD_PATHS_FILE (one `tenant/media-id` per line). If the list
+# scripts/backup-omnira-db.sh: PG_CONTAINER, PG_OWNER, DB_NAME) or, for tests/operators, from HELD_PATHS_FILE (one `<tenant>/<media-id>` per line, as scripts/sql/held-media-paths.sql prints them). If the list
 # cannot be obtained the prune is SKIPPED (a backup copy is never deleted blind): copying and verifying still run. Releasing a hold lets the files age out again.
 # Markers in $STATE_DIR (.external-last-ok / .cloud-last-ok) feed scripts/backup-media-check.sh.
 #
@@ -60,9 +60,7 @@ HELD_KNOWN=0
 if [ -n "$HELD_PATHS_FILE" ]; then
   if [ -r "$HELD_PATHS_FILE" ] && cp "$HELD_PATHS_FILE" "$HELD_LIST.tmp" 2>/dev/null; then mv "$HELD_LIST.tmp" "$HELD_LIST"; HELD_KNOWN=1; fi
 elif docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$PG_CONTAINER"; then
-  if docker exec "$PG_CONTAINER" psql -U "$PG_OWNER" -d "$DB_NAME" -v ON_ERROR_STOP=1 -tA -c \
-    "SELECT mm.tenant_id || '/' || mm.id FROM message_media mm LEFT JOIN messages m ON m.tenant_id = mm.tenant_id AND m.id = mm.message_id
-      WHERE mm.file_purged_at IS NULL AND retention_media_held(mm.tenant_id, m.conversation_id)" > "$HELD_LIST.tmp" 2>/dev/null; then
+  if docker exec -i "$PG_CONTAINER" psql -U "$PG_OWNER" -d "$DB_NAME" -v ON_ERROR_STOP=1 -tA < "$(dirname "$0")/sql/held-media-paths.sql" > "$HELD_LIST.tmp" 2>/dev/null; then
     mv "$HELD_LIST.tmp" "$HELD_LIST"; HELD_KNOWN=1
   fi
 fi
