@@ -110,7 +110,7 @@ export function AssignmentButton({ conversationId, assignedToUserId, onAssignmen
 
         .assigned-badge {
           padding: 6px 12px;
-          background: #007AFF;
+          background: var(--color-accent-primary);
           color: white;
           border-radius: 6px;
           font-size: 13px;

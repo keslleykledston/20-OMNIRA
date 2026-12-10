@@ -7,6 +7,7 @@ export default {
   theme: {
     extend: {
       colors: {
+        graphite: 'var(--color-graphite)',
         canvas: 'var(--color-canvas)',
         surface: 'var(--color-surface)',
         'surface-muted': 'var(--color-surface-muted)',
@@ -36,6 +37,14 @@ export default {
         'status-info': 'var(--color-status-info)',
         'status-info-soft': 'var(--color-status-info-soft)',
         'status-info-border': 'var(--color-status-info-border)',
+      },
+      textColor: {
+        // Text uses the darker hover shade so the same utility also passes on soft teal fills.
+        'accent-primary': 'var(--color-accent-primary-hover)',
+        'status-success': 'var(--color-status-success-text)',
+        'status-warning': 'var(--color-status-warning-text)',
+        'status-danger': 'var(--color-status-danger-text)',
+        'status-info': 'var(--color-status-info-text)',
       },
       width: {
         sidebar: 'var(--sidebar-width-desktop)',
