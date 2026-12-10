@@ -144,3 +144,4 @@ Painel direito do Workspace virou "OMNIRA Copilot" (Contexto | Chamados | Copilo
 - Escopo restante: gates bloqueados, auditoria manual remanescente e remoção do inbox legado do Hub após decisões do dono. Matriz/benchmark em `docs/product/FEATURE-MATRIX.md`.
 - Chave de criptografia do Compose lab no histórico (plano em `DEPLOYMENT-NGINX.md` §8; produção a recusa por SHA-256): rotação só com plano de recriptografia e ordem do dono.
 - Publicar a branch só após revisão de segredos e com destino autorizado pelo dono.
+- **Homologação operacional (2026-12-10):** ver `docs/product/COPILOT-HOMOLOGATION.md` §15. hml simulado no ar (stack do harness, acesso em `/data/cafegpt/omnira-hml/lab-sim/access.txt`); hml real só com credenciais. R9 = defeito de produto, só `/crm/companies` corrigida (outras rotas listadas, não alteradas); CJ27 = causa não provada, correções propostas não aplicadas; implantar migration 239 só com o script de backup novo (poda desligada).
