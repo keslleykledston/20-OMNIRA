@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import axios from 'axios'
 import CopilotPanel from '../components/copilot/CopilotPanel'
+import { requestCopilotFocus } from '../lib/copilotFocus'
 import { renderAt, setSession } from './testUtils'
 
 vi.mock('axios')
@@ -93,5 +94,24 @@ describe('CopilotPanel', () => {
     expect(await screen.findByText(/CRM indisponível/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: 'Copiloto' }))
     expect(await screen.findByText(/IA desabilitada/)).toBeInTheDocument()
+  })
+
+  it('"Analisar com o Copiloto": the file is put in focus (not sent), named on the next question and cleared after it; another attendance is not touched', async () => {
+    renderPanel()
+    await screen.findByText('[SINTÉTICO] Ana')
+    // an event for ANOTHER attendance is not taken
+    expect(requestCopilotFocus(B, 'media-other')).toBe(false)
+    expect(screen.queryByLabelText('Arquivos em foco')).not.toBeInTheDocument()
+    let handled = false
+    act(() => { handled = requestCopilotFocus(A, 'media-1') })
+    expect(handled).toBe(true)
+    expect(screen.getByRole('tab', { name: 'Copiloto' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByLabelText('Arquivos em foco')).toBeInTheDocument()
+    expect(axios.post).not.toHaveBeenCalled() // nothing is sent by pointing at a file
+    fireEvent.click(screen.getByRole('button', { name: 'Perguntar ao Copiloto' }))
+    await screen.findByText('Resposta [SINTÉTICA]')
+    const sent = vi.mocked(axios.post).mock.calls.find(([url]) => String(url).endsWith('/copilot/messages'))
+    expect(sent?.[1]).toMatchObject({ focus_message_ids: ['media-1'] })
+    expect(screen.queryByLabelText('Arquivos em foco')).not.toBeInTheDocument()
   })
 })

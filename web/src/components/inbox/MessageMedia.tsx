@@ -3,6 +3,9 @@ import clsx from 'clsx';
 import { MessageItem } from '../../types/api';
 import { Icon } from '../primitives';
 import { messageMediaUrl } from '../../lib/acting';
+import { copilotPanelFlag } from '../../lib/copilot';
+import { requestCopilotFocus } from '../../lib/copilotFocus';
+import { showToast } from '../../lib/toast';
 
 interface MessageMediaProps {
   message: MessageItem;
@@ -59,6 +62,15 @@ export default function MessageMedia({ message, tenantId }: MessageMediaProps) {
         />
       )}
       <DerivedText message={message} />
+      {copilotPanelFlag() && (
+        <button
+          type="button"
+          onClick={() => { if (!requestCopilotFocus(message.conversation_id, message.id)) showToast('Abra o Copiloto desta conversa para analisar o arquivo.', 'info'); }}
+          className="mt-1 text-[11px] font-medium text-accent-primary underline-offset-2 hover:underline"
+        >
+          Analisar com o Copiloto
+        </button>
+      )}
     </div>
   );
 }

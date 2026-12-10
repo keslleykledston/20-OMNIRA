@@ -21,6 +21,7 @@ import { serviceSessionKey } from '../service/ProtocolTag'
 import { setComposerDraft, getComposerDraft } from '../inbox/MessageComposer'
 import StructuredBlocks from './StructuredBlocks'
 import { copilotFailureMessage, copilotProposalStateLabel } from '../../lib/copilotStates'
+import { COPILOT_FOCUS_EVENT, MAX_FOCUS_MESSAGES, type CopilotFocusDetail } from '../../lib/copilotFocus'
 
 type Tab = 'Contexto' | 'Chamados' | 'Copiloto'
 type Size = 'collapsed' | 'normal' | 'expanded'
@@ -90,6 +91,8 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
   // inside the drawer (narrow screens) the size controls make no sense and would sit under the drawer's own close button
   const size: Size = inDrawer ? 'normal' : sizeOverride ?? storedSize
   const [tab, setTab] = useState<Tab>('Contexto')
+  // messages (files) the agent pointed at with "Analisar com o Copiloto": named to the model on the next question, which looks at them through inspect_media
+  const [focusIds, setFocusIds] = useState<string[]>([])
   const [details, setDetails] = useState(detailsOpen)
   const [ticketFilter, setTicketFilter] = useState<'all' | 'active' | 'history'>('all')
   const [ticketSearch, setTicketSearch] = useState('')
@@ -165,7 +168,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
   // Another attendance (or company/operation) starts clean: what was typed for the previous one (question, ticket note, status code, search) is NOT carried over.
   // The company of the SAME attendance resolving later does not clear what is being typed.
   useEffect(() => {
-    setQuestion(''); setTicketActionText(''); setTicketStatusText(''); setTicketActionState(''); setFollowupOpen(false); setTicketSearch(''); setTicketPage(1)
+    setFocusIds([]); setQuestion(''); setTicketActionText(''); setTicketStatusText(''); setTicketActionState(''); setFollowupOpen(false); setTicketSearch(''); setTicketPage(1)
   }, [tenantId, ctxHub, conversationId])
 
   // the conversation scrolls to its newest message; Contexto and Chamados always open at the top
@@ -180,6 +183,20 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
   const summaryFacts = useMemo(() => context.data?.topics.flatMap((topic) => topic.facts.map((fact) => ({ ...fact, topic: topic.title }))) ?? [], [context.data])
   const contextDirty = !!question.trim() || confirmReplace
 
+  useEffect(() => {
+    const onFocus = (event: Event) => {
+      const d = (event as CustomEvent<CopilotFocusDetail>).detail
+      if (!d || d.conversationId !== conversationId || copilotState !== 'ok') return
+      d.handled = true
+      setFocusIds((ids) => (ids.includes(d.messageId) ? ids : [...ids, d.messageId].slice(-MAX_FOCUS_MESSAGES)))
+      setQuestion((q) => q.trim() ? q : 'Analise este arquivo e diga o que é relevante para o atendimento.')
+      setTab('Copiloto')
+      window.setTimeout(() => document.getElementById('copilot-question')?.focus(), 0)
+    }
+    window.addEventListener(COPILOT_FOCUS_EVENT, onFocus)
+    return () => window.removeEventListener(COPILOT_FOCUS_EVENT, onFocus)
+  }, [conversationId, copilotState])
+
   async function sendQuestion(text = question) {
     if (!text.trim() || sending || copilotState !== 'ok') return
     const generation = requestVersion.current
@@ -187,7 +204,8 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
     const userMessage: CopilotMessage = { id: `local-${crypto.randomUUID()}`, role: 'user', text: text.trim(), created_at: new Date().toISOString(), sources: [], uncertainty: 'none' }
     setMessages((list) => [...list, userMessage]); setQuestion(''); setSending(true); setTab('Copiloto')
     try {
-      const result = await copilotAPI.send(conversationId, { session_id: session?.session_id, text: text.trim(), company_id: companyId, client_request_id: crypto.randomUUID() }, target)
+      const result = await copilotAPI.send(conversationId, { session_id: session?.session_id, text: text.trim(), company_id: companyId, client_request_id: crypto.randomUUID(), ...(focusIds.length ? { focus_message_ids: focusIds } : {}) }, target)
+      setFocusIds([])
       if (generation !== requestVersion.current || key !== currentContext.current) return
       setMessages((list) => [...list, result.message]); setProposals((list) => [...list, ...(result.proposals ?? [])])
     } catch (err: any) {
@@ -383,7 +401,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
               {proposal.kind === 'reply_draft' && <button type="button" onClick={() => useProposalDraft(proposal)} className="rounded-control bg-surface px-2 py-1.5 text-xs">Copiar para o compositor</button>}
               {proposal.state === 'proposed' && <>{editingProposal === proposal.id ? <><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'edit')} className="rounded-control bg-accent-primary px-2 py-1.5 text-xs text-white">Salvar edição</button><button type="button" onClick={() => setEditingProposal(null)} className="rounded-control px-2 py-1.5 text-xs text-text-secondary">Cancelar edição</button></> : <button type="button" onClick={() => { const payload = proposal.payload; setProposalEdit({ subject: typeof payload.subject === 'string' ? payload.subject : '', description: typeof payload.description === 'string' ? payload.description : '', text: typeof payload.text === 'string' ? payload.text : '' }); setEditingProposal(proposal.id) }} className="rounded-control bg-surface px-2 py-1.5 text-xs">Editar</button>}<button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'confirm')} className="rounded-control bg-accent-primary px-2 py-1.5 text-xs text-white">Confirmar</button><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'cancel')} className="rounded-control px-2 py-1.5 text-xs text-text-secondary">Cancelar</button></>}
             </div>
-            <p className="mt-2 text-xs text-text-secondary">{copilotProposalStateLabel(proposal.state, proposal.error, proposal.code)}</p>
+            <p className="mt-2 text-xs text-text-secondary">{copilotProposalStateLabel(proposal.state, proposal.error, proposal.error_code ?? proposal.code)}</p>
           </section>)}
           {ticketActionState && <p role="status" className="text-xs text-text-secondary">{ticketActionState}</p>}
         </>}
@@ -392,6 +410,12 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
 
     {confirmReplace && <div className="shrink-0 border-t border-border-subtle bg-surface-muted p-2" role="alertdialog" aria-label="Substituir rascunho do compositor"><p className="text-xs font-medium text-text-primary">Já existe um rascunho para esta conversa.</p><textarea aria-label="Texto sugerido" value={draftText} onChange={(e) => setDraftText(e.target.value)} rows={3} className="mt-1 w-full rounded-control border border-border-subtle bg-surface p-2 text-xs" /><div className="mt-1 flex justify-end gap-2"><button type="button" onClick={() => applyDraft(false)} className="text-xs text-text-secondary">Cancelar</button><button type="button" onClick={() => applyDraft(true)} className="rounded-control bg-accent-primary px-2 py-1 text-xs text-white">Substituir rascunho</button></div></div>}
     <form onSubmit={(e) => { e.preventDefault(); void sendQuestion() }} className="shrink-0 border-t border-border-subtle bg-surface px-3 py-2">
+      {focusIds.length > 0 && <div className="mb-1.5 flex flex-wrap items-center gap-1.5" aria-label="Arquivos em foco">
+        {focusIds.map((id, i) => <span key={id} className="inline-flex items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-[11px] text-text-secondary">
+          <button type="button" onClick={() => onNavigateToMessage?.(id)} className="underline-offset-2 hover:underline">Arquivo em foco {focusIds.length > 1 ? i + 1 : ''}</button>
+          <button type="button" aria-label={`Remover arquivo em foco ${i + 1}`} onClick={() => setFocusIds((ids) => ids.filter((x) => x !== id))} className="rounded-full px-1 hover:bg-surface">×</button>
+        </span>)}
+      </div>}
       <label className="mb-1 block text-xs font-medium text-text-secondary" htmlFor="copilot-question">Assistência privada — não vai ao WhatsApp</label>
       <div className="flex items-end gap-2"><textarea id="copilot-question" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Pergunte sobre este cliente, atendimento ou chamado..." rows={2} className="min-h-10 min-w-0 flex-1 resize-y rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary" /><button type="submit" disabled={!question.trim() || sending || copilotState !== 'ok'} aria-label="Perguntar ao Copiloto" className="rounded-control bg-accent-primary p-2 text-white disabled:opacity-40">Perguntar</button></div>
     </form>

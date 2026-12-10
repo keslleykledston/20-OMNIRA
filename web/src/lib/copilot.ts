@@ -14,7 +14,7 @@ export type CopilotBlock =
   | { type: 'suggestion'; text: string; purpose?: string }
   | { type: 'media_analysis'; media_id?: string; kind: 'image' | 'audio' | 'document' | 'video'; summary: string; transcript?: string; uncertainty: string }
 export interface CopilotMessage { id: string; role: 'user' | 'assistant'; text: string; company_id?: string; created_at: string; sources: CopilotSource[]; uncertainty: 'none' | 'partial' | 'insufficient'; blocks?: CopilotBlock[] }
-export interface CopilotProposal { id: string; kind: string; state: string; error?: string; code?: string; company_id?: string; summary: string; payload: Record<string, unknown>; payload_hash: string; attachments?: Array<{ message_id: string; name: string }>; visibility?: 'private' | 'public' | null; expires_at: string }
+export interface CopilotProposal { id: string; kind: string; state: string; error?: string; code?: string; error_code?: string; company_id?: string; summary: string; payload: Record<string, unknown>; payload_hash: string; attachments?: Array<{ message_id: string; name: string }>; visibility?: 'private' | 'public' | null; expires_at: string }
 export interface CopilotStatus { state: CopilotState; modalities: string[]; video_on_demand: boolean }
 export interface CopilotSession { session_id: string; company_id: string; messages: CopilotMessage[]; proposals: CopilotProposal[] }
 
@@ -38,7 +38,7 @@ export const copilotAPI = {
   status: (conversationId: string, target?: DelegatedTarget) => call<CopilotStatus>(() => axios.get(`${base(target)}/${conversationId}/copilot/status`, cfg(target))),
   session: (conversationId: string, companyId?: string, target?: DelegatedTarget) => call<CopilotSession>(() => axios.get(`${base(target)}/${conversationId}/copilot/session`, cfg(target, { params: company(companyId) }))),
   clearSession: (conversationId: string, target?: DelegatedTarget) => call<unknown>(() => axios.delete(`${base(target)}/${conversationId}/copilot/session`, cfg(target))),
-  send: (conversationId: string, body: { session_id?: string; text: string; company_id?: string; client_request_id: string; attach_message_ids?: string[] }, target?: DelegatedTarget) =>
+  send: (conversationId: string, body: { session_id?: string; text: string; company_id?: string; client_request_id: string; attach_message_ids?: string[]; focus_message_ids?: string[] }, target?: DelegatedTarget) =>
     call<{ message: CopilotMessage; proposals: CopilotProposal[]; state: 'ok' }>(() => axios.post(`${base(target)}/${conversationId}/copilot/messages`, body, cfg(target))),
   edit: (conversationId: string, proposalId: string, payload: Record<string, unknown>, companyId?: string, target?: DelegatedTarget) =>
     call<{ proposal: CopilotProposal }>(() => axios.post(`${base(target)}/${conversationId}/copilot/proposals/${proposalId}/edit`, { payload }, cfg(target, { params: company(companyId) }))).then((r) => r.proposal),

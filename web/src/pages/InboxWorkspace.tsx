@@ -6,6 +6,7 @@ import clsx from 'clsx';
 import { API_BASE } from '../lib/config';
 import { authHeaders, getTenantId, handleUnauthorized, isUnauthorized } from '../lib/session';
 import { useRealtimeEvents } from '../hooks/useRealtimeEvents';
+import { useActingAccessGuard } from '../hooks/useActingAccessGuard';
 import ConversationListPanel from '../components/inbox/ConversationListPanel';
 import ChatPane from '../components/inbox/ChatPane';
 import ContextPane from '../components/inbox/ContextPane';
@@ -231,7 +232,9 @@ export default function InboxWorkspace() {
     enabled: isActing() && copilotFlag && delegatedCopilotFlag && !!selectedConversationId,
     retry: false,
     staleTime: 60_000,
+    refetchInterval: 15_000, // the contingency: the Hub's access signal (useActingAccessGuard) normally closes the panel within seconds
   });
+  useActingAccessGuard(getActingHub(), isActing() && copilotFlag && delegatedCopilotFlag);
   const copilotEnabled = copilotFlag && (!isActing() || (delegatedCopilotFlag && delegatedCopilot.isSuccess));
   const Context = isActing() ? DelegatedContextPane : ContextPane;
   const navigateToMessage = (messageId: string) => {

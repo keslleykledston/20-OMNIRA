@@ -4,8 +4,11 @@ import type { QueryClient } from '@tanstack/react-query';
 // The server decides again on every request; this only removes what the screen would otherwise keep rendering until the next poll (the slow poll stays as the safety net).
 const PANEL_CACHES = ['copilot-', 'inbox-context-view', 'crm-company-tickets', 'service-'];
 
+// the admission queries are re-asked (invalidated), not removed: their observer stays mounted and shows the server's new answer
+const ADMISSION = ['copilot-delegated-admission', 'hub-copilot-admission'];
+
 function isPanelKeyOf(hubId: string, key: readonly unknown[]): boolean {
-  return typeof key[0] === 'string' && PANEL_CACHES.some((p) => (key[0] as string).startsWith(p)) && (key.includes(hubId) || key.includes(`delegated:${hubId}`));
+  return typeof key[0] === 'string' && !ADMISSION.includes(key[0]) && PANEL_CACHES.some((p) => (key[0] as string).startsWith(p)) && (key.includes(hubId) || key.includes(`delegated:${hubId}`));
 }
 
 /**
