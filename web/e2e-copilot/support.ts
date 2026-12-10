@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { expect, type Page } from '@playwright/test';
-import { ctl, env, sql } from '../e2e-journeys/support';
+import { ctl, env, person, sql } from '../e2e-journeys/support';
 
 export * from '../e2e-journeys/support';
 
@@ -55,6 +55,48 @@ export async function crmCreateTicket(companyId: string, name: string, content =
   const r = await fetch(`${env.crm}/api/support/tickets`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${env.crmToken}` }, body: JSON.stringify({ companyId, name, content }) });
   expect(r.status).toBe(201);
   return String((await r.json()).ticket.id);
+}
+
+/**
+ * The operator tool of the harness (hubctl): the same calls scripts/e2e-journeys.sh makes to seed the Hub's contract and grants. ONLY on the throwaway stack (same run-marker
+ * check as `setup`). It is how a journey puts the Hub agent's grant in the state it needs (keys the Access panel has no mode for, such as copilot.use or group.read, or the state
+ * after another journey revoked it); everything the journey then DOES goes through the UI/API.
+ */
+export function hubctl(...args: string[]): string {
+  if (!/^jrn-\d+$/.test(env.run) || env.pg !== `${env.run}-pg`) throw new Error('not the throwaway database of scripts/e2e-journeys.sh');
+  const bin = process.env.E2E_HUBCTL;
+  const db = process.env.E2E_APPDB;
+  if (!bin || !db) throw new Error('E2E_HUBCTL / E2E_APPDB are not set (scripts/e2e-journeys.sh --copilot exports them)');
+  return execFileSync(bin, ['--operator', 'e2e-journeys', ...args], { env: { ...process.env, OMNIRA_DATABASE_URL: db }, encoding: 'utf8' }).trim();
+}
+
+/** The keys of the harness's `copiloto` preset (internal/hub/provisioning ServingPresets). */
+export const COPILOT_PRESET_KEYS = ['conversation.read', 'conversation.claim', 'conversation.reply', 'media.read', 'contact.read', 'ticket.read', 'ticket.create', 'ticket.update', 'copilot.use'];
+
+/** Puts the Hub agent's grant on company A (contract ceiling + grant) at the copiloto preset plus `extra` keys, reviving it when another journey revoked it. Idempotent. */
+export function setHubAgentKeys(extra: string[] = []) {
+  const keys = [...COPILOT_PRESET_KEYS, ...extra].join(',');
+  const agent = person('HUBAGENT').email;
+  hubctl('serving', 'ceiling', '--hub', env.hub, '--tenant', env.ta, '--keys', keys);
+  hubctl('grant', 'add', '--hub', env.hub, '--tenant', env.ta, '--email', agent, '--reply', '--renew');
+  hubctl('serving', 'grant', '--hub', env.hub, '--tenant', env.ta, '--email', agent, '--keys', keys);
+}
+
+/**
+ * The Hub agent opens one conversation of an operation from the workspace's unified list "Todas as operações" (what every operation holds, one list, each row labelled with its
+ * operation); the click hands the conversation to its operation without a reload. `title` is the contact or group name; `operation` the operation's name as the row labels it.
+ */
+export async function openFromUnifiedList(page: Page, title: string, operation: string) {
+  await page.goto('/inbox?visao=todas');
+  const row = page.getByRole('button', { name: new RegExp(`${title}, .*${operation}`) }).first();
+  for (const tab of ['Em andamento', 'Aguardando']) {
+    await page.getByRole('tab', { name: tab }).click({ timeout: 30_000 });
+    if (await row.waitFor({ timeout: 8_000 }).then(() => true, () => false)) {
+      await row.click();
+      return;
+    }
+  }
+  throw new Error(`"${title}" of ${operation} is in neither list of "Todas as operações"`);
 }
 
 export { sql };

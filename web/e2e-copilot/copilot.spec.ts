@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { test, type Browser, type BrowserContext } from '@playwright/test';
-import { crmCreateTicket, ctl, enableCopilotPanel, enterInstanceAndOpen, env, eventually, expect, geminiRequests, geminiReset, geminiScript, openCopilotTab, person, session, setup, shot, sql, T, apiOf, type Api } from './support';
+import { crmCreateTicket, ctl, enableCopilotPanel, enterInstanceAndOpen, env, eventually, expect, geminiRequests, geminiReset, geminiScript, openCopilotTab, openFromUnifiedList, person, session, setHubAgentKeys, setup, shot, sql, T, apiOf, type Api } from './support';
 
 // CP.05 — the Copilot journeys, REAL browser (Chromium) + REAL backend (scripts/e2e-journeys.sh --copilot: PostgreSQL with FORCE RLS, NATS, Keycloak OIDC, omnira-api,
 // omnira-worker, the built web app). SIMULATED: Gemini, the K3G CRM, WhatsApp (WAHA) and clamd (web/e2e-journeys/fake-providers.mjs). NOT covered here: a real
@@ -459,4 +459,186 @@ test('CJ20 @rollback desligar pelas chaves: com tudo desligado o painel legado c
   await shot(agent.page, 'cj20-painel-legado-com-chaves-desligadas');
   // and the existing conversation/ticket flow is untouched
   expect((await agent.api.get(`${A}/conversations/${s.conv}/crm/tickets`)).status).toBe(200);
+});
+
+// ---- the Hub's unified list "Todas as operações" (CJ21–CJ23) ------------------------------------------------------------------------------------------------------
+// WRITTEN, NOT RUN in the mission that wrote them (no stack was brought up): they run in phase 1 of `scripts/e2e-journeys.sh --copilot` (no @rollback tag). They need the
+// harness's Hub agent (HUBAGENT: Hugo, also a member of company B) and set that agent's grant themselves through the harness's operator tool (setHubAgentKeys), because CJ17
+// revokes it earlier in the file and the Access panel has no mode for copilot.use / group.read. They depend on CJ00 (conversation, company, CRM ticket) and, for CJ22, CJ04 (group).
+// What they prove that CJ02/CJ17 do not: the agent reaches the attendance FROM THE UNIFIED LIST (one list of every operation, rows labelled by operation), the panel works on THAT
+// row's company through the Hub (every request of the panel carries the acting header), a group of the company needs group.read, and nothing in flight leaks across attendances.
+const UNIFIED_OPERATION = 'ISP Roraima';
+
+/** Collects the Copilot requests the page itself makes, with the acting header each one carried (the browser's own evidence, not the API's claim). */
+const watchCopilotRequests = (page: import('@playwright/test').Page) => {
+  const seen: { method: string; url: string; acting: string }[] = [];
+  page.on('request', (r) => { if (r.url().includes('/copilot/') || r.url().includes('/crm/tickets')) seen.push({ method: r.method(), url: r.url(), acting: r.headers()['x-omnira-acting-as'] ?? '' }); });
+  return seen;
+};
+
+test('CJ21 caixa unificada do Hub: o agente do Hub abre um atendimento privado da empresa A na lista "Todas as operações" e usa o MESMO Copiloto (pergunta com fonte, consulta de chamado, proposta + confirmação)', async ({ browser }) => {
+  cls(2);
+  setHubAgentKeys();
+  const hub = await open(browser, 'HUBAGENT');
+  const agent = await open(browser, 'AGENT1');
+  const inbound = (await msgsOf(agent.api, s.conv!)).find((m: any) => m.body?.includes('sem internet'));
+  expect(inbound).toBeTruthy();
+  const seen = watchCopilotRequests(hub.page);
+  await enableCopilotPanel(hub.page, { delegated: true });
+  await openFromUnifiedList(hub.page, 'Cliente Jornada', UNIFIED_OPERATION);
+  const panel = await openCopilotTab(hub.page, null);
+  await expect(panel.getByText('Assistência privada ao agente · sessão deste atendimento')).toBeVisible();
+  await shot(hub.page, 'cj21-caixa-unificada-copiloto');
+
+  // 1. a question with a cited source
+  await geminiScript(answer(`CJ21: o cliente relata queda total desde ontem. [[ref:message:${inbound.id}]]`, [{ name: 'get_recent_messages', args: {} }]));
+  await askInPanel(hub.page, 'O que o cliente pede?');
+  await expect(panel.getByText('CJ21: o cliente relata queda total desde ontem.')).toBeVisible({ timeout: 30_000 });
+  const mine = (await hub.api.get(`${A}/conversations/${s.conv}/copilot/session?company_id=${s.company}`, ACTING)).body;
+  expect(mine.messages.find((m: any) => m.role === 'assistant' && m.text.includes('CJ21:')).sources.length, 'the answer cites its source').toBeGreaterThan(0);
+  expect(functionResults(await geminiRequests())).toContain('sem internet');
+
+  // 2. a ticket lookup (read-only: nothing is written to the CRM)
+  await geminiReset();
+  const notesBefore = (await ctl('/crm/notes')).length;
+  await geminiScript(answer(`CJ21: há o chamado #${s.ticket} aberto. [[ref:ticket:${s.ticket}]]`, [{ name: 'list_company_tickets', args: { scope: 'active' } }, { name: 'get_ticket', args: { external_ticket_id: s.ticket } }]));
+  await askInPanel(hub.page, 'Há chamado aberto?');
+  await expect(panel.getByText(`CJ21: há o chamado #${s.ticket} aberto.`)).toBeVisible({ timeout: 30_000 });
+  expect(functionResults(await geminiRequests())).toContain(String(s.ticket));
+  expect((await ctl('/crm/notes')).length).toBe(notesBefore);
+  // the tickets tab of the same panel lists the company's tickets through the Hub too
+  await hub.page.getByRole('tab', { name: 'Chamados' }).click();
+  await expect(panel.getByText(new RegExp(`#${s.ticket}`)).first()).toBeVisible({ timeout: 30_000 });
+
+  // 3. a proposal, confirmed by the person in the native dialog: one note in the CRM, private, audited with the agent, the Hub and the company
+  await geminiReset();
+  await geminiScript(answer('CJ21: preparei uma nota privada para você revisar.', [{ name: 'propose_ticket_followup', args: { external_ticket_id: s.ticket, text: 'CJ21: cliente confirmou queda total pela caixa unificada.', private: true } }]));
+  await hub.page.getByRole('tab', { name: 'Copiloto' }).click();
+  await askInPanel(hub.page, 'Registre uma nota privada no chamado');
+  const card = panel.locator('section[aria-label="Proposta de ação"]').filter({ hasText: 'caixa unificada' }).first();
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  expect((await ctl('/crm/notes')).length, 'nothing is written before the person confirms').toBe(notesBefore);
+  let dialogText = '';
+  hub.page.once('dialog', async (d) => { dialogText = d.message(); await d.accept(); });
+  await card.getByRole('button', { name: 'Confirmar' }).click();
+  await eventually('note in the CRM', () => ctl('/crm/notes'), (n: any[]) => n.length === notesBefore + 1);
+  expect(dialogText).toContain('caixa unificada');
+  const note = (await ctl('/crm/notes')).at(-1);
+  expect(Boolean(note.private ?? note.isPrivate), 'the note stays private in the CRM').toBe(true);
+  await shot(hub.page, 'cj21-caixa-unificada-confirmacao');
+  expect(auditCount('copilot.proposal_confirm', `AND actor_id='${person('HUBAGENT').id}' AND metadata->>'hub_id' = '${env.hub}'`), 'the confirmation is audited with the agent and the Hub').toBeGreaterThan(0);
+  // the browser's own evidence: every request of the panel named the operation's company and carried the Hub
+  expect(seen.length).toBeGreaterThan(0);
+  for (const r of seen) { expect(r.url, r.url).toContain(`/tenants/${env.ta}/`); expect(r.acting, r.url).toBe(`hub:${env.hub}`); }
+  // the private chat is the agent's own: the instance's attendant does not see it
+  expect(JSON.stringify((await agent.api.get(`${A}/conversations/${s.conv}/copilot/session?company_id=${s.company}`)).body)).not.toContain('CJ21:');
+  expect((await ctl('/waha/sends')).length, 'nothing the assistant wrote reached the customer').toBe(sends0);
+});
+
+test('CJ22 grupo empresarial delegado: sem group.read o Copiloto nem enxerga o grupo; com group.read ele abre com o contexto do grupo (quem falou) na caixa unificada', async ({ browser }) => {
+  cls(2);
+  expect(s.groupConv, 'CJ04 prepared the company group').toBeTruthy();
+  const GROUP_TITLE = 'Condomínio Sol - Suporte';
+  // a) the grant of the copiloto preset has no group.read: the group conversation does not exist for this agent, so neither does its Copilot
+  setHubAgentKeys();
+  const hub = await open(browser, 'HUBAGENT');
+  const denied = await hub.api.get(`${A}/conversations/${s.groupConv}/copilot/status`, ACTING);
+  expect(denied.status, JSON.stringify(denied.body)).toBeGreaterThanOrEqual(403);
+  const deniedAsk = await ask(hub.api, s.groupConv!, 'Quem falou no grupo?', { company_id: '' }, ACTING);
+  expect(deniedAsk.status).toBeGreaterThanOrEqual(403);
+  expect((await geminiRequests()).length, 'a refused group costs no AI').toBe(0);
+  // b) the contract delegates group.read and the grant holds it: the same Copilot opens with the group's context
+  setHubAgentKeys(['group.read']);
+  const ok = await hub.api.get(`${A}/conversations/${s.groupConv}/copilot/status`, ACTING);
+  expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+  expect(ok.body.state).toBe('ok');
+  const agent = await open(browser, 'AGENT1');
+  const gm = (await msgsOf(agent.api, s.groupConv!)).find((x: any) => x.body?.includes('câmera da portaria'));
+  expect(gm).toBeTruthy();
+  await enableCopilotPanel(hub.page, { delegated: true });
+  await openFromUnifiedList(hub.page, GROUP_TITLE, UNIFIED_OPERATION);
+  const panel = await openCopilotTab(hub.page, null);
+  await expect(panel.getByText(new RegExp(GROUP_TITLE)).first()).toBeVisible();
+  await geminiScript(answer(`CJ22: no grupo, o participante relata que a câmera da portaria parou. [[ref:message:${gm.id}]]`, [{ name: 'get_recent_messages', args: {} }, { name: 'get_conversation_info', args: {} }]));
+  await askInPanel(hub.page, 'Quem falou no grupo e o que pediu?');
+  await expect(panel.getByText('CJ22: no grupo, o participante relata que a câmera da portaria parou.')).toBeVisible({ timeout: 30_000 });
+  const results = functionResults(await geminiRequests());
+  expect(results).toContain('câmera da portaria');
+  expect(results.toLowerCase()).toMatch(/grupo|group/);
+  await shot(hub.page, 'cj22-grupo-delegado-caixa-unificada');
+  expect(Number(sql(`SELECT count(*) FROM audit_events WHERE tenant_id='${env.ta}' AND action='copilot.ask' AND actor_id='${person('HUBAGENT').id}' AND metadata->>'hub_id' = '${env.hub}'`)), 'audited with the Hub').toBeGreaterThan(0);
+  expect((await ctl('/waha/sends')).length, 'nothing reached the group').toBe(sends0);
+  setHubAgentKeys(); // back to the preset: the next journey does not inherit group.read
+});
+
+test('CJ23 revogação com a aba aberta e troca de atendimento em voo: leitura e escrita fecham; a resposta que chega depois da troca não aparece no outro atendimento', async ({ browser }) => {
+  cls(2);
+  setHubAgentKeys();
+  const SECOND = '5595991110077';
+  expect((await ctl('/waha/message', { session: s.session, from: `${SECOND}@c.us`, body: 'Preciso da segunda via [CJ23]', pushName: 'Cliente Dois' })).status).toBe(200);
+  const agent = await open(browser, 'AGENT1');
+  const second = await eventually('second conversation', async () => (await agent.api.get(`${A}/inbox/conversations?limit=100`)).body?.items ?? [], (i: any[]) => i.some((c) => c.contact_phone === `+${SECOND}`));
+  const conv2 = second.find((c: any) => c.contact_phone === `+${SECOND}`).id;
+  const hub = await open(browser, 'HUBAGENT');
+  await enableCopilotPanel(hub.page, { delegated: true });
+  await openFromUnifiedList(hub.page, 'Cliente Jornada', UNIFIED_OPERATION);
+  const panel = await openCopilotTab(hub.page, null);
+
+  // a) an answer still in flight when the agent opens another attendance never shows up there (the server keeps it with its own attendance)
+  await ctl('/gemini/mode', { down: false, delayMs: 7_000 });
+  await geminiScript(answer('CJ23: RESPOSTA ATRASADA DA CONVERSA UM'));
+  await askInPanel(hub.page, 'Resuma o atendimento');
+  await expect(panel.getByText('Consultando fontes autorizadas…')).toBeVisible();
+  await hub.page.getByText('Cliente Dois').first().click({ timeout: 30_000 });
+  await expect(hub.page.getByTestId('copilot-panel')).toBeVisible({ timeout: 20_000 });
+  await hub.page.waitForTimeout(9_000); // longer than the model's delay: the late answer has reached the browser by now
+  await expect(hub.page.getByText('CJ23: RESPOSTA ATRASADA DA CONVERSA UM')).toHaveCount(0);
+  await expect(hub.page.getByText('Consultando fontes autorizadas…')).toHaveCount(0); // the sending state did not carry over
+  expect(JSON.stringify((await hub.api.get(`${A}/conversations/${conv2}/copilot/session`, ACTING)).body), 'nothing of attendance one in attendance two').not.toContain('CJ23:');
+  await ctl('/gemini/mode', { down: false, delayMs: 0 });
+  // coming back to the first attendance, the answer is there: it was kept with its own attendance, not lost
+  await hub.page.getByText('Cliente Jornada').first().click({ timeout: 30_000 });
+  const back = await openCopilotTab(hub.page, null);
+  await expect(back.getByText('CJ23: RESPOSTA ATRASADA DA CONVERSA UM')).toBeVisible({ timeout: 30_000 });
+
+  // b) a proposal is pending when the Hub's administrator revokes the grant with the tab still open
+  await geminiReset();
+  await geminiScript(answer('CJ23: preparei uma nota.', [{ name: 'propose_ticket_followup', args: { external_ticket_id: s.ticket, text: 'CJ23: nota que não pode mais ser confirmada.', private: true } }]));
+  await askInPanel(hub.page, 'Registre uma nota privada no chamado');
+  const card = back.locator('section[aria-label="Proposta de ação"]').filter({ hasText: 'não pode mais ser confirmada' }).first();
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  const notes = (await ctl('/crm/notes')).length;
+  const op = await open(browser, 'OPERATOR');
+  const rv = await op.api.put(`/hubs/${env.hub}/access/agents/${person('HUBAGENT').id}/instances/${env.ta}`, { mode: 'none' });
+  try {
+    expect(rv.status, JSON.stringify(rv.body)).toBe(204);
+    // writing closes: confirming from the open tab executes nothing (the button may already be gone because the workspace noticed the loss: either is closed)
+    hub.page.once('dialog', (d) => { void d.accept(); });
+    await card.getByRole('button', { name: 'Confirmar' }).click({ timeout: 4_000 }).catch(() => {});
+    await hub.page.waitForTimeout(1_500);
+    expect((await ctl('/crm/notes')).length, 'a revoked agent writes nothing to the CRM').toBe(notes);
+    // reading closes: the server refuses status, session and a new question; no model call is paid
+    expect((await hub.api.get(`${A}/conversations/${s.conv}/copilot/status`, ACTING)).status).toBeGreaterThanOrEqual(403);
+    expect((await hub.api.get(`${A}/conversations/${s.conv}/copilot/session?company_id=${s.company}`, ACTING)).status).toBeGreaterThanOrEqual(403);
+    expect((await ask(hub.api, s.conv!, 'ainda posso?', {}, ACTING)).status).toBeGreaterThanOrEqual(403);
+    expect((await geminiRequests()).length, 'a revoked delegate costs no AI').toBe(0);
+    // and the open tab ends up with no usable Copilot: the panel is gone (access lost) or says so, never a raw error and never the old content as if still allowed
+    await eventually('the open tab no longer offers the Copilot', async () => {
+      if ((await hub.page.getByTestId('copilot-panel').count()) === 0) return 'closed';
+      const box = hub.page.getByLabel('Assistência privada ao agente', { exact: true });
+      if (await box.isVisible().catch(() => false)) {
+        await box.fill('ainda posso?');
+        await hub.page.getByRole('button', { name: 'Enviar pergunta ao Copiloto' }).click({ timeout: 2_000 }).catch(() => {});
+      }
+      const refused = await hub.page.getByText(/não tem autorização para usar o Copiloto|desabilitada|indisponível/).first().isVisible().catch(() => false);
+      return refused ? 'refused' : 'open';
+    }, (v) => v !== 'open', 60_000);
+    expect((await geminiRequests()).length, 'still no model call after the tab tried').toBe(0);
+    await shot(hub.page, 'cj23-revogacao-aba-aberta');
+    // a fresh look at the unified list: the operation's conversation is no longer there
+    await hub.page.goto('/inbox?visao=todas');
+    await expect(hub.page.getByRole('button', { name: new RegExp(`Cliente Jornada, .*${UNIFIED_OPERATION}`) })).toHaveCount(0, { timeout: 30_000 });
+  } finally {
+    setHubAgentKeys(); // leave the harness as the seed made it
+  }
 });
