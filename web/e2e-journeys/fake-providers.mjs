@@ -148,7 +148,7 @@ const crmServer = http.createServer(async (req, res) => {
   if (p === '/api/support/tickets' && req.method === 'POST') {
     const r = JSON.parse(body.toString() || '{}');
     const id = state.crm.nextTicket++;
-    const t = { id, statusId: 1, status: 'new', statusLabel: 'Novo (fake)', companyId: r.companyId, crmCompany: { id: String(r.companyId), name: 'Empresa (fake)' }, name: r.name, content: r.content, date: new Date().toISOString() };
+    const t = { id, statusId: 1, status: 'new', statusLabel: 'Novo', companyId: r.companyId, crmCompany: { id: String(r.companyId), name: 'Empresa' }, name: r.name, content: r.content, date: new Date().toISOString() };
     state.crm.tickets.set(String(id), t);
     return json(res, 201, { ok: true, ticket: t, source: 'fake-crm' });
   }
@@ -169,7 +169,7 @@ const crmServer = http.createServer(async (req, res) => {
     }
     // /crm/timeline (control) seeds a realistic history for a ticket (the CP.09 screenshots); without it the one default event below
     const seeded = state.crm.seedEvents?.[m[1]];
-    const events = [...(seeded ?? [{ id: 'ev-1', eventId: 'ev-1', type: 'ticket.created', author: 'Sistema', date: '2026-11-30T09:00:00Z', content: 'aberto (fake)', isPrivate: false, attachments: [] }]),
+    const events = [...(seeded ?? [{ id: 'ev-1', eventId: 'ev-1', type: 'ticket.created', author: 'Sistema', date: '2026-11-30T09:00:00Z', content: 'Chamado aberto.', isPrivate: false, attachments: [] }]),
       ...state.notes.filter((n) => n.ticket === m[1]).map((n, i) => ({ id: `fake-fu-${i + 1}`, eventId: `fake-fu-${i + 1}`, type: 'ITILFollowup', author: 'OMNIRA (fake)', date: new Date(n.at).toISOString(), content: n.content ?? n.text ?? '', isPrivate: Boolean(n.private ?? n.isPrivate), attachments: [] }))];
     return json(res, 200, { source: 'fake-crm', timeline: events });
   }
