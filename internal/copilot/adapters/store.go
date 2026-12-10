@@ -92,6 +92,7 @@ func scanProposal(row pgx.Row) (domain.Proposal, error) {
 		return p, err
 	}
 	p.Kind, p.State, p.Payload = domain.ProposalKind(kind), domain.ProposalState(state), json.RawMessage(payload)
+	p.ErrorCode, p.Error = domain.SplitFailure(p.Error)
 	if company != nil {
 		p.CompanyID = *company
 	}

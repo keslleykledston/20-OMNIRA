@@ -67,3 +67,28 @@ func TestResolveCitationsLeavesNoOrphanPunctuation(t *testing.T) {
 		t.Fatalf("cited %v", cited)
 	}
 }
+
+func TestFailureCodesRoundTripAndOnlyTheClosedSetIsAccepted(t *testing.T) {
+	for code := range FailureCodes {
+		stored := EncodeFailure(code, "texto do motivo")
+		gotCode, gotMsg := SplitFailure(stored)
+		if gotCode != code || gotMsg != "texto do motivo" {
+			t.Errorf("%s: round trip gave (%q, %q) from %q", code, gotCode, gotMsg, stored)
+		}
+	}
+	// an unknown code is stored as "failed": the screen only ever sees the closed set
+	if c, _ := SplitFailure(EncodeFailure("<script>", "x")); c != "failed" {
+		t.Errorf("unknown code stored as %q", c)
+	}
+	// text without a known prefix (rows written before CP.09, or a prefix nobody defined) is plain text
+	if c, m := SplitFailure("[nada] o CRM recusou"); c != "" || m != "[nada] o CRM recusou" {
+		t.Errorf("unknown prefix read as (%q, %q)", c, m)
+	}
+	if c, m := SplitFailure("o CRM recusou"); c != "" || m != "o CRM recusou" {
+		t.Errorf("legacy text read as (%q, %q)", c, m)
+	}
+	// the column holds 300 characters: a long reason is clipped, never rejected
+	if got := EncodeFailure("failed", strings.Repeat("é", 500)); len([]rune(got)) > 300 {
+		t.Errorf("encoded failure has %d characters", len([]rune(got)))
+	}
+}

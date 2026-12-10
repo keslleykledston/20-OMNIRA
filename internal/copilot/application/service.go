@@ -406,7 +406,7 @@ func (s *Service) loadProposal(ctx context.Context, e Env, id uuid.UUID) (domain
 	}
 	// an execution that never recorded its outcome (the process died) is NOT known to have failed: it becomes uncertain, never retried
 	if p.State == domain.ProposalExecuting && s.now().After(p.ExpiresAt.Add(10*time.Minute)) {
-		_, _ = s.store.Transition(ctx, sess, id, domain.ProposalExecuting, domain.ProposalUncertain, nil, nil, "a execução não registrou o resultado: confira no CRM antes de repetir")
+		_, _ = s.store.Transition(ctx, sess, id, domain.ProposalExecuting, domain.ProposalUncertain, nil, nil, domain.EncodeFailure("uncertain", "a execução não registrou o resultado: confira no CRM antes de repetir"))
 		p.State = domain.ProposalUncertain
 	}
 	return sess, p, nil
@@ -525,17 +525,17 @@ func (s *Service) ConfirmProposal(ctx context.Context, e Env, id uuid.UUID, payl
 	to, msg := domain.ProposalDone, ""
 	switch {
 	case outcome == OutcomeUncertain:
-		to, msg = domain.ProposalUncertain, "resultado externo incerto: confira no CRM antes de repetir"
+		to, msg = domain.ProposalUncertain, domain.EncodeFailure("uncertain", "resultado externo incerto: confira no CRM antes de repetir")
 	case xerr != nil && (errors.Is(xerr, context.DeadlineExceeded) || errors.Is(xerr, context.Canceled)):
-		to, msg = domain.ProposalUncertain, "o tempo esgotou durante a execução: confira no CRM antes de repetir"
+		to, msg = domain.ProposalUncertain, domain.EncodeFailure("uncertain", "o tempo esgotou durante a execução: confira no CRM antes de repetir")
 	case outcome == OutcomeFailed || xerr != nil:
 		to = domain.ProposalFailed
 		var ee *ExecError
 		if errors.As(xerr, &ee) {
-			msg = clip(ee.Msg, 280)
+			msg = domain.EncodeFailure(ee.Code, ee.Msg)
 		} else if xerr != nil {
 			log.Printf("copilot: proposal %s failed: %v", id, xerr) // the detail stays in the log; the agent gets a plain sentence
-			msg = "não foi possível executar; confira o chamado no CRM antes de repetir"
+			msg = domain.EncodeFailure("failed", "não foi possível executar; confira o chamado no CRM antes de repetir")
 		}
 	}
 	if _, terr := s.store.Transition(xctx, sess, id, domain.ProposalExecuting, to, nil, result, msg); terr != nil {

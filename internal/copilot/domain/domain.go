@@ -172,6 +172,44 @@ type Proposal struct {
 	ExpiresAt   time.Time       `json:"expires_at"`
 	CreatedAt   time.Time       `json:"created_at"`
 	Error       string          `json:"error,omitempty"`
+	// ErrorCode is the closed reason of a failed or uncertain execution (see FailureCodes): what the screen maps to a plain-language state and a safe next step. Empty on proposals
+	// that did not fail (and on rows written before CP.09, whose Error text is all there is).
+	ErrorCode string `json:"error_code,omitempty"`
+}
+
+// FailureCodes: why a confirmed proposal did not end well. A closed set, so the screen never has to read the Portuguese text to decide what to say or whether to offer a retry.
+var FailureCodes = map[string]bool{
+	"not_permitted":     true, // the person (or the Hub grant) lacks the permission the action needs
+	"not_assigned":      true, // the attendance is not held by the person confirming (assume it first)
+	"ticket_not_active": true, // not the attendance's active ticket any more
+	"ticket_not_found":  true, // the CRM does not know the ticket (any more) or it is not the company's
+	"company_mismatch":  true, // the company is not one of this attendance's
+	"crm_unavailable":   true, // the CRM could not be reached; nothing was written
+	"crm_rejected":      true, // the CRM refused the write; nothing was written
+	"invalid":           true, // the proposal content is not acceptable
+	"uncertain":         true, // the write may or may not have happened: check the CRM, never repeat by itself
+	"failed":            true, // anything else
+}
+
+// EncodeFailure stores a failure code together with its text in the proposal's single error column ("[code] text"); the column is bounded (300), so the text is clipped.
+func EncodeFailure(code, msg string) string {
+	if !FailureCodes[code] {
+		code = "failed"
+	}
+	if r := []rune(msg); len(r) > 250 {
+		msg = string(r[:250])
+	}
+	return "[" + code + "] " + msg
+}
+
+// SplitFailure is the inverse of EncodeFailure; text without a known prefix (older rows) comes back as ("", text).
+func SplitFailure(stored string) (code, msg string) {
+	if strings.HasPrefix(stored, "[") {
+		if end := strings.Index(stored, "] "); end > 1 && FailureCodes[stored[1:end]] {
+			return stored[1:end], stored[end+2:]
+		}
+	}
+	return "", stored
 }
 
 var (

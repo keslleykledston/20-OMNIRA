@@ -71,7 +71,7 @@ func (x *Executor) Supports(kind domain.ProposalKind) bool {
 	return false
 }
 
-var errNotActive = &application.ExecError{Msg: "este não é o chamado ativo do atendimento: o Copiloto só altera o chamado ativo"}
+var errNotActive = &application.ExecError{Msg: "este não é o chamado ativo do atendimento: o Copiloto só altera o chamado ativo", Code: "ticket_not_active"}
 
 // refused turns an error of the ticket services into what the agent may read: their own domain rules are shown, anything else stays in the log.
 func refused(err error) error {
@@ -85,9 +85,30 @@ func refused(err error) error {
 		return err
 	}
 	if msg := err.Error(); strings.HasPrefix(msg, "tickets: ") {
-		return &application.ExecError{Msg: strings.TrimPrefix(msg, "tickets: ")}
+		return &application.ExecError{Msg: strings.TrimPrefix(msg, "tickets: "), Code: failureCodeOf(err)}
 	}
 	return err
+}
+
+// failureCodeOf maps the ticket services' own domain errors to the closed set the screen understands (domain.FailureCodes).
+func failureCodeOf(err error) string {
+	switch {
+	case errors.Is(err, ticketsapplication.ErrForbidden), errors.Is(err, ticketsapplication.ErrHubStatusDisabled):
+		return "not_permitted"
+	case errors.Is(err, ticketsapplication.ErrUnassigned), errors.Is(err, ticketsapplication.ErrNotAssignedToYou):
+		return "not_assigned"
+	case errors.Is(err, ticketsapplication.ErrActiveTicketChanged):
+		return "ticket_not_active"
+	case errors.Is(err, ticketsapplication.ErrExternalTicketNotFound), errors.Is(err, ticketsapplication.ErrTicketNotInCompany):
+		return "ticket_not_found"
+	case errors.Is(err, ticketsapplication.ErrInvalidCompany), errors.Is(err, ticketsapplication.ErrCompanyNotAllowed), errors.Is(err, ticketsapplication.ErrCompanyNotLinked):
+		return "company_mismatch"
+	case errors.Is(err, ticketsapplication.ErrProviderUnavailable):
+		return "crm_unavailable"
+	case errors.Is(err, ticketsapplication.ErrNoteInvalid), errors.Is(err, ticketsapplication.ErrInvalidCommand), errors.Is(err, ticketsapplication.ErrInvalidNoteCommand), errors.Is(err, ticketsapplication.ErrInvalidStatusCommand):
+		return "invalid"
+	}
+	return "failed"
 }
 
 // isActive reports whether externalID is the ticket the services will act on: the conversation's ACTIVE ticket (same query they use).
@@ -107,7 +128,7 @@ func (x *Executor) isActive(ctx context.Context, e application.ExecEnv, external
 func (x *Executor) Execute(ctx context.Context, e application.ExecEnv) (json.RawMessage, application.Outcome, error) {
 	var p map[string]any
 	if err := json.Unmarshal(e.Proposal.Payload, &p); err != nil {
-		return nil, application.OutcomeFailed, &application.ExecError{Msg: "conteúdo da proposta ilegível"}
+		return nil, application.OutcomeFailed, &application.ExecError{Msg: "conteúdo da proposta ilegível", Code: "invalid"}
 	}
 	str := func(k string) string { s, _ := p[k].(string); return s }
 	key := "copilot:" + e.Proposal.ID.String()
@@ -157,7 +178,7 @@ func (x *Executor) Execute(ctx context.Context, e application.ExecEnv) (json.Raw
 				case ticketsapplication.NoteUncertain, ticketsapplication.NoteInProgress:
 					return nil, application.OutcomeUncertain, nil
 				case ticketsapplication.NoteRejected:
-					return nil, application.OutcomeFailed, &application.ExecError{Msg: fmt.Sprintf("o CRM recusou o registro (%s); nada foi escrito", res.FailureCode)}
+					return nil, application.OutcomeFailed, &application.ExecError{Msg: fmt.Sprintf("o CRM recusou o registro (%s); nada foi escrito", res.FailureCode), Code: "crm_rejected"}
 				}
 			}
 			return nil, application.OutcomeFailed, refused(err)
@@ -178,7 +199,7 @@ func (x *Executor) Execute(ctx context.Context, e application.ExecEnv) (json.Raw
 				case ticketsapplication.OutcomeStatusReconciliationRequired:
 					return nil, application.OutcomeUncertain, nil
 				case ticketsapplication.OutcomeStatusDefinitiveFailure:
-					return nil, application.OutcomeFailed, &application.ExecError{Msg: "o CRM recusou a mudança de status; nada foi alterado"}
+					return nil, application.OutcomeFailed, &application.ExecError{Msg: "o CRM recusou a mudança de status; nada foi alterado", Code: "crm_rejected"}
 				}
 			}
 			return nil, application.OutcomeFailed, refused(err)
@@ -189,7 +210,7 @@ func (x *Executor) Execute(ctx context.Context, e application.ExecEnv) (json.Raw
 			if x.resolveCompany != nil {
 				resolved, rerr := x.resolveCompany(ctx, e.TenantID, e.ConversationID, company)
 				if rerr != nil {
-					return nil, application.OutcomeFailed, &application.ExecError{Msg: "a empresa deste chamado não pertence mais ao atendimento; nada foi criado"}
+					return nil, application.OutcomeFailed, &application.ExecError{Msg: "a empresa deste chamado não pertence mais ao atendimento; nada foi criado", Code: "company_mismatch"}
 				}
 				company = resolved
 			}
@@ -202,7 +223,7 @@ func (x *Executor) Execute(ctx context.Context, e application.ExecEnv) (json.Raw
 				case ticketsapplication.OutcomeReconciliationRequired:
 					return nil, application.OutcomeUncertain, nil
 				case ticketsapplication.OutcomeDefinitiveFailure:
-					return nil, application.OutcomeFailed, &application.ExecError{Msg: "o CRM recusou a abertura do chamado; nada foi criado"}
+					return nil, application.OutcomeFailed, &application.ExecError{Msg: "o CRM recusou a abertura do chamado; nada foi criado", Code: "crm_rejected"}
 				}
 			}
 			return nil, application.OutcomeFailed, refused(err)

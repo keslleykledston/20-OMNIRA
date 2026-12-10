@@ -172,7 +172,10 @@ const (
 )
 
 // ExecError is a failure whose text is safe to show the agent (a refusal of a rule, never a driver or network error).
-type ExecError struct{ Msg string }
+type ExecError struct {
+	Msg  string
+	Code string // one of domain.FailureCodes; "" = "failed"
+}
 
 func (e *ExecError) Error() string { return e.Msg }
 
