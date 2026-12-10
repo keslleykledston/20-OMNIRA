@@ -10,7 +10,7 @@ import (
 )
 
 // CP.09: the list the media backup reads (scripts/sql/held-media-paths.sql) on real PostgreSQL. It must name exactly the files an active legal hold protects, as the paths of the
-// backup's source (clean/<tenant>/<id>, so <tenant>/<id>), tenant by tenant; a released hold or a purged file leaves the list. Outbound files are not in that backup.
+// backup's source (clean/<tenant>/<id>, so <tenant>/<id>), tenant by tenant. A file whose SOURCE was purged stays on the list while its hold is active: the backup copy may be the only one left (a hold created after the purge must still protect it). A released hold leaves the list. Outbound files are not in that backup.
 func TestHeldMediaPathsListsExactlyTheFilesUnderAnActiveHold(t *testing.T) {
 	w := newWorld(t)
 	sqlText, err := os.ReadFile("../../../scripts/sql/held-media-paths.sql")
@@ -60,11 +60,11 @@ func TestHeldMediaPathsListsExactlyTheFilesUnderAnActiveHold(t *testing.T) {
 	if err := w.owner.QueryRow(w.ctx, `INSERT INTO retention_legal_holds (tenant_id, scope, conversation_id, reason) VALUES ($1,'conversation',$2,'processo 123 - preservar') RETURNING id`, a, w.conv["A"]).Scan(&holdA); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{a.String() + "/" + heldA.String()}
+	want := []string{a.String() + "/" + heldA.String(), a.String() + "/" + purgedA.String()} // the purged file's backup copy is protected too
 	sort.Strings(want)
 	got := list()
 	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("conversation hold on A:\n got  %v\n want %v\n(the free conversation, the purged file and tenant B must not be listed; purged was %s, B's was %s)", got, want, purgedA, inB)
+		t.Fatalf("conversation hold on A:\n got  %v\n want %v\n(the free conversation and tenant B must not be listed; B's was %s)", got, want, inB)
 	}
 
 	// a tenant-wide hold on B lists B's files (and only B's), without touching A's free conversation
