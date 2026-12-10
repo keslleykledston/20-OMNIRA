@@ -334,3 +334,27 @@ Ganhos do CP.08 mantidos (leituras do CRM do assistente soltam a conexão; R9 pa
 
 ### 14.10 Evidência visual (item 15) — Codex, capturas reais
 `omnira-evidence/copilot/cp09/` (`captures-run/captures/<viewport>/NN-nome.png`): 1280×720, 1440×900, 1920×1080 e 390×844; Workspace do Tenant e do Hub, Copiloto aberto/recolhido/expandido, Contexto, lista e linha do tempo de chamados, resposta estruturada com fontes, proposta e concluída, falha ("assuma o atendimento"), análise multimodal, fonte→mensagem, grupo e revogação. Stack real, dados **sintéticos realistas** (sem códigos de jornada na UI), simuladores de Gemini/CRM/WhatsApp. Antes/depois: `run1/screens/` (fase 1, CP.09 início) × `captures-run/` (fase 2). Nenhum mockup.
+
+### 14.11 Gates e GO/NO-GO (CP.09)
+| Gate | Commit | Resultado |
+|---|---|---|
+| `go build ./...`, `go vet ./...` | `4c32e103` | PASS (`gofmt` aponta só 2 arquivos pré-existentes fora do delta) |
+| Unitários Go dos pacotes tocados (copilot, hub, media, tenancy, tickets, retention) | `4c32e103` | PASS |
+| Integração Go, `scripts/test-integration.sh` sem argumentos (PostgreSQL/NATS reais; migrations 243/244 up/down/up incluídas) | `4c32e103` | **50 de 50 `ok`** (`cp09/gates/integration.log`) |
+| `tsc --noEmit` | `4c32e103` | PASS |
+| Vitest completo | `e5ec5122` (UI do Codex integrada; depois só mudou teste/doc/script) | **150 arquivos, 1581 testes PASS** |
+| Jornadas de navegador `--copilot` (duas fases) + R1–R9 de 2 réplicas + CJ28 | `e5ec5122` (Go e web idênticos aos de `4c32e103`; depois só mudaram `scripts/backup-omnira-media.sh`, specs de captura e docs) | **CJ00–CJ28 PASS, CJ20 (rollback por chaves) PASS, R1–R9 PASS** (`cp09/final/`); 5 ignorados por desenho (`real-gemini`/capacidade) |
+| Backup de mídia (`scripts/test-backup-media.sh`) | `a02a7a0b` | **59/59** (o teste `late hold` falha no script antigo) |
+| Capturas reais 4 viewports | `4c32e103` | 4/4 PASS (`cp09/captures/`) |
+Histórico honesto: a primeira rodada completa teve 3 falhas **no meu spec de capturas** (passes sucessivos na mesma stack acumulam estado: atendimento preso ao agente do Hub, texto de proposta idempotente, `getByText().first()` acerta item oculto no celular); corrigidas no spec — nenhuma expectativa de produto foi relaxada. CJ21/CJ23 do CP.08 e a lacuna de claim foram corrigidos por provas, não por afrouxamento.
+Codex independente (CP.09): `adversarial-review --base fdcc712e` → 1 **HIGH** (backup × legal hold, janela entre a lista e a poda) **corrigido** (lista relida antes de cada poda; resíduo de milissegundos documentado em 14.7). Nenhum outro achado. **Não** houve segunda rodada do Codex sobre a correção (revisão por mim + teste que falha no código antigo). A revisão visual do Codex foi a implementação da fase 2 sobre capturas reais; a aprovação visual final é do responsável do produto.
+
+**GO/NO-GO (CP.09):** *GO* para homologação interna controlada **com todas as chaves desligadas** e para continuar a validação do responsável do produto sobre as capturas. **NO-GO** para ligar em produção enquanto estiverem pendentes: Gemini real, CRM real e WhatsApp real (13.11), aplicação do `proxy_read_timeout` ≥ 120 s no Nginx público (P5) e decisões do dono abaixo. Nenhuma alteração em produção, nenhuma mídia real apagada, nenhum push/merge/tag/deploy.
+
+### 14.12 Lista única do que depende do usuário (substitui 13.11 onde divergir)
+1. **Gemini:** arquivo da chave (modo 600; projeto **pago**), modelo, preço publicado e teto de orçamento (decisão sobre retenção do provedor: inline + chave paga, ou Vertex regional — `COPILOT-GEMINI-PROVIDER.md`).
+2. **K3G CRM:** credencial dedicada de escopo mínimo (6.5), empresa piloto e chamado de teste.
+3. **WhatsApp:** número de teste, grupo exclusivo, ≥ 2 participantes, WAHA de homologação, allowlist.
+4. **Decisões:** (a) aprovação visual das capturas (e do acento: azul `#1683FF` × "Graphite Teal"); (b) 180 dias na K3G ⇒ `OMNIRA_RETENTION_MEDIA_FROM_POLICY` + `MEDIA_BACKUP_RETENTION_DAYS` ≥ 210, ou aceitar a lacuna do backup; (c) manter/apagar análises e transcrições; (d) aceitar o resíduo do legal hold no backup (ms; hold posterior à purga da origem não protege a cópia).
+5. **Infra:** Nginx público (`deploy/nginx/omnira-copilot-timeouts.conf`), ≥ 10 s ao orquestrador antes do SIGKILL, `pool_max_conns` ≥ `réplicas × (pool + 1)` (1 conexão extra de LISTEN por processo) e `CRM_CONCURRENCY` ≤ metade do pool.
+6. **Ordem explícita** para qualquer push/merge/tag/deploy (nada foi feito).
