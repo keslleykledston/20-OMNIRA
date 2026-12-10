@@ -378,3 +378,32 @@ Codex independente (CP.09): `adversarial-review --base fdcc712e` → 1 **HIGH** 
 
 ### 14.12 Lista única do que depende do usuário (substitui 13.11 onde divergir)
 Ver a lista consolidada e atualizada em 14.15 (fechamento da aceitação final). Itens de infra: Nginx público com `omnira-copilot-timeouts.conf` (150 s) e `stop_grace_period` do compose (14.9) — **não aplicados em produção**.
+
+### 14.13 Aceitação final e homologação (2026-12-10) — o que existe, o que falta
+**Identidade visual (Graphite Teal).** Tokens consolidados pelo Codex em `web/src/design/tokens.css`/`tailwind.config.js` (Graphite `#20383E`, Primary Teal `#167E7A`, Hover `#106661`, Soft `#E0F1EF`, Canvas `#F4F7F7`, Surface `#FFFFFF`, Texto `#23343D`/`#60747D`, Borda `#DCE5E5`); cores semânticas, de canal, gráficos, foco, logo e favicon **preservados**; `--tenant-accent` continua derivando do primário (override por tenant intacto). Contraste WCAG 2.1 calculado: texto primário 12,88:1 sobre a superfície; secundário 4,89:1; branco sobre Teal 4,88:1 / Hover 6,78:1; status AA (5,2–5,6:1). **Limitação registrada:** Teal sobre Teal Soft dá 4,19:1 (< AA) — por isso o texto de ação usa o Hover (5,81:1); a borda sutil (1,28:1) é decorativa e a borda forte (3,01:1) serve de indicador único. Status: **Implementado + Testado (tsc, Vitest 1581)**; **Aprovado visualmente: NÃO** (do responsável do produto).
+
+**Execuções reais anteriores × homologação completa (não confundir).** Preservado como evidência histórica, nos documentos próprios: IA da plataforma com Gemini real em produção (`gemini-3.5-flash-lite`, desde 2026-10-07), Gemini real em testes de integração e na 1ª execução do copiloto de grupo (ADR-0060); K3G CRM real em homologações anteriores (`docs/ops/K3G-CRM-HOMOLOGATION.md`; origem da credencial usada **desconhecida**); WAHA real na homologação de grupos (`docs/ops/GROUP-ATTENDANCE-WAHA-HOMOLOGATION.md`). **Nenhuma** dessas exercitou o Copiloto de ponta a ponta com os três fornecedores reais, no navegador, com credencial de escopo mínimo — isso é a homologação completa, **ainda não feita**.
+
+**Roteiro de navegador com o K3G CRM (credencial dedicada de escopo mínimo, empresa e chamado de teste):** consultas (empresa, contatos, chamados) · lista e timeline do chamado · follow-up/nota · anexos (enviar e conferir no CRM) · confirmação explícita antes de qualquer escrita e proposta idempotente · "Conferir no CRM" (reconciliação) · atendimento delegado do Hub (claim → responder → revogar) — cada passo com captura e `evidence.sh`. Detalhe operacional: `docs/ops/K3G-CRM-HOMOLOGATION.md` e `docs/ops/COPILOT-WHATSAPP-HOMOLOGATION.md`. **Nenhum conector IXC/SGP/MikWeb/HubSoft foi implementado.**
+
+**Roteiro WhatsApp real (ambiente `omnira-hml`, nunca produção):** número de teste autorizado, **grupo exclusivo**, ≥ 2 participantes de teste, WAHA de homologação, `OMNIRA_OUTBOUND_RECIPIENT_ALLOWLIST` só com o grupo e os 2 números; atendimento privado e em grupo; texto, **áudio, imagem, documento e vídeo suportado**; análise multimodal no Workspace do Tenant e no do Hub; sem cliente real. Passos W1…: `docs/ops/COPILOT-WHATSAPP-HOMOLOGATION.md`.
+
+**Gates desta etapa:** os já executados foram preservados (14.11); nesta etapa rodaram, no commit `49812c60`: backup 59/59, hold em PG real 40/40, teste Go da lista, `tsc` após o merge do tema; capturas regeneradas (14.10). **Pendente, no candidato efetivo de integração (14.14):** gate completo (build/vet/unit, `scripts/test-integration.sh`, Vitest, `scripts/e2e-journeys.sh --copilot`, `scripts/e2e-replica.sh`). Ignorados por desenho: jornadas `real-gemini` e de capacidade. Simuladores: Gemini, CRM, WhatsApp, clamd nas jornadas. Fornecedores reais: nenhum nesta etapa.
+
+### 14.14 Procedimento de publicação/integração — PREPARADO, NÃO EXECUTADO (precisa de ordem explícita)
+1. Conferir que o tip testado é o que será integrado (`git rev-parse feat/omnira-copilot-product-experience`; os arquivos de produto devem corresponder aos commits dos gates de 14.11 — arquivos de produto mudados depois: `scripts/backup-omnira-media.sh`, `scripts/sql/held-media-paths.sql`, `docker-compose.yml` (`stop_grace_period`), tokens/CSS do tema; cada um com teste direcionado acima).
+2. Gate completo no tip (lista em 14.13), guardar a saída em `omnira-evidence/copilot/cp09/gates/`.
+3. `git checkout integ/omnira-copilot-ops-readiness && git merge --ff-only feat/omnira-copilot-product-experience` (fast-forward: a integradora está no ancestral direto).
+4. Só então, **por ordem separada**: merge na main, deploy (receita em memória `deploy-recipe-destination-host`: build de worktree limpo, `docker save/load`, migrations 243/244 antes do binário), aplicar `omnira-copilot-timeouts.conf` no Nginx público, `stop_grace_period`, **chaves do Copiloto continuam desligadas** até a ordem do dono. Rollback: `docs/product/COPILOT-HOMOLOGATION.md` seção 10 (chaves) + migrations down 244/243.
+5. Nada disto foi executado.
+
+### 14.15 Lista única: credenciais, participantes, decisões e bloqueios externos
+**Credenciais / insumos (nunca pelo chat):**
+1. **Gemini:** arquivo modo 600 com a chave de um projeto **pago**; ID do modelo (recomendado `gemini-3.5-flash-lite`); **autorização do teto de US$ 10** (`COPILOT-GEMINI-PROVIDER.md` §6). Dados 100 % sintéticos.
+2. **K3G CRM:** token dedicado de escopo mínimo (6.5 / `K3G-CRM-HOMOLOGATION.md` §1), uma empresa de teste, um contato e um chamado de teste.
+3. **WhatsApp:** número de teste autorizado, grupo exclusivo, ≥ 2 participantes de teste (nomes/números), WAHA de homologação pareado, janela de ~1 h.
+4. **UUID do tenant K3G** para `MEDIA_BACKUP_RETENTION_DAYS_BY_TENANT="<uuid>:210"` (quando a política de backup for ativada).
+
+**Decisões do dono (não repetir as já respondidas — retenção 60/180/210 está decidida):** (a) aprovação visual das capturas Graphite Teal (14.10, `captures-teal/`); (b) aceitar o **resíduo de milissegundos** do legal hold × poda do backup (14.7) **ou** pedir o estado durável de poda no banco (migration + trigger + lease); (c) escolha do modelo Gemini; (d) retenção do provedor para bytes de mídia (inline + chave paga × Vertex regional — `COPILOT-GEMINI-PROVIDER.md` §5).
+
+**Bloqueios externos que restam:** Gemini real, CRM real e WhatsApp real (dependem dos itens 1–3); `proxy_read_timeout`/150 s no Nginx público e `stop_grace_period` aplicados no deploy; ordem explícita para push/merge/tag/deploy.
