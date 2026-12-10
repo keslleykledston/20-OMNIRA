@@ -6,7 +6,7 @@ Complementa `COPILOT-WORKSPACE-STATUS.md` (história da homologação 2026-12-09
 
 > **O Copiloto NÃO está declarado "integralmente homologado".** Falta, por ordem de importância: (1) uma passagem com **WhatsApp real** e dados de cliente (nunca feita); (2) Gemini real
 > **sobre o laço do navegador** (o Gemini real foi exercitado por testes de integração com dados sintéticos; as jornadas de navegador usam o simulador); (3) CRM real com a credencial de
-> escopo mínimo (a credencial usada na homologação tem origem desconhecida — ver "Credencial dedicada"); (4) medição com várias réplicas da API. Ver "Pendências externas".
+> escopo mínimo (a credencial usada na homologação tem origem desconhecida — ver "Credencial dedicada"); (4) ~~medição com várias réplicas da API~~ **feita em CP.08** (13.5). Ver a seção 13 (fechamento) e a lista única de dependências (13.11). Ver "Pendências externas".
 
 ## 1. O que mudou nesta missão
 
@@ -16,7 +16,7 @@ Complementa `COPILOT-WORKSPACE-STATUS.md` (história da homologação 2026-12-09
 | CP.02 retenção única | Varreduras de mídia (inbound, grupos, saída enviada) passam a ler o prazo **da política do tenant** quando `OMNIRA_RETENTION_MEDIA_FROM_POLICY=true` **e** a organização salvou o prazo de mídia explicitamente (migration 242; ver "Retenção de mídia — decisão do dono"); **desligada** (padrão), ou sem prazo explícito, o prazo legado de 60 dias é exatamente o de antes. Retenção legal protege **sempre**, nos dois modos. Cada arquivo é reconferido sob o lock consultivo por tenant (`PurgeFile`) imediatamente antes de remover (achado HIGH do Codex, corrigido com teste que falha sem a correção). Nenhuma exclusão é propagada ao CRM. **Não ativado em produção.** |
 | CP.03 Copiloto no Hub | O mesmo Copiloto, por delegação (`X-Omnira-Acting-As: hub:<id>`): chave `copilot.use` delegável (migration 241), políticas RLS próprias do contexto delegado + trava restritiva por tenant, revalidação a cada linha (inclusive na confirmação), auditoria com agente + Hub + tenant efetivo. Sem segundo Copiloto, sem membership artificial, sem bypass de RLS. Preset `copiloto` no Hub. Padrão **desligado** (`OMNIRA_COPILOT_DELEGATED_ENABLED`). |
 | CP.04 multimodal sob demanda | Ferramenta `inspect_media`: o modelo pede UM arquivo da conversa atual (máx. 2 por resposta); só arquivo liberado (limpo); recusa quarentena/infectado/outra conversa; tetos de MIME/tamanho; vai ao provedor só naquela resposta, nunca ao cliente; conteúdo tratado como dado. Padrão **desligado** (`OMNIRA_COPILOT_MEDIA_ENABLED`). **Achado da jornada de navegador, corrigido:** essa chave tinha campo e consumidor mas **nenhuma linha que a lesse do ambiente** — a mídia nunca poderia ser ligada (teste `TestCopilotAndRetentionSwitches…`). |
-| CP.05 jornadas | 21 jornadas (CJ00–CJ20) em navegador real (Chromium) contra backend real; seção 4. |
+| CP.05 jornadas | 24 jornadas (CJ00–CJ23) em navegador real (Chromium) contra backend real (CJ21–CJ23 executadas em CP.08) + 9 casos de 2 réplicas (R1–R9); seção 4 e 13. |
 | CP.06 segurança e capacidade | Medido (seção 6). Corrigidos: **resposta do Copiloto >15 s era cortada pelo `WriteTimeout` do servidor** (ver 6.2) e **conexões presas durante o CRM** agora têm teto por processo (6.1). |
 | CP.07 Codex | Rodada 1 (HIGH: corrida entre retenção legal e varredura → corrigido). Rodada 2 sobre o delta final (1 HIGH + 3 MEDIUM → corrigidos). Seção 7. |
 
@@ -87,9 +87,9 @@ Resultado do commit `36b67023`: 21/21 PASS (`…/cp05/final/journeys-summary.txt
 | CJ18 | retenção desabilitada por padrão | 2 |
 | CJ19 | layout responsivo (4 resoluções) | 2 |
 | CJ20 | rollback por chaves (API reiniciada com tudo desligado) | 2 |
-| CJ21 | caixa unificada: agente do Hub abre o atendimento privado da empresa A na lista "Todas as operações"; pergunta com fonte, consulta de chamado, proposta + confirmação | 2 — **escrita, não executada** |
-| CJ22 | grupo empresarial delegado: sem `group.read` recusado; com `group.read` abre com o contexto do grupo | 2 — **escrita, não executada** |
-| CJ23 | revogação com a aba aberta (leitura e escrita fecham) e troca de atendimento com resposta em voo (não vaza) | 2 — **escrita, não executada** |
+| CJ21 | caixa unificada: agente do Hub abre o atendimento privado da empresa A na lista "Todas as operações"; pergunta com fonte, consulta de chamado, aba Chamados; a **escrita sem deter o atendimento é recusada** (card "Falhou", nada chega ao CRM) | 2 — **EXECUTADA** (CP.08) |
+| CJ22 | grupo empresarial delegado: sem `group.read` recusado; com `group.read` abre com o contexto do grupo | 2 — **EXECUTADA** (CP.08) |
+| CJ23 | revogação com a aba aberta (leitura e escrita fecham) e troca de atendimento com resposta em voo (não vaza) | 2 — **EXECUTADA** (CP.08) |
 
 Capturas: `/data/cafegpt/tmp/omnira-evidence/copilot/cp05/final/screens/` (14 imagens, incluindo `cj20-painel-legado-com-chaves-desligadas.png` = "depois" do rollback e `cj01-…` = "antes/depois" do painel).
 
@@ -137,14 +137,14 @@ As rotas `messages` e `proposals/{id}/confirm` agora estendem o próprio prazo d
 
 - Pergunta nova: `503 disabled`. Confirmar/editar proposta existente: também `503 disabled` (`ConfirmProposal` checa a chave; corrigido nesta missão — antes só a pergunta checava). Cancelar continua possível.
 - **Em voo:** uma confirmação que já começou a executar termina e grava o resultado (`context.WithoutCancel`, teto de 2 min); uma pergunta em andamento termina de responder. A chave é lida **na subida**: desligar exige reiniciar a API (reinício encerra em até 10 s; uma confirmação cortada pelo desligamento fica `executing` e é recuperada preguiçosamente para `uncertain` — o CRM é conferido por uma pessoa, nada é repetido).
-- Não medido: SIGTERM durante confirmação (ficou como risco residual R5).
+- SIGTERM/SIGKILL durante a confirmação: **medido em CP.08** (13.5).
 
 ### 6.4 Outras verificações
 
 | Item | Resultado |
 |---|---|
-| Limite de perguntas (20/min/usuário) e `ErrBusy` | **por processo**: com N réplicas vira N×20. O teto real é o orçamento de IA (reservas em PostgreSQL, compartilhadas) — CJ15/CJ16. Não medido com 2 réplicas. |
-| Orçamento entre processos | reservas em `ai_budget_*` no PostgreSQL ⇒ compartilhado entre réplicas (por construção; não medido com 2 réplicas) |
+| Limite de perguntas (20/min/usuário) e `ErrBusy` | **por processo**: com N réplicas vira N×20 (**medido** com 2 réplicas: 20+20 passam, 2 limitadas em cada; nunca apresentar como limite global). O teto real é o orçamento de IA (reservas em PostgreSQL, compartilhadas) — CJ15/CJ16/R2. |
+| Orçamento entre processos | reservas em `ai_budget_*` no PostgreSQL ⇒ compartilhado entre réplicas (**medido**: R2, esgotado no banco as duas réplicas recusam antes de chamar o provedor) |
 | `SECURITY DEFINER` | `retention_report` e `retention_copilot_purge` (migration 239) autorizam **no corpo** (`tenant.manage` no próprio tenant ou system admin) e fixam `search_path`; as de 240 são `SECURITY INVOKER`. O teste `definer_hardening_test` cobre `search_path`; as concessões e a autorização no corpo são cobertas por `retention_integration_test.go` (outro tenant recusado). Pendência: qualificar `public.*` no estilo da casa e `statement_timeout` no purge (LOW). |
 | Credencial do CRM | ver abaixo |
 
@@ -199,12 +199,12 @@ Antes de qualquer deploy: `scripts/migrate-sql.sh status` (somente leitura) cont
 | P2 | Gemini real no laço completo do navegador, sem dados de cliente | dono (chave/orçamento) |
 | P3 | Credencial dedicada de escopo mínimo do CRM (6.5) | dono do CRM |
 | P4 | Ligar `OMNIRA_RETENTION_MEDIA_FROM_POLICY` e salvar 180 dias na K3G (decidido: 60 dias nas demais; ver abaixo); `MEDIA_BACKUP_RETENTION_DAYS` (90) ≥ prazo + margem; apagar análises/transcrições | dono |
-| P5 | `proxy_read_timeout` no Nginx público | infra |
+| P5 | `proxy_read_timeout` ≥ 120 s **só** em `messages` e `proposals/{id}/confirm` no Nginx público (arquivo pronto: `deploy/nginx/omnira-copilot-timeouts.conf`; cadeia provada em `scripts/test-web-nginx-copilot-timeout.sh`; produção **não** foi alterada) | infra |
 | R1 | Duração de áudio/vídeo só é limitada por tamanho em bytes | aceito |
 | R2 | Limite de 20/min por processo (N réplicas ⇒ N×) | aceito; orçamento é o teto |
-| R3 | ~~Painel web não cobre o alvo da caixa unificada do Hub~~ **coberto** (item aberto na caixa do Hub e linha aberta da lista "Todas as operações"). Resta: provado só por Vitest (item da caixa do Hub, atrás das duas opções do navegador) e por jornadas **escritas e ainda não executadas** (CJ21–CJ23, lista "Todas as operações"); nenhuma jornada do harness chega à visão de texto `HubInboxPage` (a concessão do harness tem contexto completo ⇒ abre o workspace). Padrão continua **desligado** | executar `--copilot` |
+| R3 | Caixa unificada do Hub: coberta e **executada em navegador** (CJ21–CJ23). Limitação achada: o agente do Hub **não consegue assumir** um atendimento a partir da lista "Todas as operações" (a rota `assign` não é delegável; o claim existe só no endpoint do Hub `…/inbox/{item}/claim`), e a escrita em chamado exige que quem confirma detenha o atendimento — logo, ali, ele lê e prepara, e a escrita é **recusada** (provado). Decisão do dono: ver seção 13.3 | decisão do dono |
 | R4 | (resolvido) O cartão mostra o bloco `media_sweep` | — |
-| R5 | SIGTERM durante confirmação e 2 réplicas não medidos | a medir antes do primeiro piloto multi-réplica |
+| R5 | (resolvido) 2 réplicas, SIGTERM e SIGKILL durante a confirmação **medidos** (seção 13.5). Resta: limite de 20/min é por processo (N×) — aceito, o orçamento em PostgreSQL é o teto | — |
 | R6 | `statement_timeout` e `public.*` nas funções de 239 | LOW |
 
 ## Retenção de mídia — decisão do dono
@@ -218,6 +218,70 @@ Falha parcial banco × armazenamento provada nas três varreduras (um arquivo pr
 | Ambiente | Decisão | Condição |
 |---|---|---|
 | Dev local (descartável) | **GO** | já em uso pelas jornadas |
-| Homologação (tenant de teste, flags ligadas só ali, dados sintéticos) | **GO condicional** | itens 1–4 da seção 9; CRM de teste |
-| Produção piloto interno (K3G Solutions, número de teste) | **NO-GO até P1, P2, P3 e P5**; depois GO supervisionado (LIMITED_INTERNAL_PRODUCTION) | ordem do dono; ativação pela seção 9 |
+| Homologação (tenant de teste, flags ligadas só ali, dados sintéticos) | **GO condicional** | itens 1–4 da seção 9; CRM de teste; no Hub, agente lê/prepara e assume pela caixa do Hub (13.3) |
+| Produção piloto interno (K3G Solutions, número de teste) | **NO-GO até P1, P2, P3 e P5** (lista única na 13.11); depois GO supervisionado (LIMITED_INTERNAL_PRODUCTION) | ordem do dono; ativação pela seção 9 |
 | Produção geral / clientes reais | **NO-GO** | fora de escopo; exige gate formal |
+
+## 13. CP.08 — fechamento (2026-12-10)
+
+Vocabulário ADR-0036. Tudo abaixo é da branch `integ/omnira-copilot-ops-readiness`; **nada** foi enviado, mesclado na main, etiquetado, implantado ou aplicado em produção. Evidência bruta (fora do Git): `/data/cafegpt/tmp/omnira-evidence/copilot/cp08/`.
+
+### 13.1 Preservação do RC1 e integridade da branch
+- `ce9c8b02` (estado da main/RC1 de partida) **é ancestral** de `HEAD` (`git merge-base --is-ancestor`). Nenhum merge de branch antiga foi feito; as 7 remoções em relação a `ce9c8b02` são todas deliberadas e já estão no histórico da main: dois arquivos de lixo na raiz (`Empresa`, `Ltda}`), dois binários (`omnira-api`, `omnira-worker`), `docker-compose.prod.yml` (`b838e8a5`, substituído pelo compose único `0faedfc4`), `internal/platform/authn/password_handler.go` (`b1bc3974`, "a senha vive só no Keycloak") e `web/src/components/hub/CompanyFilter.tsx` (`9c3d0a05`, aposentou a caixa agregada "Todas").
+- `000091_mobile_device_sessions` está presente; "device_sessions" é o nome da tabela, não de outra migration. Migrations 208–242 sem número duplicado.
+- Não foi necessária nenhuma correção de divergência (nenhuma foi comprovada).
+
+### 13.2 Revisão visual (Codex) sobre capturas reais
+- Rodada 1 (`cp08/visual-report.md`, 14 capturas CP.05 + 34 dos modos do painel): **nenhum P1**; 1 P2 corrigido (o contexto não distinguia "membro do Tenant" de "delegada pelo Hub" → rótulo + 2 testes, commit `9120a377`); P3 registrados.
+- Rodada 2, capturas novas da caixa unificada do Hub (CJ02, CJ21, CJ21 escrita recusada, CJ22, CJ23): ⟨CODEX-HUB⟩
+- **Telas ainda sem captura** (honesto): análise multimodal no navegador (CJ10/CJ11 provam o comportamento por API/DB, sem captura), timeline com vários eventos, navegação fonte↔mensagem↔chamado, 390×844/1024×768 do Contexto com o chamado aberto. Nada foi apresentado como mockup.
+
+### 13.3 Workspace unificado do Hub — classificação e situação
+Classificação: **A** = o Copiloto já existia no workspace de uma instância entrada como agente do Hub; **B** = a caixa do Hub (`HubInboxPage`); **C** = a lista "Todas as operações" (`/inbox?visao=todas`). A lacuna era B/C (o painel só existia em A). Resolvida **sem segundo Copiloto**: o mesmo `CopilotPanel`, com `target` (Hub + empresa do item), atrás das duas chaves do navegador (`omnira.copilot.panel` + `omnira.copilot.delegated`), do `access.keys` do servidor (`copilot.use` na concessão **e** no teto) e da admissão do servidor (status 200).
+- **Executado em navegador (CP.08):** CJ21 (pergunta com fonte, consulta de chamado, aba Chamados, escrita recusada), CJ22 (grupo: sem `group.read` não existe; com `group.read` abre), CJ23 (revogação com a aba aberta fecha leitura e escrita; troca de atendimento com resposta em voo **não vaza** para o outro e volta ao original). Sessão privada do agente: o atendente da instância não a vê.
+- **Achado de produto corrigido:** o painel só resolve a empresa do atendimento por `service.read`; o preset `copiloto` não o tinha, então a caixa do Hub mostrava "Empresa não selecionada" e as ferramentas de CRM ficavam sem empresa. `service.read` (chave só de leitura) entrou no preset `copiloto` (`internal/hub/provisioning/service.go`, teste `presets_test.go`). Vale só para contratos/concessões **novos**; contrato existente precisa ter `service.read` no teto e na concessão (hubctl `serving ceiling/grant --keys`).
+- **Limitação achada (decisão do dono):** na lista "Todas as operações" o agente do Hub **não consegue assumir** o atendimento (a rota `POST …/inbox/conversations/{id}/assign` não é delegável → 404; o claim do Hub existe em `POST /hubs/{hub}/inbox/{item}/claim`, usado pela `HubInboxPage`). Como a escrita em chamado exige que quem confirma detenha a conversa (`ErrUnassigned`/`ErrNotAssignedToYou`), ali o agente **lê, pergunta e prepara; a confirmação é recusada** (provado: card "Falhou", nada no CRM). Opções: (a) aceitar (o agente assume pela caixa do Hub); (b) adicionar o botão "Assumir" por claim do Hub na lista unificada (mudança pequena de front, fora do escopo desta missão). Nada foi alterado.
+- **Política × matriz de papéis:** `copilot.use` **não** foi concedida indiscriminadamente; o preset `copiloto` continua separado e sem `group.read`/`conversation.finalize`/`conversation.transfer` (teste). Matriz da seção 3 inalterada.
+
+### 13.4 Conexões PostgreSQL durante chamadas externas (item 4)
+Implementado (pequeno e seguro) para **leituras do CRM do assistente**: `CRMBrowseService.ListShort/DetailShort` — valida a sessão, **solta a transação**, consulta o CRM, **revalida** (a sessão e o vínculo conversa↔empresa) e só então persiste curto (`internal/tickets/application/crm_browse.go`; `List/Detail` antigos preservados). RLS, commit-gate e idempotência intactos (testes `crm_browse_short_test.go`). **Medido** (`cp08-replicas` R9): pool de 2, CRM com 6 s, 2 perguntas simultâneas **sem** teto do assistente: `idle in transaction` = 0 durante o CRM, sonda de outra requisição 9–13 ms (antes: 22 057 ms), perguntas 200 em ~24 s. A **escrita** (execução da proposta confirmada) mantém 1 conexão pelo tempo do CRM, por desenho (sem framework de transações distribuídas; a transição `proposed→executing` e o resultado incerto precisam do banco); continua protegida pelo teto `OMNIRA_COPILOT_CRM_CONCURRENCY` (6.1).
+
+### 13.5 Réplicas reais da API, SIGTERM e capacidade (item 10) — `web/e2e-copilot/cp08-replicas.spec.ts`, `scripts/e2e-replica.sh`
+Duas réplicas reais (mesmo PostgreSQL), medido no commit de fechamento:
+| Caso | Resultado |
+|---|---|
+| R1 sessão/idempotência entre réplicas | mesma pergunta (mesmo `client_request_id`) nas duas → 200/200, **mesma mensagem** |
+| R2 orçamento de IA global | esgotado no banco: as **duas** recusam (503 `no_budget`) com **0** chamada ao provedor |
+| R3 confirmação simultânea | 200 + 409, **1** nota no CRM (`proposed→executing` é atômico no banco) |
+| R4 revogação de `copilot.use` | as duas réplicas recusam (403) |
+| R5 limite de 20/min | **por processo**: 20+20 passam (40 em 1 min), 2 limitadas em cada — **não é global** e nunca deve ser apresentado como tal; o teto global é o orçamento |
+| R6 SIGTERM, CRM rápido | a confirmação em voo termina (200), grava **1** nota, `done`, a réplica sai |
+| R7 SIGTERM, CRM mais lento que a drenagem | a execução termina **INCERTA** (nunca "feita"), a nota chegou 1 vez, retentativa em **ambas** as réplicas = 409; **nada é repetido** |
+| R8 SIGKILL no meio | fica `executing`, o cliente perde a conexão, retentativas = 409, **1** nota; vira `uncertain` preguiçosamente após ExpiresAt+10 min (nunca reexecuta) |
+Achado: a drenagem HTTP do servidor é **fixa em 10 s** (`httpserver.Shutdown`), independente de `OMNIRA_GRACEFUL_SHUTDOWN`; o orquestrador precisa dar ≥ 10 s antes do SIGKILL. Capacidade (CP.06): ver 6.1/6.4.
+
+### 13.6 Proxy (item 11)
+Cadeia: cliente Gemini/CRM 15 s → ferramenta 25 s (4 por rodada, 8 por resposta, 4 iterações) → **teto de resposta 120 s** (`OMNIRA_COPILOT_ASK_TIMEOUT_SECONDS`, 10–140; `askBudget`) → proxy **150 s só** em `messages` e `proposals/{id}/confirm` → `WriteTimeout` 15 s geral e 4 min nessas duas rotas. Bloco do `web/nginx.conf` e `deploy/nginx/omnira-copilot-timeouts.conf` (para o Nginx público); `scripts/test-web-nginx-copilot-timeout.sh` prova a cadeia completa (cliente → nginx → API lenta). **O Nginx público de produção não foi alterado** (P5). Tabela em `docs/architecture/DEPLOYMENT-NGINX.md`.
+
+### 13.7 Limites multimodais, retenção de mídia
+- Limites configuráveis (padrões = anteriores): `OMNIRA_COPILOT_MEDIA_IMAGE_MB` (6), `_PDF_MB` (10), `_AUDIO_MB` (4), `_VIDEO_MB` (8), `_ANSWER_MB` (10), `_FILES_PER_ANSWER` (2, máx 8); valores inválidos recusados na subida (1–13 MB: limite do provedor). Arquivo acima do limite **continua na conversa e acessível ao agente**; o modelo recebe `anexado:false`, o motivo (`too_large`, limite de bytes ou de arquivos da resposta) e a instrução de dizer que o assistente não o leu por causa do limite e pedir ao agente que confira — nunca um erro cru.
+- Retenção (seção "Retenção de mídia — decisão do dono" e `COPILOT-RETENTION-POLICY.md`): 60 dias preservados; prazo por organização; 180 dias da K3G só por configuração explícita (migration 242, `media_days_explicit`); retenção legal prevalece (reconferida sob lock no instante da exclusão); falha parcial banco↔armazenamento provada nas três varreduras (e um arquivo preso **não bloqueia mais** os demais); cartão "Retenção de dados" mostra o prazo efetivo e a origem (`media_sweep`). **Nenhuma mídia real foi apagada** (chave `OMNIRA_RETENTION_EXECUTE_ENABLED` desligada; a simulação só conta).
+
+### 13.8 Gemini real, CRM real, WhatsApp real (itens 5, 6, 7) — PREPARADOS, NÃO EXECUTADOS (dependem do dono)
+- **Gemini:** `scripts/e2e-journeys.sh --copilot --real-gemini` + `web/e2e-copilot/cp08-real-gemini.spec.ts` (jornada real no navegador com dados 100% sintéticos; modelos configuráveis; preço **informado pelo dono**, nunca inventado; teto de orçamento obrigatório; a chave só por arquivo modo 600, nunca no chat/argumento/log). O harness real foi subido e validado até a CJ00 (`cp08/real-harness-boot.log`), sem chamar o provedor.
+- **K3G CRM:** procedimento da credencial mínima em 6.5 (consultas, ação manual, idempotência, reconciliação); IXC/SGP/MikWeb/HubSoft ficam no roadmap.
+- **WhatsApp:** runbook `docs/ops/COPILOT-WHATSAPP-HOMOLOGATION.md` (número de teste, grupo exclusivo, participantes autorizados, WAHA de homologação, agente do tenant e do Hub, allowlist; nada enviado a cliente real).
+
+### 13.9 Gate final (item 12)
+⟨GATE⟩
+
+### 13.10 Riscos residuais
+Gemini/CRM/WhatsApp reais não executados; Hub agent não assume pela lista unificada (13.3); limite de 20/min por processo; escrita no CRM segura 1 conexão (teto por processo); duração de áudio/vídeo limitada só por bytes; `statement_timeout` nas funções da 239 (LOW); a drenagem de 10 s é fixa; 200 arquivos permanentemente presos encheriam a janela de uma varredura (sinal no log a cada varredura); backup de mídia (`MEDIA_BACKUP_RETENTION_DAYS`=90) não cobre 180 dias da K3G e não respeita retenção legal.
+
+### 13.11 Lista única do que depende do usuário
+1. **Gemini:** arquivo com a chave (modo 600), modelo, preço por token **publicado** (≥) e teto de orçamento do teste.
+2. **K3G CRM:** credencial dedicada de escopo mínimo (6.5), tenant/empresa piloto e chamado de teste.
+3. **WhatsApp:** número de teste, grupo exclusivo, ≥ 2 participantes autorizados (nomes/telefones), WAHA de homologação, allowlist.
+4. **Decisões:** (a) Hub agent assumir pela lista unificada (13.3: aceitar × botão "Assumir" por claim do Hub); (b) ligar `OMNIRA_RETENTION_MEDIA_FROM_POLICY` e salvar 180 dias na K3G, alinhando `MEDIA_BACKUP_RETENTION_DAYS` (≥ 210) ou aceitar a lacuna; (c) apagar ou manter análises/transcrições; (d) retenção do provedor de IA para bytes de mídia.
+5. **Infra:** aplicar `deploy/nginx/omnira-copilot-timeouts.conf` no Nginx público; dar ≥ 10 s ao orquestrador antes do SIGKILL; conferir `pool_max_conns` (`CRM_CONCURRENCY` ≤ metade).
+6. **Ordem** para qualquer push/merge/tag/deploy (nada foi feito).
