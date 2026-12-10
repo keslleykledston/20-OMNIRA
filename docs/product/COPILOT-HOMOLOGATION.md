@@ -55,7 +55,7 @@ Harness: `scripts/e2e-journeys.sh --copilot` (PostgreSQL, NATS, Keycloak, `omnir
 (`web/e2e-journeys/fake-providers.mjs`). Duas fases: com todas as chaves ligadas (CJ00–CJ19) e depois com a API reiniciada com **todas desligadas** (CJ20, reversão por chaves).
 O harness recusa rodar fora do alvo descartável (loopback + marcador `jrn-<pid>`) e grava a saída com permissão privada (Codex r2).
 
-Resultado do commit final: ver `journeys-summary.txt` (seção 5). Categorias de evidência (nada abaixo é "WhatsApp real"):
+Resultado do commit `36b67023`: 21/21 PASS (`…/cp05/final/journeys-summary.txt`). Categorias de evidência (nada abaixo é "WhatsApp real"):
 
 | Categoria | O que é real | O que é simulado |
 |---|---|---|
@@ -86,13 +86,21 @@ Resultado do commit final: ver `journeys-summary.txt` (seção 5). Categorias de
 
 Capturas: `/data/cafegpt/tmp/omnira-evidence/copilot/cp05/final/screens/` (14 imagens, incluindo `cj20-painel-legado-com-chaves-desligadas.png` = "depois" do rollback e `cj01-…` = "antes/depois" do painel).
 
-## 5. Gates de teste
+## 5. Gates de teste (resultado real)
 
-Preencher a partir de `/data/cafegpt/tmp/omnira-evidence/copilot/cp01/` (logs com o hash do commit testado):
+Logs e hashes em `/data/cafegpt/tmp/omnira-evidence/copilot/cp01/` (`gate-final.log`, `gate-unit.log`, `gate-head.txt`) e `…/cp05/final/` (jornadas).
 
-- Integração (`scripts/test-integration.sh`, sem argumentos, PostgreSQL real): ver `gate-final.log` e `gate-head.txt`.
-- `go build ./...`, `go vet`, `go test ./internal/... -short`, `tsc --noEmit`, Vitest completo: ver `gate-unit.log`.
-- Chaves desligadas preservam o comportamento: CJ20 (navegador) + testes de unidade; as triggers/funções das migrations 237–241 **não dependem de chave** (seção 8).
+| Gate | Commit testado | Resultado |
+|---|---|---|
+| Integração Go (`scripts/test-integration.sh`, sem argumentos, PostgreSQL/NATS reais descartáveis, 50 pacotes) | `36b67023` | **49 de 50 PASS**; falhou `internal/tenancy/adapters` (`TestListRolesReturnsFixedPermissionMatrixReadOnly`: a matriz de papéis HTTP não listava `copilot.use`, mesma causa do `4cdaa549`). Corrigido no teste (`copilot.use` concedido pela migration 238 a todo papel que atende) e o **pacote inteiro reexecutado: PASS (62,9 s)**. Os outros 49 pacotes **não foram reexecutados** depois dos commits seguintes, que mudam só: validação de `OMNIRA_COPILOT_CRM_CONCURRENCY` em `Validate()` (+teste), `vitest.config.ts`, docs e o teste acima. |
+| `go build ./...`, `go vet ./...`, `go test ./internal/... ./apps/... -short` | `36b67023` | PASS (sem saída de falha) |
+| `tsc --noEmit` | `36b67023` | PASS |
+| Vitest completo | `7525b114` (depois de excluir `e2e-copilot`, que é Playwright) | **144 arquivos, 1544 testes PASS** (na rodada de `36b67023`, 2 arquivos Playwright eram coletados por engano e falhavam ao importar: configuração, não produto) |
+| Jornadas de navegador (`--copilot`, duas fases) | `36b67023` | **21/21 PASS** (CJ00–CJ19 com chaves ligadas; CJ20 com a API reiniciada com tudo desligado) |
+| Config (`internal/platform/config`) | `7525b114` | PASS (chaves lidas do ambiente, padrão desligado; limite negativo recusado na subida) |
+| Chaves desligadas preservam o comportamento | — | CJ20 (navegador) + testes de unidade; triggers/funções das migrations 237–241 não dependem de chave (seção 8) |
+
+Os commits posteriores a `36b67023` não tocam código de produto além da validação de configuração; mesmo assim, **quem for mesclar deve reexecutar o gate completo no commit que vai mesclar**.
 
 ## 6. CP.06 — segurança e capacidade
 
@@ -148,7 +156,8 @@ A credencial usada em 2026-12-09 tem origem desconhecida e não pode ser conside
 |---|---|---|---|
 | Codex r1 (delta de retenção) | needs-attention | HIGH: criação de retenção legal não serializada com as três varreduras de mídia | Corrigido (`PurgeFile` sob lock + reconferência), 3 testes que falham sem a correção |
 | Codex r2 (delta final `a2754010..HEAD`) | needs-attention | HIGH: Playwright aceitava alvo arbitrário · MED: colisão id de conta × id externo · MED: status anunciava mídia sem leitor · MED: artefatos com permissão aberta | Todos corrigidos: `assertDisposableTarget` (+ teste), `ResolveCompany` recusa valor ambíguo (+ teste), `copilotMediaReady` só após abrir o leitor, `umask 077`/`chmod 700` e traces desligados por padrão |
-| Codex r3 | ver `…/copilot/codex/cp07-round3.result.md` | | |
+| Codex r3 (delta `4577a2b2..HEAD`: prazo de escrita, limitador de CRM) | needs-attention | MED: valor negativo em `OMNIRA_COPILOT_CRM_CONCURRENCY` desligava o limite em silêncio | Corrigido: `Validate()` recusa negativo (0 = único "sem limite" explícito); teste. Sem achado em `extendWriteDeadline`/`acquireCRM` |
+| Codex r4 | **não executado** sobre o último commit (só testes de configuração/teste mudaram depois da r3) | | `CODEX_PLUGIN_NOT_EXECUTED` para esse delta mínimo |
 
 Evidência: `/data/cafegpt/tmp/omnira-evidence/copilot/codex/`. Revisões anteriores (rodadas 1–5 de 2026-12-09) estão no STATUS.
 
@@ -156,7 +165,7 @@ Evidência: `/data/cafegpt/tmp/omnira-evidence/copilot/codex/`. Revisões anteri
 
 Migrations 237–241 são aditivas (`up`/`down` com roundtrip). **Mesmo com todas as chaves desligadas** ficam ativos: tabelas `copilot_*` (vazias), RLS FORCE e políticas (membro, delegada e `*_acting_pin`),
 triggers `copilot_proposals_guard_session`, `retention_legal_holds_*` e `tenant_retention_policies_*` (lock por tenant), funções `retention_*` (`SECURITY DEFINER` as de 239; `INVOKER` as de 240),
-a chave `copilot.use` concedida a todo papel que atende e a delegável em `permission_domains`. Nada disso muda a leitura ou a escrita das tabelas existentes. A coluna/limites do preset `copiloto` só existem para novos contratos.
+a chave `copilot.use` concedida a todo papel que atende e a delegável em `permission_domains`. Nada disso muda a leitura ou a escrita das tabelas existentes. O preset `copiloto` só vale para contratos novos.
 Antes de qualquer deploy: `scripts/migrate-sql.sh status` (somente leitura) contra o ledger do alvo. Se um banco de dev/homologação já aplicou versões renomeadas, ajustar o ledger daquele banco (não o de produção).
 
 ## 9. Procedimento de ativação (somente após ordem do dono)
