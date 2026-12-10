@@ -782,6 +782,14 @@ func main() {
 					log.Printf("copilot media disabled: %v", merr)
 				}
 			}
+			if err := copilotapp.SetMediaLimits(copilotapp.MediaLimits{
+				ImageBytes: int64(cfg.CopilotMediaImageMB) << 20, PDFBytes: int64(cfg.CopilotMediaPDFMB) << 20, AudioBytes: int64(cfg.CopilotMediaAudioMB) << 20, VideoBytes: int64(cfg.CopilotMediaVideoMB) << 20,
+				AnswerBytes: int64(cfg.CopilotMediaAnswerMB) << 20, Files: cfg.CopilotMediaFilesPerAnswer}); err != nil {
+				log.Fatalf("copilot media limits: %v", err)
+			}
+			if err := copilotapp.SetAskBudget(time.Duration(cfg.CopilotAskTimeoutSeconds) * time.Second); err != nil {
+				log.Fatalf("copilot ask timeout: %v", err)
+			}
 			copilotSvc := copilotapp.NewService(copilotadapters.NewStore(dbPool), copilotBackend, chat, cfg.CopilotWorkspaceEnabled, 900).WithMedia(copilotMediaReady).WithCRMConcurrency(cfg.CopilotCRMConcurrency)
 			// Confirmed proposals run through the same services the Workspace buttons use. A nil follow-up service (no media directory) must stay a nil INTERFACE.
 			var followupExec interface {

@@ -48,3 +48,19 @@ func TestAnAnswerThatExceedsItsBudgetIsUnavailableStoresNothingAndFreesThePerson
 		t.Fatalf("expected one model call per question, got %d", chat.calls)
 	}
 }
+
+func TestSetAskBudgetRefusesValuesOutsideTheProxyEnvelope(t *testing.T) {
+	old := askBudget
+	defer func() { askBudget = old }()
+	for _, d := range []time.Duration{0, 9 * time.Second, 141 * time.Second, 10 * time.Minute} {
+		if SetAskBudget(d) == nil {
+			t.Fatalf("%s must be refused", d)
+		}
+		if askBudget != old {
+			t.Fatalf("a refused value must not change the ceiling")
+		}
+	}
+	if err := SetAskBudget(90 * time.Second); err != nil || askBudget != 90*time.Second {
+		t.Fatalf("90 s must be accepted: %v", err)
+	}
+}

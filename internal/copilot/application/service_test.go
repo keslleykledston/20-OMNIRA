@@ -627,8 +627,8 @@ func TestInspectMediaIsBoundedPerAnswer(t *testing.T) {
 		aiports.ToolCall{ID: "c4", Name: "inspect_media", Args: json.RawMessage(`{"message_id":"` + c.String() + `"}`)})
 	turns := chat.reqs[1].Turns
 	media := turns[len(turns)-1].Media
-	if len(media) != maxMediaPerAnswer {
-		t.Fatalf("at most %d files per answer, got %d", maxMediaPerAnswer, len(media))
+	if len(media) != CurrentMediaLimits().Files {
+		t.Fatalf("at most %d files per answer, got %d", CurrentMediaLimits().Files, len(media))
 	}
 	var results string
 	for _, tr := range turns {

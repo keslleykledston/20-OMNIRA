@@ -58,3 +58,34 @@ func TestNegativeCopilotCRMConcurrencyIsRefusedAtStartup(t *testing.T) {
 		t.Fatalf("0 (explicit unlimited) must stay valid: %v", err)
 	}
 }
+
+// CP.08: the media limits and the answer ceiling are configurable, default to the CP.04 values, and an out-of-range value is refused at startup (never silently clamped).
+func TestCopilotMediaLimitsAndAskTimeoutDefaultsAndValidation(t *testing.T) {
+	t.Setenv("OMNIRA_DATABASE_URL", "postgres://x@127.0.0.1/x")
+	t.Setenv("OMNIRA_ENV", "test")
+	t.Setenv("OMNIRA_CREDENTIALS_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	t.Setenv("OMNIRA_AUTH_MODE", "mock")
+	c := Load()
+	if c.CopilotMediaImageMB != 6 || c.CopilotMediaPDFMB != 10 || c.CopilotMediaAudioMB != 4 || c.CopilotMediaVideoMB != 8 || c.CopilotMediaAnswerMB != 10 || c.CopilotMediaFilesPerAnswer != 2 || c.CopilotAskTimeoutSeconds != 120 {
+		t.Fatalf("defaults must be the CP.04 limits and 120 s, got %+v", c)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("defaults must be valid: %v", err)
+	}
+	for env, bad := range map[string]string{
+		"OMNIRA_COPILOT_MEDIA_AUDIO_MB": "0", "OMNIRA_COPILOT_MEDIA_VIDEO_MB": "14", "OMNIRA_COPILOT_MEDIA_PDF_MB": "-1", "OMNIRA_COPILOT_MEDIA_FILES_PER_ANSWER": "9",
+		"OMNIRA_COPILOT_ASK_TIMEOUT_SECONDS": "150", "OMNIRA_COPILOT_MEDIA_IMAGE_MB": "0", "OMNIRA_COPILOT_MEDIA_ANSWER_MB": "20",
+	} {
+		t.Run(env+"="+bad, func(t *testing.T) {
+			t.Setenv(env, bad)
+			if err := Load().Validate(); err == nil || !strings.Contains(err.Error(), env) {
+				t.Fatalf("%s=%s must be refused naming the variable, got %v", env, bad, err)
+			}
+		})
+	}
+	t.Setenv("OMNIRA_COPILOT_MEDIA_VIDEO_MB", "13")
+	t.Setenv("OMNIRA_COPILOT_ASK_TIMEOUT_SECONDS", "90")
+	if err := Load().Validate(); err != nil {
+		t.Fatalf("a value inside the range must be accepted: %v", err)
+	}
+}

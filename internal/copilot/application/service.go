@@ -2,6 +2,7 @@
 package application
 
 import (
+	"fmt"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,15 @@ const (
 // docs/architecture/DEPLOYMENT-NGINX.md) and the server's write deadline for this route (4 min), so the agent gets "unavailable, try again" from the API instead
 // of a cut connection. A var only so the test can shorten it.
 var askBudget = 120 * time.Second
+
+// SetAskBudget installs the ceiling of one answer (startup, OMNIRA_COPILOT_ASK_TIMEOUT_SECONDS). Out of 10 s..140 s it is refused and the previous value stays.
+func SetAskBudget(d time.Duration) error {
+	if d < 10*time.Second || d > 140*time.Second {
+		return fmt.Errorf("copilot ask budget %s: use 10s..140s (under the proxy read timeout of 150 s)", d)
+	}
+	askBudget = d
+	return nil
+}
 
 // Service answers the agent's private questions and handles the proposals the assistant prepared.
 type Service struct {

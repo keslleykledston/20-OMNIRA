@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -26,21 +27,78 @@ const (
 	maxResultBytes    = 6 << 10
 	maxMessageChars   = 500
 
-	// Media the model may LOOK at in one answer (CP.04): on demand only, never the history. The caps are kept well under the provider's own request limit
-	// (13 MiB of raw media, enforced again by the adapter after encoding). Audio and video get small caps as the stand-in for a duration limit: a few minutes of
-	// speech or a short clip fit, a recording does not.
-	maxMediaPerAnswer      = 2
-	maxMediaBytesPerAnswer = 10 << 20
+	// the limits of the media the model may LOOK at live in MediaLimits below (configurable, CP.08)
 )
 
-// mediaCapBytes is the per-kind ceiling for ONE file shown to the model.
-var mediaCapBytes = map[string]int64{"image": 6 << 20, "pdf": 10 << 20, "audio": 4 << 20, "video": 8 << 20}
+// ProviderMediaCeiling is the most raw media one provider request may carry (the Gemini adapter enforces 13 MiB of raw media and 19.5 MB of serialized body again,
+// whatever is configured here): no configured limit may exceed it.
+const ProviderMediaCeiling = 13 << 20
+
+// MediaLimits are the ceilings of the media the model may LOOK at (CP.04): on demand only, never the history. They are the stand-in for the duration/page limits
+// (the file's size is known before it is read, its duration or page count is not): a few minutes of speech, a short clip or a few pages fit, a recording or a
+// whole manual does not. A file above its ceiling is NOT lost: it stays in the conversation for the agent, and the answer says the assistant did not open it
+// (reason `too_large`); only what the MODEL receives is limited. Set by the server at startup from OMNIRA_COPILOT_MEDIA_* (defaults below).
+type MediaLimits struct {
+	ImageBytes, PDFBytes, AudioBytes, VideoBytes int64
+	AnswerBytes                                  int64 // all files of ONE answer together
+	Files                                        int   // files per answer
+}
+
+// DefaultMediaLimits are the limits of CP.04 (what runs when nothing is configured).
+func DefaultMediaLimits() MediaLimits {
+	return MediaLimits{ImageBytes: 6 << 20, PDFBytes: 10 << 20, AudioBytes: 4 << 20, VideoBytes: 8 << 20, AnswerBytes: 10 << 20, Files: 2}
+}
+
+// Validate refuses a limit that is not positive or that the provider request cannot carry.
+func (l MediaLimits) Validate() error {
+	for name, v := range map[string]int64{"image": l.ImageBytes, "pdf": l.PDFBytes, "audio": l.AudioBytes, "video": l.VideoBytes, "answer": l.AnswerBytes} {
+		if v <= 0 || v > ProviderMediaCeiling {
+			return fmt.Errorf("copilot media limit %q = %d bytes: use 1..%d (the provider request ceiling)", name, v, ProviderMediaCeiling)
+		}
+	}
+	if l.Files < 1 || l.Files > 8 {
+		return fmt.Errorf("copilot media files per answer = %d: use 1..8", l.Files)
+	}
+	return nil
+}
+
+var mediaLimits atomic.Pointer[MediaLimits]
+
+// SetMediaLimits installs the limits (startup). An invalid set is refused and the previous one stays.
+func SetMediaLimits(l MediaLimits) error {
+	if err := l.Validate(); err != nil {
+		return err
+	}
+	mediaLimits.Store(&l)
+	return nil
+}
+
+// CurrentMediaLimits are the limits in force.
+func CurrentMediaLimits() MediaLimits {
+	if l := mediaLimits.Load(); l != nil {
+		return *l
+	}
+	return DefaultMediaLimits()
+}
 
 // MediaCap is the ceiling for one file of this kind (0 = a kind the assistant never shows to the model). The backend applies it BEFORE reading the file.
-func MediaCap(kind string) int64 { return mediaCapBytes[kind] }
+func MediaCap(kind string) int64 {
+	l := CurrentMediaLimits()
+	switch kind {
+	case "image":
+		return l.ImageBytes
+	case "pdf":
+		return l.PDFBytes
+	case "audio":
+		return l.AudioBytes
+	case "video":
+		return l.VideoBytes
+	}
+	return 0
+}
 
 // MediaAnswerBudget is the most raw media one answer may show to the model, and the most it may carry in files.
-const MediaAnswerBudget = maxMediaBytesPerAnswer
+func MediaAnswerBudget() int64 { return CurrentMediaLimits().AnswerBytes }
 
 // toolRun is what one tool call produced: the JSON the model sees, the sources really consulted, and whether the lookup came back empty/unreachable.
 type toolRun struct {
@@ -233,15 +291,21 @@ func buildTools() map[string]tool {
 				return toolRun{}, errToolBadArgs
 			}
 			refuse := func(reason string) (toolRun, error) {
-				return toolRun{result: map[string]any{"anexado": false, "motivo": reason}, empty: true}, nil
+				res := map[string]any{"anexado": false, "motivo": reason}
+				if reason == "too_large" || reason == "limite_de_bytes_desta_resposta" || reason == "limite_de_arquivos_desta_resposta" {
+					// the limit applies to what the MODEL receives; the file is untouched in the conversation, and the agent must be told so
+					res["aviso"] = "o arquivo continua na conversa e o agente pode abri-lo; diga que o assistente não o leu por causa do limite e peça para o agente conferir"
+				}
+				return toolRun{result: res, empty: true}, nil
 			}
 			if acc.mediaTaken[id] {
 				return refuse("ja_anexado_nesta_resposta")
 			}
-			if len(acc.mediaTaken) >= maxMediaPerAnswer {
+			lim := CurrentMediaLimits()
+			if len(acc.mediaTaken) >= lim.Files {
 				return refuse("limite_de_arquivos_desta_resposta")
 			}
-			left := int64(maxMediaBytesPerAnswer) - acc.mediaBytes
+			left := lim.AnswerBytes - acc.mediaBytes
 			if left <= 0 {
 				return refuse("limite_de_bytes_desta_resposta")
 			}
@@ -253,7 +317,7 @@ func buildTools() map[string]tool {
 			if err != nil {
 				return toolRun{}, err
 			}
-			if limit, ok := mediaCapBytes[blob.Kind]; !ok || int64(len(blob.Data)) > limit || int64(len(blob.Data)) > left {
+			if limit := MediaCap(blob.Kind); limit == 0 || int64(len(blob.Data)) > limit || int64(len(blob.Data)) > left {
 				return refuse("too_large")
 			}
 			if acc.mediaTaken == nil {

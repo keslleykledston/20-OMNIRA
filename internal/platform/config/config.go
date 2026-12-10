@@ -220,8 +220,13 @@ type Config struct {
 	// CopilotCRMConcurrency (OMNIRA_COPILOT_CRM_CONCURRENCY, default 2, 0 = unlimited): how many CRM-bound operations of the assistant (CRM reads and confirmed writes) may run at once
 	// in this process. Each holds one database connection while the CRM answers; the default keeps them at half of the smallest default pool (4).
 	CopilotCRMConcurrency int
-	CopilotModel          string
-	CopilotTimeoutSeconds int
+	// Limits of what the assistant may show to the model (CP.08; MB, whole numbers; defaults = the CP.04 values): per file by kind, all files of one answer, files per answer.
+	// A file above its limit stays in the conversation for the agent; only the assistant does not read it (and says so). None may exceed the provider request ceiling (13 MB).
+	CopilotMediaImageMB, CopilotMediaPDFMB, CopilotMediaAudioMB, CopilotMediaVideoMB, CopilotMediaAnswerMB, CopilotMediaFilesPerAnswer int
+	// CopilotAskTimeoutSeconds (OMNIRA_COPILOT_ASK_TIMEOUT_SECONDS, default 120): the ceiling of ONE answer (model + tool calls). It must stay under the proxy read timeout (150 s).
+	CopilotAskTimeoutSeconds int
+	CopilotModel             string
+	CopilotTimeoutSeconds    int
 
 	// PlatformReleaseAPIEnabled mounts the Update Manager API (/api/v1/platform/..., ADR-0054 §2.1,
 	// F6). Off by default; needs migration 173 and a platform operator (ADR-0038, platform_operators).
@@ -387,20 +392,27 @@ func Load() *Config {
 		OperationalCommunitiesEnabled:           getEnv("OMNIRA_OPERATIONAL_COMMUNITIES_ENABLED", "false") == "true",
 		OperationalCommunitiesAIClassifyEnabled: getEnv("OMNIRA_OPERATIONAL_COMMUNITIES_AI_CLASSIFY_ENABLED", "false") == "true",
 
-		AIEnabled:                getEnv("OMNIRA_AI_ENABLED", "false") == "true",
-		AIProvider:               strings.ToLower(strings.TrimSpace(getEnv("OMNIRA_AI_PROVIDER", "openai"))),
-		AIModel:                  os.Getenv("OMNIRA_AI_MODEL"),
-		AIAPIKey:                 aiAPIKeyFromEnv(),
-		AITimeoutSeconds:         getEnvInt("OMNIRA_AI_TIMEOUT_SECONDS", 15),
-		AIRequireBudget:          strings.ToLower(strings.TrimSpace(os.Getenv("OMNIRA_AI_REQUIRE_BUDGET"))) != "false",
-		CopilotWorkspaceEnabled:  getEnv("OMNIRA_COPILOT_WORKSPACE_ENABLED", "false") == "true",
-		RetentionExecuteEnabled:  getEnv("OMNIRA_RETENTION_EXECUTE_ENABLED", "false") == "true",
-		CopilotDelegatedEnabled:  getEnv("OMNIRA_COPILOT_DELEGATED_ENABLED", "false") == "true",
-		RetentionMediaFromPolicy: getEnv("OMNIRA_RETENTION_MEDIA_FROM_POLICY", "false") == "true",
-		CopilotMediaEnabled:      getEnv("OMNIRA_COPILOT_MEDIA_ENABLED", "false") == "true",
-		CopilotCRMConcurrency:    getEnvInt("OMNIRA_COPILOT_CRM_CONCURRENCY", 2),
-		CopilotModel:             strings.TrimSpace(os.Getenv("OMNIRA_AI_MODEL_COPILOT_CHAT")),
-		CopilotTimeoutSeconds:    getEnvInt("OMNIRA_COPILOT_TIMEOUT_SECONDS", 45),
+		AIEnabled:                  getEnv("OMNIRA_AI_ENABLED", "false") == "true",
+		AIProvider:                 strings.ToLower(strings.TrimSpace(getEnv("OMNIRA_AI_PROVIDER", "openai"))),
+		AIModel:                    os.Getenv("OMNIRA_AI_MODEL"),
+		AIAPIKey:                   aiAPIKeyFromEnv(),
+		AITimeoutSeconds:           getEnvInt("OMNIRA_AI_TIMEOUT_SECONDS", 15),
+		AIRequireBudget:            strings.ToLower(strings.TrimSpace(os.Getenv("OMNIRA_AI_REQUIRE_BUDGET"))) != "false",
+		CopilotWorkspaceEnabled:    getEnv("OMNIRA_COPILOT_WORKSPACE_ENABLED", "false") == "true",
+		RetentionExecuteEnabled:    getEnv("OMNIRA_RETENTION_EXECUTE_ENABLED", "false") == "true",
+		CopilotDelegatedEnabled:    getEnv("OMNIRA_COPILOT_DELEGATED_ENABLED", "false") == "true",
+		RetentionMediaFromPolicy:   getEnv("OMNIRA_RETENTION_MEDIA_FROM_POLICY", "false") == "true",
+		CopilotMediaEnabled:        getEnv("OMNIRA_COPILOT_MEDIA_ENABLED", "false") == "true",
+		CopilotCRMConcurrency:      getEnvInt("OMNIRA_COPILOT_CRM_CONCURRENCY", 2),
+		CopilotMediaImageMB:        getEnvInt("OMNIRA_COPILOT_MEDIA_IMAGE_MB", 6),
+		CopilotMediaPDFMB:          getEnvInt("OMNIRA_COPILOT_MEDIA_PDF_MB", 10),
+		CopilotMediaAudioMB:        getEnvInt("OMNIRA_COPILOT_MEDIA_AUDIO_MB", 4),
+		CopilotMediaVideoMB:        getEnvInt("OMNIRA_COPILOT_MEDIA_VIDEO_MB", 8),
+		CopilotMediaAnswerMB:       getEnvInt("OMNIRA_COPILOT_MEDIA_ANSWER_MB", 10),
+		CopilotMediaFilesPerAnswer: getEnvInt("OMNIRA_COPILOT_MEDIA_FILES_PER_ANSWER", 2),
+		CopilotAskTimeoutSeconds:   getEnvInt("OMNIRA_COPILOT_ASK_TIMEOUT_SECONDS", 120),
+		CopilotModel:               strings.TrimSpace(os.Getenv("OMNIRA_AI_MODEL_COPILOT_CHAT")),
+		CopilotTimeoutSeconds:      getEnvInt("OMNIRA_COPILOT_TIMEOUT_SECONDS", 45),
 	}
 }
 
@@ -465,6 +477,21 @@ func (c *Config) Validate() error {
 	// 0 is the only explicit "unlimited"; a negative value is a typo that would silently remove the protection of the database pool (Codex CP.07 r3)
 	if c.CopilotCRMConcurrency < 0 {
 		return fmt.Errorf("OMNIRA_COPILOT_CRM_CONCURRENCY=%d inválido: use 0 (sem limite) ou um inteiro positivo", c.CopilotCRMConcurrency)
+	}
+	// Load() always fills these (defaults), so the checks apply to every real configuration; a Config built by hand with none of them set (tests) is left alone
+	if c.CopilotMediaImageMB|c.CopilotMediaPDFMB|c.CopilotMediaAudioMB|c.CopilotMediaVideoMB|c.CopilotMediaAnswerMB|c.CopilotMediaFilesPerAnswer|c.CopilotAskTimeoutSeconds != 0 {
+		for name, mb := range map[string]int{"IMAGE_MB": c.CopilotMediaImageMB, "PDF_MB": c.CopilotMediaPDFMB, "AUDIO_MB": c.CopilotMediaAudioMB, "VIDEO_MB": c.CopilotMediaVideoMB, "ANSWER_MB": c.CopilotMediaAnswerMB} {
+			if mb < 1 || mb > 13 {
+				return fmt.Errorf("OMNIRA_COPILOT_MEDIA_%s=%d inválido: use 1 a 13 (MB; o provedor aceita no máximo 13 MB de mídia por requisição)", name, mb)
+			}
+		}
+		if c.CopilotMediaFilesPerAnswer < 1 || c.CopilotMediaFilesPerAnswer > 8 {
+			return fmt.Errorf("OMNIRA_COPILOT_MEDIA_FILES_PER_ANSWER=%d inválido: use 1 a 8", c.CopilotMediaFilesPerAnswer)
+		}
+		// under the proxy's 150 s read timeout (docs/architecture/DEPLOYMENT-NGINX.md), or the proxy cuts an answer the API is still building
+		if c.CopilotAskTimeoutSeconds < 10 || c.CopilotAskTimeoutSeconds > 140 {
+			return fmt.Errorf("OMNIRA_COPILOT_ASK_TIMEOUT_SECONDS=%d inválido: use 10 a 140 (abaixo do proxy_read_timeout de 150 s)", c.CopilotAskTimeoutSeconds)
+		}
 	}
 	if c.credentialsKeyErr != nil {
 		return c.credentialsKeyErr
