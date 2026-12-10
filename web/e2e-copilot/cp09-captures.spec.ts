@@ -89,6 +89,7 @@ for (const [w, h] of VIEWPORTS) {
     await hub.api.del(`${A}/conversations/${ds.conv}/copilot/session`, ACTING);
 
     // ---------------- Workspace do Tenant (o agente da instância) ----------------
+    release(ds.conv); // a previous viewport pass leaves the Hub agent holding it
     expect((await agent.api.post(`${A}/inbox/conversations/${ds.conv}/assign`)).status).toBeLessThan(300);
     await enableCopilotPanel(agent.page);
     await agent.page.goto(`/inbox?conversation_id=${ds.conv}`);
