@@ -11,6 +11,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnira/omnira/internal/platform/authn"
+	platformdb "github.com/omnira/omnira/internal/platform/db"
+	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
+	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
+	ticketsadapters "github.com/omnira/omnira/internal/tickets/adapters"
 	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
 )
 
@@ -18,6 +22,33 @@ import (
 type crmBrowser interface {
 	List(ctx context.Context, tenantID, conversationID uuid.UUID, q ticketsapplication.BrowseQuery) (*ticketsapplication.BrowseResult, error)
 	Detail(ctx context.Context, tenantID, conversationID uuid.UUID, companyID, externalTicketID string) (*ticketsapplication.DetailResult, error)
+}
+
+// crmBrowserShort is the browse service's variant that touches the database only in short sessions (CP.09 R9): the CRM is called with no connection held.
+type crmBrowserShort interface {
+	ListShort(ctx context.Context, run ticketsapplication.SessionRunner, tenantID, conversationID uuid.UUID, q ticketsapplication.BrowseQuery) (*ticketsapplication.BrowseResult, error)
+	DetailShort(ctx context.Context, run ticketsapplication.SessionRunner, tenantID, conversationID uuid.UUID, companyID, externalTicketID string) (*ticketsapplication.DetailResult, error)
+}
+
+// releaseToShortSessions ends the request transaction (the middleware already authorized the tenant in it) and returns the runner the service must use for every
+// later database touch: each one is its own short session as the same human, re-authorized (Hub grant included) when it opens, so nothing is held while the CRM
+// answers and a revocation during the wait is seen by the service's revalidation. Without a pool (unit tests) it returns a nil runner: the service then works
+// inside the request's own transaction, as before. ok=false means the answer was already written.
+func (h *CRMHandlers) releaseToShortSessions(w http.ResponseWriter, r *http.Request) (run ticketsapplication.SessionRunner, ok bool) {
+	if h.dbPool == nil {
+		return nil, true
+	}
+	tc, err := tenancydomain.FromContext(r.Context())
+	if err != nil || tc.ActorID == uuid.Nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return nil, false
+	}
+	if err := platformdb.ReleaseSession(r.Context(), w); err != nil {
+		log.Printf("crm: release session: %v", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return nil, false
+	}
+	return ticketsadapters.ShortRunner(h.dbPool, tc.ActorID), true
 }
 
 // SetCRMBrowseService enables GET .../crm/tickets and GET .../crm/tickets/{external_id} (docs/product/COPILOT-WORKSPACE-API-CONTRACT.md §1).
@@ -75,6 +106,9 @@ func (h *CRMHandlers) browseIDs(w http.ResponseWriter, r *http.Request) (uuid.UU
 
 func writeBrowseError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, tenancyadapters.ErrServeDenied):
+		// a Hub grant revoked while the CRM was slow: the same answer as a stranger or an instance that does not exist, and no data
+		http.Error(w, "not found", http.StatusNotFound)
 	case errors.Is(err, ticketsapplication.ErrForbidden), errors.Is(err, ticketsapplication.ErrCompanyNotAllowed):
 		http.Error(w, "forbidden", http.StatusForbidden)
 	case errors.Is(err, ticketsapplication.ErrConversationNotFound), errors.Is(err, ticketsapplication.ErrTicketNotInCompany):
@@ -105,7 +139,20 @@ func (h *CRMHandlers) ListCRMTickets(w http.ResponseWriter, r *http.Request) {
 	if len(text) > 80 {
 		text = text[:80]
 	}
-	res, err := h.crmBrowse.List(r.Context(), tid, cid, ticketsapplication.BrowseQuery{CompanyID: qs.Get("company_id"), Scope: qs.Get("scope"), Page: page, PageSize: size, Text: text})
+	bq := ticketsapplication.BrowseQuery{CompanyID: qs.Get("company_id"), Scope: qs.Get("scope"), Page: page, PageSize: size, Text: text}
+	var (
+		res *ticketsapplication.BrowseResult
+		err error
+	)
+	if short, isShort := h.crmBrowse.(crmBrowserShort); isShort {
+		run, ok := h.releaseToShortSessions(w, r)
+		if !ok {
+			return
+		}
+		res, err = short.ListShort(r.Context(), run, tid, cid, bq)
+	} else {
+		res, err = h.crmBrowse.List(r.Context(), tid, cid, bq)
+	}
 	if err != nil {
 		writeBrowseError(w, err)
 		return
@@ -133,7 +180,19 @@ func (h *CRMHandlers) GetCRMTicket(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	res, err := h.crmBrowse.Detail(r.Context(), tid, cid, r.URL.Query().Get("company_id"), r.PathValue("external_id"))
+	var (
+		res *ticketsapplication.DetailResult
+		err error
+	)
+	if short, isShort := h.crmBrowse.(crmBrowserShort); isShort {
+		run, ok := h.releaseToShortSessions(w, r)
+		if !ok {
+			return
+		}
+		res, err = short.DetailShort(r.Context(), run, tid, cid, r.URL.Query().Get("company_id"), r.PathValue("external_id"))
+	} else {
+		res, err = h.crmBrowse.Detail(r.Context(), tid, cid, r.URL.Query().Get("company_id"), r.PathValue("external_id"))
+	}
 	if err != nil {
 		writeBrowseError(w, err)
 		return

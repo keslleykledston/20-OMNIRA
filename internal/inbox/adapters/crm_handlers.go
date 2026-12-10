@@ -15,6 +15,7 @@ import (
 	crmevidenceports "github.com/omnira/omnira/internal/crmevidence/ports"
 	"github.com/omnira/omnira/internal/platform/authn"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
+	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
 	ticketsports "github.com/omnira/omnira/internal/tickets/ports"
@@ -1267,6 +1268,11 @@ type crmContextReader interface {
 	GetCRMContext(ctx context.Context, tenantID, conversationID uuid.UUID) (*ticketsapplication.CRMContext, error)
 }
 
+// crmContextShort is the context service's variant that touches the database only in short sessions.
+type crmContextShort interface {
+	GetCRMContextShort(ctx context.Context, run ticketsapplication.SessionRunner, tenantID, conversationID uuid.UUID) (*ticketsapplication.CRMContext, error)
+}
+
 // SetCRMContextService enables GET .../crm/context (K3G-CRM-INTEGRATION.md).
 func (h *CRMHandlers) SetCRMContextService(svc crmContextReader) { h.crmContext = svc }
 
@@ -1318,8 +1324,25 @@ func (h *CRMHandlers) GetCRMContext(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid tenant or conversation ID", http.StatusBadRequest)
 		return
 	}
-	cc, err := h.crmContext.GetCRMContext(ctx, tid, cid)
+	var (
+		cc  *ticketsapplication.CRMContext
+		err error
+	)
+	if short, isShort := h.crmContext.(crmContextShort); isShort {
+		// CP.09 R9: the request transaction ends here; the service authorizes and reads OMNIRA's part in one short session, calls the CRM with no connection
+		// held and re-authorizes in a new short session before the answer is delivered
+		run, ok := h.releaseToShortSessions(w, r)
+		if !ok {
+			return
+		}
+		cc, err = short.GetCRMContextShort(ctx, run, tid, cid)
+	} else {
+		cc, err = h.crmContext.GetCRMContext(ctx, tid, cid)
+	}
 	switch {
+	case errors.Is(err, tenancyadapters.ErrServeDenied):
+		http.Error(w, "not found", http.StatusNotFound)
+		return
 	case errors.Is(err, ticketsapplication.ErrForbidden):
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
