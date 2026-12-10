@@ -118,20 +118,22 @@ chmod 600 "$WORK/realm.json"
 
 # ---------- infrastructure ----------
 export OMNIRA_SESSION_CTX_KEY=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
-PG=$RUN-pg; NATS=$RUN-nats; KC=$RUN-kc
-echo "== throwaway PostgreSQL, NATS, Keycloak"
+PG=$RUN-pg; NATS=$RUN-nats; KC=$RUN-kc; VK=$RUN-valkey
+echo "== throwaway PostgreSQL, NATS, Valkey, Keycloak"
 # Keycloak keeps its own data in a separate database of the same throwaway PostgreSQL (its own network), NOT the dev-mode H2 file: under heavy host
 # load H2 corrupts its file when a connection acquisition times out (seen 2026-12-08: MVStoreException -> every login "invalid_user_credentials").
 docker network create "${LBL[@]}" "$RUN-net" >/dev/null
 docker run -d --name "$PG" --network "$RUN-net" "${LBL[@]}" -e POSTGRES_USER=omnira -e POSTGRES_PASSWORD=pw -e POSTGRES_DB=journeys -p 127.0.0.1::5432 postgres:16-alpine >/dev/null
 docker run -d --name "$NATS" "${LBL[@]}" -p 127.0.0.1::4222 nats:2.10-alpine -js >/dev/null
+# presence (Valkey) is throwaway too: without it the processes used the host's own Valkey (OMNIRA_VALKEY_URL default redis://localhost:6379) and wrote the synthetic users' presence there (HML.01)
+docker run -d --name "$VK" "${LBL[@]}" -p 127.0.0.1::6379 valkey/valkey:8-alpine >/dev/null
 for i in $(seq 1 120); do [ "$(docker logs "$PG" 2>&1 | grep -c 'database system is ready to accept connections')" -ge 2 ] && break; sleep 1; done
 docker exec "$PG" psql -U omnira -d journeys -qc "CREATE DATABASE keycloak" >/dev/null
 docker run -d --name "$KC" --network "$RUN-net" "${LBL[@]}" -p "127.0.0.1:$KCPORT:$KCPORT" \
   -e KEYCLOAK_ADMIN=admin -e KEYCLOAK_ADMIN_PASSWORD="$KC_ADMIN_PW" -e KC_HTTP_PORT="$KCPORT" -e KC_HOSTNAME="http://127.0.0.1:$KCPORT" -e KC_HOSTNAME_STRICT=true -e KC_HTTP_ENABLED=true \
   -e KC_DB=postgres -e KC_DB_URL="jdbc:postgresql://$PG:5432/keycloak" -e KC_DB_USERNAME=omnira -e KC_DB_PASSWORD=pw \
   -v "$WORK/realm.json:/opt/keycloak/data/import/omnira-realm.json:ro" quay.io/keycloak/keycloak:25.0 start-dev --import-realm >/dev/null
-PGPORT=$(docker port "$PG" 5432/tcp | head -1 | cut -d: -f2); NATSPORT=$(docker port "$NATS" 4222/tcp | head -1 | cut -d: -f2)
+PGPORT=$(docker port "$PG" 5432/tcp | head -1 | cut -d: -f2); NATSPORT=$(docker port "$NATS" 4222/tcp | head -1 | cut -d: -f2); VKPORT=$(docker port "$VK" 6379/tcp | head -1 | cut -d: -f2)
 psql_o() { docker exec -i "$PG" psql -U omnira -d journeys -X -q -At -v ON_ERROR_STOP=1 "$@"; }
 
 echo "== migrations (production migrator, SESSION_CTX_MODE=enforce)"
@@ -200,7 +202,7 @@ curl -sf --max-time 2 "$ISSUER/.well-known/openid-configuration" >/dev/null || {
 echo "== omnira-api + omnira-worker (OIDC, WAHA -> simulator, media dir, groups as conversations, service context, Hub, AI OFF)"
 MEDIA="$WORK/media"; mkdir -p "$MEDIA"; chmod 700 "$MEDIA"
 CRED_KEY="$(head -c32 /dev/urandom | base64)"
-COMMON=(OMNIRA_DATABASE_URL="$APPDB" OMNIRA_ENV=test OMNIRA_NATS_URL="nats://127.0.0.1:$NATSPORT" OMNIRA_CREDENTIALS_KEY="$CRED_KEY"
+COMMON=(OMNIRA_DATABASE_URL="$APPDB" OMNIRA_ENV=test OMNIRA_NATS_URL="nats://127.0.0.1:$NATSPORT" OMNIRA_VALKEY_URL="redis://127.0.0.1:$VKPORT/0" OMNIRA_CREDENTIALS_KEY="$CRED_KEY"
   OMNIRA_SESSION_CTX_KEY="$OMNIRA_SESSION_CTX_KEY"
   OMNIRA_WAHA_ENABLED=true OMNIRA_WAHA_BASE_URL="http://127.0.0.1:$WAHAPORT" OMNIRA_WAHA_API_KEY="$WAHA_KEY"
   OMNIRA_PUBLIC_BASE_URL="http://127.0.0.1:$APIPORT" OMNIRA_WEB_BASE_URL="http://127.0.0.1:$WEBPORT"
