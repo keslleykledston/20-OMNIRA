@@ -9,7 +9,8 @@ test.skip(!process.env.COPILOT_REAL_GEMINI, 'real Gemini: scripts/e2e-journeys.s
 
 const A = T(env.ta);
 const OUT = process.env.E2E_OUT ?? '/tmp';
-const st = (process.env.COPILOT_REAL_GEMINI ? JSON.parse(fs.readFileSync(`${OUT}/copilot-state.json`, 'utf8')) : {}) as { conv: string; company: string; ticket: string; session: string };
+// read LAZILY: CJ00 (earlier in the same run) is what creates the state file, so it must not be read when this module loads
+const st = new Proxy({} as { conv: string; company: string; ticket: string; session: string }, { get: (_t, k) => JSON.parse(fs.readFileSync(`${OUT}/copilot-state.json`, 'utf8'))[k as string] });
 const CUSTOMER_JID = '5595991110001@c.us';
 const ctxs: BrowserContext[] = [];
 const open = async (browser: Browser, who: Parameters<typeof session>[1]) => { const x = await session(browser, who); ctxs.push(x.ctx); return x; };

@@ -10,7 +10,8 @@ test.skip(!process.env.COPILOT_REPLICAS, 'two-replica measurement: set COPILOT_R
 
 const A = T(env.ta);
 const OUT = process.env.E2E_OUT ?? '/tmp';
-const st = (process.env.COPILOT_REPLICAS ? JSON.parse(fs.readFileSync(`${OUT}/copilot-state.json`, 'utf8')) : {}) as { conv: string; company: string; ticket: string };
+// read LAZILY: CJ00 (earlier in the same run) is what creates the state file, so it must not be read when this module loads
+const st = new Proxy({} as { conv: string; company: string; ticket: string }, { get: (_t, k) => JSON.parse(fs.readFileSync(`${OUT}/copilot-state.json`, 'utf8'))[k as string] });
 const PORT_B = Number(process.env.COPILOT_REPLICA_PORT ?? 18_700 + Math.floor(Math.random() * 200));
 const REPORT = `${OUT}/cp08-replicas.json`;
 const report: Record<string, unknown> = { replica_port: PORT_B };
@@ -39,13 +40,13 @@ const at = (ctx: BrowserContext, port: number) => {
   return { get: (p: string) => call('GET', p), post: (p: string, d?: unknown) => call('POST', p, d ?? {}) };
 };
 const rid = (tag: string) => `cp8-${env.run}-${tag}-${Math.random().toString(36).slice(2, 8)}`;
-const msgsPath = `${A}/conversations/${st.conv}/copilot/messages`;
-const sessionPath = `${A}/conversations/${st.conv}/copilot/session?company_id=${st.company}`;
+const msgsPath = () => `${A}/conversations/${st.conv}/copilot/messages`;
+const sessionPath = () => `${A}/conversations/${st.conv}/copilot/session?company_id=${st.company}`;
 const confirmPath = (id: string) => `${A}/conversations/${st.conv}/copilot/proposals/${id}/confirm`;
 const notes = async () => (await ctl('/crm/notes')) as any[];
 const proposeFollowup = async (api: { post: (p: string, d?: unknown) => Promise<any> }, text: string) => {
   await geminiScript([{ calls: [{ name: 'propose_ticket_followup', args: { external_ticket_id: st.ticket, text, private: true } }] }, { text: 'Preparei uma nota privada para você revisar.' }]);
-  const r = await api.post(msgsPath, { text: 'Registre uma nota privada', company_id: st.company, client_request_id: rid('prop') });
+  const r = await api.post(msgsPath(), { text: 'Registre uma nota privada', company_id: st.company, client_request_id: rid('prop') });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body.proposals[0] as { id: string; payload_hash: string };
 };
@@ -66,11 +67,11 @@ test('R1 sessão e idempotência entre réplicas: a mesma pergunta (mesmo client
   const B = at(u.ctx, PORT_B);
   await geminiScript([{ text: 'Resposta única.' }, { text: 'Resposta única.' }]);
   const body = { text: 'Qual é o estado do atendimento? (r1)', company_id: st.company, client_request_id: rid('idem') };
-  const [a, b] = await Promise.all([u.api.post(msgsPath, body), B.post(msgsPath, body)]);
+  const [a, b] = await Promise.all([u.api.post(msgsPath(), body), B.post(msgsPath(), body)]);
   report.r1 = { a: a.status, b: b.status, same_message: a.body?.message?.id === b.body?.message?.id, model_calls: (await geminiRequests()).length };
   expect([a.status, b.status], JSON.stringify({ a: a.body, b: b.body })).toEqual([200, 200]);
   expect(a.body.message.id, 'both replicas return the ONE stored answer').toBe(b.body.message.id);
-  const viaA = (await u.api.get(sessionPath)).body, viaB = (await B.get(sessionPath)).body;
+  const viaA = (await u.api.get(sessionPath())).body, viaB = (await B.get(sessionPath())).body;
   expect(viaB.session_id).toBe(viaA.session_id);
   expect(viaB.messages.map((m: any) => m.id)).toEqual(viaA.messages.map((m: any) => m.id));
   expect(viaA.messages.filter((m: any) => m.role === 'assistant' && m.text === 'Resposta única.').length, 'stored once').toBe(1);
@@ -82,7 +83,7 @@ test('R2 orçamento de IA global: esgotado no PostgreSQL, as DUAS réplicas recu
   setup(`UPDATE ai_budget_limits SET max_tokens = 1 WHERE tenant_id IS NULL AND set_by = 'operator' AND period = 'month'`);
   try {
     const mk = () => ({ text: 'r2 orçamento', company_id: st.company, client_request_id: rid('bud') });
-    const [a, b] = [await u.api.post(msgsPath, mk()), await B.post(msgsPath, mk())];
+    const [a, b] = [await u.api.post(msgsPath(), mk()), await B.post(msgsPath(), mk())];
     report.r2 = { a: [a.status, a.body?.code], b: [b.status, b.body?.code], provider_calls: (await geminiRequests()).length };
     expect([a.status, a.body.code]).toEqual([503, 'no_budget']);
     expect([b.status, b.body.code]).toEqual([503, 'no_budget']);
@@ -101,7 +102,7 @@ test('R3 confirmação simultânea nas duas réplicas: a nota chega ao CRM UMA v
   const body = () => ({ payload_hash: prop.payload_hash, company_id: st.company, client_request_id: rid('conf') });
   const [a, b] = await Promise.all([u.api.post(confirmPath(prop.id), body()), B.post(confirmPath(prop.id), body())]);
   await ctl('/crm/mode', { delayMs: 0 });
-  const after = (await u.api.get(sessionPath)).body.proposals.find((p: any) => p.id === prop.id);
+  const after = (await u.api.get(sessionPath())).body.proposals.find((p: any) => p.id === prop.id);
   report.r3 = { a: a.status, b: b.status, notes_added: (await notes()).length - before, state: after.state };
   expect([a.status, b.status].sort(), JSON.stringify({ a: a.body, b: b.body })).toEqual([200, 409]);
   expect((await notes()).length - before, 'exactly one write reached the CRM').toBe(1);
@@ -135,7 +136,7 @@ test('R5 limite de 20 perguntas por minuto: MEDIDO por processo, não global —
   const bad = '00000000-0000-4000-8000-000000000bad';
   const burst = async (post: (p: string, d?: unknown) => Promise<{ status: number }>, n: number) => {
     let limited = 0, passed = 0;
-    for (let i = 0; i < n; i++) { const r = await post(msgsPath, { text: 'ping', company_id: bad, client_request_id: rid('rl') }); if (r.status === 429) limited++; else passed++; }
+    for (let i = 0; i < n; i++) { const r = await post(msgsPath(), { text: 'ping', company_id: bad, client_request_id: rid('rl') }); if (r.status === 429) limited++; else passed++; }
     return { passed, limited };
   };
   await new Promise((r) => setTimeout(r, 61_000)); // a clean minute for this person on both processes
@@ -161,7 +162,7 @@ test('R6 SIGTERM com o CRM mais rápido que a janela de 10 s do servidor: a conf
   const res = await inflight;
   await ctl('/crm/mode', { delayMs: 0 });
   const exited = await waitDead(pid);
-  const after = (await u.api.get(sessionPath)).body.proposals.find((p: any) => p.id === prop.id);
+  const after = (await u.api.get(sessionPath())).body.proposals.find((p: any) => p.id === prop.id);
   report.r6 = { confirm_status: res.status, exited, notes_added: (await notes()).length - before, state: after?.state };
   expect(res.status, JSON.stringify(res.body)).toBe(200);
   expect(exited, 'the replica exits after draining').toBe(true);
@@ -185,7 +186,7 @@ test('R7 SIGTERM com o CRM mais lento que a janela de 10 s do servidor: a execu�
   // the CRM simulator answers the request it already received after its delay: whether the note exists is exactly what the person has to CHECK, and what we must never do is send it again
   await new Promise((r) => setTimeout(r, 16_000));
   await ctl('/crm/mode', { delayMs: 0 });
-  const mid = (await u.api.get(sessionPath)).body.proposals.find((p: any) => p.id === prop.id);
+  const mid = (await u.api.get(sessionPath())).body.proposals.find((p: any) => p.id === prop.id);
   const retry = await u.api.post(confirmPath(prop.id), { payload_hash: prop.payload_hash, company_id: st.company, client_request_id: rid('retry') });
   const retryB = await at(u.ctx, PORT_B).post(confirmPath(prop.id), { payload_hash: prop.payload_hash, company_id: st.company, client_request_id: rid('retryB') });
   const added = (await notes()).length - before;
@@ -213,7 +214,7 @@ test('R8 processo MORTO no meio da confirmação (SIGKILL: o que o orquestrador 
   const res = await inflight;
   await new Promise((r) => setTimeout(r, 6000)); // the simulator finishes the request it had already received
   await ctl('/crm/mode', { delayMs: 0 });
-  const mid = (await u.api.get(sessionPath)).body.proposals.find((p: any) => p.id === prop.id);
+  const mid = (await u.api.get(sessionPath())).body.proposals.find((p: any) => p.id === prop.id);
   const retryA = await u.api.post(confirmPath(prop.id), { payload_hash: prop.payload_hash, company_id: st.company, client_request_id: rid('rA') });
   const retryB = await at(u.ctx, PORT_B).post(confirmPath(prop.id), { payload_hash: prop.payload_hash, company_id: st.company, client_request_id: rid('rB') });
   const added = (await notes()).length - before;
@@ -241,7 +242,7 @@ test('R9 conexões durante a leitura do CRM lento: com o pool da réplica em 2 e
   const baseline = await probe();
   await ctl('/crm/mode', { delayMs: 6000 });
   await geminiScript([...askers.map(() => ({ calls: [{ name: 'list_company_tickets', args: { scope: 'active' } }] })), ...askers.map(() => ({ text: 'Há um chamado aberto.' }))]);
-  const asks = askers.map((a) => timed(() => a.post(msgsPath, { text: 'Há chamado aberto? (r9)', company_id: st.company, client_request_id: rid('cap') })));
+  const asks = askers.map((a) => timed(() => a.post(msgsPath(), { text: 'Há chamado aberto? (r9)', company_id: st.company, client_request_id: rid('cap') })));
   await new Promise((r) => setTimeout(r, 2500));
   const during = { idle_in_tx: q("state='idle in transaction'"), probe_ms: [(await probe()).ms, (await probe()).ms, (await probe()).ms] };
   const results = await Promise.all(asks);
