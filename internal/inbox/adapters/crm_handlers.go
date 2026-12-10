@@ -351,6 +351,11 @@ type ticketProjectionRefresher interface {
 	RefreshTicketProjection(ctx context.Context, cmd ticketsapplication.RefreshTicketProjectionCommand) (*ticketsapplication.TicketReadResult, error)
 }
 
+// ticketProjectionRefresherShort is the refresh service's variant that touches the database only in short sessions (CP.09 R9).
+type ticketProjectionRefresherShort interface {
+	RefreshTicketProjectionShort(ctx context.Context, run ticketsapplication.SessionRunner, cmd ticketsapplication.RefreshTicketProjectionCommand) (*ticketsapplication.TicketReadResult, error)
+}
+
 // RefreshTicket — PRODUCT.6-O1R: the real, conversation-scoped, EXPLICIT
 // provider projection refresh. Authorized identically to CreateTicket
 // (ticket.create + conversation ownership) — never tenant-wide ticket.read.
@@ -391,9 +396,19 @@ func (h *CRMHandlers) RefreshTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := h.refreshTicketService.RefreshTicketProjection(ctx, ticketsapplication.RefreshTicketProjectionCommand{
-		TenantID: tid, ConversationID: cid, ActorUserID: tc.ActorID,
-	})
+	cmd := ticketsapplication.RefreshTicketProjectionCommand{TenantID: tid, ConversationID: cid, ActorUserID: tc.ActorID}
+	var result *ticketsapplication.TicketReadResult
+	if short, isShort := h.refreshTicketService.(ticketProjectionRefresherShort); isShort {
+		// CP.09 R9: authorize + load in one short session, the CRM with NO connection held, then a new short session re-authorizes and writes the projection;
+		// the answer below is written only after that session committed
+		run, ok := h.releaseToShortSessions(w, r)
+		if !ok {
+			return
+		}
+		result, err = short.RefreshTicketProjectionShort(ctx, run, cmd)
+	} else {
+		result, err = h.refreshTicketService.RefreshTicketProjection(ctx, cmd)
+	}
 	if err != nil {
 		failRefreshTicketProjection(w, err)
 		return
@@ -417,6 +432,11 @@ func failRefreshTicketProjection(w http.ResponseWriter, err error) {
 	case errors.As(err, &resErr):
 		// PRODUCT.6-L: no/ambiguous/invalid tenant ticketing configuration.
 		ticketingUnavailable(w)
+	case errors.Is(err, tenancyadapters.ErrServeDenied):
+		// a Hub grant revoked while the CRM answered: nothing was written, nothing is returned
+		http.Error(w, "not found", http.StatusNotFound)
+	case errors.Is(err, ticketsapplication.ErrActiveTicketChanged):
+		http.Error(w, "the active ticket changed while it was being refreshed", http.StatusConflict)
 	case errors.Is(err, ticketsapplication.ErrForbidden), errors.Is(err, ticketsapplication.ErrNotAssignedToYou):
 		http.Error(w, "forbidden", http.StatusForbidden)
 	case errors.Is(err, ticketsapplication.ErrConversationNotFound), errors.Is(err, ticketsapplication.ErrNoActiveTicket):

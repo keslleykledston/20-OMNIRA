@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
+	ticketsdomain "github.com/omnira/omnira/internal/tickets/domain"
 	"github.com/omnira/omnira/internal/tickets/ports"
 	"github.com/omnira/omnira/internal/tool/connectors"
 )
@@ -85,6 +86,19 @@ func NewRefreshTicketProjectionService(perms ports.PermissionChecker, conversati
 // match the durable local external_ticket_id -> write only provider-owned
 // projection metadata.
 func (s *RefreshTicketProjectionService) RefreshTicketProjection(ctx context.Context, cmd RefreshTicketProjectionCommand) (*TicketReadResult, error) {
+	return s.refresh(ctx, nil, cmd)
+}
+
+// RefreshTicketProjectionShort is RefreshTicketProjection with the database touched only in short sessions (see SessionRunner; CP.09 R9): (A) one session
+// authorizes, loads the active ticket and resolves the provider; (B) GetTicket runs with NO connection held; (C) a new session re-authorizes, checks that the
+// conversation's active ticket is still the one that was read and only then writes the projection. A permission or Hub grant revoked during the wait writes
+// nothing and returns ErrForbidden / ErrServeDenied. The response may only go out after C returned, that is, after its commit.
+func (s *RefreshTicketProjectionService) RefreshTicketProjectionShort(ctx context.Context, run SessionRunner, cmd RefreshTicketProjectionCommand) (*TicketReadResult, error) {
+	return s.refresh(ctx, run, cmd)
+}
+
+// loadLinked authorizes the caller for the conversation's active ticket and returns it, requiring a consistent existing link.
+func (s *RefreshTicketProjectionService) loadLinked(ctx context.Context, cmd RefreshTicketProjectionCommand) (*ticketsdomain.Ticket, error) {
 	tc, err := tenancydomain.FromContext(ctx)
 	if err != nil || tc.TenantID == uuid.Nil || tc.TenantID != cmd.TenantID || tc.ActorID != cmd.ActorUserID || !servesTickets(tc) {
 		return nil, ErrForbidden
@@ -138,18 +152,33 @@ func (s *RefreshTicketProjectionService) RefreshTicketProjection(ctx context.Con
 	if !hasProvider {
 		return nil, ErrTicketNotLinked
 	}
+	return ticket, nil
+}
 
-	// PRODUCT.6-L: resolve THIS tenant's TicketingConnector fresh for this
-	// call, after authorization, exactly like CreateExternalTicket.
-	rt, err := s.runtime.Resolve(ctx, cmd.TenantID)
-	if err != nil {
+func (s *RefreshTicketProjectionService) refresh(ctx context.Context, run SessionRunner, cmd RefreshTicketProjectionCommand) (*TicketReadResult, error) {
+	var (
+		ticket *ticketsdomain.Ticket
+		rt     *ports.TicketingRuntime
+	)
+	// A: authorize, load the active ticket, resolve this tenant's connector
+	if err := within(ctx, run, func(c context.Context) (err error) {
+		if ticket, err = s.loadLinked(c, cmd); err != nil {
+			return err
+		}
+		// PRODUCT.6-L: resolve THIS tenant's TicketingConnector fresh for this
+		// call, after authorization, exactly like CreateExternalTicket.
+		if rt, err = s.runtime.Resolve(c, cmd.TenantID); err != nil {
+			return err
+		}
+		if rt.TicketingConnector.Name() != *ticket.Provider {
+			return ErrProviderMismatch
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 
-	if rt.TicketingConnector.Name() != *ticket.Provider {
-		return nil, ErrProviderMismatch
-	}
-
+	// B: exactly one outbound call, with no database session held when run != nil
 	snapshot, err := rt.TicketingConnector.GetTicket(ctx, *ticket.ExternalTicketID)
 	if err != nil {
 		code := connectors.TicketingErrorCodeOf(err)
@@ -169,14 +198,30 @@ func (s *RefreshTicketProjectionService) RefreshTicketProjection(ctx context.Con
 	}
 
 	now := time.Now().UTC()
-	if err := s.localTickets.EnrichExternalProjection(ctx, ticket.ID, *ticket.Provider, *ticket.ExternalTicketID, snapshot.ExternalStatus, snapshot.ExternalStatusLabel, now); err != nil {
-		return nil, err
-	}
-	// The agent's timeline shows a status the CRM moved to, whoever noticed it (this refresh or the poller).
-	if rec, ok := s.localTickets.(ports.StatusEventRecorder); ok && (ticket.ExternalStatus == nil || *ticket.ExternalStatus != snapshot.ExternalStatus) {
-		if err := rec.RecordExternalStatusChange(ctx, ticket, snapshot.ExternalStatus, snapshot.ExternalStatusLabel, "refresh", now); err != nil {
-			return nil, err
+	// C: write the projection (a new short session when run != nil, after authorizing again)
+	if err := within(ctx, run, func(c context.Context) error {
+		if run != nil {
+			fresh, err := s.loadLinked(c, cmd)
+			if err != nil {
+				return err
+			}
+			if fresh.ID != ticket.ID || *fresh.ExternalTicketID != *ticket.ExternalTicketID || *fresh.Provider != *ticket.Provider {
+				return ErrActiveTicketChanged // the conversation moved to another ticket while the CRM answered: what was read is not written onto it
+			}
+			ticket = fresh
 		}
+		if err := s.localTickets.EnrichExternalProjection(c, ticket.ID, *ticket.Provider, *ticket.ExternalTicketID, snapshot.ExternalStatus, snapshot.ExternalStatusLabel, now); err != nil {
+			return err
+		}
+		// The agent's timeline shows a status the CRM moved to, whoever noticed it (this refresh or the poller).
+		if rec, ok := s.localTickets.(ports.StatusEventRecorder); ok && (ticket.ExternalStatus == nil || *ticket.ExternalStatus != snapshot.ExternalStatus) {
+			if err := rec.RecordExternalStatusChange(c, ticket, snapshot.ExternalStatus, snapshot.ExternalStatusLabel, "refresh", now); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 
 	return &TicketReadResult{
