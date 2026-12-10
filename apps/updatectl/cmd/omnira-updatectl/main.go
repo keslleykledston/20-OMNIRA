@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/omnira/omnira/apps/updatectl/mediagate"
 	"github.com/omnira/omnira/internal/platformrelease/agent"
 	"github.com/omnira/omnira/internal/platformrelease/agentconfig"
 	"github.com/omnira/omnira/internal/platformrelease/domain"
@@ -47,6 +48,13 @@ const usage = `usage: omnira-updatectl <command> [flags]
   acknowledge-recovery --run ID confirma, fora de banda, que um run em RECOVERY_REQUIRED foi
                                  investigado e resolvido manualmente — única forma de
                                  destravar novos runs desta instalação depois disso
+  media-prereq [--mode apply|rollback] [--active-holds N] [--rollback-target-script P]
+                                 só leitura: verifica o pré-requisito do backup de mídia para a
+                                 retenção legal (migration 239) — o script NOVO (consciente de
+                                 hold) instalado, agendado, MEDIA_BACKUP_PRUNE=off, disco e backup
+                                 ok. 'start'/'reconcile' o exigem sozinhos antes de qualquer
+                                 release com migration >= 239; 'rollback' o exige para runs que
+                                 migraram até 239+. Exit 1 = BLOQUEADO. Entradas via MEDIA_PREREQ_*
   rollback [--run ID] [--yes]   reinstala o snapshot de código/config (nunca dados) do
                                  PREPARING mais recente de um run — o do run indicado, ou o
                                  mais recente desta instalação se omitido; pede confirmação a
@@ -56,6 +64,10 @@ Flags comuns a todos os comandos (--installation-id, --ledger-path, --compose-*,
 --migrate-*, --backup-*, --database-url, ...): rode qualquer comando com -h para a lista
 completa, lida de OMNIRA_AGENT_* quando a flag correspondente não é dada.
 `
+
+// mediaCheck é o Checker do pré-requisito do backup de mídia (HML.05); variável de pacote só para os
+// testes poderem trocar o script real por um stub.
+var mediaCheck mediagate.Checker = mediagate.Run
 
 func main() {
 	if len(os.Args) < 2 {
@@ -72,6 +84,8 @@ func main() {
 		err = runReconcile(os.Args[2:], os.Stdout)
 	case "acknowledge-recovery":
 		err = runAcknowledgeRecovery(os.Args[2:], os.Stdout)
+	case "media-prereq":
+		err = runMediaPrereq(os.Args[2:], os.Stdout)
 	case "rollback":
 		err = runRollback(os.Args[2:], os.Stdout, os.Stdin)
 	case "-h", "--help", "help":
@@ -194,6 +208,13 @@ func runStart(args []string, out io.Writer) error {
 		return fmt.Errorf("start: manifesto inválido: %w", err)
 	}
 
+	// HML.05: uma release que leva o schema a >= 239 (retention_legal_holds) só vira run se o backup
+	// de mídia do host for o script novo, consciente de hold (falha fecha; sem bypass). Nenhum run é
+	// criado, nenhum lock tomado.
+	if err := mediagate.Require(context.Background(), mediaCheck, mediagate.ModeApply, manifest.Migrations.Target); err != nil {
+		return fmt.Errorf("start: release %s (migrations até %s): %w", manifest.ReleaseID, manifest.Migrations.Target, err)
+	}
+
 	ledger, err := agent.OpenLedger(cfg.LedgerPath)
 	if err != nil {
 		return fmt.Errorf("start: %w", err)
@@ -302,6 +323,7 @@ func runReconcile(args []string, out io.Writer) error {
 		return fmt.Errorf("reconcile: %w", err)
 	}
 	defer ledger.Close()
+	exec.Migrate = mediagate.WrapMigrate(exec.Migrate) // HML.05: nenhum Up até >= 239 sem o pré-requisito do backup de mídia
 	// Achado Codex P1: um context.Background() comum nunca reage a SIGINT/SIGTERM — se o
 	// operador interromper o CLI no meio de uma migração/backup, killOnCancel (que já
 	// isola esses subprocessos em seus próprios grupos de processo) nunca é acionado, eles
@@ -383,6 +405,8 @@ func runRollback(args []string, out io.Writer, in io.Reader) error {
 	cfg := agentconfig.FlagSet(fs)
 	runID := fs.String("run", "", "ID do run em FAILED/RECOVERING cuja decisão forçar (default: o run mais recente desta instalação)")
 	yes := fs.Bool("yes", false, "aplicar sem pedir confirmação interativa")
+	activeHolds := fs.String("media-active-holds", "unknown", "linhas ATIVAS de retention_legal_holds (SQL somente-leitura do runbook 03); informativo, nunca afrouxa uma regra")
+	rbScript := fs.String("media-rollback-target-script", "", "scripts/backup-omnira-media.sh que o alvo do rollback traria de volta; precisa ser o consciente de hold")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -409,6 +433,19 @@ func runRollback(args []string, out io.Writer, in io.Reader) error {
 	manifest, err := domain.ParseManifest([]byte(run.ManifestJSON))
 	if err != nil {
 		return fmt.Errorf("rollback: manifesto do run %s não valida: %w", run.RunID, err)
+	}
+
+	// HML.05: um run que levou (ou levaria) o schema a >= 239 não pode voltar a operar com o script de
+	// backup de mídia antigo nem com a poda ligada. O rollback do motor só reinstala digests (nunca
+	// scripts do host), então o risco é o host: corrija o agendamento/script ANTES e repita.
+	{
+		extra := []string{"--active-holds", *activeHolds}
+		if *rbScript != "" {
+			extra = append(extra, "--rollback-target-script", *rbScript)
+		}
+		if err := mediagate.Require(ctx, mediaCheck, mediagate.ModeRollback, manifest.Migrations.Target, extra...); err != nil {
+			return fmt.Errorf("rollback: run %s (release %s, migrations até %s): %w", run.RunID, manifest.ReleaseID, manifest.Migrations.Target, err)
+		}
 	}
 
 	// Mostra ao operador o que SERIA reinstalado antes de pedir confirmação — puramente
@@ -447,6 +484,33 @@ func runRollback(args []string, out io.Writer, in io.Reader) error {
 		fmt.Fprintln(out, "rollback aplicado e confirmado saudável")
 	} else if final.State == domain.StateRecoveryRequired {
 		fmt.Fprintln(out, "RECOVERY_REQUIRED: rollback automático não é seguro para este run — preservar evidências e seguir o runbook; use 'acknowledge-recovery' depois de resolver manualmente")
+	}
+	return nil
+}
+
+// runMediaPrereq executa, só leitura, a mesma checagem que start/reconcile/rollback aplicam, para o
+// operador rodar no host de destino ANTES de uma janela (e depois dela). Exit 1 = BLOQUEADO.
+func runMediaPrereq(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("media-prereq", flag.ContinueOnError)
+	mode := fs.String("mode", mediagate.ModeApply, "apply (antes de aplicar a migration 239) ou rollback")
+	holds := fs.String("active-holds", "unknown", "(rollback) linhas ativas de retention_legal_holds")
+	rb := fs.String("rollback-target-script", "", "(rollback) script de backup de mídia que o alvo traria de volta")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	extra := []string{}
+	if *mode == mediagate.ModeRollback {
+		extra = append(extra, "--active-holds", *holds)
+		if *rb != "" {
+			extra = append(extra, "--rollback-target-script", *rb)
+		}
+	}
+	text, err := mediaCheck(context.Background(), *mode, extra...)
+	if text != "" {
+		fmt.Fprintln(out, text)
+	}
+	if err != nil {
+		return fmt.Errorf("media-prereq: BLOQUEADO (%s)", *mode)
 	}
 	return nil
 }

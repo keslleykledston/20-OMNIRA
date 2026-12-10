@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/omnira/omnira/apps/updatectl/mediagate"
 	"github.com/omnira/omnira/internal/platformrelease/agentconfig"
 )
 
@@ -47,6 +48,10 @@ func main() {
 		log.Fatalf("omnira-update-agent: %v", err)
 	}
 	defer ledger.Close()
+	// HML.05: nenhum MigrateRunner.Up até a migration 239 (retention_legal_holds) ou além sem o
+	// pré-requisito do backup de mídia (script novo, consciente de hold, agendado, poda off).
+	// Falha fecha: o run cai na recuperação normal (nada foi migrado) e o log traz o motivo.
+	exec.Migrate = mediagate.WrapMigrate(exec.Migrate)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

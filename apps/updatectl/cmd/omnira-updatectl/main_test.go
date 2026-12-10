@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/omnira/omnira/apps/updatectl/mediagate"
 	"github.com/omnira/omnira/internal/platformrelease/agent"
 	"github.com/omnira/omnira/internal/platformrelease/domain"
 )
@@ -709,5 +710,148 @@ func TestRunRollback_RefusesRunFromAnotherInstallation(t *testing.T) {
 	err = runRollback(args, &out, strings.NewReader(""))
 	if err == nil {
 		t.Fatal("rollback deveria recusar um --run que pertence a outra instalação")
+	}
+}
+
+// ---- HML.05: pré-requisito do backup de mídia (retenção legal, migration 239) ----
+
+func stubMediaCheck(t *testing.T, pass bool, calls *[]string) {
+	t.Helper()
+	old := mediaCheck
+	t.Cleanup(func() { mediaCheck = old })
+	mediaCheck = func(_ context.Context, mode string, extra ...string) (string, error) {
+		*calls = append(*calls, mode+" "+strings.Join(extra, " "))
+		if pass {
+			return "MEDIA_BACKUP_PREREQ result=PASS", nil
+		}
+		return "PREREQ script-version FAIL old script", mediagate.ErrBlocked
+	}
+}
+
+func manifestWithTarget(t *testing.T, target string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "manifest-239.json")
+	if err := os.WriteFile(path, []byte(strings.Replace(testManifestJSON, `"target": "000172"`, `"target": "`+target+`"`, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRunStart_Migration239BlockedWithoutMediaPrereq_NoRunCreated(t *testing.T) {
+	var calls []string
+	stubMediaCheck(t, false, &calls)
+	ledgerPath := testLedgerPath(t)
+	var out bytes.Buffer
+	err := runStart([]string{"--installation-id", "inst-1", "--ledger-path", ledgerPath, "--manifest", manifestWithTarget(t, "000239"), "--approved-out-of-band"}, &out)
+	if err == nil || !strings.Contains(err.Error(), "NÃO satisfeito") {
+		t.Fatalf("start deveria bloquear: %v", err)
+	}
+	ledger, _ := agent.OpenLedger(ledgerPath)
+	defer ledger.Close()
+	if runs, _ := ledger.AllRuns(context.Background(), "inst-1"); len(runs) != 0 {
+		t.Fatalf("nenhum run pode ser criado quando bloqueado, veio %d", len(runs))
+	}
+	if len(calls) != 1 || !strings.HasPrefix(calls[0], "apply") {
+		t.Fatalf("checagem esperada em modo apply: %v", calls)
+	}
+}
+
+func TestRunStart_Migration239ReleasedWhenMediaPrereqPasses(t *testing.T) {
+	var calls []string
+	stubMediaCheck(t, true, &calls)
+	var out bytes.Buffer
+	if err := runStart([]string{"--installation-id", "inst-1", "--ledger-path", testLedgerPath(t), "--manifest", manifestWithTarget(t, "000240"), "--approved-out-of-band"}, &out); err != nil {
+		t.Fatalf("start deveria liberar: %v", err)
+	}
+	if len(calls) != 1 {
+		t.Fatalf("esperava 1 checagem: %v", calls)
+	}
+}
+
+func TestRunStart_Below239DoesNotRunTheMediaGate(t *testing.T) {
+	var calls []string
+	stubMediaCheck(t, false, &calls) // se fosse chamado, bloquearia
+	var out bytes.Buffer
+	if err := runStart([]string{"--installation-id", "inst-1", "--ledger-path", testLedgerPath(t), "--manifest", writeTestManifest(t), "--approved-out-of-band"}, &out); err != nil {
+		t.Fatalf("release < 239 não é afetada: %v", err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("o gate não deveria rodar: %v", calls)
+	}
+}
+
+func failedRunWithTarget(t *testing.T, target string) (ledgerPath, runID string) {
+	t.Helper()
+	ledgerPath = testLedgerPath(t)
+	ledger, err := agent.OpenLedger(ledgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	ctx := context.Background()
+	h, err := ledger.AcquireLock(ctx, "inst-1", "holder-a", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := strings.Replace(testManifestJSON, `"target": "000172"`, `"target": "`+target+`"`, 1)
+	run, err := ledger.CreateRun(ctx, h, "run-1", "idem-1", manifest, domain.StateLocked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.TransitionRun(ctx, h, run.RunID, domain.StateFailed); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.ReleaseLock(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	return ledgerPath, run.RunID
+}
+
+func TestRunRollback_BlockedWhenMediaPrereqFails_StateUntouched(t *testing.T) {
+	ledgerPath, runID := failedRunWithTarget(t, "000239")
+	var calls []string
+	stubMediaCheck(t, false, &calls)
+	var out bytes.Buffer
+	err := runRollback([]string{"--installation-id", "inst-1", "--ledger-path", ledgerPath, "--database-url", "postgres://fake", "--run", runID, "--yes",
+		"--media-active-holds", "4", "--media-rollback-target-script", "/old/backup-omnira-media.sh"}, &out, strings.NewReader(""))
+	if err == nil || !strings.Contains(err.Error(), "NÃO satisfeito") {
+		t.Fatalf("rollback deveria bloquear: %v", err)
+	}
+	if len(calls) != 1 || !strings.Contains(calls[0], "rollback --active-holds 4 --rollback-target-script /old/backup-omnira-media.sh") {
+		t.Fatalf("modo/args da checagem: %v", calls)
+	}
+	ledger, _ := agent.OpenLedger(ledgerPath)
+	defer ledger.Close()
+	if r, _ := ledger.GetRun(context.Background(), runID); r.State != domain.StateFailed {
+		t.Fatalf("o run não pode mudar de estado quando bloqueado: %s", r.State)
+	}
+}
+
+func TestRunRollback_PassesGateThenAsksConfirmation(t *testing.T) {
+	ledgerPath, runID := failedRunWithTarget(t, "000239")
+	var calls []string
+	stubMediaCheck(t, true, &calls)
+	var out bytes.Buffer
+	if err := runRollback([]string{"--installation-id", "inst-1", "--ledger-path", ledgerPath, "--database-url", "postgres://fake", "--run", runID}, &out, strings.NewReader("n\n")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "rollback cancelado") || len(calls) != 1 {
+		t.Fatalf("passou o gate e chegou à confirmação esperado: calls=%v out=%s", calls, out.String())
+	}
+}
+
+func TestRunMediaPrereq_ReportsAndBlocks(t *testing.T) {
+	var calls []string
+	stubMediaCheck(t, false, &calls)
+	var out bytes.Buffer
+	if err := runMediaPrereq([]string{"--mode", "rollback", "--active-holds", "2"}, &out); err == nil || !strings.Contains(err.Error(), "BLOQUEADO") {
+		t.Fatalf("esperava BLOQUEADO: %v", err)
+	}
+	if !strings.Contains(out.String(), "script-version FAIL") || calls[0] != "rollback --active-holds 2" {
+		t.Fatalf("saída/args: %q %v", out.String(), calls)
+	}
+	stubMediaCheck(t, true, &calls)
+	if err := runMediaPrereq(nil, &out); err != nil {
+		t.Fatal(err)
 	}
 }

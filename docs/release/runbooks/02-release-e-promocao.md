@@ -67,6 +67,40 @@ Carregue sempre o **mesmo** `EnvironmentFile` que o daemon usa (`01-primeira-ins
 
 `reconcile` (e qualquer caminho que possa migrar até `MIGRATING_EXPAND`) **exige** `OMNIRA_AGENT_DATABASE_URL`/`DATABASE_URL` (ou `--database-url`) — `rollback` não exige, porque nunca migra (ver `03-rollback-e-recovery.md`). **Use sempre a variável de ambiente, nunca `--database-url` na linha de comando**: diferente do valor de ambiente (lido só depois do parse, nunca impresso em `--help`/erros), um argumento de linha de comando fica visível em `ps aux`/histórico do shell/logs de auditoria do processo — o mesmo cuidado que `docs/release/systemd/omnira-update-agent.service` já aplica via `EnvironmentFile`.
 
+## 3A. Pré-requisito: backup de mídia e retenção legal (migration 239) — BLOQUEIA a implantação
+
+A migration `000239_retention_policy` cria `retention_legal_holds`. O script ANTIGO de backup de mídia (`find -mtime +N -delete`) não conhece holds; depois da 239 ele **não pode** continuar operacional. Por isso toda release com `migrations.target >= 000239` só vira run (`updatectl start`), só é reconciliada (`reconcile`, daemon) e só tem `MigrateRunner.Up` executado se `scripts/backup-media-prereq-check.sh` passar. Falha **sempre fecha**; não há flag de bypass. (Código: `apps/updatectl/mediagate`; releases com alvo < 239 não são afetadas.)
+
+O agente roda sem privilégio e com `ProtectHome=yes`: ele lê `/etc/cron.d/*` e units em `/etc`, mas **não** o crontab de um usuário. Para esse caso o operador exporta o agendamento para um arquivo `*.snapshot` (válido por 24 h) e o agente lê o arquivo, nunca o crontab real. Entradas, no `EnvironmentFile` do agente (`/etc/omnira/update-agent.env`):
+
+```sh
+MEDIA_PREREQ_REPO_ROOT=/opt/omnira/20-OMNIRA                       # onde o cron executa scripts/backup-omnira-media.sh
+MEDIA_PREREQ_SCRIPT=/opt/omnira/20-OMNIRA/scripts/backup-omnira-media.sh
+MEDIA_PREREQ_SCHEDULES=/etc/omnira/media-backup/crontab.snapshot   # ':' separa vários (cron.d, .service, .timer)
+MEDIA_PREREQ_ENV_FILES=/etc/omnira/media-backup.env                # o que alimenta o ambiente do job (se houver)
+MEDIA_PREREQ_RELEASE_SCRIPT=/opt/omnira/release/scripts/backup-omnira-media.sh   # opcional: script da release; exige bytes idênticos (sha256)
+MEDIA_PREREQ_EXTERNAL_MOUNT=/mnt/omnira-backup-external            # none = host só com nuvem
+# OMNIRA_AGENT_MEDIA_PREREQ_CHECK=scripts/backup-media-prereq-check.sh   (default; relativo ao WorkingDirectory)
+```
+
+**Ordem segura de atualização (host de destino):**
+1. Somente leitura, como root/operador (nada disto altera o host; a saída serve de evidência):
+   ```sh
+   cd /opt/omnira/20-OMNIRA
+   sha256sum scripts/backup-omnira-media.sh; grep -n '^MEDIA_BACKUP_CONTRACT=' scripts/backup-omnira-media.sh   # sem marcador = script ANTIGO
+   bash scripts/backup-omnira-media.sh --self-check        # SÓ se o grep acima achou o marcador; no script antigo isto EXECUTARIA um backup
+   crontab -l -u <usuario-do-cron> 2>&1 | grep -n -i media; grep -rn -i 'omnira.*media\|backup-omnira-media' /etc/cron.d /etc/crontab 2>/dev/null
+   systemctl list-timers --all 2>/dev/null | grep -i media; systemctl cat omnira-media-backup.service omnira-media-backup.timer 2>&1 | grep -E 'ExecStart|WorkingDirectory|EnvironmentFile|MEDIA_BACKUP_PRUNE|OnCalendar'
+   env | grep MEDIA_BACKUP_PRUNE; grep -rn MEDIA_BACKUP_PRUNE /etc/omnira /etc/cron.d /etc/systemd/system 2>/dev/null
+   find scripts -maxdepth 1 -type f -perm /111 \( -name '*media*' -o -name '*backup*' \) -ls
+   df -P /mnt/omnira-backup-external; mountpoint /mnt/omnira-backup-external; ls -l --time-style=full-iso backups/omnira_media/.external-last-ok backups/omnira_media/.cloud-last-ok; tail -3 backups/omnira_media/storage-growth.tsv
+   crontab -l -u <usuario-do-cron> > /etc/omnira/media-backup/crontab.snapshot   # exportação para o agente (modo 640, dono root)
+   ```
+2. Instalar o script novo a partir da MESMA árvore da release (`git checkout <tag da release> -- scripts/`), apontar o cron para ele, remover o antigo ou `chmod -x` e tirá-lo do diretório agendado. Manter `MEDIA_BACKUP_PRUNE` ausente ou `off`.
+3. Verificar: `cd /opt/omnira/20-OMNIRA && set -a; source /etc/omnira/update-agent.env; set +a; $UPDATECTL media-prereq` — exige `result=PASS` (exit 0). `BLOCK` imprime cada falha (`PREREQ <check> FAIL ...`).
+4. Só então `updatectl start` (a mesma checagem roda de novo em `start` e antes do `Up`). Backup do banco e demais passos seguem como já descrito.
+5. Depois: `tail backups/omnira_media/backup.log` (linha `media prune DISABLED`), `storage-growth.tsv` crescendo, alerta de 85 %.
+
 ## 4. Acompanhar
 
 Mesmo ambiente carregado (acima) — `status` lê o mesmo `--ledger-path` configurado, nunca o default, se este diferir:

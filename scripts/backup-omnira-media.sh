@@ -28,6 +28,17 @@
 #   cd /path/to/OMNIRA && ./scripts/backup-omnira-media.sh >> backups/omnira_media/backup.log 2>&1
 # BACKUP_LOCK_TIMEOUT_SECONDS (default 60): how long to wait for a hold being created before giving up (nothing is pruned then).
 # Test knobs: BACKUP_TEST_MODE=1 (required for HELD_PATHS_FILE) MEDIA_SRC STATE_DIR EXTERNAL_MOUNT REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF BACKUP_TEST_SLEEP_AFTER_LOCK=<seconds> (pause while the lock is held, to race a hold against the prune).
+# CONTRACT MARKER (HML.05): the update process (scripts/backup-media-prereq-check.sh, called by omnira-updatectl/omnira-update-agent before the schema that carries retention_legal_holds
+# - migration 239 - is applied, and again on rollback) decides whether the INSTALLED copy of this script is the hold-aware one. The old script (find -mtime +N -delete, no notion of a hold)
+# has neither this line nor --self-check, so it can never pass. Raise MEDIA_BACKUP_CONTRACT only together with the checker's required contract.
+#   scripts/backup-omnira-media.sh --self-check   prints ONE stable line and exits 0, before any side effect (no mkdir, no lock, no read of the media, no database, no network)
+MEDIA_BACKUP_CONTRACT=2
+DISK_ALERT_PCT=85
+case "${1:-}" in
+  --version | --self-check)
+    echo "omnira-media-backup contract=$MEDIA_BACKUP_CONTRACT prune_default=off prune_mode=${MEDIA_BACKUP_PRUNE:-off} capabilities=hold,prune-lock,storage-growth,disk-alert-$DISK_ALERT_PCT disk_alert_pct=$DISK_ALERT_PCT"
+    exit 0 ;;
+esac
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -320,7 +331,7 @@ mkdir -p "$STATE_DIR"; printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -Is)" "${count:
 log "== media backup storage: source ${count:-0} file(s); external ${ext_n} file(s) ${ext_b} bytes; cloud ${cl_n:-NA} file(s) ${cl_b:-NA} bytes (history: $STATE_DIR/storage-growth.tsv)"
 if [ "$mounted" = 1 ] && [ -d "$EXTERNAL_MOUNT" ]; then
   use=$(df -P "$EXTERNAL_MOUNT" 2>/dev/null | awk 'NR==2 {gsub("%","",$5); print $5}')
-  case "$use" in ''|*[!0-9]*) ;; *) if [ "$use" -ge 85 ]; then log "== media backup WARNING: the external disk is ${use}% full and the prune is $PRUNE_MODE" >&2; fi ;; esac
+  case "$use" in ''|*[!0-9]*) ;; *) if [ "$use" -ge "$DISK_ALERT_PCT" ]; then log "== media backup WARNING: the external disk is ${use}% full and the prune is $PRUNE_MODE" >&2; fi ;; esac
 fi
 log "== media backup end"
 [ "$PRUNE_FAILED" = 0 ] || exit 3

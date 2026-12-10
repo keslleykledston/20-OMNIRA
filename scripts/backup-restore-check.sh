@@ -109,7 +109,8 @@ compare "same-cluster" psql_src $RST_DB "$SRC"
 echo "== 3b. disaster recovery: restore into a FRESH cluster"
 docker rm -fv $FRESH >/dev/null 2>&1
 docker run -d --name $FRESH -e POSTGRES_USER=$OWNER -e POSTGRES_PASSWORD=x postgres:16-alpine >/dev/null || exit 1
-for i in $(seq 1 30); do docker exec $FRESH pg_isready -U $OWNER >/dev/null 2>&1 && break; sleep 1; done
+# the official image starts a temporary init server first (pg_isready already answers there) and then restarts: wait for the SECOND "ready" line, as backup-restore-hub-check.sh does
+for i in $(seq 1 120); do [ "$(docker logs $FRESH 2>&1 | grep -c "ready to accept connections")" -ge 2 ] && break; sleep 0.5; done
 sleep 2
 docker cp "$SRC:/tmp/bkp-src.dump" /tmp/bkp-src.dump; docker cp "$SRC:/tmp/bkp-roles.sql" /tmp/bkp-roles.sql
 T0=$(date +%s.%N)

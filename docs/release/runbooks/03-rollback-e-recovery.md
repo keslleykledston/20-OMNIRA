@@ -31,6 +31,22 @@ Resultado possível:
 
 Um `--run` que pertence a **outra** instalação é rejeitado (nunca aplica o snapshot errado no projeto Compose configurado).
 
+## 1A. Rollback e o backup de mídia (retenção legal, migration 239)
+
+O rollback do motor (`Compose.Rollback`) reinstala **só digests de imagens**; nunca restaura schema (a 239 e `retention_legal_holds` ficam) e nunca toca `scripts/` do host. O risco real é humano: reverter o checkout de `scripts/` (ou o cron) para uma versão anterior traz de volta o `backup-omnira-media.sh` antigo, que apaga cópias por idade sem olhar holds. Regras:
+
+- **Nunca** reinstalar o script antigo depois que a migration 239 foi aplicada, haja ou não linhas ativas em `retention_legal_holds`. Rollback de imagem = não mexer em `scripts/` nem no agendamento; `MEDIA_BACKUP_PRUNE` continua `off`.
+- `updatectl rollback` (run cujo manifesto leva o schema a >= 239) reexecuta `scripts/backup-media-prereq-check.sh --mode rollback` **antes** de pedir confirmação e **bloqueia** (sem alterar o run) se o script antigo estiver agendado/presente ou a poda estiver on. Corrija o host (minutos) e repita o comando:
+  ```sh
+  # somente leitura, para informar o rollback (o número é só informativo; as regras valem com 0 holds também)
+  docker exec omnira-postgres psql -U omnira -d omnira_dev -tAc "SELECT count(*) FROM retention_legal_holds WHERE released_at IS NULL" 2>&1
+  $UPDATECTL media-prereq --mode rollback --active-holds <N|unknown> [--rollback-target-script <caminho do backup-omnira-media.sh que o alvo traria>]
+  $UPDATECTL rollback --installation-id=<id> --media-active-holds <N> [--media-rollback-target-script <caminho>] [--run=<run_id>]
+  ```
+  (`released_at IS NULL` = hold ativo, migration 239; se a tabela não existir, o schema ainda é anterior à 239: 0.) `--rollback-target-script` sem o marcador `MEDIA_BACKUP_CONTRACT` bloqueia: o alvo reinstalaria a exclusão insegura.
+- Rollback para uma release SEM a retenção legal (downgrade explícito via nova release): antes de `start`, rode `$UPDATECTL media-prereq --mode rollback`; só prossiga com PASS. O script de backup do host fica o novo.
+- O daemon, ao falhar uma migration bloqueada pelo gate, segue a recuperação normal (nada foi migrado; snapshot de código reaplicado) e o journal do run traz as linhas `PREREQ ... FAIL`.
+
 ## 2. Reconciliação manual sem esperar o daemon
 
 ```sh
@@ -72,6 +88,7 @@ export OMNIRA_AGENT_STANDALONE=true   # ou --standalone em cada comando
 | `start` | não (grava no ledger local) | não |
 | `reconcile` | não | sim (pode migrar até `MIGRATING_EXPAND`) |
 | `rollback` | não | não (nunca migra) |
+| `media-prereq` | não | não |
 | `acknowledge-recovery` | não | não |
 
 Nenhum destes comandos depende do backend/API/Postgres `platform_*` estarem disponíveis — a especificação §2.2 exige explicitamente que o agente resista à indisponibilidade da API e do banco.
