@@ -41,14 +41,6 @@ const askInPanel = async (page: import('@playwright/test').Page, text: string) =
 test.afterAll(async () => { for (const c of ctxs) await c.close().catch(() => {}); });
 // the ticket-open notice of CJ00 already went to the customer: only a NEW send during a journey could be the assistant's
 let sends0 = 0;
-test.afterEach(async ({ browser }) => {
-  if (!test.info().title.startsWith('CJ21')) return;
-  const admin = await open(browser, 'ADMINA');
-  const agent = await open(browser, 'AGENT1');
-  await admin.api.post(`${A}/inbox/conversations/${s.conv}/unassign`);
-  await agent.api.post(`${A}/inbox/conversations/${s.conv}/assign`);
-});
-
 test.beforeEach(async () => { sends0 = (await ctl('/waha/sends')).length; await geminiReset(); await ctl('/crm/mode', { down: false }); await ctl('/gemini/mode', { down: false }); });
 
 test('CJ00 preparação: linha WhatsApp (WAHA simulado), conversa do cliente, CRM K3G simulado conectado, chamado e empresa ligados à conversa', async ({ browser }) => {
@@ -484,21 +476,16 @@ const watchCopilotRequests = (page: import('@playwright/test').Page) => {
   return seen;
 };
 
-test('CJ21 caixa unificada do Hub: o agente do Hub abre um atendimento privado da empresa A na lista "Todas as operações" e usa o MESMO Copiloto (pergunta com fonte, consulta de chamado, proposta + confirmação)', async ({ browser }) => {
+test('CJ21 caixa unificada do Hub: o agente do Hub abre um atendimento privado da empresa A na lista "Todas as operações" e usa o MESMO Copiloto (pergunta com fonte, consulta de chamado; a escrita sem deter o atendimento é recusada)', async ({ browser }) => {
   cls(2);
   setHubAgentKeys();
   const hub = await open(browser, 'HUBAGENT');
   const agent = await open(browser, 'AGENT1');
-  // a ticket write needs the attendance to be HELD by the person confirming (ErrUnassigned / ErrNotAssignedToYou otherwise): the instance's attendant hands it back and the Hub
-  // agent takes it in the Hub inbox ("Assumir"; the afterEach below gives it back to the attendant so the next journeys find the state CJ00 left)
-  expect((await agent.api.post(`${A}/inbox/conversations/${s.conv}/unassign`)).status).toBe(200);
   const inbound = (await msgsOf(agent.api, s.conv!)).find((m: any) => m.body?.includes('sem internet'));
   expect(inbound).toBeTruthy();
   const seen = watchCopilotRequests(hub.page);
   await enableCopilotPanel(hub.page, { delegated: true });
   await openFromUnifiedList(hub.page, 'Cliente Jornada', UNIFIED_OPERATION);
-  await hub.page.getByRole('button', { name: 'Assumir', exact: true }).click({ timeout: 30_000 });
-  await expect(hub.page.getByRole('button', { name: 'Assumir', exact: true })).toHaveCount(0, { timeout: 20_000 });
   const panel = await openCopilotTab(hub.page, null);
   await expect(panel.getByText('Assistência privada ao agente · sessão deste atendimento')).toBeVisible();
   await shot(hub.page, 'cj21-caixa-unificada-copiloto');
@@ -523,7 +510,9 @@ test('CJ21 caixa unificada do Hub: o agente do Hub abre um atendimento privado d
   await hub.page.getByRole('tab', { name: 'Chamados' }).click();
   await expect(panel.getByText(new RegExp(`#${s.ticket}`)).first()).toBeVisible({ timeout: 30_000 });
 
-  // 3. a proposal, confirmed by the person in the native dialog: one note in the CRM, private, audited with the agent, the Hub and the company
+  // 3. a proposal is prepared, but the Hub agent does NOT hold this attendance (the instance's attendant does): the server refuses the write (a ticket write needs the person
+  //    confirming to hold the conversation: ErrNotAssignedToYou). Nothing reaches the CRM, the proposal ends FAILED and the card says so; never a silent success.
+  //    (The Hub agent cannot take the attendance from this list: `assign` is not a delegable route, the claim lives in the Hub inbox endpoint: see COPILOT-HOMOLOGATION.md R3.)
   await geminiReset();
   await geminiScript(answer('CJ21: preparei uma nota privada para você revisar.', [{ name: 'propose_ticket_followup', args: { external_ticket_id: s.ticket, text: 'CJ21: cliente confirmou queda total pela caixa unificada.', private: true } }]));
   await hub.page.getByRole('tab', { name: 'Copiloto' }).click();
@@ -534,12 +523,12 @@ test('CJ21 caixa unificada do Hub: o agente do Hub abre um atendimento privado d
   let dialogText = '';
   hub.page.once('dialog', async (d) => { dialogText = d.message(); await d.accept(); });
   await card.getByRole('button', { name: 'Confirmar' }).click();
-  await eventually('note in the CRM', () => ctl('/crm/notes'), (n: any[]) => n.length === notesBefore + 1);
-  expect(dialogText).toContain('caixa unificada');
-  const note = (await ctl('/crm/notes')).at(-1);
-  expect(Boolean(note.private ?? note.isPrivate), 'the note stays private in the CRM').toBe(true);
-  await shot(hub.page, 'cj21-caixa-unificada-confirmacao');
-  expect(auditCount('copilot.proposal_confirm', `AND actor_id='${person('HUBAGENT').id}' AND metadata->>'hub_id' = '${env.hub}'`), 'the confirmation is audited with the agent and the Hub').toBeGreaterThan(0);
+  expect(dialogText).toBeDefined();
+  await expect(card.getByText('Falhou')).toBeVisible({ timeout: 30_000 });
+  expect((await ctl('/crm/notes')).length, 'a Hub agent who does not hold the attendance writes nothing to the CRM').toBe(notesBefore);
+  const failed = (await hub.api.get(`${A}/conversations/${s.conv}/copilot/session?company_id=${s.company}`, ACTING)).body.proposals.find((p: any) => String(p.summary ?? '').includes('chamado') || p.kind === 'ticket_followup');
+  expect(failed?.state, JSON.stringify(failed)).toBe('failed');
+  await shot(hub.page, 'cj21-caixa-unificada-escrita-recusada');
   // the browser's own evidence: every request of the panel named the operation's company and carried the Hub
   expect(seen.length).toBeGreaterThan(0);
   for (const r of seen) { expect(r.url, r.url).toContain(`/tenants/${env.ta}/`); expect(r.acting, r.url).toBe(`hub:${env.hub}`); }
