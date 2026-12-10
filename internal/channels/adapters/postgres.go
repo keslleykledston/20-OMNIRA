@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
+
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/google/uuid"
@@ -290,6 +292,17 @@ func (r *PostgresChannelConnectionRepository) Update(ctx context.Context, c *dom
 		return fmt.Errorf("channel: connection %s not found", c.ID)
 	}
 	return nil
+}
+
+// UpdateStatusIfUnchanged implements application.ConnectionStatusUpdater: it writes ONLY the status (never the secret reference, capabilities or any other field a
+// stale copy of the row would carry) and only while updated_at is still the value that was read. RLS scopes the row to the caller's tenant.
+func (r *PostgresChannelConnectionRepository) UpdateStatusIfUnchanged(ctx context.Context, id uuid.UUID, status domain.ConnectionStatus, expectedUpdatedAt time.Time) (bool, error) {
+	result, err := db.QuerierFromContext(ctx, r.pool).Exec(ctx,
+		`UPDATE channel_connections SET status = $2, updated_at = now() WHERE id = $1 AND updated_at = $3`, id, string(status), expectedUpdatedAt)
+	if err != nil {
+		return false, fmt.Errorf("channel: update connection status: %w", err)
+	}
+	return result.RowsAffected() == 1, nil
 }
 
 const connectionSelect = `SELECT id, tenant_id, channel, provider, provider_kind,

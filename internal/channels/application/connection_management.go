@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/omnira/omnira/internal/channels/domain"
@@ -211,6 +212,53 @@ func (s *ConnectionManagementService) session(ctx context.Context, id uuid.UUID)
 	return nil, ErrConnNotFound
 }
 
+// SessionRunner runs fn inside a SHORT database session of the caller (same tenant context, Hub grant re-authorized when there is one) and gives the connection
+// back when fn returns. The probe of "Testar" (an HTTP call to the CRM/ERP or to Meta, up to its timeout) must not hold a transaction open (CP.09 R9): the
+// credential is read in one short session, the probe runs with none, and the result is recorded in a new one. A nil runner means "inside the request's own
+// transaction", as before.
+type SessionRunner func(ctx context.Context, fn func(ctx context.Context) error) error
+
+func within(ctx context.Context, run SessionRunner, fn func(ctx context.Context) error) error {
+	if run == nil {
+		return fn(ctx)
+	}
+	return run(ctx, fn)
+}
+
+// ErrConnChanged: the connection was changed while the probe was running (another test, a status change): the probe's verdict was about the previous state, so
+// it is not written over the new one. Nothing was recorded; test again.
+var ErrConnChanged = errors.New("channel: the connection changed while it was being tested")
+
+// ConnectionStatusUpdater is the repository's conditional write for the result of a test: ONLY the status (and updated_at) of the row, and only when the row is
+// still the one that was read (updated_at unchanged). false = the row moved on.
+type ConnectionStatusUpdater interface {
+	UpdateStatusIfUnchanged(ctx context.Context, id uuid.UUID, status domain.ConnectionStatus, expectedUpdatedAt time.Time) (bool, error)
+}
+
+// ShortTestableConnectionManager is a TestableConnectionManager whose test touches the database only in short sessions.
+type ShortTestableConnectionManager interface {
+	TestableConnectionManager
+	TestConnectionShort(ctx context.Context, run SessionRunner, id uuid.UUID) (ConnectionView, error)
+}
+
+// recordTestOutcome writes the verdict of a test: a conditional, status-only write when the repository offers one (a short-session test), the full Update
+// otherwise.
+func recordTestOutcome(ctx context.Context, conns ports.ChannelConnectionRepository, conn *domain.ChannelConnection, loadedAt time.Time, short bool) error {
+	if short {
+		if u, ok := conns.(ConnectionStatusUpdater); ok {
+			done, err := u.UpdateStatusIfUnchanged(ctx, conn.ID, conn.Status, loadedAt)
+			if err != nil {
+				return err
+			}
+			if !done {
+				return ErrConnChanged
+			}
+			return nil
+		}
+	}
+	return conns.Update(ctx, conn)
+}
+
 // TestableConnectionManager é implementado por provedores cuja conexão pode ser
 // verificada sem sessão — o caso de credencial de CRM/ERP.
 type TestableConnectionManager interface {
@@ -236,6 +284,40 @@ func (s *ConnectionManagementService) TestConnection(ctx context.Context, id uui
 		return testable.TestConnection(ctx, id)
 	}
 	return ConnectionView{}, ErrConnNotFound
+}
+
+// TestConnectionShort is TestConnection for a handler that released the request's transaction: the lookup of the owner runs in one short session and a manager
+// that can test in short sessions (ERP/CRM, Meta) does, so no connection is held while the provider is probed. Any other manager is tested inside one short session.
+func (s *ConnectionManagementService) TestConnectionShort(ctx context.Context, run SessionRunner, id uuid.UUID) (ConnectionView, error) {
+	var owner TestableConnectionManager
+	if err := within(ctx, run, func(c context.Context) error {
+		if err := s.authorize(c); err != nil {
+			return err
+		}
+		for _, manager := range s.managers {
+			testable, ok := manager.(TestableConnectionManager)
+			if !ok {
+				continue
+			}
+			if _, err := testable.Get(c, id); err != nil {
+				continue
+			}
+			owner = testable
+			return nil
+		}
+		return ErrConnNotFound
+	}); err != nil {
+		return ConnectionView{}, err
+	}
+	if short, ok := owner.(ShortTestableConnectionManager); ok {
+		return short.TestConnectionShort(ctx, run, id)
+	}
+	var out ConnectionView
+	err := within(ctx, run, func(c context.Context) (err error) {
+		out, err = owner.TestConnection(c, id)
+		return err
+	})
+	return out, err
 }
 
 func (s *ConnectionManagementService) StartSession(ctx context.Context, id uuid.UUID) (ConnectionView, error) {
