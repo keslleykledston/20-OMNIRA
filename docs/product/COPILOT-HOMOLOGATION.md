@@ -233,7 +233,7 @@ Vocabulário ADR-0036. Tudo abaixo é da branch `integ/omnira-copilot-ops-readin
 
 ### 13.2 Revisão visual (Codex) sobre capturas reais
 - Rodada 1 (`cp08/visual-report.md`, 14 capturas CP.05 + 34 dos modos do painel): **nenhum P1**; 1 P2 corrigido (o contexto não distinguia "membro do Tenant" de "delegada pelo Hub" → rótulo + 2 testes, commit `9120a377`); P3 registrados.
-- Rodada 2, capturas novas da caixa unificada do Hub (CJ02, CJ21, CJ21 escrita recusada, CJ22, CJ23): ⟨CODEX-HUB⟩
+- Rodada 2, capturas novas da caixa unificada do Hub (CJ02, CJ21, CJ21 escrita recusada, CJ22, CJ23): relatório em `cp08/visual-report-hub.md` (o Codex não conseguiu gravar o arquivo — sistema de arquivos somente leitura para ele — e devolveu o texto, que foi salvo). **P1 apontado:** a captura da revogação (CJ23) mostrava conteúdo e "Confirmar" na aba aberta. Causa: a captura foi tirada **antes** de o painel notar a perda (a admissão é relida a cada 15 s); o servidor já recusava (nada chega ao CRM, provado). O teste agora **espera o fechamento** e fotografa o estado final: o painel e as propostas somem e a tela diz "Você não tem mais acesso a esta instância" (`cp08/final/screens/cj23-revogacao-aba-aberta.png`). Janela de até ~15 s com conteúdo antigo na tela **permanece** (risco residual, só leitura de algo que o agente já tinha visto; escrita recusada pelo servidor). **P2 abertos (não corrigidos, cosméticos):** o modo (membro × Hub) só aparece na aba Contexto, não no cabeçalho do Copiloto; o card "Falhou" não diz o motivo da recusa (a mensagem do servidor não chega ao card); grupo mostra "Empresa do grupo" genérico.
 - **Telas ainda sem captura** (honesto): análise multimodal no navegador (CJ10/CJ11 provam o comportamento por API/DB, sem captura), timeline com vários eventos, navegação fonte↔mensagem↔chamado, 390×844/1024×768 do Contexto com o chamado aberto. Nada foi apresentado como mockup.
 
 ### 13.3 Workspace unificado do Hub — classificação e situação
@@ -273,7 +273,19 @@ Cadeia: cliente Gemini/CRM 15 s → ferramenta 25 s (4 por rodada, 8 por respost
 - **WhatsApp:** runbook `docs/ops/COPILOT-WHATSAPP-HOMOLOGATION.md` (número de teste, grupo exclusivo, participantes autorizados, WAHA de homologação, agente do tenant e do Hub, allowlist; nada enviado a cliente real).
 
 ### 13.9 Gate final (item 12)
-⟨GATE⟩
+Árvore congelada; gate no commit exato (logs em `cp08/`):
+| Gate | Commit | Resultado |
+|---|---|---|
+| Integração Go (`scripts/test-integration.sh` sem argumentos, PostgreSQL/NATS reais, 50 pacotes) | `48bd798b` (Go idêntico ao final; os commits seguintes só mudam teste de navegador e docs) | **50 de 50 `ok`** (`gate-integration.log`). Uma rodada anterior no `fd4f6864` deu 49/50: `platformrelease/agent` (teste de temporização, pacote que não tocamos) falhou sob carga do host e passou isolado 3 vezes (`gate-platformrelease-rerun.log`); outra tentativa foi abortada por mim por `connection reset` do Postgres descartável sob carga (`gate-integration-attempt1-aborted.log`) |
+| `go build ./...`, `go vet ./...` | `fd4f6864` | PASS; `gofmt` limpo nos arquivos tocados (restam arquivos de outras fatias, pré-existentes) |
+| `tsc --noEmit` | `3a796f7b` | PASS |
+| Vitest completo | `3a796f7b` | **146 arquivos, 1574 testes PASS** (`gate-vitest.log`) |
+| Jornadas de navegador (`--copilot`, duas fases) + 9 casos de 2 réplicas | `3a796f7b` | **CJ00–CJ23 PASS** (fase com chaves ligadas + CJ20 com tudo desligado = rollback por chaves) e **R1–R9 PASS**; 5 testes ignorados por desenho (`real-gemini` e capacidade, que exigem variáveis explícitas) |
+| Nginx: cadeia de timeout 120 s (`scripts/test-web-nginx-copilot-timeout.sh`) | `3a796f7b` | **PASS** (`gate-nginx.log`) |
+| Migrations 237–242 up/down/up | gate de integração + roteiro do agente de retenção | PASS (242 provada em roundtrip) |
+Histórico honesto: a primeira rodada completa de navegador deste fechamento falhou em CJ21/CJ23 (jornadas **escritas e nunca executadas**); as causas foram o defeito de produto do preset (13.3), duas regras do produto que o teste ignorava (escrita exige deter o atendimento; o drawer é modal) e detalhes de teste — nenhuma expectativa foi relaxada para passar (CJ21 passou a provar a **recusa** da escrita, uma propriedade de segurança). Logs de cada tentativa estão preservados em `cp08/`.
+Condições 1–4 da seção 9 (ativação): 1 backup + migrations 208–242 ✔ (up/down/up provado; 242 em roundtrip); 2 deploy com todas as chaves desligadas ✔ (CJ20: `disabled` + painel legado); 3 credencial do CRM e orçamento/preço do modelo — **pendente do dono** (13.11); 4 pool/`CRM_CONCURRENCY` e Nginx ≥ 120 s — provado no stack de teste, **aplicação no Nginx público pendente (P5)**.
+Codex (CP.08): `adversarial-review --base 17d4ef40` sobre o delta 17d4ef40..`3a796f7b` (leitura do CRM sem conexão, teto/proxy, limites de mídia, retenção explícita e falha parcial, preset `copiloto`, painel no Hub): **veredito approve, nenhum achado material HIGH/CRITICAL** (a revisão confirmou a revalidação de autorização e empresa depois da resposta do CRM e a reconferência da retenção legal sob lock antes de remover arquivo). Revisão visual: 13.2.
 
 ### 13.10 Riscos residuais
 Gemini/CRM/WhatsApp reais não executados; Hub agent não assume pela lista unificada (13.3); limite de 20/min por processo; escrita no CRM segura 1 conexão (teto por processo); duração de áudio/vídeo limitada só por bytes; `statement_timeout` nas funções da 239 (LOW); a drenagem de 10 s é fixa; 200 arquivos permanentemente presos encheriam a janela de uma varredura (sinal no log a cada varredura); backup de mídia (`MEDIA_BACKUP_RETENTION_DAYS`=90) não cobre 180 dias da K3G e não respeita retenção legal.
