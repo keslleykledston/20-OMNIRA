@@ -277,7 +277,7 @@ export default function InboxWorkspace() {
         </div>
         )}
 
-        chat={<div className={clsx('min-h-0 min-w-0 lg:flex lg:flex-col', hasSelection ? 'flex flex-col' : 'hidden lg:flex')}>
+        chat={<div className={clsx('h-full min-h-0 min-w-0 lg:flex lg:flex-col', hasSelection ? 'flex flex-col' : 'hidden lg:flex')}>
           {selectedConversationId ? (
             <ChatPane
               conversationId={selectedConversationId}
@@ -301,7 +301,7 @@ export default function InboxWorkspace() {
         </div>}
 
         copilot={selectedConversationId && showContext ? (
-          <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
+          <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
             {copilotEnabled ? (
               <CopilotPanel conversationId={selectedConversationId} operationName={operationName} onOpenConversation={setSelectedConversationId} onSentToQueue={() => setSelectedConversationId(null)} draftKey={`${tenantId}:${getActingHub() || 'member'}:${selectedConversationId}`} onSizeChange={changeCopilotSize} sizeOverride={copilotSize} onNavigateToMessage={navigateToMessage} />
             ) : (

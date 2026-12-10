@@ -251,7 +251,7 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
         copilotSize={copilotSize}
         onCopilotSizeChange={changeCopilotSize}
         list={showList && (
-          <section aria-label="Caixa do Hub" className="flex min-h-0 flex-col border-r border-border-subtle">
+          <section aria-label="Caixa do Hub" className="flex h-full min-h-0 flex-col border-r border-border-subtle">
             <HubInboxToolbar view={view} onViewChange={setView} search={search} onSearchChange={setSearch} counts={counts} />
             <div className="min-h-0 flex-1">
               {inbox.isLoading && <LoadingState message="Carregando conversas…" />}
@@ -266,7 +266,7 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
           </section>
         )}
         chat={showDetail && (
-          <section aria-label="Conversa selecionada" className="flex min-h-0 min-w-0 flex-col">
+          <section aria-label="Conversa selecionada" className="flex h-full min-h-0 min-w-0 flex-col">
             <HubOpenTabs tabs={openTabs} selectedId={selected} onSelect={(id) => setSelected(id)} onClose={closeTab} />
             <div className="min-h-0 flex-1">
             {!selected && <EmptyState title="Selecione uma conversa" description="O nome da instância aparece em cada conversa." />}
@@ -292,7 +292,7 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
           </section>
         )}
         copilot={showContext && selected && detail.data && !detail.isError ? (
-          <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
+          <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
             {detailsPane(detail.data, false)}
           </div>
         ) : null}

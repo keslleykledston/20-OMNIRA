@@ -45,7 +45,8 @@ export async function openCopilotTab(page: Page, conv: string | null) {
   const panel = page.getByTestId('copilot-panel');
   const details = page.getByRole('button', { name: 'Abrir detalhes do atendimento' });
   await expect(details.or(panel).first()).toBeVisible({ timeout: 30_000 });
-  if (!(await panel.isVisible().catch(() => false))) await details.click();
+  // the panel is inline on desktop once the server admits it (a delegated agent waits for that answer); only without it the details button is the way in
+  if (!(await panel.waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false))) await details.click();
   await expect(panel).toBeVisible({ timeout: 20_000 });
   await page.getByRole('tab', { name: 'Copiloto' }).click();
   return panel;
