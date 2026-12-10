@@ -729,9 +729,10 @@ var ServingPresets = map[string][]string{
 	"completo_hist":  {"conversation.read", "conversation.claim", "conversation.reply", "media.read", "contact.read", "contact.classify", "account.read", "ticket.read", "ticket.create", "conversation.transfer", "contact.note", "attendance.history", "followup.resolve"},
 	"completo_pleno": {"conversation.read", "conversation.claim", "conversation.reply", "media.read", "contact.read", "contact.classify", "account.read", "ticket.read", "ticket.create", "conversation.transfer", "contact.note", "conversation.finalize", "attendance.history", "followup.resolve", "ai.assist"},
 	"completo_ia":    {"conversation.read", "conversation.claim", "conversation.reply", "media.read", "contact.read", "contact.classify", "account.read", "ticket.read", "ticket.create", "conversation.transfer", "contact.note", "ai.assist"},
-	// CP.03: the Copilot for a Hub agent: attend, read the CRM tickets and prepare the ones the agent may confirm (ticket.create/update), plus copilot.use. Not part of any
+	// CP.03: the Copilot for a Hub agent: attend, read the CRM tickets and prepare the ones the agent may confirm (ticket.create/update), plus service.read (read-only: it is how the panel learns WHICH company the attendance is bound to; without it the
+	// Hub inbox shows "Empresa não selecionada" and the CRM tools have no company; found by journey CJ21) and copilot.use. Not part of any
 	// other preset; the contract's ceiling must carry copilot.use too, and the server switch OMNIRA_COPILOT_DELEGATED_ENABLED must be on.
-	"copiloto": {"conversation.read", "conversation.claim", "conversation.reply", "media.read", "contact.read", "ticket.read", "ticket.create", "ticket.update", "copilot.use"},
+	"copiloto": {"conversation.read", "conversation.claim", "conversation.reply", "media.read", "contact.read", "ticket.read", "ticket.create", "ticket.update", "service.read", "copilot.use"},
 	"leitura":  {"conversation.read", "media.read", "contact.read"},
 }
 

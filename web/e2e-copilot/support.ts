@@ -71,7 +71,7 @@ export function hubctl(...args: string[]): string {
 }
 
 /** The keys of the harness's `copiloto` preset (internal/hub/provisioning ServingPresets). */
-export const COPILOT_PRESET_KEYS = ['conversation.read', 'conversation.claim', 'conversation.reply', 'media.read', 'contact.read', 'ticket.read', 'ticket.create', 'ticket.update', 'copilot.use'];
+export const COPILOT_PRESET_KEYS = ['conversation.read', 'conversation.claim', 'conversation.reply', 'media.read', 'contact.read', 'ticket.read', 'ticket.create', 'ticket.update', 'service.read', 'copilot.use'];
 
 /** Puts the Hub agent's grant on company A (contract ceiling + grant) at the copiloto preset plus `extra` keys, reviving it when another journey revoked it. Idempotent. */
 export function setHubAgentKeys(extra: string[] = []) {

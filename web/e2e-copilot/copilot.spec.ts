@@ -481,6 +481,8 @@ test('CJ21 caixa unificada do Hub: o agente do Hub abre um atendimento privado d
   setHubAgentKeys();
   const hub = await open(browser, 'HUBAGENT');
   const agent = await open(browser, 'AGENT1');
+  // the Hub agent writes only to an attendance nobody else holds (the replying service answers 409 "assigned to another agent"): the instance's attendant hands it back first
+  expect((await agent.api.post(`${A}/inbox/conversations/${s.conv}/unassign`)).status).toBe(200);
   const inbound = (await msgsOf(agent.api, s.conv!)).find((m: any) => m.body?.includes('sem internet'));
   expect(inbound).toBeTruthy();
   const seen = watchCopilotRequests(hub.page);
@@ -589,14 +591,17 @@ test('CJ23 revogação com a aba aberta e troca de atendimento em voo: leitura e
   await geminiScript(answer('CJ23: RESPOSTA ATRASADA DA CONVERSA UM'));
   await askInPanel(hub.page, 'Resuma o atendimento');
   await expect(panel.getByText('Consultando fontes autorizadas…')).toBeVisible();
+  // the details drawer is modal over the list: closing it is what a person does before choosing another attendance
+  await hub.page.getByRole('button', { name: /^Fechar/ }).first().click();
   await hub.page.getByText('Cliente Dois').first().click({ timeout: 30_000 });
-  await expect(hub.page.getByTestId('copilot-panel')).toBeVisible({ timeout: 20_000 });
+  await openCopilotTab(hub.page, null);
   await hub.page.waitForTimeout(9_000); // longer than the model's delay: the late answer has reached the browser by now
   await expect(hub.page.getByText('CJ23: RESPOSTA ATRASADA DA CONVERSA UM')).toHaveCount(0);
   await expect(hub.page.getByText('Consultando fontes autorizadas…')).toHaveCount(0); // the sending state did not carry over
   expect(JSON.stringify((await hub.api.get(`${A}/conversations/${conv2}/copilot/session`, ACTING)).body), 'nothing of attendance one in attendance two').not.toContain('CJ23:');
   await ctl('/gemini/mode', { down: false, delayMs: 0 });
   // coming back to the first attendance, the answer is there: it was kept with its own attendance, not lost
+  await hub.page.getByRole('button', { name: /^Fechar/ }).first().click();
   await hub.page.getByText('Cliente Jornada').first().click({ timeout: 30_000 });
   const back = await openCopilotTab(hub.page, null);
   await expect(back.getByText('CJ23: RESPOSTA ATRASADA DA CONVERSA UM')).toBeVisible({ timeout: 30_000 });
