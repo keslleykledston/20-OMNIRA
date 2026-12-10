@@ -432,3 +432,78 @@ Ver a lista consolidada e atualizada em 14.15 (fechamento da aceitação final).
 **Decisões do dono:** já respondidas e **não** repetidas: retenção 60/180/210; **legal hold × backup: resíduo NÃO aceito ⇒ poda do backup desligada por padrão (14.7)**; R9/CJ27: registrar como intermitentes, sem refatoração (14.16); sem CP.10. **Ainda dependem de você:** (a) **aprovação visual** das capturas Graphite Teal (`captures-final/galeria/`); (b) escolha do modelo Gemini (recomendado `gemini-3.5-flash-lite`); (c) retenção do provedor para bytes de mídia (inline + chave paga × Vertex regional — `COPILOT-GEMINI-PROVIDER.md` §5); (d) só se quiser **religar a retenção do backup**: pedir o estado durável de poda no banco (migration + trigger + lease) antes de `MEDIA_BACKUP_PRUNE=on`.
 
 **Bloqueios externos que restam:** Gemini real, CRM real e WhatsApp real (dependem dos itens 1–3); `proxy_read_timeout`/150 s no Nginx público e `stop_grace_period` aplicados no deploy; ordem explícita para push/merge/tag/deploy.
+
+## 15. Homologação operacional (início em 2026-12-10)
+
+Base: `integ/omnira-copilot-ops-readiness` (`2daec32d`) + o commit de correção do R9 abaixo. Nada foi enviado (push), mesclado na main, marcado (tag) ou implantado em produção.
+
+### 15.1 Ambiente `omnira-hml` — o que existe e por quê há dois
+
+| Ambiente | Para quê | Estado |
+|---|---|---|
+| **hml SIMULADO** (stack mantida do harness, `OMNIRA_ENV=test`) | uso do produto agora: Tenant, Hub, atendimento privado e de grupo, Copiloto, contexto de empresa, chamados, identidade Graphite Teal, dados e provedores **sintéticos** | NO AR (stack `jrn-4173414`, só loopback) |
+| **hml REAL** (`scripts/homologation/up.sh`, `OMNIRA_ENV=staging`, `*.test`, MFA enforce) | integrações reais (K3G CRM, WAHA, Gemini) | NÃO subido: só faz sentido com as credenciais; sobe da mesma infraestrutura existente quando elas chegarem |
+
+Por que dois: em `staging` a rede de conectores do CRM é estrita (https, endereço público, portas 443/8443) e a URL base do Gemini só pode ser trocada com `OMNIRA_ENV=test`. Logo, **provedor simulado não roda em `staging`** sem afrouxar a política que protege o ambiente real. Em vez disso o simulado usa o mecanismo que já existe (harness de jornadas, `scripts/e2e-journeys.sh --copilot --keep`), sem novo instalador, sem alterar produção.
+
+Identificação dos simulados: WAHA/WhatsApp, CRM K3G (`127.0.0.1:8443`), Gemini e clamd são `web/e2e-journeys/fake-providers.mjs`; nenhum chamado sai para a internet. Flags `OMNIRA_COPILOT_*` ligadas só nessa stack; a IA externa real continua desligada (`OMNIRA_AI_ENABLED` aponta para o simulado).
+
+Acesso: arquivo `/data/cafegpt/omnira-hml/lab-sim/access.txt` (permissão 600, fora do repositório) com endereços, comando de túnel SSH e os 7 usuários sintéticos. O login é SSO (Keycloak da stack): o navegador precisa alcançar **as duas portas** (web e SSO) no mesmo número local e remoto. Nenhuma senha é enviada por chat.
+
+Ciclo de vida: a stack vive enquanto os processos/containers `jrn-4173414-*` e `/data/cafegpt/tmp/tmp.BHS4G6lg65` existirem; é descartável (reinício do servidor a derruba). Recriar: `scripts/e2e-journeys.sh --copilot --keep --no-scripts --no-rollback -g 'CJ00|CJ04|CAP00'` e gerar de novo o `access.txt`. Parar: o comando que o próprio harness imprime (`docker rm -fv … ; docker network rm …`).
+
+Dados semeados (verificado no banco): 2 tenants, 3 conversas (privada com cliente e chamado, grupo com participantes), 7 mensagens, CRM simulado com empresa e chamado ligados à conversa, Hub com contrato e grants.
+
+### 15.2 R9 — conexão `idle in transaction` com `SELECT ciphertext FROM channel_credentials`
+
+**Defeito de produto confirmado (não é do CRM em si, nem do teste).** `PostgresCredentialStore.Resolve` roda na transação da requisição quando o contexto a carrega. Várias rotas HTTP resolvem a credencial **e em seguida esperam o CRM (timeout de 15 s) com a transação ainda aberta**: a sessão fica `idle in transaction` e uma conexão do pool fica presa. O R9 capturou exatamente isso (`rerun2`: pid de conexão do processo principal, 2,5 s de transação, `ClientRead`, último comando `SELECT ciphertext FROM channel_credentials WHERE id = $1`). A conexão era da API principal (a que as páginas abertas pelo navegador usam), não da réplica sob teste, e o `application_name` só foi adicionado depois dessa captura (`4732c812`, apenas no harness) — por isso aquela amostra veio sem nome. A rota exata daquela captura é HIPÓTESE; o mecanismo é leitura de código.
+
+Rotas que mantêm a transação durante a chamada externa (leitura de código; o processo é a API, exceto onde indicado):
+
+| Rota / caminho | Observação |
+|---|---|
+| `GET /crm/companies` | **CORRIGIDA** neste ciclo (`ReleaseSession` logo depois do `Resolve`; nada mais toca o banco depois) |
+| `POST /ticket/refresh`, criação de chamado externo, reconciliação, nota/follow-up, classificação do contato, diretório de grupos | **NÃO alteradas**: gravam depois da chamada externa ou precisam de reestruturação (marcar tentativa antes do CRM, nova sessão curta para gravar). Mitigação até o piloto: lista abaixo |
+| `GET /crm/context`, `/crm/tickets`, `/crm/tickets/{id}` (HTTP) | seguem na transação da requisição **por desenho do CP.08** (o Copiloto usa sessões curtas; a tela não) |
+| `TestConnection` (ERP/Meta) | sonda HTTP depois do `Resolve` |
+| Worker: `StatusPoller` (5 min, atrás de flag), entrega de saída (envio dentro da transação que trava o outbound) | decisão de desenho; Meta resolve credencial dentro dela |
+| Copiloto (`ListShort`/`DetailShort`), fetcher de mídia, segredos do webhook Meta, LISTEN do Hub e do bridge | **não** seguram transação durante chamada externa |
+
+Efeito prático: cada requisição presa ao CRM lento ocupa uma conexão (pool por processo) por até 15 s. Com CRM saudável é invisível; com CRM lento e muitas telas abertas esgota o pool. **Mitigação antes do piloto (sem código novo):** monitorar `pg_stat_activity` (`state='idle in transaction'`, agora com `application_name` `omnira-api`/`omnira-worker`) e o tamanho do pool (§14.9); decidir com o dono se vale um `idle_in_transaction_session_timeout` (≥ 60 s) para o papel `omnira_app` — **não aplicado**.
+
+Correção: commit `21b1d681`. Teste de regressão em PostgreSQL real `TestListCompaniesHoldsNoTransactionWhileTheCRMAnswers` (`internal/inbox/adapters/crm_list_companies_release_integration_test.go`): **falha sem a correção** ("1 sessions idle in transaction while the CRM is silent") e **passa com ela**; os testes `TestListCompanies*` existentes continuam verdes. A suíte completa não foi reexecutada de propósito.
+
+Sobre `application_name`: veio no commit `4732c812` (harness `scripts/e2e-journeys.sh` e `cp08-replicas.spec.ts`, nada do produto). A evidência de que ele funciona está em `rerun3` (`omnira-api` 12 conexões, `omnira-worker` 6). O compose de produção/hml **não** define `application_name`; para diagnosticar em ambiente real basta incluí-lo na URL do banco (`&application_name=omnira-api`), sem mudança de código.
+
+### 15.3 CJ27 — painel fechou em 14,9 s uma vez em três
+
+Investigação por leitura de código (nada executado, nada alterado). **Segurança: nenhuma cache de decisão de acesso** em tenancy/hub/copiloto; ask, status, confirmar/editar/cancelar proposta, leituras do CRM e de mídia, histórico, inbox/claim/assign re-checam o Hub **a cada requisição** (0 s depois do commit da revogação). A resposta em voo é barrada na gravação (`SaveExchange` → `ErrServeDenied` → 404); nada é gravado nem devolvido. O SSE do Hub encerra em ≤ ~10 s se o vínculo caiu.
+
+Lacunas residuais (não são cache, ficam documentadas): (i) a checagem é feita no **início** de cada sessão curta: uma chamada já em andamento ao CRM (≤ 25 s) ou ao provedor de IA (≤ 45 s) termina com o dado do instante anterior; a resposta ao usuário é barrada, mas o dado pode já ter ido ao provedor de IA; (ii) uma escrita no CRM autorizada no início da execução pode concluir depois da revogação (≤ ~2 min, timeout da escrita). Não foi verificado se `lock_served_tenant` bloqueia a transação de `RevokeGrant` enquanto um passo em voo segura as linhas (seria atraso do PUT, não brecha).
+
+Por que 14,9 s (HIPÓTESE ranqueada; a causa dessa execução NÃO está provada, a stack dela já não existe):
+1. só o caminho do aviso (`pg_notify`) emite `event: access`; o tick de 10 s apenas reverifica e, se "ainda vivo", fica mudo. Revogar com `mode:none` mantém o vínculo, então só o polling de 15 s fecha o painel (`events.go:408-429`).
+2. erro transitório de `SessionRecheck`/`reachOf` (timeout de 5 s sob carga) encerra o stream **sem** `access`; o cliente reconecta em 1 s e só relê as listas, não chama `onAccess` (`useHubEvents.ts`).
+3. nenhuma reverificação depois do `Subscribe`: revogação entre a admissão e a assinatura não gera aviso para aquele stream; o cliente também só abre o stream depois de carregar as flags.
+4. limite de 4 streams por pessoa (`MaxPerUser`) → 429 → backoff 1/2/4 s (páginas de testes anteriores com o mesmo usuário).
+5. conexão LISTEN morta sem erro (baixa).
+Descartados no código: fan-out (canal com buffer 1, envio não bloqueante que só funde avisos), ciclo de vida do LISTEN (sobe na inicialização, com reconexão), trigger (mesma transação; cobre grant, contrato, membership e Hub), buffering do Nginx (`proxy_buffering off`, `X-Accel-Buffering: no`).
+
+Como confirmar com o que já existe (contadores Prometheus): `omnira_hub_access_signals_total{outcome=delivered|no_listener|reconnect}`, `omnira_hub_events_streams_total{ended_access_lost|refused_limit|opened}`, `omnira_hub_events_signals_total`, mais o log `hub events: subscribe failed` / `hub access signal: listener stopped`. Rodar o CJ27 várias vezes isolado e comparar os contadores antes/depois de cada execução separa as causas 1–5.
+
+Correções mínimas **propostas, não aplicadas** (causa não provada; o polling de 15 s fica como contingência): reverificar logo após o `Subscribe` e emitir `access` se o alcance mudou; emitir `access` também quando o tick detectar mudança; tentar escrever `access` antes de encerrar por perda de acesso; chamar `onAccess` ao reconectar depois de uma queda; fechar contextos entre testes (limite de streams).
+
+### 15.4 Legal hold e remoção de mídia protegida
+
+- `MEDIA_BACKUP_PRUNE=off` é o padrão; só o valor exato `on` liga. **Não religado.** Teste novo (`scripts/test-backup-media.sh` caso 9, 70/70): o alerta de disco em 85 % usa um `df` simulado — 84 % não avisa, 85 % avisa, 97 % avisa dizendo que a poda está desligada. Capacidade medida do disco externo: 3,7 TB, 43 % usado (2,2 TB livres); `/data` 64 %; o crescimento é registrado em `storage-growth.tsv` a cada execução.
+- Outros mecanismos de exclusão inventariados (leitura de scripts e código): `backup-omnira-db.sh` poda **dumps do banco** por idade e `lib/prune-external.sh` faz o mesmo no disco externo (não tocam arquivos de mídia; o dump é metadado, não a evidência); `backup-restore-*.sh` e `setup-backup-cloud.sh` só apagam seus próprios temporários/containers; a exclusão de mídia pela aplicação (`PurgeFile`, expurgo por retenção) compartilha o lock consultivo com o gatilho `retention_legal_holds` (migration 239). Nenhum outro caminho apaga arquivo de mídia protegido.
+- **ALERTA para a implantação:** o `scripts/backup-omnira-media.sh` que está na `main` (e que roda em produção) ainda é a versão antiga, com `find … -mtime +N -delete` **sem noção de legal hold**. Hoje isso é inofensivo porque a migration 239 (que cria os holds) não está em produção. **Não implantar a migration 239 nem a tela de legal hold sem implantar junto o script novo com a poda desligada.** O crontab de produção está no host de destino e não foi lido (produção intocada).
+- Perda de evidência protegida **não é aceita formalmente**; a janela residual de milissegundos entre a checagem do servidor e a remoção segue documentada em §14.7 e é a razão da poda desligada.
+
+### 15.5 Gemini (`gemini-3.5-flash-lite`)
+
+Preços, capacidades, modalidades inline e retenção foram lidos nas páginas oficiais em 2026-12-10 (§ do `COPILOT-GEMINI-PROVIDER.md`) — **reconferir no dia da configuração**. Nenhuma chamada paga foi feita. O orçamento de US$ 10 depende da **sua autorização expressa antes da primeira chamada paga**. Configuração prevista no hml real: processamento automático desligado; análise sob demanda (ferramenta `inspect_media`, no máximo 3 mensagens por gesto) com reaproveitamento da análise já gravada em `message_media_analysis`; envio inline (sem Files API); dados sintéticos; a chave entra por arquivo 600 em `/data/cafegpt/omnira-hml/` (nunca por chat).
+
+### 15.6 Processos órfãos
+
+Inventário (PID, dono, cwd, pai, memória) por `ps` + `/proc`; todos de `suporte`. Encerrados **somente** os processos provados desta missão: 16 PIDs de 4 stacks descartáveis do harness (`api`/`worker`/`vite preview` de `tmp.6c2B8J9ykj`, `tmp.W7gjmbaIHQ`, `tmp.K8zdBYcIN0`, `tmp.bYKWduNEuo`; 0 containers restantes dessas execuções; conferido por `cmdline`). Mantidos: 4 `app-server-broker.mjs` do Codex (ociosos, ~13–22 MB cada, ligados a plugin, não à stack) e a stack simulada atual. Sem limpeza Docker indiscriminada; dois containers de teste de integração desta sessão foram removidos pelo nome.
