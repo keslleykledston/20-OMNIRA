@@ -226,6 +226,9 @@ if [ "$COPILOT" = 1 ]; then
     GEM_MODEL=gemini-fake; GEM_IN=0.10; GEM_OUT=0.40; GEM_CAP=5000000
   fi
   COPILOT_ON=(OMNIRA_COPILOT_WORKSPACE_ENABLED=true OMNIRA_COPILOT_DELEGATED_ENABLED=true OMNIRA_COPILOT_MEDIA_ENABLED=true)
+  # CP.09: the Hub's inbox projection (hub_inbox_items) is what the delegated claim/reply routes resolve a conversation through; the product's Hub deployment runs the worker's projector
+  # (scripts/hub-health-check.sh expects it), so the harness does too. Without it the Hub agent's "Assumir" from the unified list answers 404 (this was mistaken for "assign is not delegable" in CP.08).
+  COMMON+=(OMNIRA_HUB_PROJECTOR_ENABLED=true OMNIRA_HUB_PROJECTOR_INTERVAL_SECONDS=3)
   # the guard refuses a model it has no price for ("OMNIRA does not invent prices"): a synthetic price for the simulated model, platform token limit 5M/month
   psql_o -c "INSERT INTO ai_model_prices (provider, model, input_usd_per_mtok, output_usd_per_mtok) VALUES ('gemini', '$GEM_MODEL', $GEM_IN, $GEM_OUT)" -c "INSERT INTO ai_budget_limits (tenant_id, set_by, period, max_tokens) VALUES (NULL, 'operator', 'month', $GEM_CAP)" >/dev/null
 fi
