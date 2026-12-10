@@ -181,5 +181,16 @@ check "8. only the exact value 'on' enables it ('yes' does not)" "$([ -e "$EXT8/
 out=$(env MEDIA_BACKUP_PRUNE=on BACKUP_TEST_MODE=1 HELD_PATHS_FILE="$WORK/held8.txt" MEDIA_SRC="$SRC8" STATE_DIR="$ST8" EXTERNAL_MOUNT="$EXT8" EXTERNAL_MEDIA_DIR="$EXT8/Backup/omnira_media" REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF="$WORK/none.conf" MEDIA_BACKUP_RETENTION_DAYS=90 "$ROOT/scripts/backup-omnira-media.sh" 2>&1)
 check "8. with MEDIA_BACKUP_PRUNE=on the copy is pruned (the explicit opt-in works)" "$([ -e "$EXT8/Backup/omnira_media/tenantA/ancient" ] && echo yes || echo no)" "no"
 
+
+# 9. the 85 % disk alert (prune off => the backup only grows): a stubbed `df` reports the external disk at 84 %, 85 % and 97 %
+mkdir -p "$WORK/fakedf"
+mk_df() { printf '#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/x 100 %s 10 %s%% %s\\n"\n' "$1" "$1" "$2" > "$WORK/fakedf/df"; chmod +x "$WORK/fakedf/df"; }
+SRC9=$WORK/src9; EXT9=$WORK/ext9; ST9=$WORK/st9; mkdir -p "$SRC9/tenantA" "$EXT9/Backup/omnira_media" "$ST9"; printf x > "$SRC9/tenantA/f"; : > "$WORK/held9.txt"
+run9() { PATH="$WORK/fakedf:$PATH" env BACKUP_TEST_MODE=1 HELD_PATHS_FILE="$WORK/held9.txt" MEDIA_SRC="$SRC9" STATE_DIR="$ST9" EXTERNAL_MOUNT="$EXT9" EXTERNAL_MEDIA_DIR="$EXT9/Backup/omnira_media" REQUIRE_MOUNTPOINT=0 BACKUP_CLOUD_CONF="$WORK/none.conf" "$ROOT/scripts/backup-omnira-media.sh" 2>&1; }
+mk_df 84 "$EXT9"; out=$(run9)
+if printf '%s' "$out" | grep -qF "external disk is"; then echo "FAIL: 9. 84% must not warn"; fail=$((fail + 1)); else echo "PASS: 9. 84% does not warn"; pass=$((pass + 1)); fi
+mk_df 85 "$EXT9"; out=$(run9); contains "9. 85% warns" "$out" "the external disk is 85% full"
+mk_df 97 "$EXT9"; out=$(run9); contains "9. 97% warns and says the prune is off" "$out" "97% full and the prune is off"
+
 echo "passed: $pass  failed: $fail"
 [ "$fail" = 0 ]
