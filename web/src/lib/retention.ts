@@ -7,6 +7,8 @@ import { authHeaders, getTenantId, handleUnauthorized, isUnauthorized } from './
 export interface RetentionPolicy {
   messages_days: number
   media_days: number
+  // true only when an administrator saved a media period on purpose; otherwise media_days is just the displayed default and the media sweep keeps its default window.
+  media_days_explicit?: boolean
   copilot_private_days: number
   summaries_days: number
   media_analysis_days: number
@@ -23,12 +25,24 @@ export interface RetentionCategory {
   note: string
 }
 
+// What the existing, automatic media file sweeps really apply to THIS organization (one rule on the server; the simulation uses the same).
+export interface RetentionMediaSweep {
+  source: 'legacy_60d' | 'policy' // the server's default window, or the organization's own saved period
+  effective_days: number
+  why: 'server_switch_off' | 'no_explicit_media_days' | 'explicit_policy'
+  legacy_days: number
+  from_policy_enabled: boolean // this server lets the sweeps read the organization's policy
+  policy_explicit: boolean
+  policy_media_days: number
+}
+
 export interface RetentionView {
   policy: RetentionPolicy
   configured: boolean
   defaults: RetentionPolicy
   categories: RetentionCategory[]
   server_erasure_enabled: boolean
+  media_sweep?: RetentionMediaSweep // absent on an older server
   notice: string
 }
 
