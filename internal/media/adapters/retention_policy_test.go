@@ -19,9 +19,16 @@ func (e *menv) ageMedia(msg uuid.UUID, days int) {
 	e.exec(`UPDATE message_media SET status='clean', created_at = now() - make_interval(days => $2) WHERE message_id=$1`, msg, days)
 }
 
+// setPolicy saves an EXPLICIT media period (what an administrator's PUT media_days does, migration 242).
 func (e *menv) setPolicy(tenant uuid.UUID, mediaDays int) {
-	e.exec(`INSERT INTO tenant_retention_policies(tenant_id, media_days) VALUES($1,$2)
-	        ON CONFLICT (tenant_id) DO UPDATE SET media_days = EXCLUDED.media_days`, tenant, mediaDays)
+	e.exec(`INSERT INTO tenant_retention_policies(tenant_id, media_days, media_days_explicit) VALUES($1,$2,true)
+	        ON CONFLICT (tenant_id) DO UPDATE SET media_days = EXCLUDED.media_days, media_days_explicit = true`, tenant, mediaDays)
+}
+
+// setInheritedPolicy stores a row that the administrator created by saving something ELSE (the product default media_days = 180 is only displayed).
+func (e *menv) setInheritedPolicy(tenant uuid.UUID) {
+	e.exec(`INSERT INTO tenant_retention_policies(tenant_id, enforcement_enabled) VALUES($1,true)
+	        ON CONFLICT (tenant_id) DO UPDATE SET enforcement_enabled = true, media_days_explicit = false`, tenant)
 }
 
 func (e *menv) hold(tenant uuid.UUID, conversation *uuid.UUID) uuid.UUID {
@@ -71,24 +78,59 @@ func TestInboundMediaSweepFollowsThePerTenantPolicyWhenTheSwitchIsOn(t *testing.
 	a100 := e.message(a, convA, "inbound", "http://localhost:3000/api/files/s/a100")
 	a200 := e.message(a, convA, "inbound", "http://localhost:3000/api/files/s/a200")
 	b100 := e.message(b, convB, "inbound", "http://localhost:3000/api/files/s/b100")
+	a45 := e.message(a, convA, "inbound", "http://localhost:3000/api/files/s/a45")
+	e.ageMedia(a45, 45)
 	e.ageMedia(a100, 100)
 	e.ageMedia(a200, 200)
 	e.ageMedia(b100, 100)
-	e.setPolicy(b, 30) // tenant B keeps media for 30 days only; tenant A has no saved policy -> product default 180
+	e.setPolicy(b, 30) // tenant B explicitly keeps media for 30 days only; tenant A has no saved policy -> legacy 60 days, NOT the displayed default 180
 
 	repo := NewPostgresRepository(e.app).WithRetentionPolicy(true)
 	gotA := e.expired(repo, a)
-	if gotA[a100] || !gotA[a200] {
-		t.Fatalf("tenant A (default 180d): expired=%v, want only the 200-day file", gotA)
+	if !gotA[a100] || !gotA[a200] {
+		t.Fatalf("tenant A (no explicit period -> legacy 60d): expired=%v, want both the 100- and 200-day files", gotA)
 	}
 	gotB := e.expired(repo, b)
 	if !gotB[b100] {
 		t.Fatalf("tenant B (30d): the 100-day file must be eligible, got %v", gotB)
 	}
-	// B's short policy must not leak into A: A's 100-day file is still kept.
-	if gotA[a100] {
+	// B's 30-day policy must not leak into A: A's 45-day file (past B's 30, inside A's legacy 60) is kept.
+	if gotA[a45] {
 		t.Fatal("tenant B's policy leaked into tenant A")
 	}
+}
+
+// Owner decision (a)/(d): with the key ON, an organization WITHOUT an explicit media period keeps the legacy 60 days — a row that exists because something
+// else was saved (the enforcement switch; the product default 180 stored with it) must not stretch the window to 180. Fails on migration 240's COALESCE(media_days, 180).
+func TestInboundMediaSweepIgnoresAPolicyRowWithoutAnExplicitMediaPeriod(t *testing.T) {
+	e := newMEnv(t)
+	tenant, conv := e.tenant()
+	m45 := e.message(tenant, conv, "inbound", "http://localhost:3000/api/files/s/m45")
+	m100 := e.message(tenant, conv, "inbound", "http://localhost:3000/api/files/s/m100")
+	m200 := e.message(tenant, conv, "inbound", "http://localhost:3000/api/files/s/m200")
+	e.ageMedia(m45, 45)
+	e.ageMedia(m100, 100)
+	e.ageMedia(m200, 200)
+	repo := NewPostgresRepository(e.app).WithRetentionPolicy(true)
+
+	check := func(label string, want100 bool) {
+		t.Helper()
+		got := e.expired(repo, tenant)
+		if got[m45] || got[m100] != want100 || !got[m200] {
+			t.Fatalf("%s: expired=%v (45d kept; 100d eligible=%v; 200d eligible)", label, got, want100)
+		}
+	}
+	e.setInheritedPolicy(tenant) // media_days stored = 180 (the default), explicit = false
+	if n := e.count(`SELECT media_days FROM tenant_retention_policies WHERE tenant_id=$1`, tenant); n != 180 {
+		t.Fatalf("test premise: the stored media_days is the default 180, got %d", n)
+	}
+	check("row with the implicit default", true)
+
+	e.setPolicy(tenant, 180) // the SAME 180, now chosen on purpose (the K3G reference)
+	check("explicit 180", false)
+
+	e.exec(`UPDATE tenant_retention_policies SET media_days_explicit = false WHERE tenant_id=$1`, tenant) // back to inheriting
+	check("explicit flag cleared", true)
 }
 
 func TestLegalHoldProtectsInboundMediaInBothModesAndReleaseLiftsIt(t *testing.T) {

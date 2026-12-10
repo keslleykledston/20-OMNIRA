@@ -6,6 +6,7 @@ import {
   RETENTION_CONFIRM_WORD,
   retentionAPI,
   type RetentionCount,
+  type RetentionMediaSweep,
   type RetentionPolicy,
   type RetentionReport,
   type RetentionRun,
@@ -75,6 +76,39 @@ function ReportTable({ report }: { report: RetentionReport }) {
         </tbody>
       </table>
     </div>
+  )
+}
+
+// The window the automatic media file sweep REALLY applies to this organization, and why (never promises a period the sweep does not follow).
+function MediaSweepBlock({ sweep, saving, onToggle }: { sweep: RetentionMediaSweep; saving: boolean; onToggle: (explicit: boolean) => void }) {
+  const own = sweep.source === 'policy'
+  const why: Record<RetentionMediaSweep['why'], string> = {
+    server_switch_off: `Este servidor ainda não aplica o prazo da política às mídias: vale o padrão de ${sweep.legacy_days} dias, mesmo que haja um prazo salvo.`,
+    no_explicit_media_days: `Esta organização não definiu um prazo próprio de mídia: vale o padrão de ${sweep.legacy_days} dias.`,
+    explicit_policy: 'A varredura segue o prazo definido por esta organização.',
+  }
+  return (
+    <section aria-label="Prazo efetivo das mídias" data-testid="retention-media-sweep" className="rounded-md border border-border-subtle p-3 text-sm">
+      <h3 className="mb-1 text-sm font-semibold text-text-primary">Arquivos de mídia: prazo efetivo</h3>
+      <p className="text-text-primary">
+        <strong>{sweep.effective_days} dias</strong>{' '}
+        <span className="text-xs text-text-tertiary">({own ? 'prazo definido pela organização' : `padrão de ${sweep.legacy_days} dias`})</span>
+      </p>
+      <p className="mt-1 text-xs text-text-secondary">{why[sweep.why]}</p>
+      <p className="mt-1 text-xs text-text-secondary">
+        A varredura segue a política da organização neste servidor: <strong>{sweep.from_policy_enabled ? 'sim' : 'não'}</strong>.
+      </p>
+      <label className="mt-2 flex items-start gap-2 text-sm text-text-primary">
+        <input type="checkbox" className="mt-1" checked={sweep.policy_explicit} disabled={saving} onChange={(e) => onToggle(e.target.checked)} />
+        <span>
+          Usar prazo próprio de mídia nesta organização ({sweep.policy_media_days} dias)
+          <span className="block text-xs text-text-tertiary">Desmarcado, a organização herda o padrão. Salvar um valor em “Mídias originais” também marca esta opção.</span>
+        </span>
+      </label>
+      <p className="mt-2 text-xs text-status-warning">
+        Retenção legal sempre prevalece: arquivos cobertos por ela nunca são apagados pela varredura, qualquer que seja o prazo. O texto extraído (transcrições e análises) permanece.
+      </p>
+    </section>
   )
 }
 
@@ -177,6 +211,9 @@ export default function RetentionCard() {
           <p role="alert" className="text-sm text-status-danger">Não foi possível carregar a política. Recarregue a página.</p>
         ) : (
           <div className="flex flex-col gap-6">
+            {view.data?.media_sweep && (
+              <MediaSweepBlock sweep={view.data.media_sweep} saving={save.isPending} onToggle={(explicit) => save.mutate({ media_days_explicit: explicit })} />
+            )}
             <form
               className="flex flex-col gap-4"
               onSubmit={(e) => {
@@ -196,7 +233,7 @@ export default function RetentionCard() {
                     max={f.max}
                     value={value(f.key)}
                     onChange={(e) => { setDraft((d) => ({ ...d, [f.key]: e.target.value })); setMessage(null) }}
-                    helperText={f.key === 'ai_cache_hours' ? 'Reservado: ainda não há cache de IA armazenado.' : f.key === 'audit_days' ? 'Relatado; a auditoria não é apagada por este recurso.' : undefined}
+                    helperText={f.key === 'media_days' ? 'Ao salvar um valor aqui, ele passa a ser o prazo próprio da organização para os arquivos.' : f.key === 'ai_cache_hours' ? 'Reservado: ainda não há cache de IA armazenado.' : f.key === 'audit_days' ? 'Relatado; a auditoria não é apagada por este recurso.' : undefined}
                   />
                 ))}
               </div>

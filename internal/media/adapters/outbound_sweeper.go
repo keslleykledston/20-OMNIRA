@@ -3,6 +3,7 @@ package adapters
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"time"
 
@@ -80,15 +81,28 @@ func (s *OutboundSweeper) Once(ctx context.Context) (deleted, purged int, err er
 	if err != nil {
 		return 0, 0, err
 	}
+	// A file that cannot be removed never stops the others; the first failure is returned at the end. (An unsent file whose row is already deleted becomes an
+	// orphan that the orphan pass collects; a sent file is left unmarked and retried at the next sweep.)
+	var firstErr error
+	failed := 0
+	fail := func(err error) {
+		failed++
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
 	for _, r := range unsent {
 		if err := s.files.Remove(r.tenantID, r.id); err != nil {
-			return deleted, purged, err
+			fail(err)
+			continue
 		}
 		deleted++
 	}
 	// Sent files: candidates are listed first, then EACH is erased under the per-tenant retention lock (the one a legal hold takes when it is created)
 	// after re-checking the same eligibility, so a hold created after the list was read still protects the file. The file is removed inside the same
-	// transaction that marks the row; if the removal fails nothing is marked and the next sweep retries.
+	// transaction that marks the row. Order: lock -> re-check -> REMOVE THE FILE -> mark -> commit. Removal first is idempotent: if the mark or the commit
+	// fails, the row stays unmarked and the next sweep removes the already-absent file again (Remove tolerates "not found") and marks it; if the removal
+	// fails nothing is marked and the next sweep retries.
 	const sentEligible = `
 		  om.message_id IS NOT NULL AND om.file_purged_at IS NULL AND m.status <> 'queued'
 		  AND om.created_at < retention_media_cutoff(om.tenant_id, now() - make_interval(secs => $1::float8), $2)
@@ -140,11 +154,18 @@ func (s *OutboundSweeper) Once(ctx context.Context) (deleted, purged int, err er
 			return nil
 		})
 		if err != nil {
-			return deleted, purged, err
+			if ctx.Err() != nil {
+				return deleted, purged, err
+			}
+			fail(err)
+			continue
 		}
 		if done {
 			purged++
 		}
+	}
+	if failed > 0 {
+		return deleted, purged, fmt.Errorf("outbound media: %d file(s) could not be swept (retried next sweep); first: %w", failed, firstErr)
 	}
 	return deleted, purged, nil
 }
@@ -167,7 +188,7 @@ func (s *OutboundSweeper) Run(ctx context.Context, interval time.Duration) {
 	defer t.Stop()
 	for {
 		if d, p, err := s.Once(ctx); err != nil {
-			log.Printf("outbound media: sweep failed: %v", err)
+			log.Printf("outbound media: sweep incomplete (unsent=%d purged=%d): %v", d, p, err)
 		} else if d+p > 0 {
 			log.Printf("outbound media: swept unsent=%d purged=%d", d, p)
 		}

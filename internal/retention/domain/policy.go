@@ -10,8 +10,11 @@ import (
 
 // Policy is the retention of each kind of data. Days are counted from the record's own date (messages: when received; assistant sessions: last activity).
 type Policy struct {
-	MessagesDays       int  `json:"messages_days"`        // original operational history (conversation messages)
-	MediaDays          int  `json:"media_days"`           // original media files
+	MessagesDays int `json:"messages_days"` // original operational history (conversation messages)
+	MediaDays    int `json:"media_days"`    // original media files
+	// MediaDaysExplicit: an administrator SAVED media_days on purpose. Only then does the media sweep follow it (when the server key is on); otherwise the stored value
+	// is just the displayed product default and the sweep keeps the legacy window (owner decision: existing installations keep 60 days; 180 only by explicit setting).
+	MediaDaysExplicit  bool `json:"media_days_explicit"`
 	CopilotPrivateDays int  `json:"copilot_private_days"` // the agent's private conversations with the Copilot
 	SummariesDays      int  `json:"summaries_days"`       // operational summaries
 	MediaAnalysisDays  int  `json:"media_analysis_days"`  // transcripts and analyses of media (derived by AI)
@@ -79,7 +82,7 @@ type Category struct {
 func Categories() []Category {
 	return []Category{
 		{"messages", "operational_history", "Mensagens originais", ModeReportOnly, "Histórico operacional do atendimento. Só relatório: apagar histórico depende de aprovação jurídica."},
-		MediaFilesCategory(false, LegacyMediaDays, Defaults().MediaDays),
+		MediaFilesCategory(false, LegacyMediaDays, Defaults()),
 		{"copilot_private", "private_assistant_memory", "Conversas privadas com o Copilot", ModeErasable, "Memória privada do agente (derivada). Pode ser apagada com os dois interruptores ligados; some também quando o acesso do autor é revogado."},
 		{"summaries", "ai_derived", "Resumos operacionais", ModeReportOnly, "Derivados de IA do histórico; só relatório."},
 		{"media_analysis", "ai_derived", "Transcrições e análises de mídia", ModeReportOnly, "Derivados de IA; só relatório."},
@@ -89,15 +92,48 @@ func Categories() []Category {
 	}
 }
 
+// Where the media sweep's window comes from (MediaSweep.Source).
+const (
+	MediaSourceLegacy = "legacy_60d" // the fixed server window that existed before the policy
+	MediaSourcePolicy = "policy"     // the organization's explicitly saved media_days
+)
+
+// Why the media sweep uses that source (MediaSweep.Why).
+const (
+	MediaWhyServerSwitchOff = "server_switch_off"      // OMNIRA_RETENTION_MEDIA_FROM_POLICY is off: nobody follows the policy
+	MediaWhyNotExplicit     = "no_explicit_media_days" // the key is on, but this organization never set a media period
+	MediaWhyExplicit        = "explicit_policy"
+)
+
+// EffectiveMedia is THE rule for the window the media file sweeps apply to one organization: the policy's media_days only when the server key is on AND the
+// organization saved a media period explicitly; otherwise the legacy window. The report/simulation and the screen use this; the SQL function
+// retention_media_cutoff (migration 242) implements the same rule for the sweeps, and a Postgres test keeps the two equal.
+func EffectiveMedia(fromPolicy bool, p Policy, legacyDays int) (days int, source, why string) {
+	switch {
+	case !fromPolicy:
+		return legacyDays, MediaSourceLegacy, MediaWhyServerSwitchOff
+	case !p.MediaDaysExplicit:
+		return legacyDays, MediaSourceLegacy, MediaWhyNotExplicit
+	default:
+		return p.MediaDays, MediaSourcePolicy, MediaWhyExplicit
+	}
+}
+
 // LegacyMediaDays is the fixed window the media file sweeps used before they could read this policy.
 const LegacyMediaDays = 60
 
 // MediaFilesCategory describes the media files honestly: a sweep that erases them automatically already exists, so this is neither "report only" nor an
-// administrator's erasure. fromPolicy says whether that sweep takes its window from this policy (OMNIRA_RETENTION_MEDIA_FROM_POLICY) or still uses the fixed one.
-func MediaFilesCategory(fromPolicy bool, legacyDays, policyDays int) Category {
-	note := fmt.Sprintf("Uma varredura automática de arquivos de mídia já existe e apaga os arquivos (o texto extraído permanece). Hoje ela usa a janela fixa de %d dias do servidor e AINDA NÃO segue este prazo: o valor de \"Mídias originais\" só alimenta o relatório até o servidor ligar OMNIRA_RETENTION_MEDIA_FROM_POLICY. Retenção legal protege os arquivos nos dois casos.", legacyDays)
-	if fromPolicy {
-		note = fmt.Sprintf("A varredura automática de arquivos de mídia segue este prazo (%d dias neste tenant); o texto extraído permanece. Retenção legal protege os arquivos.", policyDays)
+// administrator's erasure. The note says which window that sweep really uses for THIS organization (see EffectiveMedia).
+func MediaFilesCategory(fromPolicy bool, legacyDays int, p Policy) Category {
+	days, source, why := EffectiveMedia(fromPolicy, p, legacyDays)
+	var note string
+	switch {
+	case source == MediaSourcePolicy:
+		note = fmt.Sprintf("A varredura automática de arquivos de mídia segue o prazo definido por esta organização (%d dias); o texto extraído permanece. Retenção legal protege os arquivos.", days)
+	case why == MediaWhyNotExplicit:
+		note = fmt.Sprintf("A varredura automática de arquivos de mídia usa o prazo padrão de %d dias: esta organização ainda não definiu um prazo próprio de mídia. O texto extraído permanece. Retenção legal protege os arquivos.", days)
+	default:
+		note = fmt.Sprintf("Uma varredura automática de arquivos de mídia já existe e apaga os arquivos (o texto extraído permanece). Hoje ela usa a janela fixa de %d dias do servidor e AINDA NÃO segue o prazo da política (o servidor não ligou OMNIRA_RETENTION_MEDIA_FROM_POLICY). Retenção legal protege os arquivos nos dois casos.", days)
 	}
 	return Category{"media_files", "media", "Mídias originais", ModeAutomaticSweep, note}
 }

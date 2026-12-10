@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import axios from 'axios'
 import SettingsPage from '../pages/SettingsPage'
 import { renderAt, setSession } from './testUtils'
-import type { RetentionPolicy, RetentionView } from '../lib/retention'
+import type { RetentionMediaSweep, RetentionPolicy, RetentionView } from '../lib/retention'
 
 vi.mock('axios')
 
@@ -14,6 +14,10 @@ const DEFAULTS: RetentionPolicy = {
 
 function view(over: Partial<RetentionView> = {}, policy: Partial<RetentionPolicy> = {}): RetentionView {
   return { policy: { ...DEFAULTS, ...policy }, configured: false, defaults: DEFAULTS, categories: [], server_erasure_enabled: false, notice: 'Valores iniciais de produto.', ...over }
+}
+
+const SWEEP_DEFAULT: RetentionMediaSweep = {
+  source: 'legacy_60d', effective_days: 60, why: 'no_explicit_media_days', legacy_days: 60, from_policy_enabled: true, policy_explicit: false, policy_media_days: 180,
 }
 
 const REPORT = {
@@ -94,6 +98,58 @@ describe('RetentionCard', () => {
     await userEvent.click(save)
     await waitFor(() => expect(s.puts).toEqual([{ copilot_private_days: 60 }]))
     await screen.findByText('Política salva.')
+  })
+
+  it('shows the effective media window, its origin, whether the sweep follows the policy and the legal-hold warning', async () => {
+    server({ permissions: ADMIN, view: view({ media_sweep: SWEEP_DEFAULT }) })
+    renderAt(<SettingsPage />)
+    const block = await screen.findByTestId('retention-media-sweep')
+    expect(block).toHaveTextContent('60 dias')
+    expect(block).toHaveTextContent('padrão de 60 dias')
+    expect(block).toHaveTextContent('não definiu um prazo próprio de mídia')
+    expect(block).toHaveTextContent('A varredura segue a política da organização neste servidor: sim')
+    expect(block).toHaveTextContent('Retenção legal sempre prevalece')
+    expect((screen.getByLabelText(/Usar prazo próprio de mídia/) as HTMLInputElement).checked).toBe(false)
+  })
+
+  it('shows the organization\'s own period when it was set explicitly, and says so when the server does not apply it', async () => {
+    server({ permissions: ADMIN, view: view({ media_sweep: { ...SWEEP_DEFAULT, source: 'policy', effective_days: 180, why: 'explicit_policy', policy_explicit: true } }, { media_days_explicit: true }) })
+    const first = renderAt(<SettingsPage />)
+    const block = await screen.findByTestId('retention-media-sweep')
+    expect(block).toHaveTextContent('180 dias')
+    expect(block).toHaveTextContent('prazo definido pela organização')
+    expect(block).toHaveTextContent('A varredura segue o prazo definido por esta organização.')
+    expect((screen.getByLabelText(/Usar prazo próprio de mídia/) as HTMLInputElement).checked).toBe(true)
+    first.unmount()
+
+    vi.resetAllMocks()
+    setSession()
+    server({ permissions: ADMIN, view: view({ media_sweep: { ...SWEEP_DEFAULT, why: 'server_switch_off', from_policy_enabled: false, policy_explicit: true } }) })
+    renderAt(<SettingsPage />)
+    const off = await screen.findByTestId('retention-media-sweep')
+    expect(off).toHaveTextContent('60 dias')
+    expect(off).toHaveTextContent('Este servidor ainda não aplica o prazo da política às mídias')
+    expect(off).toHaveTextContent('A varredura segue a política da organização neste servidor: não')
+  })
+
+  it('does not draw the block on a server that does not report media_sweep', async () => {
+    server({ permissions: ADMIN })
+    renderAt(<SettingsPage />)
+    await screen.findByText('Retenção de dados')
+    expect(screen.queryByTestId('retention-media-sweep')).not.toBeInTheDocument()
+  })
+
+  it('toggling "prazo próprio" sends only that flag; saving a media value sends only the number', async () => {
+    const s = server({ permissions: ADMIN, view: view({ media_sweep: SWEEP_DEFAULT }) })
+    renderAt(<SettingsPage />)
+    await userEvent.click(await screen.findByLabelText(/Usar prazo próprio de mídia/))
+    await waitFor(() => expect(s.puts).toEqual([{ media_days_explicit: true }]))
+    const field = (await screen.findByLabelText(/Mídias originais \(dias\)/)) as HTMLInputElement
+    await userEvent.clear(field)
+    await userEvent.type(field, '120')
+    const save = screen.getAllByRole('button', { name: 'Salvar' }).find((b) => b.closest('form')?.contains(field)) as HTMLButtonElement
+    await userEvent.click(save)
+    await waitFor(() => expect(s.puts).toEqual([{ media_days_explicit: true }, { media_days: 120 }]))
   })
 
   it('simulates and reports eligible, past-retention and protected counts without erasing anything', async () => {

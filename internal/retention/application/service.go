@@ -90,14 +90,25 @@ type View struct {
 	Defaults      domain.Policy     `json:"defaults"`
 	Categories    []domain.Category `json:"categories"`
 	ServerErasure bool              `json:"server_erasure_enabled"`
-	// MediaSweep: what the existing, automatic media file sweeps really do today (source "policy" = the tenant's media_days; "legacy" = the fixed server window).
+	// MediaSweep: what the existing, automatic media file sweeps really do for THIS organization today.
 	MediaSweep MediaSweep `json:"media_sweep"`
 	Notice     string     `json:"notice"`
 }
 
+// MediaSweep is the effective media window and where it comes from (domain.EffectiveMedia, the single rule shared with the simulation).
 type MediaSweep struct {
-	Source        string `json:"source"`
-	EffectiveDays int    `json:"effective_days"`
+	Source        string `json:"source"`              // legacy_60d | policy
+	EffectiveDays int    `json:"effective_days"`      // the window the sweeps apply to this organization
+	Why           string `json:"why"`                 // server_switch_off | no_explicit_media_days | explicit_policy
+	LegacyDays    int    `json:"legacy_days"`         // the fixed window used when the policy does not apply
+	FromPolicyKey bool   `json:"from_policy_enabled"` // OMNIRA_RETENTION_MEDIA_FROM_POLICY: this server lets the sweeps read the policy
+	Explicit      bool   `json:"policy_explicit"`     // the organization saved media_days on purpose
+	PolicyDays    int    `json:"policy_media_days"`   // the saved (or displayed default) media_days; applies only when source = policy
+}
+
+func (s *Service) mediaSweep(p domain.Policy) MediaSweep {
+	days, source, why := domain.EffectiveMedia(s.mediaFromPolicy, p, s.legacyMediaDays)
+	return MediaSweep{Source: source, EffectiveDays: days, Why: why, LegacyDays: s.legacyMediaDays, FromPolicyKey: s.mediaFromPolicy, Explicit: p.MediaDaysExplicit, PolicyDays: p.MediaDays}
 }
 
 const Notice = "Valores iniciais de produto, sujeitos à aprovação da política de privacidade e dos contratos aplicáveis. Esta configuração não declara conformidade com a LGPD."
@@ -108,22 +119,21 @@ func (s *Service) Get(ctx context.Context, tenant uuid.UUID) (View, error) {
 		return View{}, err
 	}
 	cats := domain.Categories()
-	sweep := MediaSweep{Source: "legacy", EffectiveDays: s.legacyMediaDays}
-	if s.mediaFromPolicy {
-		sweep = MediaSweep{Source: "policy", EffectiveDays: p.MediaDays}
-	}
 	for i := range cats {
 		if cats[i].Key == "media_files" {
-			cats[i] = domain.MediaFilesCategory(s.mediaFromPolicy, s.legacyMediaDays, p.MediaDays)
+			cats[i] = domain.MediaFilesCategory(s.mediaFromPolicy, s.legacyMediaDays, p)
 		}
 	}
-	return View{Policy: p, Configured: configured, Defaults: domain.Defaults(), Categories: cats, ServerErasure: s.executeEnabled, MediaSweep: sweep, Notice: Notice}, nil
+	return View{Policy: p, Configured: configured, Defaults: domain.Defaults(), Categories: cats, ServerErasure: s.executeEnabled, MediaSweep: s.mediaSweep(p), Notice: Notice}, nil
 }
 
 // PolicyPatch: only the fields present change.
 type PolicyPatch struct {
-	MessagesDays       *int  `json:"messages_days"`
-	MediaDays          *int  `json:"media_days"`
+	MessagesDays *int `json:"messages_days"`
+	MediaDays    *int `json:"media_days"`
+	// MediaDaysExplicit: true makes the saved media_days the organization's own period (the sweep may follow it); false returns to the inherited default
+	// (legacy window). Sending media_days alone also makes it explicit. Sending media_days with explicit=false is contradictory (422).
+	MediaDaysExplicit  *bool `json:"media_days_explicit"`
 	CopilotPrivateDays *int  `json:"copilot_private_days"`
 	SummariesDays      *int  `json:"summaries_days"`
 	MediaAnalysisDays  *int  `json:"media_analysis_days"`
@@ -145,6 +155,14 @@ func (s *Service) Update(ctx context.Context, tenant, actor uuid.UUID, patch Pol
 	}
 	set(&after.MessagesDays, patch.MessagesDays)
 	set(&after.MediaDays, patch.MediaDays)
+	switch {
+	case patch.MediaDaysExplicit != nil && !*patch.MediaDaysExplicit && patch.MediaDays != nil:
+		return View{}, errors.Join(ErrInvalid, errors.New("media_days with media_days_explicit=false is contradictory"))
+	case patch.MediaDaysExplicit != nil:
+		after.MediaDaysExplicit = *patch.MediaDaysExplicit
+	case patch.MediaDays != nil:
+		after.MediaDaysExplicit = true
+	}
 	set(&after.CopilotPrivateDays, patch.CopilotPrivateDays)
 	set(&after.SummariesDays, patch.SummariesDays)
 	set(&after.MediaAnalysisDays, patch.MediaAnalysisDays)
@@ -169,16 +187,40 @@ func (s *Service) Simulate(ctx context.Context, tenant, actor uuid.UUID) (Run, e
 	if err != nil {
 		return Run{}, err
 	}
-	rep, err := s.store.Report(ctx, tenant, p.Cutoffs(s.now()))
+	now := s.now()
+	cuts := p.Cutoffs(now)
+	// The media line counts what the SWEEP would erase, so it uses the window the sweep really applies (one rule, domain.EffectiveMedia), not the displayed policy value.
+	sweep := s.mediaSweep(p)
+	cuts.Media = now.Add(-time.Duration(sweep.EffectiveDays) * 24 * time.Hour)
+	rep, err := s.store.Report(ctx, tenant, cuts)
 	if err != nil {
 		return Run{}, err
 	}
+	rep = withMediaSweep(rep, sweep)
 	run, err := s.store.SaveRun(ctx, tenant, actor, "simulation", "completed", p, rep)
 	if err != nil {
 		return Run{}, err
 	}
 	s.audit.Event(ctx, tenant, actor, "retention.simulated", map[string]any{"run_id": run.ID})
 	return run, nil
+}
+
+// withMediaSweep records, inside the stored report, which media window the simulation used.
+func withMediaSweep(rep json.RawMessage, sweep MediaSweep) json.RawMessage {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(rep, &m) != nil || m == nil {
+		return rep
+	}
+	b, err := json.Marshal(sweep)
+	if err != nil {
+		return rep
+	}
+	m["media_sweep"] = b
+	out, err := json.Marshal(m)
+	if err != nil {
+		return rep
+	}
+	return out
 }
 
 const (

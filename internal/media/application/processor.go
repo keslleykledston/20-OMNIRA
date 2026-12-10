@@ -85,8 +85,9 @@ func (p *Processor) Run(ctx context.Context, every time.Duration) {
 				log.Printf("media: processed %d item(s)", n)
 			}
 		case <-sweep.C:
-			if n, err := p.PurgeExpired(ctx); err != nil {
-				log.Printf("media: retention sweep failed: %v", err)
+			n, err := p.PurgeExpired(ctx)
+			if err != nil {
+				log.Printf("media: retention sweep incomplete (removed %d): %v", n, err)
 			} else if n > 0 {
 				log.Printf("media: retention removed %d file(s)", n)
 			}
@@ -281,13 +282,20 @@ func (p *Processor) retry(ctx context.Context, w ports.Work, max int, reason str
 }
 
 // PurgeExpired removes files older than the retention window. The derived text stays with the message.
+//
+// Order per file (see PurgeFile): lock -> re-check -> REMOVE THE FILE -> mark the row -> commit. Removal first is idempotent: if the mark or the commit fails
+// the row stays unmarked and the next sweep removes the already-absent file again (Remove treats "not found" as success) and marks it. A file that cannot be
+// removed is left unmarked and retried at the next sweep; it never stops the others (each file is its own transaction), and the failure is returned
+// together with the count of what was purged. Residual: a sweep lists 200 candidates oldest first, so 200 permanently stuck files would still fill the
+// window; the returned error (logged every sweep) is the signal to fix the cause.
 func (p *Processor) PurgeExpired(ctx context.Context) (int, error) {
 	cutoff := p.now().Add(-p.cfg.Retention)
 	items, err := p.repo.ExpiredFiles(ctx, cutoff, 200)
 	if err != nil {
 		return 0, err
 	}
-	n := 0
+	n, failed := 0, 0
+	var first error
 	for _, w := range items {
 		w := w
 		// the candidate list can be stale by now (a legal hold may have been created since): the repository re-checks under the retention lock
@@ -298,11 +306,21 @@ func (p *Processor) PurgeExpired(ctx context.Context) (int, error) {
 			return nil
 		})
 		if err != nil {
-			return n, err
+			if ctx.Err() != nil {
+				return n, err
+			}
+			failed++
+			if first == nil {
+				first = err
+			}
+			continue
 		}
 		if purged {
 			n++
 		}
+	}
+	if failed > 0 {
+		return n, fmt.Errorf("media retention: %d of %d expired file(s) could not be purged (retried next sweep); first: %w", failed, len(items), first)
 	}
 	return n, nil
 }
