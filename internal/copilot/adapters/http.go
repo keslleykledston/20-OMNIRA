@@ -330,6 +330,9 @@ func (h *Handler) Ask(w http.ResponseWriter, r *http.Request) {
 			writeCode(w, http.StatusConflict, "context_changed")
 		case errors.Is(err, context.Canceled):
 			// the agent gave up: nothing to answer
+		case errors.Is(err, tenancyadapters.ErrServeDenied):
+			// the grant was revoked while the answer was being prepared (the re-authorization at the next step of the same call): the same refusal a stranger gets, not a server error
+			http.Error(w, "not found", http.StatusNotFound)
 		default:
 			log.Printf("copilot: ask: %v", err)
 			http.Error(w, "internal server error", http.StatusInternalServerError)
