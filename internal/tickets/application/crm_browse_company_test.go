@@ -61,3 +61,16 @@ func TestBrowseAcceptsTheCompanyByExternalIDOrByAccountAndRefusesStrangers(t *te
 		t.Fatalf("an empty company stays empty (chosen at the call), got %q %v", got, err)
 	}
 }
+
+// Codex CP.07 round 2: an external company id that equals ANOTHER candidate's account id must not be resolved by list order; the ambiguous value is refused.
+func TestBrowseRefusesAValueThatNamesTwoDifferentCompaniesUnderTheTwoSpellings(t *testing.T) {
+	otherAccount := uuid.NewString()
+	svc := NewCRMBrowseService(allowAll{}, heldConversation{}, candidatesStore{cands: []ports.CompanyCandidate{
+		{ExternalID: otherAccount, AccountID: uuid.NewString(), Source: "contact"}, // an external id that looks like an account id
+		{ExternalID: "7001", AccountID: otherAccount, Primary: true, Source: "contact"},
+	}}, fixedRuntime{})
+	tenant, conv := uuid.New(), uuid.New()
+	if _, err := svc.ResolveCompany(withTenantContext(tenant, uuid.New()), tenant, conv, otherAccount); !errors.Is(err, ErrCompanyNotAllowed) {
+		t.Fatalf("an ambiguous company must be refused, got %v", err)
+	}
+}

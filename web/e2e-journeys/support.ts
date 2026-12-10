@@ -3,6 +3,10 @@ import { expect, type APIResponse, type Browser, type Page } from '@playwright/t
 
 // Helpers of the journeys (scripts/e2e-journeys.sh exports E2E_*). Sign-in is ALWAYS the real one (Keycloak form -> OIDC code flow -> the
 // API's own session cookie); API calls go through the browser's request context, i.e. the same cookie and the web app's /api proxy.
+import { assertDisposableTarget } from './guard';
+
+assertDisposableTarget(process.env);
+
 export const env = {
   base: process.env.E2E_BASE_URL ?? '',
   kc: process.env.E2E_KC_URL ?? '',

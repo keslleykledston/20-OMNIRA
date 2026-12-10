@@ -773,14 +773,16 @@ func main() {
 				ticketsadapters.NewK3GTicketingRuntimeResolver(dbPool, erpConnections, erpCredentials).WithNet(crmNet),
 			)
 			copilotBackend := copilotadapters.NewBackend(dbPool, browse)
+			copilotMediaReady := false // true only once the reader exists: the model is offered inspect_media and the status announces file modalities from THIS, not from the flag alone
 			if cfg.CopilotMediaEnabled && cfg.MediaDir != "" {
 				if mstore, merr := mediaadapters.OpenFileStore(cfg.MediaDir); merr == nil {
 					copilotBackend = copilotBackend.WithMediaReader(mediaadapters.NewReader(dbPool, mstore))
+					copilotMediaReady = true
 				} else {
 					log.Printf("copilot media disabled: %v", merr)
 				}
 			}
-			copilotSvc := copilotapp.NewService(copilotadapters.NewStore(dbPool), copilotBackend, chat, cfg.CopilotWorkspaceEnabled, 900).WithMedia(cfg.CopilotMediaEnabled && cfg.MediaDir != "")
+			copilotSvc := copilotapp.NewService(copilotadapters.NewStore(dbPool), copilotBackend, chat, cfg.CopilotWorkspaceEnabled, 900).WithMedia(copilotMediaReady)
 			// Confirmed proposals run through the same services the Workspace buttons use. A nil follow-up service (no media directory) must stay a nil INTERFACE.
 			var followupExec interface {
 				AddExternalTicketFollowup(ctx context.Context, cmd ticketsapplication.AddFollowupCommand) (*ticketsapplication.FollowupResult, error)

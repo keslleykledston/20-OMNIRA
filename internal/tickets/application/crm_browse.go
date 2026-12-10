@@ -191,18 +191,20 @@ func (s *CRMBrowseService) begin(ctx context.Context, tenantID, conversationID u
 		}
 	} else {
 		// the caller may name the company by its external (CRM) id or by the OMNIRA account behind it (the web panel sends the service session's customer_id):
-		// either way it must be one of THIS conversation's candidates, and everything below works with the external id
-		found := ""
+		// either way it must be one of THIS conversation's candidates, and everything below works with the external id. A value that matches DIFFERENT candidates
+		// under the two spellings (an external id that equals another candidate's account id) is ambiguous and refused: never pick one by list order.
+		matches := map[string]bool{}
 		for _, c := range cands {
 			if c.ExternalID == chosen || (c.AccountID != "" && c.AccountID == chosen) {
-				found = c.ExternalID
-				break
+				matches[c.ExternalID] = true
 			}
 		}
-		if found == "" {
+		if len(matches) != 1 {
 			return zero, "", nil, "", ErrCompanyNotAllowed
 		}
-		chosen = found
+		for ext := range matches {
+			chosen = ext
+		}
 	}
 	return rt, chosen, linked, BrowseStateOK, nil
 }

@@ -23,6 +23,7 @@
 #   --no-scripts    skip J21/J22 (migration sequence/roundtrip and the compose clean room): they start their own throwaway stacks and take minutes
 # Output: the Playwright list, then one line per journey (PASS/FAIL + classification) and the file $E2E_OUT/journeys-summary.txt.
 set -euo pipefail
+umask 077   # the run's output (api/worker logs, screenshots, state) can hold simulator credentials and test data: owner-only, also in the /tmp copy
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 REF=""; KEEP=0; SCRIPTS=1; COPILOT=0; NOROLL=0; PWARGS=()
 while [ $# -gt 0 ]; do
@@ -40,7 +41,7 @@ done
 
 RUN=jrn-$$
 WORK=$(mktemp -d); chmod 700 "$WORK"
-OUT="${E2E_OUT:-$WORK/out}"; mkdir -p "$OUT"
+OUT="${E2E_OUT:-$WORK/out}"; mkdir -p "$OUT"; chmod 700 "$OUT"
 LBL=(--label com.omnira.integration-test=true --label "com.omnira.integration-test.run=$RUN")
 free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
 # the CRM network policy only accepts ports 443/8443 (production policy, not relaxable), so the simulated CRM must own 127.0.0.1:8443
@@ -55,7 +56,7 @@ cleanup() {
   docker ps -aq --filter "name=$RUN-" | xargs -r docker rm -fv >/dev/null 2>&1 || true
   docker network rm "$RUN-net" >/dev/null 2>&1 || true
   shred -u "$WORK"/realm.json 2>/dev/null || true
-  [ -n "${E2E_OUT:-}" ] || cp -r "$OUT" "/tmp/$RUN-out" 2>/dev/null || true
+  [ -n "${E2E_OUT:-}" ] || { cp -r "$OUT" "/tmp/$RUN-out" && chmod -R go-rwx "/tmp/$RUN-out"; } 2>/dev/null || true
   rm -rf "$WORK" 2>/dev/null || true
   exit "$rc"
 }
