@@ -164,157 +164,27 @@ function renderPanel(ops: WorkspaceOperation[], current: { tenantId: string; act
   )
 }
 
-describe('switching operation', () => {
-  it('while lists are loading: the old requests are cancelled, nothing late is kept, and the next requests carry the new operation', async () => {
+describe('operation selector uses one conversation list', () => {
+  it('selects an operation without rendering its conversations in a nested list', async () => {
     stubStreams()
+    autoAnswer = () => [conv('secret-conversation')]
     localStorage.setItem(TENANT_KEY, A)
-    setSoftSwitch(true)
-    const nav = vi.fn()
-    registerNavigator(nav)
-    const here = { tenantId: A, actingHub: '' }
-    renderPanel([opA, opB], here, (op: WorkspaceOperation, id?: string) => openOperation(op, id, { tenantId: getTenantId(), actingHub: getActingHub() }, nav))
-    await waitFor(() => expect(pending.length).toBe(2))
-    // B answers, A is still loading
-    const pa = pending.find((p) => String(p.config.url).includes(`/tenants/${A}/`))!
-    const pb = pending.find((p) => String(p.config.url).includes(`/tenants/${B}/`))!
-    await act(async () => pb.resolve([conv('b1')]))
-    fireEvent.click(screen.getByRole('button', { name: 'Expandir ISP Beta' }))
-    fireEvent.click(await screen.findByText('Cliente b1'))
-
-    // the tab is now in B acting for the hub, without a reload, at the conversation
-    expect(getTenantId()).toBe(B)
-    expect(getActingHub()).toBe(H)
-    expect(nav).toHaveBeenCalledWith(`/inbox?instancia=${B}&hub=${H}&conversation_id=b1`)
-    // A's request in flight was cancelled and its late answer lands nowhere
-    expect(pa.config.signal?.aborted).toBe(true)
-    await act(async () => pa.resolve([conv('a-late')]))
-    expect(queryClient.getQueryData(opsInboxKey(opA))).toBeUndefined()
-
-    // the next requests: a screen request for B gets the hub (tab interceptor); a request for operation A still says member
-    autoAnswer = () => []
-    sent = []
-    await axios.get(`/api/v1/tenants/${B}/inbox/conversations`)
-    await axios.get(`/api/v1/tenants/${A}/inbox/conversations`)
-    await fetchOperationWaiting(opA)
-    expect(sent.map((s) => s.acting)).toEqual([`hub:${H}`, undefined, 'member'])
+    const onOpen = vi.fn()
+    renderPanel([opA, { ...opB, waiting: 7 }], { tenantId: A, actingHub: '' }, onOpen)
+    expect(await screen.findByLabelText('ISP Beta, delegado pelo Hub, 7 aguardando')).toBeInTheDocument()
+    expect(screen.queryByText('Cliente secret-conversation')).not.toBeInTheDocument()
+    expect(sent.some((request) => request.url.includes('/inbox/conversations'))).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'ISP Beta, delegado pelo Hub, 7 aguardando' }))
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining(opB))
+    expect(screen.queryByText('Cliente secret-conversation')).not.toBeInTheDocument()
   })
 
-  it('a stream event refreshes only its own operation, and an event of the old operation after the switch is ignored', async () => {
+  it('keeps live operation streams and supplied server counts', async () => {
     stubStreams()
-    autoAnswer = () => []
-    localStorage.setItem(TENANT_KEY, A)
-    const view = renderPanel([opA, opB, opC], { tenantId: A, actingHub: '' })
-    await waitFor(() => expect(listCalls(A) + listCalls(B) + listCalls(C)).toBe(3))
-    // streams for the other operations only, each with its own acting value; the tab operation is streamed by the InboxWorkspace
-    await waitFor(() => expect(streams.length).toBe(2))
-    expect(streams.map((s) => [s.url.split('/tenants/')[1].split('/')[0], s.acting])).toEqual([
-      [B, `hub:${H}`],
-      [C, 'member'],
-    ])
-    const [sB, sC] = streams
-    await act(async () => sB.push({ type: 'message_received', id: 'x' }))
-    await waitFor(() => expect(listCalls(B)).toBe(2))
-    expect(listCalls(A)).toBe(1)
-    expect(listCalls(C)).toBe(1)
-
-    // switch (the route tree remounts) in the same tick a frame of C arrives: the frame is already read but never delivered
-    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
-    act(() => {
-      sC.push({ type: 'message_received', id: 'late' })
-      view.unmount()
-    })
-    await new Promise((r) => setTimeout(r, 20))
-    expect(invalidate.mock.calls.filter((c) => JSON.stringify(c[0]).includes(opC.key))).toEqual([])
-    expect(listCalls(C)).toBe(1)
-  })
-
-  it('one failing operation shows its own error and the others keep their counts', async () => {
-    stubStreams()
-    axios.defaults.adapter = (config) => {
-      const url = String(config.url)
-      if (url.includes(`/tenants/${B}/`)) return Promise.reject(Object.assign(new Error('denied'), { response: { status: 404 }, config }))
-      return Promise.resolve({ data: { items: [conv('a1'), conv('a2')], has_more: false }, status: 200, statusText: 'OK', headers: {}, config })
-    }
-    renderPanel([opA, opB], { tenantId: A, actingHub: '' })
-    expect(await screen.findByText('sem acesso')).toBeInTheDocument()
-    expect(screen.getByLabelText('2 esperando resposta')).toBeInTheDocument()
-  })
-
-  it('an operation whose access is revoked stops showing its cached conversations and re-reads the operations (Codex MEDIUM)', async () => {
-    stubStreams()
-    let revoked = false
-    axios.defaults.adapter = (config) => {
-      const url = String(config.url)
-      if (url.includes(`/tenants/${B}/`) && revoked) return Promise.reject(Object.assign(new Error('denied'), { response: { status: 403 }, config }))
-      const items = url.includes(`/tenants/${B}/`) ? [conv('b-secret')] : [conv('a1')]
-      return Promise.resolve({ data: { items, has_more: false }, status: 200, statusText: 'OK', headers: {}, config })
-    }
-    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
-    renderPanel([opA, opB], { tenantId: A, actingHub: '' })
-    fireEvent.click(await screen.findByLabelText('Expandir ISP Beta'))
-    expect(await screen.findByText('Cliente b-secret')).toBeInTheDocument()
-    revoked = true
-    await queryClient.invalidateQueries({ queryKey: opsInboxKey(opB), exact: true })
-    expect(await screen.findByText('sem acesso')).toBeInTheDocument()
-    expect(screen.queryByText('Cliente b-secret')).not.toBeInTheDocument()
-    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: [OPS_KEY] }))
-  })
-
-  it('an operation that leaves the list is dropped from the cache', async () => {
-    stubStreams()
-    autoAnswer = () => [conv('c1')]
-    const view = renderPanel([opA, opB], { tenantId: A, actingHub: '' })
-    await waitFor(() => expect(queryClient.getQueryData(opsInboxKey(opB))).toBeDefined())
-    view.rerender(
-      <QueryClientProvider client={queryClient}>
-        <OperationsPanel operations={[opA]} current={{ tenantId: A, actingHub: '' }} onOpen={vi.fn()} />
-      </QueryClientProvider>,
-    )
-    await waitFor(() => expect(queryClient.getQueryData(opsInboxKey(opB))).toBeUndefined())
-    expect(localStorage.getItem(ACTING_KEY)).toBeNull()
-  })
-})
-
-// W5/W6: the server's counts, the limited operations (instances reached through the Hub without the full context) and the collapsible panel.
-describe('W5/W6 — server counts, limited operations, collapsible panel', () => {
-  const opLimited: WorkspaceOperation = { key: `h:${H}:${C}`, tenant_id: C, tenant_name: 'ISP Gama', acting: `hub:${H}`, hub_id: H, hub_name: 'K3G Hub', limited: true, waiting: 4 }
-
-  it('a limited operation is never the tab operation, never streamed, opens without naming its hub and only changes the in-app location', () => {
-    expect(isCurrentOperation(opLimited, C, H)).toBe(false)
-    expect(liveOperations([opA, opLimited], A, '').map((o) => o.key)).toEqual([])
-    expect(operationUrl(opLimited)).toBe(`/inbox?instancia=${C}`)
-    const same = vi.fn()
-    openOperation(opLimited, undefined, { tenantId: A, actingHub: '' }, same)
-    expect(same).toHaveBeenCalledWith(`/inbox?instancia=${C}`)
-    expect(localStorage.getItem(ACTING_KEY)).toBeNull()
-  })
-
-  it('shows the server count where it gave one (a member operation keeps its own list length) and never lists a limited operation', async () => {
-    stubStreams()
-    autoAnswer = () => [conv('a1'), conv('a2')]
-    renderPanel([opA, { ...opB, waiting: 7 }, opLimited], { tenantId: A, actingHub: '' })
-    expect(await screen.findByLabelText('7 esperando resposta')).toBeInTheDocument() // B: the server's number, not its list of 2
-    expect(await screen.findByLabelText('2 esperando resposta')).toBeInTheDocument() // A (member): its list
-    expect(screen.getByLabelText('4 esperando resposta')).toBeInTheDocument() // the limited operation: the server's number
-    fireEvent.click(screen.getByLabelText('Expandir ISP Gama'))
-    expect(screen.getByText(/conversas e resposta por texto/)).toBeInTheDocument()
-    expect(listCalls(C)).toBe(0)
-    expect(streams.some((s) => s.url.includes(`/tenants/${C}/`))).toBe(false)
-  })
-
-  it('folds to a narrow strip that keeps the total, and the choice is remembered for the browser tab', async () => {
-    stubStreams()
-    sessionStorage.clear()
-    autoAnswer = () => []
-    const view = renderPanel([opA, { ...opB, waiting: 3 }, opLimited], { tenantId: A, actingHub: '' })
-    fireEvent.click(screen.getByRole('button', { name: 'Recolher o painel de operações' }))
-    expect(screen.queryByText('Operações')).toBeNull()
-    expect(await screen.findByLabelText('7 esperando resposta')).toBeInTheDocument()
-    expect(sessionStorage.getItem('omnira.ops.panel.collapsed')).toBe('1')
-    view.unmount()
-    renderPanel([opA], { tenantId: A, actingHub: '' })
-    fireEvent.click(screen.getByRole('button', { name: 'Expandir o painel de operações' }))
-    expect(screen.getByText('Operações')).toBeInTheDocument()
-    expect(sessionStorage.getItem('omnira.ops.panel.collapsed')).toBe('0')
+    const onOpen = vi.fn()
+    renderPanel([opA, { ...opB, waiting: 7 }], { tenantId: A, actingHub: '' }, onOpen)
+    await waitFor(() => expect(streams.length).toBe(1))
+    expect(streams[0]?.url).toContain(`/tenants/${B}/`)
+    expect(screen.getByLabelText('ISP Beta, delegado pelo Hub, 7 aguardando')).toBeInTheDocument()
   })
 })

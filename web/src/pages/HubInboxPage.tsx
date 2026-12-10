@@ -20,6 +20,7 @@ import CopilotPanel from '../components/copilot/CopilotPanel';
 import { useHubCopilot } from '../hooks/useHubCopilot';
 import HubOpenTabs, { type OpenAttendance } from '../components/hub/HubOpenTabs';
 import { Icon } from '../components/primitives';
+import WorkspaceShell from '../components/workspace/WorkspaceShell';
 
 // The Hub's text view of ONE instance (ADR-0039/0040): what "Conversas" shows for an instance the person reaches through the Hub WITHOUT the full context
 // (a grant without serving keys, such as the Access panel's read/reply, or delegated serving off). What appears here is decided by the server from their
@@ -41,13 +42,12 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
   const list = hubs.data ?? [];
   // The selection remembers which hub it belongs to, so an item id can never be used against another hub (not even for one render).
   const [selection, setSelection] = useState({ hub: '', id: '' });
-  const isMobile = useMediaQuery('(max-width: 767px)');
-  // Three panes (queue | conversation | details) only when the room left AFTER the app sidebar can hold them, the same rule as the company
-  // workspace (InboxWorkspace): below 1440px the details open in a drawer instead of squeezing the conversation.
-  const wide = useMediaQuery('(min-width: 1440px)', true);
+  const isMobile = useMediaQuery('(max-width: 1023px)');
+  const desktop = useMediaQuery('(min-width: 1024px)', true);
   const [showContext, setShowContext] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [copilotSize, setCopilotSize] = useState<'collapsed' | 'normal' | 'expanded'>(() => (localStorage.getItem('omnira.copilot.size') as 'collapsed' | 'normal' | 'expanded') || 'normal');
+  const changeCopilotSize = (size: 'collapsed' | 'normal' | 'expanded') => { setCopilotSize(size); try { localStorage.setItem('omnira.copilot.size', size); } catch { /* keep the current in-memory preference */ } };
   const [view, setView] = useState<HubView>('all');
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounced(search.trim(), 300);
@@ -64,7 +64,7 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
         const tabs = cur.hub === hubId ? cur.tabs : [];
         if (tabs.some((t) => t.id === id)) return { hub: hubId, tabs };
         // a bounded set: past 8 the oldest tab that is not the one being opened is forgotten
-        return { hub: hubId, tabs: [...tabs, { id, name: from.customer_name || 'Sem nome', tenantName: from.tenant_name || 'Instância não identificada', tenantId: from.tenant_id }].slice(-MAX_TABS) };
+        return { hub: hubId, tabs: [...tabs, { id, name: from.customer_name || 'Sem nome', tenantName: from.tenant_name || 'Operação', tenantId: from.tenant_id }].slice(-MAX_TABS) };
       });
     }
   };
@@ -86,7 +86,7 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
       if (!live) return;
       const back: OpenAttendance[] = [];
       results.forEach((r, i) => {
-        if (r.status === 'fulfilled') back.push({ id: saved.ids[i]!, name: r.value.item.customer_name || 'Sem nome', tenantName: r.value.tenant.name || 'Instância não identificada', tenantId: r.value.tenant.id });
+        if (r.status === 'fulfilled') back.push({ id: saved.ids[i]!, name: r.value.item.customer_name || 'Sem nome', tenantName: r.value.tenant.name || 'Operação', tenantId: r.value.tenant.id });
       });
       setOpened((cur) => {
         const already = cur.hub === hubId ? cur.tabs : [];
@@ -222,9 +222,11 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
         inDrawer={inDrawer}
         target={copilot.target}
         can={copilot.can}
+        operationName={d.tenant.name || d.item.tenant_name || 'Operação'}
         conversationId={d.conversation.id}
         draftKey={`hub:${d.tenant.id}:${d.conversation.id}`}
-        onSizeChange={setCopilotSize}
+        onSizeChange={changeCopilotSize}
+        sizeOverride={copilotSize}
         detailsOpen
         renderDetails={() => pane}
       />
@@ -237,28 +239,18 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
     <div className="flex h-full min-h-0 flex-col">
       {notice && <div role="note" className="border-b border-border-subtle bg-surface-muted px-4 py-2 text-[12px] text-text-secondary">{notice}</div>}
       {/* Which company the person is acting for, said above the panes like the company tabs of the approved design */}
-      <div className="flex min-h-9 shrink-0 items-center gap-2 border-b border-border-subtle bg-surface-muted px-4 py-2 text-[11px]">
+      <div className="flex min-h-9 shrink-0 items-center gap-2 border-b border-border-subtle bg-surface-muted px-4 py-2 text-xs">
         <Icon name="supervisor" size={14} className="shrink-0 text-accent-primary" />
         <span className="min-w-0 truncate font-medium text-text-primary">
-          {detail.data && selected ? `Contexto ativo: ${detail.data.tenant.name || detail.data.item.tenant_name || 'Instância não identificada'}` : `Caixa: ${scopeLabel}`}
+          {detail.data && selected ? `Contexto ativo: ${detail.data.tenant.name || detail.data.item.tenant_name || 'Operação'}` : `Caixa: ${scopeLabel}`}
         </span>
         <span className="ml-auto hidden shrink-0 text-text-secondary sm:inline">{items.length}{inbox.hasNextPage ? '+' : ''} {items.length === 1 ? 'conversa' : 'conversas'}</span>
       </div>
-      <div
-        className={clsx(
-          'grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[360px_minmax(0,1fr)]',
-          wide && showContext && detail.data && !detail.isError && selected && (
-            copilot.enabled
-              ? copilotSize === 'collapsed'
-                ? 'min-[1440px]:grid-cols-[360px_minmax(0,1fr)_44px]'
-                : copilotSize === 'expanded'
-                  ? 'min-[1440px]:grid-cols-[360px_minmax(0,1fr)_minmax(460px,30vw)]'
-                  : 'min-[1440px]:grid-cols-[360px_minmax(0,1fr)_minmax(340px,23vw)]'
-              : 'min-[1440px]:grid-cols-[360px_minmax(0,1fr)_320px]'
-          ),
-        )}
-      >
-        {showList && (
+      <WorkspaceShell
+        copilotVisible={desktop && showContext && !!selected && !!detail.data && !detail.isError}
+        copilotSize={copilotSize}
+        onCopilotSizeChange={changeCopilotSize}
+        list={showList && (
           <section aria-label="Caixa do Hub" className="flex min-h-0 flex-col border-r border-border-subtle">
             <HubInboxToolbar view={view} onViewChange={setView} search={search} onSearchChange={setSearch} counts={counts} />
             <div className="min-h-0 flex-1">
@@ -273,7 +265,7 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
             </div>
           </section>
         )}
-        {showDetail && (
+        chat={showDetail && (
           <section aria-label="Conversa selecionada" className="flex min-h-0 min-w-0 flex-col">
             <HubOpenTabs tabs={openTabs} selectedId={selected} onSelect={(id) => setSelected(id)} onClose={closeTab} />
             <div className="min-h-0 flex-1">
@@ -293,20 +285,19 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
                 hubId={hubId}
                 detail={detail.data}
                 onBack={isMobile ? () => setSelected('') : undefined}
-                onToggleContext={() => (wide ? setShowContext(!showContext) : setDrawerOpen(true))}
+                onToggleContext={() => (desktop ? setShowContext(!showContext) : setDrawerOpen(true))}
               />
             )}
             </div>
           </section>
         )}
-        {/* The details of the attendance: a third column when there is room, otherwise a drawer opened from the conversation header */}
-        {wide && showContext && selected && detail.data && !detail.isError && (
-          <div className="flex min-h-0 min-w-0 flex-col overflow-hidden border-l border-border-subtle">
+        copilot={showContext && selected && detail.data && !detail.isError ? (
+          <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
             {detailsPane(detail.data, false)}
           </div>
-        )}
-      </div>
-      {!wide && (
+        ) : null}
+      />
+      {!desktop && (
         <Drawer open={drawerOpen && !!selected && !!detail.data && !detail.isError} title={copilot.enabled ? 'OMNIRA Copilot' : 'Detalhes do atendimento'} onClose={() => setDrawerOpen(false)} size={copilot.enabled ? 'lg' : undefined}>
           {detail.data && detailsPane(detail.data, true)}
         </Drawer>

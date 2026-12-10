@@ -19,6 +19,8 @@ import UnsavedChangesGuard from '../UnsavedChangesGuard'
 import { TicketFollowupDialog } from '../TicketFollowupDialog'
 import { serviceSessionKey } from '../service/ProtocolTag'
 import { setComposerDraft, getComposerDraft } from '../inbox/MessageComposer'
+import StructuredBlocks from './StructuredBlocks'
+import { copilotFailureMessage, copilotProposalStateLabel } from '../../lib/copilotStates'
 
 type Tab = 'Contexto' | 'Chamados' | 'Copiloto'
 type Size = 'collapsed' | 'normal' | 'expanded'
@@ -36,7 +38,6 @@ function proposalBody(proposal: CopilotProposal): Array<[string, string]> {
   if (proposal.kind === 'ticket_followup') rows.push(['Visibilidade', p.private === true ? 'PRIVADO — só a equipe vê' : 'PÚBLICO — o cliente pode ver'])
   return rows
 }
-const proposalStateLabel: Record<string, string> = { proposed: 'Proposta', confirmed: 'Confirmada', executing: 'Executando', done: 'Concluída', cancelled: 'Cancelada', expired: 'Expirada', uncertain: 'Resultado incerto — confira no CRM', failed: 'Falhou' }
 const proposalLabel: Record<string, string> = { reply_draft: 'Rascunho de resposta', internal_note: 'Nota interna', new_demand: 'Nova ocorrência', new_ticket: 'Novo chamado', ticket_followup: 'Informação no chamado', ticket_status: 'Alteração de status', link_ticket: 'Vínculo de chamado' }
 function truthLabel(level: string) {
   if (level === 'system_verified' || level === 'provider_verified' || level === 'human_confirmed') return 'Comprovado'
@@ -50,6 +51,7 @@ function pendingLabel(kind: string, status: string) {
   if (kind === 'suggested_action') return 'Aguardando'
   return 'Pendente'
 }
+const timelineTypeLabel = (type: string) => ({ created: 'Criado', status: 'Status alterado', note: 'Nota', followup: 'Informação', attachment: 'Anexo', assigned: 'Responsável alterado' }[type] || 'Atualização');
 
 /** What a refused/failed Copilot request means for the person. Inside a Hub context a 404 is the server's own switch for the delegated Copilot being off (the same answer an unmarked route gives). */
 function copilotFailureState(err: any, delegated: boolean): CopilotStatus['state'] {
@@ -61,6 +63,9 @@ function copilotFailureState(err: any, delegated: boolean): CopilotStatus['state
 
 interface Props {
   conversationId: string; onOpenConversation?: (id: string) => void; onSentToQueue?: () => void; draftKey: string; onSizeChange?: (size: Size) => void; inDrawer?: boolean
+  onNavigateToMessage?: (messageId: string) => void
+  sizeOverride?: Size
+  operationName?: string
   /** The instance and the Hub this panel works on when it is NOT the session's own tenant (the Hub's inbox): every request names both and every cache is keyed by both. Absent = the session's tenant, as always. */
   target?: DelegatedTarget
   /** The keys the server says the person holds in that instance (HubItemDetail.access.keys). Absent = the session's own /me/access. The server still decides every request. */
@@ -70,7 +75,7 @@ interface Props {
   /** The "Detalhes" area starts open (the Hub's item keeps its useful sections one glance away). */
   detailsOpen?: boolean
 }
-export default function CopilotPanel({ conversationId, onOpenConversation, onSentToQueue, draftKey, onSizeChange, inDrawer = false, target: targetProp, can: canProp, renderDetails, detailsOpen = false }: Props) {
+export default function CopilotPanel({ conversationId, onOpenConversation, onSentToQueue, draftKey, onSizeChange, onNavigateToMessage, sizeOverride, operationName, inDrawer = false, target: targetProp, can: canProp, renderDetails, detailsOpen = false }: Props) {
   // a stable object: the effects below depend on WHICH company and Hub, never on the identity of the prop
   const target = useMemo(() => (targetProp ? { tenantId: targetProp.tenantId, hubId: targetProp.hubId } : undefined), [targetProp?.tenantId, targetProp?.hubId]) // eslint-disable-line react-hooks/exhaustive-deps
   const tenantId = target?.tenantId ?? getTenantId()
@@ -83,7 +88,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
   const canTickets = can('ticket.read') || can('ticket.create')
   const [storedSize, setSize] = useState<Size>(() => (localStorage.getItem(SIZE_KEY) as Size) || 'normal')
   // inside the drawer (narrow screens) the size controls make no sense and would sit under the drawer's own close button
-  const size: Size = inDrawer ? 'normal' : storedSize
+  const size: Size = inDrawer ? 'normal' : sizeOverride ?? storedSize
   const [tab, setTab] = useState<Tab>('Contexto')
   const [details, setDetails] = useState(detailsOpen)
   const [ticketFilter, setTicketFilter] = useState<'all' | 'active' | 'history'>('all')
@@ -105,6 +110,8 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
   const [draftText, setDraftText] = useState('')
   const [confirmReplace, setConfirmReplace] = useState(false)
   const [busyProposal, setBusyProposal] = useState<string | null>(null)
+  const [editingProposal, setEditingProposal] = useState<string | null>(null)
+  const [proposalEdit, setProposalEdit] = useState({ subject: '', description: '', text: '' })
   const currentContext = useRef('')
   const requestVersion = useRef(0)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -166,9 +173,9 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
   useEffect(() => { setTicketPage(1) }, [ticketFilter, ticketSearch, companyId])
   const companyName = service.data?.customer_id
     ? conversation.data?.conversation_kind === 'group'
-      ? conversation.data?.group_account_name || 'Empresa do grupo'
+      ? conversation.data?.group_account_name || 'Sem empresa vinculada'
       : companyContext.data?.customers.find((item) => item.id === service.data?.customer_id)?.name || 'Empresa do atendimento'
-    : conversation.data?.conversation_kind === 'group' ? conversation.data?.group_account_name || 'Empresa do grupo' : 'Empresa não selecionada'
+    : conversation.data?.conversation_kind === 'group' ? conversation.data?.group_account_name || 'Sem empresa vinculada' : 'Empresa não selecionada'
   const displayName = conversation.data?.conversation_kind === 'group' ? conversation.data.group_name || 'Grupo' : conversation.data?.contact_name || 'Contato'
   const summaryFacts = useMemo(() => context.data?.topics.flatMap((topic) => topic.facts.map((fact) => ({ ...fact, topic: topic.title }))) ?? [], [context.data])
   const contextDirty = !!question.trim() || confirmReplace
@@ -186,7 +193,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
     } catch (err: any) {
       if (generation !== requestVersion.current || key !== currentContext.current) return
       if (err?.status === 429 || err?.status === 409) { setMessages((list) => [...list, { id: `local-${crypto.randomUUID()}`, role: 'assistant', text: err.status === 429 ? 'Aguarde a resposta anterior terminar antes de enviar outra pergunta.' : 'O contexto mudou (outra empresa ou sessão). Atualize o painel e pergunte de novo.', created_at: new Date().toISOString(), sources: [], uncertainty: 'none' }]); return }
-      setCopilotState(copilotFailureState(err, delegatedMode))
+      setCopilotState(copilotFailureState(err, delegatedMode)); setTicketActionState(copilotFailureMessage({ code: err?.code, status: err?.status }))
     } finally { if (generation === requestVersion.current) setSending(false) }
   }
 
@@ -258,9 +265,12 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
     try {
       let updated: CopilotProposal
       if (action === 'edit') {
-        const raw = window.prompt('Edite o payload JSON da proposta. A confirmação usará o hash recalculado.', JSON.stringify(proposal.payload, null, 2))
-        if (raw === null) return
-        updated = await copilotAPI.edit(conversationId, proposal.id, JSON.parse(raw), companyId, target)
+        const payload = { ...proposal.payload }
+        if (proposalEdit.subject) payload.subject = proposalEdit.subject
+        if (proposalEdit.description) payload.description = proposalEdit.description
+        if (proposalEdit.text) payload.text = proposalEdit.text
+        updated = await copilotAPI.edit(conversationId, proposal.id, payload, companyId, target)
+        setEditingProposal(null)
       } else if (action === 'cancel') { await copilotAPI.cancel(conversationId, proposal.id, companyId, target); updated = { ...proposal, state: 'cancelled' } }
       else {
         if (!window.confirm(`Confirmar “${proposal.summary}” para ${companyName}?\n\n${proposalBody(proposal).map(([k, v]) => `${k}: ${v}`).join('\n\n')}`)) return
@@ -268,7 +278,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
       }
       if (stale()) return
       setProposals((list) => list.map((item) => item.id === updated.id ? updated : item))
-    } catch (err: any) { if (stale()) return; setTicketActionState(err?.code === 'not_enabled' ? 'A execução desta ação ainda não está habilitada. Nada foi enviado.' : err?.status === 409 ? 'A proposta mudou ou expirou. Revise o conteúdo antes de confirmar.' : err instanceof SyntaxError ? 'JSON inválido. Nada foi alterado.' : crmError(err)) }
+    } catch (err: any) { if (stale()) return; setTicketActionState(err?.code === 'not_enabled' ? 'A execução desta ação ainda não está habilitada. Nada foi enviado.' : err?.status === 409 ? 'A proposta mudou ou expirou. Revise o conteúdo antes de confirmar.' : copilotFailureMessage({ code: err?.code, status: err?.status })) }
     finally { if (!stale()) setBusyProposal(null) }
   }
 
@@ -277,20 +287,20 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
 
   if (size === 'collapsed') return <aside className="flex h-full min-h-0 flex-col items-center border-l border-border-subtle bg-surface px-1 py-2" aria-label="OMNIRA Copilot recolhido">
     <button type="button" aria-label="Expandir OMNIRA Copilot" onClick={() => setPanelSize('normal')} className="rounded-control p-2 text-accent-primary hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent-primary"><Icon name="sparkles" size={18} /></button>
-    <span className="mt-3 text-[10px] font-semibold text-text-secondary [writing-mode:vertical-rl]">OMNIRA Copilot</span>
+    <span className="mt-3 text-xs font-semibold text-text-secondary [writing-mode:vertical-rl]">OMNIRA Copilot</span>
   </aside>
 
   return <aside className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-surface" aria-label="OMNIRA Copilot" data-testid="copilot-panel" data-size={size}>
     <header className="shrink-0 border-b border-border-subtle px-3 pt-2.5">
       <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0"><h2 className="truncate text-sm font-semibold text-text-primary">OMNIRA Copilot</h2><p className="truncate text-[11px] text-text-secondary">{displayName} · {companyName}</p></div>
+        <div className="min-w-0"><h2 className="truncate text-sm font-semibold text-text-primary">OMNIRA Copilot</h2><p className="truncate text-xs text-text-secondary">{displayName} · {companyName}</p></div>
         {!inDrawer && <div className="flex shrink-0 items-center gap-1">
           <button type="button" aria-label="Expandir painel" title="Expandir painel" onClick={() => setPanelSize(size === 'expanded' ? 'normal' : 'expanded')} className="rounded-control p-1.5 text-text-secondary hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent-primary"><Icon name="sparkles" size={16} /></button>
           <button type="button" aria-label="Recolher painel" title="Recolher painel" onClick={() => setPanelSize('collapsed')} className="rounded-control p-1.5 text-text-secondary hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent-primary"><Icon name="arrow-left" size={16} /></button>
         </div>}
         {inDrawer && <span className="w-8 shrink-0" aria-hidden="true" />}
       </div>
-      <div className="mt-2 text-[11px] text-text-secondary">{service.data?.protocol || 'Sem protocolo'} · {service.data?.status ? SESSION_STATUS_LABEL[service.data.status] : conversation.data?.status || 'Atendimento'}</div>
+      <div className="mt-2 flex flex-wrap gap-x-2 text-xs text-text-secondary"><span>{operationName || 'Operação'}</span><span>{delegatedMode ? 'Delegado pelo Hub' : 'Atendimento próprio'}</span><span>{conversation.data?.status === 'closed' ? 'Encerrado' : conversation.data?.status === 'waiting' ? 'Aguardando' : 'Aberto'}</span><span>{service.data?.protocol || 'Sem protocolo'}</span><span>{service.data?.status ? SESSION_STATUS_LABEL[service.data.status] : ''}</span></div>
       <div role="tablist" aria-label="OMNIRA Copilot" className="mt-2 grid grid-cols-3">
         {(['Contexto', 'Chamados', 'Copiloto'] as Tab[]).map((name) => <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => setTab(name)} className={clsx('border-b-2 px-1 py-2 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-primary', tab === name ? 'border-accent-primary text-accent-primary' : 'border-transparent text-text-secondary hover:text-text-primary')}>{name}</button>)}
       </div>
@@ -299,51 +309,55 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
     <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden" role="tabpanel">
       {tab === 'Contexto' && <div className="space-y-3 p-3">
         <section aria-label="Identificação" className="border-b border-border-subtle pb-2">
-          <div className="flex items-center justify-between gap-2"><h3 className="text-xs font-semibold text-text-primary">{displayName}</h3><span className="truncate text-[11px] text-text-secondary">{conversation.data?.conversation_kind === 'group' ? 'Grupo' : 'Contato'}</span></div>
+          <div className="flex items-center justify-between gap-2"><h3 className="text-xs font-semibold text-text-primary">{displayName}</h3><span className="truncate text-xs text-text-secondary">{conversation.data?.conversation_kind === 'group' ? 'Grupo' : 'Contato'}</span></div>
           <p className="mt-1 truncate text-xs text-text-secondary">{companyName}{conversation.data?.group_account_name ? ` · ${conversation.data.group_account_name}` : ''}</p>
-          <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-tertiary"><span>Operação: {delegatedMode ? 'delegada pelo Hub' : 'membro do Tenant'}</span><span>CRM: {conversation.data?.crm_contact_id ? 'vínculo existente' : 'sem vínculo'}</span></div>
+          <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-text-tertiary"><span>Operação: {delegatedMode ? 'delegada pelo Hub' : 'membro do Tenant'}</span><span>CRM: {conversation.data?.crm_contact_id ? 'vínculo existente' : 'sem vínculo'}</span></div>
         </section>
         <ServiceSessionPanel conversationId={conversationId} can={can} hub={target} delegated={!target && delegatedMode} group={conversation.data?.conversation_kind === 'group'} groupCompanyName={conversation.data?.group_account_name} conversationClosed={conversation.data?.status === 'closed'} />
-        <section aria-label="Resumo operacional"><div className="flex items-center justify-between"><h3 className="text-xs font-semibold text-text-primary">Resumo operacional</h3>{context.data?.stale && <span className="text-[10px] text-status-warning">Desatualizado</span>}</div>
+        <section aria-label="Resumo operacional"><div className="flex items-center justify-between"><h3 className="text-xs font-semibold text-text-primary">Resumo operacional</h3>{context.data?.stale && <span className="text-xs text-status-warning">Desatualizado</span>}</div>
           {context.isLoading ? <p className="mt-1 text-xs text-text-tertiary">Carregando contexto…</p> : context.data?.summary ? <p className="mt-1 text-xs leading-5 text-text-secondary">{context.data.summary}</p> : <p className="mt-1 text-xs leading-5 text-text-secondary">Sem resumo de IA. Use os dados operacionais disponíveis e confirme informações com o contato.</p>}
-          {summaryFacts.length > 0 && <ul className="mt-2 space-y-1.5">{summaryFacts.slice(0, 5).map((fact) => <li key={fact.id} className="flex gap-2 text-xs"><span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] text-text-secondary bg-surface-muted">{truthLabel(fact.truth_level)}</span><span className="min-w-0 text-text-secondary">{fact.text}</span></li>)}</ul>}</section>
-        <section><h3 className="text-xs font-semibold text-text-primary">Assuntos e pendências</h3>{topics.isLoading ? <p className="mt-1 text-xs text-text-tertiary">Carregando assuntos…</p> : (topics.data ?? []).length === 0 && summaryFacts.length === 0 ? <p className="mt-1 text-xs text-text-tertiary">Nenhum assunto registrado.</p> : <ul className="mt-1 space-y-1.5">{(topics.data ?? []).slice(0, 5).map((item) => <li key={item.id} className="flex items-center justify-between gap-2 text-xs"><span className="truncate text-text-secondary">{item.title}</span><span className="shrink-0 text-[10px] text-text-tertiary">{item.status === 'resolved' || item.status === 'archived' ? 'Resolvido' : 'Pendente'}</span></li>)}{summaryFacts.filter((fact) => fact.status === 'open').slice(0, 4).map((fact) => <li key={fact.id} className="flex items-center justify-between gap-2 text-xs"><span className="min-w-0 truncate text-text-secondary">{fact.text}</span><span className="shrink-0 text-[10px] text-text-tertiary">{pendingLabel(fact.kind, fact.status)}</span></li>)}</ul>}</section>
-        <section><div className="flex items-center justify-between"><h3 className="text-xs font-semibold text-text-primary">Chamados relacionados</h3><button type="button" onClick={() => setTab('Chamados')} className="text-[11px] text-accent-primary hover:underline">Ver todos</button></div>
+          {summaryFacts.length > 0 && <ul className="mt-2 space-y-1.5">{summaryFacts.slice(0, 5).map((fact) => <li key={fact.id} className="flex gap-2 text-xs"><span className="shrink-0 rounded px-1.5 py-0.5 text-xs text-text-secondary bg-surface-muted">{truthLabel(fact.truth_level)}</span><span className="min-w-0 text-text-secondary">{fact.text}</span></li>)}</ul>}</section>
+        <section><h3 className="text-xs font-semibold text-text-primary">Assuntos e pendências</h3>{topics.isLoading ? <p className="mt-1 text-xs text-text-tertiary">Carregando assuntos…</p> : (topics.data ?? []).length === 0 && summaryFacts.length === 0 ? <p className="mt-1 text-xs text-text-tertiary">Nenhum assunto registrado.</p> : <ul className="mt-1 space-y-1.5">{(topics.data ?? []).slice(0, 5).map((item) => <li key={item.id} className="flex items-center justify-between gap-2 text-xs"><span className="truncate text-text-secondary">{item.title}</span><span className="shrink-0 text-xs text-text-tertiary">{item.status === 'resolved' || item.status === 'archived' ? 'Resolvido' : 'Pendente'}</span></li>)}{summaryFacts.filter((fact) => fact.status === 'open').slice(0, 4).map((fact) => <li key={fact.id} className="flex items-center justify-between gap-2 text-xs"><span className="min-w-0 truncate text-text-secondary">{fact.text}</span><span className="shrink-0 text-xs text-text-tertiary">{pendingLabel(fact.kind, fact.status)}</span></li>)}</ul>}</section>
+        <section><div className="flex items-center justify-between"><h3 className="text-xs font-semibold text-text-primary">Chamados relacionados</h3><button type="button" onClick={() => setTab('Chamados')} className="text-xs text-accent-primary hover:underline">Ver todos</button></div>
           {tickets.data?.state === 'ok' && tickets.data.items.filter((item) => item.linked).slice(0, 3).map((item) => <button key={item.external_id} type="button" onClick={() => { setTab('Chamados'); void openTicket(item) }} className="mt-1 flex w-full justify-between gap-2 text-left text-xs hover:bg-surface-hover"><span className="truncate text-text-primary">#{item.number} · {item.title}</span><span className="shrink-0 text-text-secondary">{item.status_label}</span></button>)}
           {tickets.isError && <p className="mt-1 text-xs text-text-tertiary">Não foi possível consultar o CRM agora.</p>}
         </section>
         <section className="flex flex-wrap gap-1.5 border-t border-border-subtle pt-2" aria-label="Ações rápidas">
-          {can('ticket.create') && <button type="button" onClick={() => setDetails(true)} className="rounded-control border border-border-subtle px-2 py-1 text-[11px] text-text-secondary hover:bg-surface-hover">Novo chamado</button>}
-          {can('contact.note') && <button type="button" onClick={() => setDetails(true)} className="rounded-control border border-border-subtle px-2 py-1 text-[11px] text-text-secondary hover:bg-surface-hover">Nota interna</button>}
-          {can('topic.manage') && <button type="button" onClick={() => setDetails(true)} className="rounded-control border border-border-subtle px-2 py-1 text-[11px] text-text-secondary hover:bg-surface-hover">Registrar demanda</button>}
-          {can('attendance.history') && <button type="button" onClick={() => setDetails(true)} className="rounded-control border border-border-subtle px-2 py-1 text-[11px] text-text-secondary hover:bg-surface-hover">Consultar histórico</button>}
+          {can('ticket.create') && <button type="button" onClick={() => setDetails(true)} className="rounded-control border border-border-subtle px-2 py-1 text-xs text-text-secondary hover:bg-surface-hover">Novo chamado</button>}
+          {can('contact.note') && <button type="button" onClick={() => setDetails(true)} className="rounded-control border border-border-subtle px-2 py-1 text-xs text-text-secondary hover:bg-surface-hover">Nota interna</button>}
+          {can('topic.manage') && <button type="button" onClick={() => setDetails(true)} className="rounded-control border border-border-subtle px-2 py-1 text-xs text-text-secondary hover:bg-surface-hover">Registrar demanda</button>}
+          {can('attendance.history') && <button type="button" onClick={() => setDetails(true)} className="rounded-control border border-border-subtle px-2 py-1 text-xs text-text-secondary hover:bg-surface-hover">Consultar histórico</button>}
         </section>
         <button type="button" aria-expanded={details} onClick={() => setDetails(!details)} className="flex w-full items-center justify-between border-t border-border-subtle pt-2 text-xs font-medium text-text-secondary hover:text-text-primary">Detalhes <Icon name="chevron-down" size={14} /></button>
-        {details && <div className="-mx-3 h-[560px] min-h-[400px] overflow-hidden border-t border-border-subtle">{detailsContent}</div>}
+        {details && <div className="-mx-3 h-72 min-h-[220px] overflow-hidden border-t border-border-subtle">{detailsContent}</div>}
       </div>}
 
       {tab === 'Chamados' && <div className="space-y-3 p-3">
         {ticket ? <div>
-          <button type="button" onClick={() => { setTicket(null); setTicketDetail(null) }} className="mb-2 text-xs text-accent-primary hover:underline">‹ Voltar à lista</button>
+          <div className="mb-2 flex items-center justify-between gap-2"><button type="button" onClick={() => { setTicket(null); setTicketDetail(null) }} className="text-xs text-accent-primary hover:underline">‹ Voltar à lista</button><button type="button" onClick={() => setTab('Copiloto')} className="text-xs text-accent-primary hover:underline">Voltar ao Copiloto</button></div>
           {!ticketDetail ? <p className="text-xs text-text-secondary">Carregando detalhe do chamado…</p> : <>
-            <div className="border-b border-border-subtle pb-2"><h3 className="text-sm font-semibold text-text-primary">#{ticketDetail.ticket.number} · {ticketDetail.ticket.title}</h3><p className="mt-1 text-xs text-text-secondary">{ticketDetail.ticket.status_label} · {ticketDetail.ticket.assignee || 'Sem responsável'} · {ticketDetail.ticket.company.name}</p><p className="mt-2 whitespace-pre-wrap text-xs leading-5 text-text-secondary">{ticketDetail.ticket.description || 'Sem descrição.'}</p>{ticketDetail.ticket.linked && <span className="mt-2 inline-block text-[10px] font-medium text-accent-primary">Vinculado a este atendimento</span>}</div>
-            <h4 className="text-xs font-semibold text-text-primary">Histórico</h4><ol className="space-y-2 border-l border-border-subtle pl-3">{ticketDetail.timeline.map((event) => <li key={event.id} className="text-xs"><div className="font-medium text-text-secondary">{event.type} · {event.author}</div><p className="mt-0.5 whitespace-pre-wrap text-text-secondary">{event.content}</p><time className="text-[10px] text-text-tertiary">{event.date ? new Date(event.date).toLocaleString('pt-BR') : ''}</time>{event.attachments.map((file) => <div key={file.id} className="mt-1 text-[11px] text-text-tertiary">Anexo: {file.name}</div>)}</li>)}</ol>
+            <div className="border-b border-border-subtle pb-2"><h3 className="text-sm font-semibold text-text-primary">#{ticketDetail.ticket.number} · {ticketDetail.ticket.title}</h3><p className="mt-1 text-xs text-text-secondary">{ticketDetail.ticket.status_label} · {ticketDetail.ticket.assignee || 'Sem responsável'} · {ticketDetail.ticket.company.name}</p><p className="mt-2 whitespace-pre-wrap text-xs leading-5 text-text-secondary">{ticketDetail.ticket.description || 'Sem descrição.'}</p>{ticketDetail.ticket.linked && <span className="mt-2 inline-block text-xs font-medium text-accent-primary">Vinculado a este atendimento</span>}</div>
+            <h4 className="text-xs font-semibold text-text-primary">Histórico</h4><ol className="space-y-2 border-l border-border-subtle pl-3">{ticketDetail.timeline.map((event) => <li key={event.id} className="text-xs"><div className="font-medium text-text-secondary">{timelineTypeLabel(event.type)} · {event.author}</div><p className="mt-0.5 whitespace-pre-wrap text-text-secondary">{event.content}</p><time className="text-xs text-text-tertiary">{event.date ? new Date(event.date).toLocaleString('pt-BR') : ''}</time>{event.attachments.map((file) => <div key={file.id} className="mt-1 text-xs text-text-tertiary">Anexo: {file.name}</div>)}</li>)}</ol>
             <div className="space-y-2 border-t border-border-subtle pt-2">
               {ticketDetail.capabilities.add_note && <><label className="block text-xs font-medium text-text-secondary" htmlFor="ticket-note">Nota interna no chamado</label><textarea id="ticket-note" value={ticketActionText} onChange={(e) => setTicketActionText(e.target.value)} className="w-full rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary" rows={2} /><Button size="sm" onClick={() => void ticketAction('note')}>Adicionar nota</Button></>}
               {ticketDetail.capabilities.add_followup && <Button size="sm" variant="secondary" onClick={() => setFollowupOpen(true)}>Adicionar informação / anexos</Button>}
               {ticketDetail.capabilities.change_status && <><label className="block text-xs font-medium text-text-secondary" htmlFor="ticket-status">Código de status aceito pelo CRM</label><input id="ticket-status" value={ticketStatusText} onChange={(e) => setTicketStatusText(e.target.value)} className="w-full rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-xs" /><Button size="sm" variant="secondary" onClick={() => void ticketAction('status')}>Alterar status</Button></>}
               {ticketDetail.capabilities.link && !ticketDetail.ticket.linked && <Button size="sm" variant="secondary" onClick={() => void linkTicket()}>Vincular ao atendimento</Button>}
+              {!ticketDetail.capabilities.add_note && <p className="text-xs text-text-secondary">Notas não disponíveis neste CRM.</p>}
+              {!ticketDetail.capabilities.add_followup && <p className="text-xs text-text-secondary">Informações e anexos não disponíveis neste CRM.</p>}
+              {!ticketDetail.capabilities.change_status && <p className="text-xs text-text-secondary">Alteração de status não disponível neste CRM.</p>}
+              {!ticketDetail.capabilities.link && <p className="text-xs text-text-secondary">Vínculo com atendimento não disponível neste CRM.</p>}
               {ticketDetail.ticket.crm_url && <a className="ml-2 text-xs text-accent-primary hover:underline" href={ticketDetail.ticket.crm_url} target="_blank" rel="noreferrer">Abrir no CRM</a>}
               {ticketActionState && <p role="status" className="text-xs text-text-secondary">{ticketActionState}</p>}
             </div>
           </>}
         </div> : <>
-          <div className="flex gap-1" aria-label="Filtro de chamados">{([['all', 'Todos'], ['active', 'Ativos'], ['history', 'Resolvidos']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={ticketFilter === value} onClick={() => { setTicketFilter(value); setTicketPage(1) }} className={clsx('rounded-control px-2 py-1 text-[11px]', ticketFilter === value ? 'bg-accent-primary text-white' : 'bg-surface-muted text-text-secondary')}>{label}</button>)}</div>
+          <div className="flex gap-1" aria-label="Filtro de chamados">{([['all', 'Todos'], ['active', 'Ativos'], ['history', 'Resolvidos']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={ticketFilter === value} onClick={() => { setTicketFilter(value); setTicketPage(1) }} className={clsx('rounded-control px-2 py-1 text-xs', ticketFilter === value ? 'bg-accent-primary text-white' : 'bg-surface-muted text-text-secondary')}>{label}</button>)}</div>
           <label className="sr-only" htmlFor="crm-ticket-search">Buscar chamados nesta página</label><input id="crm-ticket-search" value={ticketSearch} onChange={(e) => { setTicketSearch(e.target.value); setTicketPage(1) }} placeholder="Buscar por número ou título" className="w-full rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary" />
           {!canTickets ? <p className="rounded-control bg-surface-muted p-3 text-xs text-text-secondary">Sem autorização para consultar chamados.</p> : tickets.isLoading ? <p role="status" className="text-xs text-text-secondary">Carregando chamados…</p> : tickets.isError ? <p role="alert" className="rounded-control bg-status-warning-soft p-3 text-xs text-text-secondary">{stateLabel[(tickets.error as any)?.code] || ((tickets.error as any)?.status === 403 ? 'Sem autorização para consultar o CRM.' : (tickets.error as any)?.status === 401 ? 'Credencial inválida.' : 'CRM indisponível. A conversa e o contexto continuam disponíveis.')}</p> : tickets.data?.state !== 'ok' ? <p role="status" className="rounded-control bg-status-warning-soft p-3 text-xs text-text-secondary">{stateLabel[tickets.data?.state || ''] || 'CRM indisponível.'}</p> : <>
-            {tickets.data.stale && <p role="status" className="rounded-control bg-status-warning-soft px-2 py-1.5 text-[11px] text-text-secondary">Dados desatualizados · consulta de {tickets.data.fetched_at ? new Date(tickets.data.fetched_at).toLocaleString('pt-BR') : 'horário não informado'}.</p>}
-            <p className="text-[10px] text-text-tertiary">Busca por número/título dentro da página consultada pelo CRM.</p>
-            {tickets.data.items.length === 0 ? <p className="rounded-control bg-surface-muted p-3 text-xs text-text-secondary">Nenhum chamado nesta página.</p> : <ul className="divide-y divide-border-subtle">{tickets.data.items.map((item) => <li key={item.external_id}><button type="button" onClick={() => void openTicket(item)} className="w-full py-2 text-left hover:bg-surface-hover"><div className="flex items-center justify-between gap-2"><span className="truncate text-xs font-medium text-text-primary">#{item.number} · {item.title}</span><span className="shrink-0 text-[10px] text-text-secondary">{item.status_label}</span></div><div className="mt-1 flex justify-between gap-2 text-[10px] text-text-tertiary"><span className="truncate">{item.assignee || 'Sem responsável'}</span><span>{item.linked ? 'Vinculado' : item.active ? 'Ativo da empresa' : 'Histórico'}</span></div></button></li>)}</ul>}
+            {tickets.data.stale && <p role="status" className="rounded-control bg-status-warning-soft px-2 py-1.5 text-xs text-text-secondary">Dados desatualizados · consulta de {tickets.data.fetched_at ? new Date(tickets.data.fetched_at).toLocaleString('pt-BR') : 'horário não informado'}.</p>}
+            <p className="text-xs text-text-tertiary">Busca por número/título dentro da página consultada pelo CRM.</p>
+            {tickets.data.items.length === 0 ? <p className="rounded-control bg-surface-muted p-3 text-xs text-text-secondary">Nenhum chamado nesta página.</p> : <ul className="divide-y divide-border-subtle">{tickets.data.items.map((item) => <li key={item.external_id}><button type="button" onClick={() => void openTicket(item)} className="w-full py-2 text-left hover:bg-surface-hover"><div className="flex items-center justify-between gap-2"><span className="truncate text-xs font-medium text-text-primary">#{item.number} · {item.title}</span><span className="shrink-0 text-xs text-text-secondary">{item.status_label}</span></div><div className="mt-1 flex justify-between gap-2 text-xs text-text-tertiary"><span className="truncate">{item.assignee || 'Sem responsável'}</span><span>{item.linked ? 'Vinculado' : item.active ? 'Ativo da empresa' : 'Histórico'}</span></div></button></li>)}</ul>}
           </>}
           {tickets.data?.state === 'ok' && <div className="flex items-center justify-between text-xs text-text-secondary"><button type="button" disabled={ticketPage <= 1} onClick={() => setTicketPage((p) => Math.max(1, p - 1))} className="disabled:opacity-40">Anterior</button><span>Página {ticketPage}{tickets.data.has_more ? '' : ' · fim'}</span><button type="button" disabled={!tickets.data.has_more} onClick={() => setTicketPage((p) => p + 1)} className="disabled:opacity-40">Próxima</button></div>}
         </>}
@@ -351,20 +365,35 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
 
       {tab === 'Copiloto' && <div className="space-y-3 p-3">
         {copilotState === 'loading' ? <p role="status" className="text-xs text-text-secondary">Carregando sessão privada…</p> : copilotState !== 'ok' ? <div role="status" className="rounded-control bg-surface-muted p-3 text-xs text-text-secondary">{copilotState === 'disabled' ? 'Assistência de IA desabilitada para esta operação.' : copilotState === 'no_budget' ? 'Orçamento de IA indisponível. Contexto e chamados seguem disponíveis.' : copilotState === 'not_permitted' ? 'Você não tem autorização para usar o Copiloto.' : 'Assistência de IA indisponível. Contexto e chamados seguem disponíveis.'}</div> : <>
-          <div className="rounded-control bg-surface-muted px-2 py-1.5 text-[10px] text-text-tertiary">Assistência privada ao agente · sessão deste atendimento</div>
-          {messages.length === 0 && <div><p className="mb-2 text-xs text-text-secondary">Perguntas rápidas para este contexto</p><div className="flex flex-wrap gap-1.5">{['O que o cliente pede?', 'Quais pendências existem?', 'Há chamado aberto?', 'Sugira uma resposta'].map((suggestion) => <button key={suggestion} type="button" onClick={() => void sendQuestion(suggestion)} className="rounded-full border border-border-subtle px-2 py-1 text-[10px] text-text-secondary hover:bg-surface-hover">{suggestion}</button>)}</div></div>}
-          {messages.map((message) => <article key={message.id} className={clsx('max-w-[95%] rounded-control px-2.5 py-2 text-xs leading-5', message.role === 'user' ? 'ml-auto bg-accent-primary text-white' : 'mr-auto border border-border-subtle bg-surface text-text-primary')}><p className="whitespace-pre-wrap">{message.text}</p>{message.sources?.length > 0 && <div className="mt-2 flex flex-wrap gap-1">{message.sources.map((source) => <button key={`${source.kind}:${source.ref}`} type="button" onClick={() => { if (source.kind === 'ticket') setTab('Chamados'); else if (source.kind === 'message') document.getElementById(`message-${source.ref}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }} className="rounded-full border border-border-subtle px-1.5 py-0.5 text-[9px] text-text-secondary">{source.label} · {source.trust === 'reported' ? 'Relatado' : source.trust === 'proven' ? 'Comprovado' : source.trust === 'inference' ? 'Inferência' : source.trust === 'suggestion' ? 'Sugestão' : 'Indisponível'}</button>)}</div>}</article>)}
+          <div className="rounded-control bg-surface-muted px-2 py-1.5 text-xs text-text-tertiary">Assistência privada — não vai ao WhatsApp</div>
+          {messages.length === 0 && <div><p className="mb-2 text-xs text-text-secondary">Perguntas rápidas para este contexto</p><div className="flex flex-wrap gap-1.5">{['O que o cliente pede?', 'Quais pendências existem?', 'Há chamado aberto?', 'Sugira uma resposta'].map((suggestion) => <button key={suggestion} type="button" onClick={() => void sendQuestion(suggestion)} className="rounded-full border border-border-subtle px-2 py-1 text-xs text-text-secondary hover:bg-surface-hover">{suggestion}</button>)}</div></div>}
+          {messages.map((message) => <article key={message.id} className={clsx('max-w-[95%] rounded-control px-2.5 py-2 text-sm leading-5', message.role === 'user' ? 'ml-auto bg-accent-primary text-white' : 'mr-auto bg-surface-muted text-text-primary')}><p className="whitespace-pre-wrap">{message.text}</p>{message.blocks && <StructuredBlocks blocks={message.blocks} onNavigateToMessage={onNavigateToMessage} onOpenTicket={(id) => { const item = tickets.data?.state === 'ok' ? tickets.data.items.find((candidate) => candidate.external_id === id) : undefined; if (item) { setTab('Chamados'); void openTicket(item) } }} onCopySuggestion={(text) => { setComposerDraft(draftKey, text); setTicketActionState('Sugestão copiada para o compositor. Revise antes de enviar.') }} />}{message.sources?.length > 0 && <div className="mt-2 flex flex-wrap gap-1">{message.sources.map((source) => <button key={`${source.kind}:${source.ref}`} type="button" onClick={() => { if (source.kind === 'ticket') { setTab('Chamados'); const item = tickets.data?.state === 'ok' ? tickets.data.items.find((candidate) => candidate.external_id === source.ref) : undefined; if (item) void openTicket(item) } else if (source.kind === 'message') onNavigateToMessage?.(source.ref) }} className="rounded-full bg-surface px-2 py-1 text-xs text-text-secondary">{source.label} · {source.trust === 'reported' ? 'Relatado' : source.trust === 'proven' ? 'Comprovado' : source.trust === 'inference' ? 'Inferência' : source.trust === 'suggestion' ? 'Sugestão' : 'Indisponível'}</button>)}</div>}</article>)}
           {sending && <p role="status" className="text-xs text-text-tertiary">Consultando fontes autorizadas…</p>}
-          {proposals.map((proposal) => <section key={proposal.id} className="rounded-control border border-border-subtle p-2.5" aria-label="Proposta de ação"><div className="text-[10px] font-semibold text-text-secondary">{proposalLabel[proposal.kind] || proposal.kind} · {companyName}</div><p className="mt-1 text-xs font-medium text-text-primary">{proposal.summary}</p><dl className="mt-1 space-y-1">{proposalBody(proposal).map(([k, v]) => <div key={k}><dt className="text-[10px] font-semibold text-text-secondary">{k}</dt><dd className={`whitespace-pre-wrap break-words text-xs ${k === 'Visibilidade' && v.startsWith('PÚBLICO') ? 'font-semibold text-status-warning' : 'text-text-primary'}`}>{v}</dd></div>)}</dl>{(proposal.attachments?.length ?? 0) > 0 && <p className="mt-1 text-[10px] text-text-tertiary">Anexos: {(proposal.attachments ?? []).map((a) => a.name).join(', ')}</p>}<div className="mt-2 flex flex-wrap gap-1">{proposal.kind === 'reply_draft' && <button type="button" onClick={() => useProposalDraft(proposal)} className="rounded-control border border-border-subtle px-2 py-1 text-[10px]">Usar como rascunho</button>}{proposal.state === 'proposed' && <><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'edit')} className="rounded-control border border-border-subtle px-2 py-1 text-[10px]">Editar</button><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'confirm')} className="rounded-control bg-accent-primary px-2 py-1 text-[10px] text-white">Confirmar</button><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'cancel')} className="rounded-control px-2 py-1 text-[10px] text-text-secondary">Cancelar</button></>}</div><p className="mt-1 text-[9px] text-text-tertiary">Hash de confirmação: {proposal.payload_hash.slice(0, 12)}… · {proposalStateLabel[proposal.state] || proposal.state}</p></section>)}
-          {ticketActionState && <p role="status" className="text-[11px] text-text-secondary">{ticketActionState}</p>}
+          {proposals.map((proposal) => <section key={proposal.id} className="rounded-control bg-surface-muted p-3" aria-label="Proposta de ação">
+            <div className="text-xs font-semibold text-text-secondary">{proposalLabel[proposal.kind] || 'Ação sugerida'} · {companyName}</div>
+            <p className="mt-1 text-sm font-medium text-text-primary">{proposal.summary}</p>
+            <dl className="mt-2 space-y-2">{proposalBody(proposal).map(([label, value]) => <div key={label}><dt className="text-xs font-semibold text-text-secondary">{label}</dt><dd className={`whitespace-pre-wrap break-words text-sm ${label === 'Visibilidade' && value.startsWith('PÚBLICO') ? 'font-semibold text-status-warning' : 'text-text-primary'}`}>{value}</dd></div>)}</dl>
+            {(proposal.attachments?.length ?? 0) > 0 && <p className="mt-2 text-xs text-text-secondary">Anexos: {(proposal.attachments ?? []).map((attachment) => attachment.name).join(', ')}</p>}
+            {editingProposal === proposal.id && <div className="mt-2 space-y-2" aria-label="Editar proposta">
+              {typeof proposal.payload.subject === 'string' && <label className="block text-xs text-text-secondary">Assunto<input value={proposalEdit.subject} onChange={(event) => setProposalEdit((value) => ({ ...value, subject: event.target.value }))} className="mt-1 w-full rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-sm text-text-primary" /></label>}
+              {typeof proposal.payload.description === 'string' && <label className="block text-xs text-text-secondary">Descrição<textarea value={proposalEdit.description} onChange={(event) => setProposalEdit((value) => ({ ...value, description: event.target.value }))} rows={3} className="mt-1 w-full rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-sm text-text-primary" /></label>}
+              {typeof proposal.payload.text === 'string' && <label className="block text-xs text-text-secondary">Texto<textarea value={proposalEdit.text} onChange={(event) => setProposalEdit((value) => ({ ...value, text: event.target.value }))} rows={3} className="mt-1 w-full rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-sm text-text-primary" /></label>}
+            </div>}
+            <div className="mt-3 flex flex-wrap gap-2">
+              {proposal.kind === 'reply_draft' && <button type="button" onClick={() => useProposalDraft(proposal)} className="rounded-control bg-surface px-2 py-1.5 text-xs">Copiar para o compositor</button>}
+              {proposal.state === 'proposed' && <>{editingProposal === proposal.id ? <><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'edit')} className="rounded-control bg-accent-primary px-2 py-1.5 text-xs text-white">Salvar edição</button><button type="button" onClick={() => setEditingProposal(null)} className="rounded-control px-2 py-1.5 text-xs text-text-secondary">Cancelar edição</button></> : <button type="button" onClick={() => { const payload = proposal.payload; setProposalEdit({ subject: typeof payload.subject === 'string' ? payload.subject : '', description: typeof payload.description === 'string' ? payload.description : '', text: typeof payload.text === 'string' ? payload.text : '' }); setEditingProposal(proposal.id) }} className="rounded-control bg-surface px-2 py-1.5 text-xs">Editar</button>}<button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'confirm')} className="rounded-control bg-accent-primary px-2 py-1.5 text-xs text-white">Confirmar</button><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'cancel')} className="rounded-control px-2 py-1.5 text-xs text-text-secondary">Cancelar</button></>}
+            </div>
+            <p className="mt-2 text-xs text-text-secondary">{copilotProposalStateLabel(proposal.state, proposal.error, proposal.code)}</p>
+          </section>)}
+          {ticketActionState && <p role="status" className="text-xs text-text-secondary">{ticketActionState}</p>}
         </>}
       </div>}
     </div>
 
     {confirmReplace && <div className="shrink-0 border-t border-border-subtle bg-surface-muted p-2" role="alertdialog" aria-label="Substituir rascunho do compositor"><p className="text-xs font-medium text-text-primary">Já existe um rascunho para esta conversa.</p><textarea aria-label="Texto sugerido" value={draftText} onChange={(e) => setDraftText(e.target.value)} rows={3} className="mt-1 w-full rounded-control border border-border-subtle bg-surface p-2 text-xs" /><div className="mt-1 flex justify-end gap-2"><button type="button" onClick={() => applyDraft(false)} className="text-xs text-text-secondary">Cancelar</button><button type="button" onClick={() => applyDraft(true)} className="rounded-control bg-accent-primary px-2 py-1 text-xs text-white">Substituir rascunho</button></div></div>}
     <form onSubmit={(e) => { e.preventDefault(); void sendQuestion() }} className="shrink-0 border-t border-border-subtle bg-surface px-3 py-2">
-      <label className="mb-1 block text-[10px] font-medium text-text-secondary" htmlFor="copilot-question">Assistência privada ao agente</label>
-      <div className="flex items-end gap-2"><textarea id="copilot-question" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Pergunte sobre este cliente, atendimento ou chamado..." rows={2} className="min-h-10 min-w-0 flex-1 resize-y rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary" /><button type="submit" disabled={!question.trim() || sending || copilotState !== 'ok'} aria-label="Enviar pergunta ao Copiloto" className="rounded-control bg-accent-primary p-2 text-white disabled:opacity-40"><Icon name="arrow-up" size={16} /></button></div>
+      <label className="mb-1 block text-xs font-medium text-text-secondary" htmlFor="copilot-question">Assistência privada — não vai ao WhatsApp</label>
+      <div className="flex items-end gap-2"><textarea id="copilot-question" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Pergunte sobre este cliente, atendimento ou chamado..." rows={2} className="min-h-10 min-w-0 flex-1 resize-y rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary" /><button type="submit" disabled={!question.trim() || sending || copilotState !== 'ok'} aria-label="Perguntar ao Copiloto" className="rounded-control bg-accent-primary p-2 text-white disabled:opacity-40">Perguntar</button></div>
     </form>
     {ticket && <TicketFollowupDialog open={followupOpen} onClose={() => setFollowupOpen(false)} conversationId={conversationId} target={target} customerName={ticketDetail?.ticket.company.name} />}
     <UnsavedChangesGuard dirty={contextDirty} />

@@ -171,11 +171,11 @@ describe('Hub inbox — the Copilot panel in the details of the opened item', ()
   it('opening another item starts a clean panel: its own admission, session and caches, nothing typed carries over', async () => {
     flags({ panel: true, delegated: true })
     const { user } = await open()
-    const box = (await screen.findByLabelText('Assistência privada ao agente')) as HTMLTextAreaElement
+    const box = (await screen.findByLabelText('Assistência privada — não vai ao WhatsApp')) as HTMLTextAreaElement
     await user.type(box, 'algo digitado no item a')
     await user.click(screen.getByText('Cliente b').closest('button')!)
     await waitFor(() => expect(statusCalls().some((c) => String(c[0]).includes('/conversations/conv-b/copilot/status'))).toBe(true))
-    await waitFor(() => expect((screen.getByLabelText('Assistência privada ao agente') as HTMLTextAreaElement).value).toBe(''))
+    await waitFor(() => expect((screen.getByLabelText('Assistência privada — não vai ao WhatsApp') as HTMLTextAreaElement).value).toBe(''))
     const sessions = calls().filter((u) => u.endsWith('/copilot/session'))
     expect(sessions.some((u) => u.includes('/conversations/conv-b/'))).toBe(true)
   })

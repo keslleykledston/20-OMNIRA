@@ -208,11 +208,12 @@ describe('Hub layout contract — queue | conversation | collapsible details', (
     expect(aside.querySelectorAll('details')).toHaveLength(3);
     expect(aside).toHaveTextContent('Instância Um'); // the company, in full
     expect(aside).toHaveTextContent('Sem responsável');
-    // the three regions are siblings of one grid, in this order
-    const regions = [screen.getByRole('region', { name: 'Caixa do Hub' }), screen.getByRole('region', { name: 'Conversa selecionada' }), aside.parentElement!];
-    const grid = regions[0].parentElement!;
-    expect(regions.every((r) => r.parentElement === grid)).toBe(true);
-    expect(Array.from(grid.children)).toEqual(regions);
+    // the three regions share the reusable shell's grid slots
+    const regions = [screen.getByRole('region', { name: 'Caixa do Hub' }), screen.getByRole('region', { name: 'Conversa selecionada' }), aside];
+    const grid = regions[0]!.closest('.grid');
+    expect(grid).not.toBeNull();
+    expect(regions.every((region) => region.closest('.grid') === grid)).toBe(true);
+    expect((grid as HTMLElement).style.gridTemplateColumns).toContain('minmax(420px, 1fr)');
   });
 
   it('a section folds, and the choice is remembered for the viewer', async () => {

@@ -1,4 +1,4 @@
-import { useState, type ElementType } from 'react'
+import { useEffect, useState, type ElementType } from 'react'
 import { BrandMark } from './BrandMark'
 import { Link, useLocation } from 'react-router-dom'
 import clsx from 'clsx'
@@ -22,7 +22,10 @@ function readCollapsed(): boolean {
 
 export default function Sidebar() {
   const location = useLocation()
-  const [collapsed, setCollapsed] = useState(readCollapsed)
+  const [collapsed, setCollapsed] = useState(() => location.pathname === '/inbox' || readCollapsed())
+  useEffect(() => {
+    setCollapsed(location.pathname === '/inbox' ? true : readCollapsed())
+  }, [location.pathname])
   const toggleCollapsed = () => {
     const next = !collapsed
     setCollapsed(next)
@@ -175,9 +178,6 @@ export default function Sidebar() {
             </p>
             <p className="text-xs text-text-tertiary truncate">
               {tenant.roleLabel}
-            </p>
-            <p className="text-[11px] text-text-quaternary truncate font-mono">
-              {tenant.tenantId}
             </p>
           </div>
         </div>

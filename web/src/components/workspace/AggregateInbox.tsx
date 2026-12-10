@@ -43,7 +43,7 @@ const selectActive = 'border-accent-primary bg-accent-primary-soft text-accent-p
 /** The operation's label on a row: a neutral chip (code + name), never the colour of the tab's own operation. */
 function OperationChip({ op }: { op: WorkspaceOperation }) {
   return (
-    <span className="inline-flex min-w-0 items-center gap-1 rounded-full bg-surface-muted px-1.5 py-0.5 text-[11px] text-text-secondary" title={operationLabel(op)}>
+    <span className="inline-flex min-w-0 items-center gap-1 rounded-full bg-surface-muted px-1.5 py-0.5 text-xs text-text-secondary" title={operationLabel(op)}>
       <span aria-hidden="true" className="font-bold tracking-wide">{tenantCode(op.tenant_name)}</span>
       <span className="truncate">{operationLabel(op)}</span>
     </span>
@@ -88,7 +88,7 @@ export default function AggregateInbox({ operations, onOpen }: Props) {
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <h1 className="text-lg font-semibold leading-tight text-text-primary">Todas as operações</h1>
-            <p className="mt-0.5 text-[11px] text-text-tertiary" aria-live="polite">
+            <p className="mt-0.5 text-xs text-text-tertiary" aria-live="polite">
               {loading ? 'Carregando…' : `${rows.length}${truncated.length ? '+' : ''} ${effective.waiting ? 'aguardando resposta' : 'em andamento'} · ${reading.length} ${reading.length === 1 ? 'operação' : 'operações'}`}
             </p>
           </div>
@@ -220,12 +220,12 @@ export default function AggregateInbox({ operations, onOpen }: Props) {
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="flex min-w-0 items-baseline gap-2">
                       <span className="truncate text-sm font-semibold text-text-primary">{title(c)}</span>
-                      <span className={clsx('ml-auto shrink-0 text-[11px]', wait ? TONE[wait.tone] : 'text-text-tertiary')}>
+                      <span className={clsx('ml-auto shrink-0 text-xs', wait ? TONE[wait.tone] : 'text-text-tertiary')}>
                         {wait ? wait.label : inboxTimeLabel(c.last_message_at)}
                       </span>
                     </span>
                     <span className="truncate text-xs text-text-secondary">{previewText(c)}</span>
-                    <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-text-tertiary">
+                    <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-text-tertiary">
                       <OperationChip op={op} />
                       {c.queue_name && <span className="truncate">{c.queue_name}</span>}
                       <span className="truncate">{c.assigned_to_user_id ? (c.assigned_to_name || 'Com um agente') : 'Sem responsável'}</span>

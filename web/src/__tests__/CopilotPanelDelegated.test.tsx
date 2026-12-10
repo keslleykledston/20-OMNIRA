@@ -63,8 +63,8 @@ function mount(p: PanelProps = {}) {
 }
 const ask = (text: string) => {
   fireEvent.click(screen.getByRole('tab', { name: 'Copiloto' }))
-  fireEvent.change(screen.getByLabelText('Assistência privada ao agente'), { target: { value: text } })
-  fireEvent.click(screen.getByRole('button', { name: 'Enviar pergunta ao Copiloto' }))
+  fireEvent.change(screen.getByLabelText('Assistência privada — não vai ao WhatsApp'), { target: { value: text } })
+  fireEvent.click(screen.getByRole('button', { name: 'Perguntar ao Copiloto' }))
 }
 
 beforeEach(() => {
@@ -226,14 +226,14 @@ describe('CopilotPanel — nothing crosses attendances, companies or operations'
     await screen.findAllByText(/Contato de company-a/)
     ask('Pergunta do item 1')
     expect(await screen.findByText('Consultando fontes autorizadas…')).toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText('Assistência privada ao agente'), { target: { value: 'rascunho do item 1' } })
+    fireEvent.change(screen.getByLabelText('Assistência privada — não vai ao WhatsApp'), { target: { value: 'rascunho do item 1' } })
     view.rerenderWith({ conversationId: 'c2' })
     resolveSend({ data: { message: answerOf('RESPOSTA DO ITEM 1'), proposals: [{ id: 'p-leak', kind: 'new_ticket', state: 'proposed', summary: 'PROPOSTA DO ITEM 1', payload: {}, payload_hash: 'hash-leak-1234', expires_at: '' }], state: 'ok' } })
     await waitFor(() => expect(screen.queryByText('Consultando fontes autorizadas…')).not.toBeInTheDocument())
     expect(screen.queryByText('RESPOSTA DO ITEM 1')).not.toBeInTheDocument()
     expect(screen.queryByText('PROPOSTA DO ITEM 1')).not.toBeInTheDocument()
-    expect((screen.getByLabelText('Assistência privada ao agente') as HTMLTextAreaElement).value).toBe('')
-    expect(screen.getByRole('button', { name: 'Enviar pergunta ao Copiloto' })).toBeDisabled() // nothing typed yet: a clean state, not a stuck "sending"
+    expect((screen.getByLabelText('Assistência privada — não vai ao WhatsApp') as HTMLTextAreaElement).value).toBe('')
+    expect(screen.getByRole('button', { name: 'Perguntar ao Copiloto' })).toBeDisabled() // nothing typed yet: a clean state, not a stuck "sending"
   })
 
   it('discards an answer that arrives after the OPERATION changed (same conversation id, another company), and the next question goes to the new company only', async () => {
