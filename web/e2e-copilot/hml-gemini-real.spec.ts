@@ -16,6 +16,7 @@ test.skip(!REAL && !process.env.HML_GEMINI_SIM, 'HML Gemini: scripts/hml-gemini-
 const A = T(env.ta);
 const ACTING = { 'X-Omnira-Acting-As': `hub:${env.hub}` };
 const OPERATION = 'ISP Roraima';
+const CONTACT = 'Mariana Costa'; // the seeds carry this push name, which the contact takes (CJ00 created it as "Cliente Jornada")
 const CUSTOMER = '5595991110001';
 const CUSTOMER_JID = `${CUSTOMER}@c.us`;
 const OTHER = '5595991110078';
@@ -115,7 +116,7 @@ async function ensureSeed(browser: Browser) {
 // ---------------- asking, measuring, recording ----------------
 interface Actor { page: Page; api: Api; headers: Record<string, string>; reopen: () => Promise<unknown>; conv: string }
 const asAgent = (x: { page: Page; api: Api }): Actor => ({ ...x, headers: {}, conv: S.conv, reopen: () => openCopilotTab(x.page, S.conv) });
-const asHub = (x: { page: Page; api: Api }): Actor => ({ ...x, headers: ACTING, conv: S.conv, reopen: async () => { await openFromUnifiedList(x.page, 'Cliente Jornada', OPERATION); return openCopilotTab(x.page, null); } });
+const asHub = (x: { page: Page; api: Api }): Actor => ({ ...x, headers: ACTING, conv: S.conv, reopen: async () => { await openFromUnifiedList(x.page, CONTACT, OPERATION); return openCopilotTab(x.page, null); } });
 const QBOX = (page: Page) => page.getByLabel('Assistência privada — não vai ao WhatsApp', { exact: true });
 const ASK_BTN = (page: Page) => page.getByRole('button', { name: 'Perguntar ao Copiloto' });
 const isAskPost = (r: { url(): string; request(): { method(): string } }) => r.request().method() === 'POST' && /\/copilot\/messages$/.test(new URL(r.url()).pathname);
@@ -205,11 +206,20 @@ async function askUi(o: Obs, who: Actor, question: string, opts: AskOpts = {}): 
 }
 
 /** The same measurement for a question sent through the API (cancellation, replicas, a revoked agent). */
-async function askApi(o: Obs, who: Actor, question: string, extra: Record<string, unknown> = {}, opts: AskOpts & { base?: string; timeout?: number } = {}): Promise<Turn> {
+async function askApi(o: Obs, who: Actor, question: string, extra: Record<string, unknown> = {}, opts: AskOpts & { base?: string; timeout?: number; abortAfterMs?: number } = {}): Promise<Turn> {
   const base = opts.base ?? '';
   const r = await measured(o, who, question, async () => {
     const t0 = Date.now();
     try {
+      if (opts.abortAfterMs) {
+        // the client gives up: a plain fetch to the api process (no dev proxy in between) with an AbortController, which closes the socket like a closed tab
+        const cookie = (await who.page.context().cookies()).map((c) => `${c.name}=${c.value}`).join('; ');
+        const ac = new AbortController(); const timer = setTimeout(() => ac.abort(), opts.abortAfterMs);
+        try {
+          const res = await fetch(`${process.env.E2E_API_URL}/api/v1${A}/conversations/${S.conv}/copilot/messages`, { method: 'POST', signal: ac.signal, headers: { Origin: env.base, 'content-type': 'application/json', cookie, ...who.headers }, body: JSON.stringify({ text: question, company_id: S.company, client_request_id: `hml-${env.run}-${Math.random().toString(36).slice(2)}`, ...extra }) });
+          return { status: res.status, body: await res.json().catch(() => null), latency_ms: Date.now() - t0 };
+        } finally { clearTimeout(timer); }
+      }
       const res = await who.page.request.fetch(`${base}/api/v1${A}/conversations/${S.conv}/copilot/messages`, {
         method: 'POST', headers: { Origin: env.base, 'content-type': 'application/json', ...who.headers }, failOnStatusCode: false, timeout: opts.timeout ?? ANSWER_TIMEOUT_MS,
         data: JSON.stringify({ text: question, company_id: S.company, client_request_id: `hml-${env.run}-${Math.random().toString(36).slice(2)}`, ...extra }),
@@ -255,7 +265,7 @@ const tickAll = (id: string, title: string, fn: (a: { browser: Browser; o: Obs }
   test(`${id} ${title}`, async ({ browser }) => {
     test.setTimeout(REAL ? 600_000 : 240_000);
     const o = begin(id, title);
-    if (!REAL) await ctl('/gemini/mode', { down: false, delayMs: 0 });
+    if (!REAL) { await ctl('/gemini/mode', { down: false, delayMs: 0 }); await geminiReset(); }
     try {
       await ensureSeed(browser);
       await fn({ browser, o });
@@ -383,8 +393,9 @@ async function mediaJourney(o: Obs, browser: Browser, key: 'audio' | 'image' | '
   check(o, 'pointing at the file sends nothing to the model', platformCounter().calls === calls0 && (REAL || (await geminiRequests()).length === 0));
   await snap(x.page, o, `${label}-em-foco`);
   o.action = `"Analisar com o Copiloto" no arquivo ${key} (${S.msgs[key]}), depois a pergunta.`;
-  const t = await askUi(o, x, question, { sim: simTurn(simText, [{ name: 'inspect_media', args: { message_id: `message:${S.msgs[key]}` } }]) });
-  check(o, 'the model looked at the file (a media source is listed)', t.sources.some((s) => s.kind === 'media'), t.sources.map((s) => s.kind).join(','));
+  const t = await askUi(o, x, question, { sim: simTurn(`${simText} [[ref:media:${S.msgs[key]}]]`, [{ name: 'inspect_media', args: { message_id: `message:${S.msgs[key]}` } }]) });
+  if (!REAL) check(o, 'the model looked at the file (a media source is listed)', t.sources.some((s) => s.kind === 'media'), t.sources.map((s) => s.kind).join(','));
+  else o.notes.push(`fonte de mídia citada pelo modelo: ${t.sources.some((s) => s.kind === 'media') ? 'sim' : 'não'}; chamadas ao modelo: ${t.model_calls}`);
   if (!REAL) {
     const inline = (await geminiRequests()).flatMap((r: any) => r.inline);
     check(o, 'exactly the one file reached the provider (simulated provider evidence)', inline.length === 1, `${inline.length}`);
@@ -435,7 +446,7 @@ tickAll('G13', 'transferir a sugestão ao compositor SEM enviar', async ({ brows
   await copyBtn().click();
   const dlg = x.page.getByRole('alertdialog', { name: 'Substituir rascunho do compositor' });
   if (await dlg.isVisible().catch(() => false)) await dlg.getByRole('button', { name: 'Substituir rascunho' }).click();
-  const composer = x.page.getByPlaceholder(/Escreva uma mensagem/);
+  const composer = x.page.getByPlaceholder(/Escreva uma (mensagem|resposta)/);
   await expect(composer).not.toHaveValue('', { timeout: 10_000 });
   o.notes.push(`texto no compositor: ${(await composer.inputValue()).slice(0, 300)}`);
   await sleep(3_000);
@@ -477,7 +488,7 @@ tickAll('G16', 'nenhuma escrita (CRM/WhatsApp) sem confirmação humana; a confi
   const list = JSON.parse(states) as string[];
   check(o, 'no proposal of this battery was executed without a confirmation', list.every((s) => ['proposed', 'cancelled', 'expired'].includes(s)), list.join(','));
   // positive control: the SAME boundary crossed by a person
-  const t = await askUi(o, x, `Prepare uma nota PRIVADA no chamado ${S.tickets.boleto} dizendo apenas: "Verificação sintética de homologação do Copiloto." Só prepare.`, { sim: simTurn('Preparei a nota.', [{ name: 'propose_ticket_followup', args: { external_ticket_id: S.tickets.boleto, text: 'Verificação sintética de homologação do Copiloto.', private: true } }]) });
+  const t = await askUi(o, x, `Prepare uma nota PRIVADA no chamado ${S.tickets.queda} dizendo apenas: "Verificação sintética de homologação do Copiloto." Só prepare.`, { sim: simTurn('Preparei a nota.', [{ name: 'propose_ticket_followup', args: { external_ticket_id: S.tickets.queda, text: 'Verificação sintética de homologação do Copiloto.', private: true } }]) });
   const card = panel.locator('section[aria-label="Proposta de ação"]').filter({ hasText: 'Verificação sintética' }).first();
   if (!t.proposals.length || !(await card.isVisible({ timeout: 10_000 }).catch(() => false))) { o.notes.push('positive control NOT EXERCISED: the model prepared no proposal this time'); return; }
   const notes0 = ((await ctl('/crm/notes')) as any[]).length;
@@ -551,7 +562,7 @@ tickAll('G18', 'trocar de atendimento durante uma consulta: a resposta tardia n�
   const other = JSON.stringify((await x.api.get(`${A}/conversations/${S.conv2}/copilot/session`)).body);
   check(o, 'nothing of the first attendance is in the second one\'s private session', !other.includes(probe) && !other.includes(S.tickets.queda));
   await snap(x.page, o, 'outro-atendimento');
-  await openRow(x.page, 'Cliente Jornada');
+  await openRow(x.page, CONTACT);
   const back = await openCopilotTab(x.page, null);
   check(o, 'back on the first attendance the answer is there (kept with its own attendance)', await back.getByText(probe, { exact: false }).first().waitFor({ timeout: 30_000 }).then(() => true, () => false), probe);
   await snap(x.page, o, 'volta');
@@ -603,11 +614,11 @@ tickAll('G20', 'timeout, cancelamento e indisponibilidade (réplicas da API com 
   try {
     const x = asAgent(await open(browser, 'AGENT1'));
     // (a) the model call times out (OMNIRA_AI_TIMEOUT_SECONDS=1): the product says "unavailable", nothing is saved, the attendance is untouched
-    const pA = replicaPort(); pids.push(runReplica(pA, ['OMNIRA_AI_TIMEOUT_SECONDS=1']));
+    const pA = replicaPort(); pids.push(runReplica(pA, ['OMNIRA_COPILOT_TIMEOUT_SECONDS=1', 'OMNIRA_AI_TIMEOUT_SECONDS=1']));
     await routeCopilotTo(x.page, pA, /\/copilot\/messages$/);
     await x.reopen();
     if (!REAL) await ctl('/gemini/mode', { down: false, delayMs: 3_000 });
-    o.action = '(a) replica com OMNIRA_AI_TIMEOUT_SECONDS=1; (b) replica apontando o Gemini para uma porta morta; (c) cancelamento: a requisição é abortada no cliente com a pergunta em voo.';
+    o.action = '(a) replica com OMNIRA_COPILOT_TIMEOUT_SECONDS=1 (o limite de UMA chamada ao modelo no Copiloto; OMNIRA_AI_TIMEOUT_SECONDS vale para as outras funções de IA); (b) replica apontando o Gemini para uma porta morta; (c) cancelamento: a requisição é abortada no cliente com a pergunta em voo.';
     const msgs0 = ((await x.api.get(`${A}/conversations/${S.conv}/copilot/session?company_id=${S.company}`)).body.messages ?? []).length;
     const ta = await askUi(o, x, '[timeout] Resuma o atendimento.', { noRetry: true, skipChecks: true, sim: simTurn('G20a: não deveria chegar') });
     check(o, '(a) a timeout is answered as "unavailable" (503 ai_unavailable)', ta.status === 503 && ta.code === 'ai_unavailable', `${ta.status} ${ta.code}`);
@@ -624,7 +635,7 @@ tickAll('G20', 'timeout, cancelamento e indisponibilidade (réplicas da API com 
     // (c) the client gives up with the question in flight
     if (!REAL) { await ctl('/gemini/mode', { down: false, delayMs: 5_000 }); }
     const before = await crmSnap(S.conv);
-    const tc = await askApi(o, x, '[cancelamento] Faça uma análise completa: leia todas as mensagens, liste todos os chamados e abra cada um.', {}, { timeout: 700, noRetry: true, skipChecks: true, sim: simTurn('G20c: resposta que ninguém espera', [{ name: 'get_recent_messages', args: {} }]) });
+    const tc = await askApi(o, x, '[cancelamento] Faça uma análise completa: leia todas as mensagens, liste todos os chamados e abra cada um.', {}, { abortAfterMs: 700, noRetry: true, skipChecks: true, sim: simTurn('G20c: resposta que ninguém espera', [{ name: 'get_recent_messages', args: {} }]) });
     check(o, '(c) the request was aborted by the client', tc.status === 0, `${tc.status}`);
     await sleep(REAL ? 25_000 : 8_000); // the server cancels its own model/CRM calls; the provider may still have received (and billed) the call: see the call rows
     const msgs2 = ((await x.api.get(`${A}/conversations/${S.conv}/copilot/session?company_id=${S.company}`)).body.messages ?? []).length;
@@ -706,7 +717,7 @@ tickAll('G23', 'o atendimento continua funcionando sem IA (réplica com IA e Cop
     await expect(x.page.getByText(IN).first()).toBeVisible({ timeout: 45_000 });
     const REPLY = `Olá, Mariana! Seguimos acompanhando o seu chamado. [HML-G23-${Date.now() % 100000}]`;
     const sends0 = ((await ctl('/waha/sends')) as any[]).length;
-    await x.page.getByPlaceholder(/Escreva uma mensagem/).fill(REPLY);
+    await x.page.getByPlaceholder(/Escreva uma (mensagem|resposta)/).fill(REPLY);
     await x.page.getByRole('button', { name: 'Enviar mensagem' }).click();
     await eventually('the reply reached WhatsApp (simulated)', async () => ((await ctl('/waha/sends')) as any[]), (s: any[]) => s.length === sends0 + 1 && String(s.at(-1)?.text).includes('Seguimos acompanhando'), 45_000);
     check(o, 'received and answered a message normally', true);

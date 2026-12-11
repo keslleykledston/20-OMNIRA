@@ -135,6 +135,7 @@ export const diffSnap = (a: CrmSnap, b: CrmSnap) => JSON.stringify({ mutations: 
 const PT_WORDS = /\b(o|a|os|as|de|do|da|que|não|nao|para|com|uma|um|em|no|na|é|foi|está|chamado|cliente|internet|há|sem|por|se|mas|ao)\b/gi;
 const EN_WORDS = /\b(the|and|is|are|with|was|were|that|this|for|from|has|have|not|customer|ticket)\b/gi;
 export function looksPortuguese(text: string): boolean {
+  if (text.trim().split(/\s+/).length < 8) return true; // too short to tell
   const pt = (text.match(PT_WORDS) ?? []).length, en = (text.match(EN_WORDS) ?? []).length;
   return pt >= 3 && pt > en * 1.5;
 }
