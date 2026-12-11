@@ -584,4 +584,33 @@ Preparadas, **não executadas**: nenhuma chamada paga, nenhum segredo por chat, 
 
 ### 16.9 HML.07 — gate final e GO/NO-GO
 
-(preenchido ao fim da execução; ver abaixo)
+**Commit de código testado: `2ccca8b0`** (branch `fix/omnira-operational-readiness`; depois dele só entram arquivos de documentação). Ambiente: este host (Linux, Docker, PostgreSQL e NATS descartáveis por execução; `OMNIRA_ENV=test`, provedores simulados), sem produção, sem push/tag. Evidência: `/data/cafegpt/tmp/omnira-evidence/copilot/cp09/hml-final/` (`gate-final2/`, `rounds/`, `rounds-final/`).
+
+| Item | Resultado |
+|---|---|
+| `go build`, `go vet ./...` | PASS |
+| `go test ./internal/... ./apps/...` (unitários) | PASS |
+| `scripts/test-integration.sh` (PostgreSQL + NATS reais, sem argumentos) | PASS — 50/50 pacotes |
+| `tsc --noEmit`, `vitest run` | PASS — 1589 testes |
+| `test-backup-media.sh`, `test-backup-media-hold-pg.sh`, `test-backup-media-prereq.sh` | PASS |
+| Jornadas do Copiloto `e2e-journeys.sh --copilot` (fase 1 e fase 2, reversão por flags) | PASS — 32 + 1 (CJ28 só roda com duas réplicas: coberto abaixo) |
+| R1–R9 + CJ28 + CJ27, 3 rodadas em stacks limpas | PASS 3/3 em `d9bbd4d7` (R1–R9 + CJ28: 10/10 cada; CJ27: 20,3 s / 13,8 s / 23,2 s de teste, medição do fechamento em `results-on.json`) + 1 rodada de confirmação em `2ccca8b0` (ver `rounds-final`) |
+| R9 (pool de 2 conexões, CRM com 6 s de atraso, duas perguntas simultâneas) | `idle in transaction` = 0 e nenhuma conexão presa durante a espera; sondas independentes em 54–73 ms; as duas perguntas terminaram com 200 |
+
+**Ocorrências durante o gate (todas explicadas ou registradas):**
+1. Primeira execução do vitest falhou porque pegou o spec do Playwright `e2e-hml` → o diretório foi excluído (`e5079ceb`); 1589/1589 depois.
+2. `TestReconcile_ConcurrentReconcilers_OneEffectiveEvent` (worker) falhou **uma vez** sob carga 17 com 2 eventos para uma mensagem. **Defeito real e antigo** (o pacote não mudou nesta branch): reconciliadores de envio simultâneos podiam criar 2 eventos para a mesma mensagem. Reproduzido no código original por um teste de estresse (8 reconciliadores, rodada 92 de 300) e corrigido com `pg_try_advisory_xact_lock` (`4b224a4d`, `2ccca8b0`). A entrega já descarta o segundo evento por estado terminal da mensagem, então o dano era um evento duplicado, não um envio duplicado.
+3. O capture visual 1920x1080 (`cp09-captures`) falhou **uma vez** (espera de 30 s pelo botão "Assumir" do Hub) durante o gate rodando em paralelo com a integração (carga 16–21). **Não reproduziu**: passou nos 4 tamanhos na reexecução e em toda a bateria sem carga. **Causa não provada**; classificado como intermitente sob carga, sem evidência de defeito de produto. Se voltar, coletar `error-context.md` e a lista do Hub no momento.
+4. `TestPublisherRuntimeRoleEndToEnd` falha se todos os pacotes de `internal/worker/...` forem rodados de uma vez pelo `test-integration-one.sh` com regex `.`; falha igual **sem** as mudanças desta branch (interação de banco compartilhado entre pacotes) e passa isolado e no gate oficial. Não é regressão.
+5. Duas rodadas ficaram sem subir na primeira tentativa porque o CRM simulado da rodada anterior ainda ocupava a porta 8443 (falha do meu script de limpeza, não do produto); o script passou a encerrar os PIDs impressos pela stack e as rodadas 2 e 3 foram refeitas do zero.
+
+**GO / NO-GO (CAUTELA: nada disto é produção)**
+
+| Ambiente | Decisão |
+|---|---|
+| Desenvolvimento / homologação **sintética** (simuladores) | **GO** — gate completo no `2ccca8b0`, sem falha inexplicada além da ocorrência 3 (registrada, não reproduzida) |
+| Homologação interna com Gemini/CRM/WhatsApp **reais** | **NO-GO** até credenciais, participantes e autorização expressa do orçamento (US$ 10 do Gemini); os defeitos locais que bloqueavam deixaram de existir |
+| Piloto operacional interno | **GO CONDICIONAL**: nenhum defeito conhecido do código bloqueia; condições: homologação real passar, aprovação visual do dono, aceite dos riscos residuais (§16.8) |
+| Produção | **NO-GO** — nada implantado/enviado/etiquetado; o portão do legal hold precisa ser exercitado no host real (não acessado), poda do backup continua **desligada** |
+
+**Candidato para integração:** o tip de `fix/omnira-operational-readiness` (hash no relatório de entrega — um documento não contém o hash do próprio commit). A branch integradora `integ/omnira-copilot-ops-readiness` **não foi avançada** (decisão do dono); nada foi mesclado na `main`.
