@@ -338,3 +338,60 @@ func TestHubEventsAccessPropagation_LimitFreesTheSlotOnDisconnect(t *testing.T) 
 	}
 	t.Logf("MEASURED disconnect -> slot free: %s", time.Since(start).Round(time.Millisecond))
 }
+
+// A permission is revoked or reduced while the company stays in reach (the listener is dead, so only the periodic look can tell the screen): before, the look compared companies,
+// queues and group.read only, so an open Copilot panel stayed on stale permissions until the listener came back. Now the effective keys (grant AND contract ceiling) and the
+// grant's own switches are part of what the look compares.
+func TestHubEventsAccessPropagation_NarrowingOnePermissionIsToldByThePeriodicLook(t *testing.T) {
+	w := newWorld(t)
+	alice := w.hubAgent("alice-perms")
+	grant := w.grantReply(alice, "A")
+	keys := []string{"conversation.read", "copilot.use", "ticket.read"}
+	w.ceiling("A", keys...)
+	w.grantKeys(grant, keys...)
+	opts := quietRecheckOpts()
+	opts.Recheck = 400 * time.Millisecond // the look runs every 200 ms; "<= 1 tick" is asserted as 1 s here, with a loaded host's margin
+	api := w.replica(t, opts, false)      // the listener is dead: no nudge reaches the stream
+	s, _ := api.openC(t, alice)
+	if f := s.next(700 * time.Millisecond); f != "" {
+		t.Fatalf("unchanged permissions must stay silent, got %q", f)
+	}
+	reachBefore := w.count(`SELECT count(*) FROM effective_access_grants WHERE id = $1 AND status = 'active'`, grant)
+
+	t.Run("a key removed from the grant", func(t *testing.T) {
+		start := time.Now()
+		w.grantKeys(grant, "conversation.read", "copilot.use")
+		s.expectAccess(t, time.Second, "grant key removed, company still in reach")
+		t.Logf("MEASURED key removed from the grant, listener dead: access frame after %s", time.Since(start).Round(time.Millisecond))
+	})
+	t.Run("a key removed from the contract's ceiling", func(t *testing.T) {
+		start := time.Now()
+		w.ceiling("A", "conversation.read")
+		s.expectAccess(t, time.Second, "ceiling narrowed, company still in reach")
+		t.Logf("MEASURED key removed from the contract ceiling, listener dead: access frame after %s", time.Since(start).Round(time.Millisecond))
+	})
+	t.Run("the reply capability switched off", func(t *testing.T) {
+		start := time.Now()
+		w.exec(`UPDATE effective_access_grants SET can_reply = false WHERE id = $1`, grant)
+		s.expectAccess(t, time.Second, "can_reply off, company still in reach")
+		t.Logf("MEASURED reply capability off, listener dead: access frame after %s", time.Since(start).Round(time.Millisecond))
+	})
+	t.Run("widening is re-read (access) and closes nothing", func(t *testing.T) {
+		w.ceiling("A", keys...)
+		w.grantKeys(grant, keys...)
+		s.expectAccess(t, time.Second, "permissions widened")
+		for s.next(300*time.Millisecond) != "" {
+		}
+		select {
+		case <-s.closed:
+			t.Fatal("widening a permission closed the stream")
+		default:
+		}
+		if f := s.next(700 * time.Millisecond); f != "" {
+			t.Fatalf("nothing changed after the widening, got %q", f)
+		}
+	})
+	if reachBefore != 1 {
+		t.Fatalf("fixture: the company was not in reach")
+	}
+}

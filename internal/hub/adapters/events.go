@@ -142,6 +142,11 @@ type reach struct {
 	unrestricted bool     // the contract names no queue list: every event of the company may be signalled
 	queues       []string // otherwise, the queues the contract lists (canonical text)
 	groups       bool     // ADR-0062 G4: group.read through THIS Hub (grant AND contract ceiling): events of the company's group conversations may be signalled
+	// What the person may DO through this Hub in this company (HML.04): the effective delegated keys (grant AND contract ceiling, sorted) and the grant's own switches
+	// (reply capability, validity). They never widen what is signalled; they are compared so that narrowing ONE key, with the company still in reach, is noticed by the
+	// periodic look too (a lost nudge must not leave an open Copilot panel on stale permissions).
+	perms string
+	grant string
 }
 
 // reachOf asks, in a short transaction under the person's own session, whether they are a live member of the Hub and which companies they serve through it.
@@ -151,7 +156,10 @@ func (h *HTTPHandler) reachOf(ctx context.Context, actor, hubID uuid.UUID) ([]re
 		if err := h.authz.AuthorizeHubMember(c, actor, hubID); err != nil {
 			return err
 		}
-		rows, err := platformdb.QuerierFromContext(c, h.pool).Query(c, `SELECT tenant_id, unrestricted, queue_texts, COALESCE('group.read' = ANY (delegated_permissions(tenant_id, $2, $1)) AND group_conversation_hub_reach(tenant_id, NULL, false), false)
+		rows, err := platformdb.QuerierFromContext(c, h.pool).Query(c, `SELECT tenant_id, unrestricted, queue_texts, COALESCE('group.read' = ANY (delegated_permissions(tenant_id, $2, $1)) AND group_conversation_hub_reach(tenant_id, NULL, false), false),
+			COALESCE(array_to_string(delegated_permissions(tenant_id, $2, $1), ','), ''),
+			COALESCE((SELECT string_agg(g.id::text || ':' || g.status || ':' || g.can_reply::text || ':' || COALESCE(g.valid_until::text, ''), ';' ORDER BY g.id)
+			          FROM effective_access_grants g WHERE g.hub_id = $1 AND g.user_id = $2 AND g.tenant_id = hub_reach.tenant_id), '')
 			FROM hub_reach() WHERE hub_id = $1 ORDER BY tenant_id`, hubID, actor)
 		if err != nil {
 			return err
@@ -159,7 +167,7 @@ func (h *HTTPHandler) reachOf(ctx context.Context, actor, hubID uuid.UUID) ([]re
 		defer rows.Close()
 		for rows.Next() {
 			var r reach
-			if err := rows.Scan(&r.tenant, &r.unrestricted, &r.queues, &r.groups); err != nil {
+			if err := rows.Scan(&r.tenant, &r.unrestricted, &r.queues, &r.groups, &r.perms, &r.grant); err != nil {
 				return err
 			}
 			out = append(out, r)
@@ -204,6 +212,7 @@ type company struct {
 	unrestricted bool
 	queues       map[string]bool
 	groups       bool
+	perms, grant string
 }
 
 type queueAnswer struct {
@@ -301,7 +310,7 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 				q[id] = true
 			}
 			prev, had := companies[c.tenant]
-			if !had || prev.groups != c.groups || prev.unrestricted != c.unrestricted || len(prev.queues) != len(q) || !sameKeys(prev.queues, q) {
+			if !had || prev.groups != c.groups || prev.perms != c.perms || prev.grant != c.grant || prev.unrestricted != c.unrestricted || len(prev.queues) != len(q) || !sameKeys(prev.queues, q) {
 				changed = true
 			}
 			if had && (prev.unrestricted != c.unrestricted || len(prev.queues) != len(q) || !sameKeys(prev.queues, q)) {
@@ -311,7 +320,7 @@ func (h *HTTPHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			companies[c.tenant] = company{unrestricted: c.unrestricted, queues: q, groups: c.groups}
+			companies[c.tenant] = company{unrestricted: c.unrestricted, queues: q, groups: c.groups, perms: c.perms, grant: c.grant}
 			if subs[c.tenant] != nil {
 				continue
 			}

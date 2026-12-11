@@ -30,6 +30,10 @@ Confirmado por leitura: `Handler.prep` (copilot/adapters/http.go) re-checa permi
 - Recheck com falha -> `access` + fechamento: ~100 ms. Vínculo removido -> `access` + fechamento: ~260 ms.
 - A meta "<= 1 s com canal saudável" vale para o **servidor** até o frame. O fechamento visível no navegador soma o refetch da admissão (`hub-copilot-admission`, uma ida e volta) e não foi medido nesta etapa.
 
+## Permissões efetivas no estado comparado (achado HIGH do Codex)
+
+O tick comparava empresas, filas e `group.read`; revogar só uma chave (Copiloto, `ai.assist`, `conversation.read`, `ticket.*`) com o alcance igual ficava mudo até o listener voltar. `reachOf` agora lê também `delegated_permissions(tenant, ator, hub)` (grant AND teto do contrato, ordenado) e uma assinatura das linhas de grant do ator (id, status, `can_reply`, `valid_until`); qualquer diferença é `changed` e o tick emite `access`. Reduzir ou ampliar: ambos emitem `access` (re-leitura); nada fecha por ampliação. Ao recuperar o LISTEN, todos os streams já recebiam `access` (nudge de reconexão, `ListenReconnectionAfterEveryLoss`). Teste: `NarrowingOnePermissionIsToldByThePeriodicLook` (listener morto; chave do grant, teto do contrato, `can_reply`, ampliação): `access` em ~200 ms (1 tick); falha sem a mudança.
+
 ## Chamadas externas em voo: cancelamento da pergunta (autorizado pelo dono)
 
 - **Cliente:** `copilotAPI.send(..., signal)` (`lib/copilot.ts`); `CopilotPanel` guarda um `AbortController` da pergunta em voo e o aborta quando `dropCopilotStateOfHub` anuncia mudança de acesso do **mesmo Hub** (outro Hub não aborta). Resposta abortada não mostra erro (a geração já é inerte). Confirmar/editar/cancelar proposta **não** usam esse sinal e nunca são abortados.
