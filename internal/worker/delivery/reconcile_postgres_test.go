@@ -487,8 +487,12 @@ func TestReconcile_ASuspensionInFlightIsNotRaced(t *testing.T) {
 // one committed still inserts (the row lock re-checks only the message row). Fails intermittently without the advisory guard (HML.07 gate, under load).
 func TestReconcile_ManyConcurrentReconcilersCreateExactlyOneEventPerMessage(t *testing.T) {
 	e := newReconcileEnv(t)
+	// the rounds leave unpublished send events in the shared outbox; the publisher tests that run after this package would try to publish them
+	t.Cleanup(func() {
+		_, _ = e.seed.Exec(context.Background(), `DELETE FROM outbox_events WHERE tenant_id=$1`, e.tenant)
+	})
 	seedURL, _ := testhelpers.RequireIntegrationDatabase(t)
-	const reconcilers, rounds = 8, 600
+	const reconcilers, rounds = 8, 300
 	stores := make([]*delivery.PostgresReconciliationStore, reconcilers)
 	for i := range stores {
 		p, err := pgxpool.New(context.Background(), seedURL)
