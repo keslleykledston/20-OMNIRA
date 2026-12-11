@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestAIReadyAcceptsOpenAIAndGeminiOnly(t *testing.T) {
 	for _, tc := range []struct {
@@ -57,5 +60,29 @@ func TestAIRequireBudgetDefaultsToTrueAndOnlyLiteralFalseTurnsItOff(t *testing.T
 		if got := Load().AIRequireBudget; got != want {
 			t.Fatalf("OMNIRA_AI_REQUIRE_BUDGET=%q -> %v, want %v", val, got, want)
 		}
+	}
+}
+
+func TestTwoDifferentPlatformAIKeysAreRefusedNeverAFallback(t *testing.T) {
+	t.Setenv("OMNIRA_AI_PROVIDER", "gemini")
+	for name, tc := range map[string]struct {
+		ai, gem string
+		refuse  bool
+	}{"only gemini": {"", "key-gem-111", false}, "only ai": {"key-ai-222", "", false}, "same value": {"key-same-333", "key-same-333", false}, "different": {"key-ai-222", "key-gem-111", true}} {
+		t.Setenv("OMNIRA_AI_API_KEY", tc.ai)
+		t.Setenv("OMNIRA_GEMINI_API_KEY", tc.gem)
+		err := aiKeyAmbiguity()
+		if (err != nil) != tc.refuse {
+			t.Fatalf("%s: err=%v refuse=%v", name, err, tc.refuse)
+		}
+		if err != nil && (strings.Contains(err.Error(), tc.ai) || strings.Contains(err.Error(), tc.gem)) {
+			t.Fatalf("%s: the message carries a key: %v", name, err)
+		}
+	}
+	t.Setenv("OMNIRA_AI_PROVIDER", "openai") // the Gemini name means nothing for another provider
+	t.Setenv("OMNIRA_AI_API_KEY", "key-ai-222")
+	t.Setenv("OMNIRA_GEMINI_API_KEY", "key-gem-111")
+	if err := aiKeyAmbiguity(); err != nil {
+		t.Fatalf("openai provider: %v", err)
 	}
 }

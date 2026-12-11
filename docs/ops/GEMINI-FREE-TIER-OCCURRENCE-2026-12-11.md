@@ -1,0 +1,41 @@
+# Ocorrência de privacidade a avaliar — conteúdo real enviado ao Gemini com chave Free Tier (2026-12-11)
+
+**Classificação:** ocorrência de segurança e privacidade **a avaliar**. Não se presume vazamento nem treinamento efetivo: o que se estabeleceu é que conteúdo operacional real passou por uma credencial que, pelos sinais do próprio Google, está no **Free Tier**, cujos termos permitem uso do conteúdo para melhorar produtos Google (com revisão humana). **Registros preservados** (nada apagado nem alterado). **Método:** somente leitura (`default_transaction_read_only=on`), apenas agregados e metadados; nenhum conteúdo, prompt, nome de cliente ou segredo foi lido ou copiado para este documento. **Produção não foi alterada.**
+
+## 1. Correção do relato anterior
+O relatório das 23 jornadas dizia "≈ 3 680 chamadas com a mesma chave Free Tier". Estava **impreciso**: as chamadas se dividem em **duas credenciais diferentes**.
+| Credencial | Tarefas (`ai_usage.task`) | Chamadas | Tier |
+|---|---|---|---|
+| **Chave da plataforma** (`OMNIRA_GEMINI_API_KEY`, igual à do LAB) | `context_window_analyze`, `group_memory`, `closing_suggest` | **856** (795 + 60 + 1) | **Free Tier** (provado em 2026-12-11) |
+| **Chave do próprio tenant** (opt-in com consentimento, `tenant_ai_integrations`) | `description`, `document_text` (visão de imagens/PDF) | ≈ 2 830 | **desconhecido** (modelo `gemini-2.5-flash`, projeto diferente: o da plataforma não enxerga esse modelo); a chave do tenant não foi decifrada nem testada |
+A atribuição vem do código: `internal/intelligence/adapters/summarizer_factory.go` roteia todas as tarefas de texto pela chave da plataforma; `internal/media/application/vision.go` usa "a chave Gemini do próprio tenant" (ADR-0016, consentimento gravado: versão `2026-10-gemini-v1`, orçamento mensal de US$ 10 por tenant). Nos dois tenants com integração própria o consentimento foi registrado em 2026-10-08 e 2026-11-13.
+
+## 2. Período, funcionalidades, provedor, modelos (agregados de `ai_usage`, produção)
+- Chave da plataforma: 2026-10-07 a 2026-12-07, **21 dias com atividade** (quase tudo entre 2026-11-17 e 2026-12-07). Provedor `gemini`, modelo `gemini-3.5-flash-lite`. Entrada total ≈ 0,8 M tokens (`context_window_analyze`: 685 chamadas em novembro, 110 em dezembro, 2 tenants no total; `group_memory`: 4 + 56, 1 tenant; `closing_suggest`: 1, falhou sem tokens). **Chamadas "falhas" também enviaram dado**: 550 das 795 de `context_window_analyze` falharam por `invalid_output` *depois* de o provedor responder (≈ 0,47 M tokens de entrada).
+- Chave do tenant: `description` (2 800 chamadas, 801 ok) e `document_text` (27), 2026-11-13 a 2026-12-07, 1 tenant; ≈ 0,56 M tokens de entrada, 0,50 M de saída (só as bem-sucedidas; as falhas não registram tokens). Cerca de 71 % falharam (`transient`).
+- **Tenant afetado:** o tenant real `K3G_Grupos` concentra praticamente tudo; outro tenant tem 3 chamadas de `context_window_analyze`.
+- O Copiloto de Workspace (chat, ADR-0020/CP) e o orçamento `ai_budget_*` **não estão implantados** em produção (as tabelas não existem): nenhuma chamada da bateria Gemini real tocou produção. A bateria usou só a stack descartável.
+
+## 3. Categorias de dados processados (pelo código; sem ler conteúdo)
+- `context_window_analyze` / `closing_suggest`: **texto das mensagens** de conversas (cliente ↔ agente), em janelas. **Sem máscara de PII**: `SanitizeDerivedText` limpa formato/injeção, não identificadores. Pode conter nome, telefone, e-mail, CPF/CNPJ, endereço, plano contratado/valores, equipamentos e dados técnicos que o cliente digitou.
+- `group_memory` / consolidação: mensagens de **grupos de WhatsApp** do tenant (49 grupos; 31 itens de memória). **Há máscara** (`groupai/domain/mask.go`, `MaskPII`): telefones (≥ 10 dígitos), e-mails, CPF e CNPJ viram rótulos neutros antes de sair; nomes de participantes e texto livre continuam.
+- `description` / `document_text` (chave do tenant): **imagens e PDFs** enviados por clientes (fotos de equipamento, faturas, OS), arquivos já liberados pelo antivírus; só com opt-in e consentimento do tenant.
+- Transcrição de áudio: **não usa Gemini** (Whisper local, 69 itens), fora desta ocorrência.
+
+## 4. Possibilidade de dados pessoais ou sensíveis
+- **Dados pessoais: possível** (nomes, texto livre; nos fluxos de janela de conversa e de visão também identificadores sem máscara). Não foi medida a incidência (exigiria varrer conteúdo; fora do escopo "metadados e agregados").
+- **Informação contratual/técnica sensível: possível** (valores, plano, endereços de instalação, dados de equipamento, eventual credencial colada no chat). Nenhuma verificação de conteúdo foi feita.
+- Os tenants envolvidos são do **próprio operador** (grupos e conversas internas K3G); isso reduz, não elimina, o risco quando há clientes finais nos grupos. A avaliação final é do dono/encarregado de privacidade.
+
+## 5. Estado atual das funcionalidades que enviam dado real (`omnira-api`/`omnira-worker` de produção, só nomes/booleanos)
+`OMNIRA_AI_ENABLED=true` · `OMNIRA_AI_PROVIDER=gemini` · `OMNIRA_AI_MODEL=gemini-3.5-flash-lite` · `OMNIRA_CONTEXT_INTELLIGENCE_V2_ENABLED=true` · `OMNIRA_COPILOT_ENABLED=true` · `OMNIRA_COPILOT_CONTACT_MEMORY_ENABLED=true` · `OMNIRA_GROUP_MEMORY_ENABLED=true` · `OMNIRA_GROUP_AI_OBSERVER_ENABLED=true` · `OMNIRA_GROUP_AUTO_ANALYZE=true` · `OMNIRA_GROUP_PROPOSALS_ENABLED=true` · `OMNIRA_GROUP_MEDIA_ANALYSIS_ENABLED=true` · `OMNIRA_GROUP_IMPORT_ENABLED=true` · `OMNIRA_SERVICE_CONTEXT_ENABLED=true`; `OMNIRA_FLOWS_AI_ENABLED=false`, `OMNIRA_OPERATIONAL_COMMUNITIES_AI_CLASSIFY_ENABLED=false`. Última chamada registrada: 2026-12-07 23:05 UTC. **Em tese a produção continua apta a enviar conteúdo real com a chave Free Tier** (a atividade depende de haver mensagens/janelas e de flags por tenant). A chave da plataforma está **só** em `OMNIRA_GEMINI_API_KEY` (api e worker; `OMNIRA_AI_API_KEY` vazia).
+
+## 6. Menor configuração existente para suspender só o Gemini com dado real, preservando o atendimento humano
+1. **Chave da plataforma (856 chamadas):** `OMNIRA_AI_ENABLED=false` no `.env` do destino e recriar `api` e `worker` (receita de deploy: `.env` só por append, com backup em `/opt/omnira/private/env-backups/`). `Config.AIReady()` passa a falso, o roteador de modelos fica vazio e **todas** as tarefas de texto ficam indisponíveis; nada mais muda: inbox, envio, transferência, finalização, CRM e Whisper local seguem (provado na jornada G23 e pelo desenho: a IA nunca está no caminho do atendimento). Alternativa equivalente: esvaziar `OMNIRA_GEMINI_API_KEY`. Reversível ao trocar o valor de volta.
+2. **Chave do tenant (visão):** independente do item 1; por tenant, em `tenant_ai_integrations`: `enabled=false` (ou só `group_media_enabled=false` para mídia de grupo), pela tela existente de integração de IA do tenant. Exige decisão do dono porque são chaves e consentimentos dele.
+**Nada disso foi aplicado.** Aguardam ordem expressa do dono.
+
+## 7. Separação LAB × PROD (mecanismo existente, sem novo gateway)
+- LAB: projeto Google próprio (Free Tier aceitável), chave num arquivo modo 600 fora do repo, usada via `E2E_GEMINI_KEY_FILE`; só dados sintéticos.
+- PROD: **projeto com faturamento ativo (tier pago)** e chave própria em `OMNIRA_GEMINI_API_KEY` **ou** `OMNIRA_AI_API_KEY` (apenas uma). **Sem fallback automático:** o código agora **recusa iniciar** se as duas variáveis existirem com valores diferentes (`aiKeyAmbiguity`, `internal/platform/config`), de modo que uma chave de LAB/Free Tier esquecida em uma das variáveis nunca assume em silêncio quando a outra for limpa. Não existe, no código, outro caminho que troque de credencial em tempo de execução.
+- **Liberação de dados reais** só depois de: (a) projeto pago confirmado e termos do tier pago aceitos pelo dono; (b) chave PROD separada e a Free Tier **retirada** do ambiente de produção; (c) avaliação de privacidade/LGPD do envio ao provedor (base legal, retenção, subprocessador); (d) decisão sobre esta ocorrência (reter/descartar o que foi derivado: `wa_group_memory_items`, resumos/janelas de contexto); (e) limites/quotas do tier pago conferidos. Até lá, a recomendação técnica é a suspensão do item 6.1.

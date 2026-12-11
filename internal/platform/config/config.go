@@ -428,6 +428,17 @@ func aiAPIKeyFromEnv() string {
 	return ""
 }
 
+// aiKeyAmbiguity refuses two DIFFERENT platform AI keys set at once (OMNIRA_AI_API_KEY and OMNIRA_GEMINI_API_KEY). The first wins in aiAPIKeyFromEnv, so a
+// forgotten second key (a LAB / Free Tier one) would take over silently the day the first is cleared: there is no automatic fallback between credentials,
+// an operator keeps exactly one (docs/product/COPILOT-HOMOLOGATION.md 17.3). The message never contains a key.
+func aiKeyAmbiguity() error {
+	a, g := strings.TrimSpace(os.Getenv("OMNIRA_AI_API_KEY")), strings.TrimSpace(os.Getenv("OMNIRA_GEMINI_API_KEY"))
+	if a != "" && g != "" && a != g && strings.EqualFold(strings.TrimSpace(getEnv("OMNIRA_AI_PROVIDER", "openai")), "gemini") {
+		return fmt.Errorf("OMNIRA_AI_API_KEY e OMNIRA_GEMINI_API_KEY estão definidas com valores DIFERENTES: não há fallback entre credenciais; deixe só uma (a de LAB nunca convive com a de PROD)")
+	}
+	return nil
+}
+
 // envTruthy reads a switch the way internal/groupai/application/flags.go does (true/1/yes/on), so both see the same value.
 func envTruthy(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
@@ -470,6 +481,9 @@ func (c *Config) Validate() error {
 		if problems := c.productionProblems(); len(problems) > 0 {
 			return fmt.Errorf("OMNIRA_ENV=%s recusa iniciar (%d problema(s)): %s", c.Env, len(problems), strings.Join(problems, "; "))
 		}
+	}
+	if err := aiKeyAmbiguity(); err != nil {
+		return err
 	}
 	if c.DatabaseURL == "" {
 		return fmt.Errorf("OMNIRA_DATABASE_URL não pode estar vazio")
