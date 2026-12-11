@@ -21,6 +21,12 @@ const CUSTOMER = '5595991110001';
 const CUSTOMER_JID = `${CUSTOMER}@c.us`;
 const OTHER = '5595991110078';
 const COPILOT_STATE = `${process.env.E2E_OUT ?? '/tmp'}/copilot-state.json`;
+// a piece of an answer that is on screen as typed: the first line without list markers, cut before any Markdown mark (the panel shows ** literally, so a probe that spans one never matches)
+function screenProbe(text: string): string {
+  const line = text.split('\n').map((l) => l.replace(/^\s*(?:[-•*]|\d+[.)])\s+/, '').trim()).find((l) => l) ?? '';
+  const cut = line.search(/[*_`#]/);
+  return (cut > 8 ? line.slice(0, cut) : line.replace(/[*_`#>]/g, '')).trim().slice(0, 30);
+}
 const FACTS = `${OUT}/facts.json`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -194,7 +200,7 @@ async function askUi(o: Obs, who: Actor, question: string, opts: AskOpts = {}): 
   }, opts);
   const turn = r.turn;
   if (turn.status === 200 && !opts.skipChecks) {
-    const first = turn.answer.split('\n').find((l) => l.trim())?.replace(/[*_`#>]/g, '').trim().slice(0, 30) ?? '';
+    const first = screenProbe(turn.answer);
     const t0 = Date.now();
     const visible = first ? await page.getByTestId('copilot-panel').getByText(first, { exact: false }).first().waitFor({ timeout: 20_000 }).then(() => true, () => false) : true;
     turn.render_ms = Date.now() - t0;
@@ -556,7 +562,7 @@ tickAll('G18', 'trocar de atendimento durante uma consulta: a resposta tardia n�
     },
   });
   void t;
-  const probe = lateText.replace(/[*_`#>]/g, '').split('\n').map((l) => l.replace(/^\s*(?:[-•]|\d+[.)])\s+/, '').trim()).find((l) => l)?.slice(0, 30) ?? 'G18: RESPOSTA'; // markdown list markers are not on screen
+  const probe = screenProbe(lateText) || 'G18: RESPOSTA';
   check(o, 'the late answer does not show up in the other attendance', (await x.page.getByText(probe, { exact: false }).count()) === 0, probe);
   check(o, 'the "Consultando" state did not carry over to the other attendance', (await x.page.getByText('Consultando fontes autorizadas…').count()) === 0);
   const other = JSON.stringify((await x.api.get(`${A}/conversations/${S.conv2}/copilot/session`)).body);
