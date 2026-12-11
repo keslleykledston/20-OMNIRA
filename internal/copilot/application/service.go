@@ -296,6 +296,11 @@ func (s *Service) Ask(ctx context.Context, in AskInput) (*Answer, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := s.backend.StillAuthorized(ctx, in.Env); err != nil {
+		// the access went away between the storing transaction and the delivery: nothing is handed over. The rows stay the author's own (RLS: unreadable to someone who lost the access),
+		// and a proposal is re-authorized live when it is confirmed, so none of it can act.
+		return nil, err
+	}
 	return &Answer{Session: sess, Message: saved, Proposals: props}, nil
 }
 

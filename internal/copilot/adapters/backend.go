@@ -79,8 +79,9 @@ func (b *Backend) StillAuthorized(ctx context.Context, env application.Env) erro
 }
 
 // accessStillHeld runs INSIDE a short session of the person: the key that lets them use the assistant (a delegate also the key that reads the conversation) and the
-// conversation itself under RLS. It is shared by the early gate (StillAuthorized) and by the transaction that stores the exchange (Store.SaveExchange), so the last
-// check and the write are the same transaction: no revocation can slip between them. ErrAccessLost, or a real error.
+// conversation itself under RLS. It is shared by the early gate (StillAuthorized) and by the transaction that stores the exchange (Store.SaveExchange): the check and the write
+// are one transaction (a delegate's grant rows are also share-locked by lock_served_tenant); a direct member's key rows cannot be locked by the app role (actor_has_permission is
+// SECURITY DEFINER, RLS hides them from FOR SHARE), so the Service checks ONCE MORE after the write and delivers nothing if the access went away. ErrAccessLost, or a real error.
 func accessStillHeld(ctx context.Context, q platformdb.Querier, tenantID, userID, conversationID uuid.UUID) error {
 	tc, _ := tenancydomain.FromContext(ctx)
 	keys := []string{PermissionUse}

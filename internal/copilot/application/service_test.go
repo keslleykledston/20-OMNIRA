@@ -805,3 +805,15 @@ func TestAnswerWithAWrongOpticalPowerComparisonIsCorrectedBeforeItIsStored(t *te
 		t.Fatalf("%v %q", err, a.Message.Text)
 	}
 }
+
+// The access goes away between the storing transaction and the delivery (the direct member's key rows cannot be locked): the answer is not handed over.
+func TestAccessLostAfterTheExchangeWasStoredDeliversNothing(t *testing.T) {
+	st := newFakeStore()
+	chat := &scriptedChat{replies: []aiports.ChatResponse{{Text: "resposta final"}}}
+	be := &fakeBackend{lostAfter: 2} // the check before the store passes, the one after it fails
+	s := NewService(st, be, chat, true, 0)
+	a, err := ask(t, s, env(), "oi")
+	if !errors.Is(err, ErrAccessLost) || a != nil {
+		t.Fatalf("want ErrAccessLost and nothing delivered, got %v %+v", err, a)
+	}
+}

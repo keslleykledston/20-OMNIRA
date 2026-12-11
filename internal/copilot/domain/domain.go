@@ -92,7 +92,10 @@ var citation = regexp.MustCompile(`\[\[ref:([A-Za-z_]+):([A-Za-z0-9._\-]{1,64})\
 
 // anyMarker is every candidate marker, well formed or not ([[ref:message:abc/def]], [[ref:ticket:]], an id of 200 characters): the strict pattern above VALIDATES a reference,
 // this one makes sure no marker, whatever its shape, is left in a text a person (or the customer) reads (Codex review).
-var anyMarker = regexp.MustCompile(`\[\[ref:[^\]\n]{0,300}\]\]`)
+var anyMarker = regexp.MustCompile(`\[\[ref:[\s\S]*?\]\]`)
+
+// openMarker: a "[[ref:" that never closes. Only the token goes (the rest of the sentence is the model's text, kept).
+var openMarker = regexp.MustCompile(`\[\[ref:`)
 
 // ResolveCitations keeps only the citations the answer's tools really returned: it strips every [[ref:...]] marker from the text, and returns the text, the
 // sources cited (in order of first citation, de-duplicated) and the count of markers that pointed at nothing consulted (a hallucinated reference is dropped,
@@ -114,12 +117,16 @@ func ResolveCitations(text string, consulted map[string]Source) (clean string, c
 		return ""
 	})
 	clean = anyMarker.ReplaceAllStringFunc(clean, func(string) string { invalid++; return "" }) // malformed markers: never shown, counted as invalid
+	clean = openMarker.ReplaceAllString(clean, "")
 	clean = tidyAfterCitations(clean)
 	return clean, cited, invalid
 }
 
 // dbmClaim matches a stated comparison of two optical powers in the same sentence: "<x> dBm ... (acima|abaixo) do limite de <y> dBm". Both numbers are structured in the
 // text, so the claim can be CHECKED instead of trusted: dBm values are negative and a more negative one is LOWER (-31 dBm is below -27 dBm).
+// dbmValue: a measurement written as a number followed by dBm.
+var dbmValue = regexp.MustCompile(`(?i)\d\s*dBm`)
+
 var dbmClaim = regexp.MustCompile(`(?i)([-−–]?\d+(?:[.,]\d+)?)(\s*dBm[^.\n;\d]{0,60}?\b)(acima|abaixo)(\s+d[oae]s?\s+(?:limite|patamar|alarme|limiar)(?:\s+de\s+alarme)?(?:\s+de|\s*:)?\s*)([-−–]?\d+(?:[.,]\d+)?)(\s*dBm)`)
 
 // FixOpticalPowerComparisons corrects a wrong "acima/abaixo" between two dBm values written in the same clause (real Gemini wrote "-31 dBm, acima do limite de -27 dBm"). It only
@@ -132,16 +139,25 @@ func FixOpticalPowerComparisons(s string) string {
 		f, err := strconv.ParseFloat(strings.NewReplacer(",", ".", "−", "-", "–", "-").Replace(v), 64)
 		return f, err == nil
 	}
-	return dbmClaim.ReplaceAllStringFunc(s, func(m string) string {
+	var out strings.Builder
+	last := 0
+	for _, loc := range dbmClaim.FindAllStringSubmatchIndex(s, -1) {
+		start, end := loc[0], loc[1]
+		// the clause before the first value (back to the previous . ; or line break) must hold no other measurement: "antes -31 dBm e agora -25 dBm, a primeira ficou abaixo..." is ambiguous, left alone
+		cs := strings.LastIndexAny(s[:start], ".;\n") + 1
+		if dbmValue.MatchString(s[cs:start]) {
+			continue
+		}
+		m := s[start:end]
 		g := dbmClaim.FindStringSubmatch(m)
 		x, ok1 := num(g[1])
 		y, ok2 := num(g[5])
 		if !ok1 || !ok2 || x == y {
-			return m
+			continue
 		}
 		saysAbove := strings.EqualFold(g[3], "acima")
 		if saysAbove == (x > y) {
-			return m
+			continue
 		}
 		word := "acima"
 		if saysAbove {
@@ -150,8 +166,12 @@ func FixOpticalPowerComparisons(s string) string {
 		if g[3] != strings.ToLower(g[3]) { // keep a capitalised word capitalised
 			word = strings.ToUpper(word[:1]) + word[1:]
 		}
-		return g[1] + g[2] + word + g[4] + g[5] + g[6]
-	})
+		out.WriteString(s[last:start])
+		out.WriteString(g[1] + g[2] + word + g[4] + g[5] + g[6])
+		last = end
+	}
+	out.WriteString(s[last:])
+	return out.String()
 }
 
 // StripCitationMarkers removes every [[ref:...]] marker from a text the model wrote for a HUMAN or the customer (a reply draft, a note, a ticket text): those texts
@@ -160,7 +180,7 @@ func StripCitationMarkers(s string) string {
 	if !strings.Contains(s, "[[ref:") {
 		return s
 	}
-	return tidyAfterCitations(anyMarker.ReplaceAllString(s, ""))
+	return tidyAfterCitations(openMarker.ReplaceAllString(anyMarker.ReplaceAllString(s, ""), ""))
 }
 
 var (
