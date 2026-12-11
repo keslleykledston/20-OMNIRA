@@ -48,12 +48,18 @@ services:
       # The base file does not forward this variable (off = the code default). Homologation is the one place where enforce is authorized
       # (docs/ops/KEYCLOAK-2FA.md); the production host file does not carry it.
       OMNIRA_AUTH_ADMIN_MFA: ${OMNIRA_AUTH_ADMIN_MFA:-enforce}
+      # HML.03 (homologation only, NOT production): the server ends a request transaction that sits idle for 60 s, a safety net for any route that waits for a
+      # supplier with a transaction open (CP.09 R9). It does NOT replace the fixes. Set on the api URL, not on the omnira_app role: the worker's outbound
+      # delivery legitimately holds its transaction while a WhatsApp media upload runs (up to 90 s). application_name labels the sessions in pg_stat_activity.
+      # Rollback: HML_API_IDLE_TX_TIMEOUT_MS=0 in stack.env and `up.sh`, or remove the two parameters. See docs/product/COPILOT-HOMOLOGATION.md section 16.
+      OMNIRA_DATABASE_URL: postgres://omnira_app:${OMNIRA_APP_DB_PASSWORD:-omnira_app}@postgres:5432/${OMNIRA_DB_NAME:-omnira_dev}?sslmode=disable&application_name=omnira-api&idle_in_transaction_session_timeout=${HML_API_IDLE_TX_TIMEOUT_MS:-60000}
     volumes:
       - ${HML_CONFIG_DIR:?HML_CONFIG_DIR comes from the stack.env of scripts/homologation/up.sh}/tls/ca.crt:/etc/omnira-hml/ca.crt:ro
   worker:
     container_name: !reset null
     environment:
       SSL_CERT_FILE: /etc/omnira-hml/ca.crt
+      OMNIRA_DATABASE_URL: postgres://omnira_app:${OMNIRA_APP_DB_PASSWORD:-omnira_app}@postgres:5432/${OMNIRA_DB_NAME:-omnira_dev}?sslmode=disable&application_name=omnira-worker
     volumes:
       - ${HML_CONFIG_DIR}/tls/ca.crt:/etc/omnira-hml/ca.crt:ro
   web:
