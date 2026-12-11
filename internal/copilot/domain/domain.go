@@ -112,6 +112,15 @@ func ResolveCitations(text string, consulted map[string]Source) (clean string, c
 	return clean, cited, invalid
 }
 
+// StripCitationMarkers removes every [[ref:...]] marker from a text the model wrote for a HUMAN or the customer (a reply draft, a note, a ticket text): those texts
+// carry no sources, so a marker would reach the composer (and the customer) verbatim.
+func StripCitationMarkers(s string) string {
+	if !strings.Contains(s, "[[ref:") {
+		return s
+	}
+	return tidyAfterCitations(citation.ReplaceAllString(s, ""))
+}
+
 var (
 	multiSpace      = regexp.MustCompile(`[ \t]{2,}`)
 	spaceBeforePunc = regexp.MustCompile(`[ \t]+([,.;:!?])`)
