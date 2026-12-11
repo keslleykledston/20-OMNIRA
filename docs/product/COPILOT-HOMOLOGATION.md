@@ -518,7 +518,7 @@ Playwright contra a stack mantida (`web/e2e-hml/hml01-browser.spec.ts`, `web/pla
 
 Achados de produto (reportados, **não corrigidos**, fora do escopo): cartão do tenant sem o rótulo de papel; texto do painel de chamado no Hub; re-login silencioso do Keycloak depois do logout local.
 
-O ambiente simulado foi **recriado a partir do candidato final** depois das rodadas (o anterior rodava a árvore `2daec32d`, sem as correções, e ocupava a porta 8443 do CRM simulado de que as rodadas precisam). Acesso: `/data/cafegpt/omnira-hml/lab-sim/access.txt` (600, fora do repositório).
+Repetido no ambiente recriado a partir do candidato final (`2ccca8b0`, stack `jrn-4052942`): **13/13** testes do `hml01-browser.spec.ts` (H00–H13, incluindo isolamento, logout e zero requisições externas); evidência em `/data/cafegpt/tmp/omnira-evidence/copilot/cp09/hml01-final/` (o spec passou a receber a pasta da stack e os arquivos de dados por `E2E_STACK_DIR`, `E2E_DATASET`, `E2E_COPILOT_STATE`). O ambiente simulado foi **recriado a partir do candidato final** depois das rodadas (o anterior rodava a árvore `2daec32d`, sem as correções, e ocupava a porta 8443 do CRM simulado de que as rodadas precisam). Acesso: `/data/cafegpt/omnira-hml/lab-sim/access.txt` (600, fora do repositório).
 
 ### 16.2 HML.02 — R9 sistêmico: nenhuma espera externa segura transação PostgreSQL
 

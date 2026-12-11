@@ -11,8 +11,8 @@ const SHOTS = `${OUT}/screens`;
 fs.mkdirSync(SHOTS, { recursive: true });
 const A = T(env.ta);
 const state: { conv?: string; ticket?: string; img?: string; groupConv?: string } = (() => {
-  const s = JSON.parse(fs.readFileSync('/data/cafegpt/tmp/omnira-evidence/copilot/cp09/lab-sim/captures-dataset.json', 'utf8'));
-  const c = JSON.parse(fs.readFileSync('/data/cafegpt/tmp/omnira-evidence/copilot/cp09/lab-sim/copilot-state.json', 'utf8'));
+  const s = JSON.parse(fs.readFileSync(process.env.E2E_DATASET ?? '/data/cafegpt/tmp/omnira-evidence/copilot/cp09/lab-sim/captures-dataset.json', 'utf8'));
+  const c = JSON.parse(fs.readFileSync(process.env.E2E_COPILOT_STATE ?? '/data/cafegpt/tmp/omnira-evidence/copilot/cp09/lab-sim/copilot-state.json', 'utf8'));
   return { conv: s.conv, ticket: s.ticket, img: s.img, groupConv: c.groupConv };
 })();
 
@@ -112,7 +112,7 @@ test.beforeEach(async () => { await geminiReset(); await ctl('/crm/mode', { down
 
 // ---- 0. isolation: no real integration is reachable -------------------------------------------------------------------------------------------------------------------
 test('H00 isolamento: api/worker só falam com simuladores em 127.0.0.1', async () => {
-  const pids = execFileSync('pgrep', ['-f', 'tmp.BHS4G6lg65/bin/(api|worker)'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean);
+  const pids = execFileSync('pgrep', ['-f', (process.env.E2E_STACK_DIR ?? 'tmp.BHS4G6lg65') + '/bin/(api|worker)'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean);
   expect(pids.length).toBeGreaterThanOrEqual(2);
   const urls: Record<string, string> = {};
   for (const pid of pids) {
