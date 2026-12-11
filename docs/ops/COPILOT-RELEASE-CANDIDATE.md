@@ -102,6 +102,7 @@ Gemini (projeto pago + chave), K3G CRM (credencial dedicada), WAHA de homologaç
 |---|---|
 | Desenvolvimento / worktrees | **GO** |
 | Homologação **sintética** (simuladores) | **GO** (feita: gate b93ef6b2) |
-| Homologação interna com Gemini/CRM/WhatsApp **reais** (`omnira-hml`) | **NO-GO até** credenciais + participantes + autorização do teto (14.15) |
+| Homologação interna com **Gemini real** (Free Tier, dados sintéticos) | **GO técnico (2026-12-11): 23/23 jornadas** (`COPILOT-HOMOLOGATION.md` §17). **NO-GO para dados reais**: a chave é Free Tier e a mesma da produção; exige projeto pago, chave PROD separada e decisão do dono (§17.2–17.6) |
+| Homologação interna com CRM/WhatsApp **reais** (`omnira-hml`) | **NO-GO até** credenciais + participantes (14.15); worker de saída ainda não medido com WhatsApp real |
 | Piloto interno | **NO-GO** até a homologação real (credenciais) passar e a aprovação visual do dono. **R9 e CJ27 deixaram de ser impeditivos** (corrigidos e provados; ver §16 do documento mestre). Pendências aceitas como risco residual: §16.8 |
 | Produção | **NO-GO** (nada implantado; chaves desligadas; poda do backup desligada por decisão do dono; legal hold: o portão de pré-requisito do processo de atualização bloqueia a implantação com script de backup incompatível (§4A), mas **o host de produção não foi inspecionado**; ordem explícita necessária para push/merge/tag/deploy) |
