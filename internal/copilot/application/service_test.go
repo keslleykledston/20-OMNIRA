@@ -358,6 +358,12 @@ func TestEditVoidsTheOldConfirmation(t *testing.T) {
 	if _, err := s.EditProposal(context.Background(), e, old.ID, json.RawMessage(`{"text":"x","extra":1}`)); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("an edit is validated like a proposal: %v", err)
 	}
+	// multi-byte text of 3 000 runes (> 8 KiB in bytes) is still filtered: the limit is in runes (Codex)
+	cjk := strings.Repeat("界", 3000) + "[[ref:x"
+	ed3, err := s.EditProposal(context.Background(), e, old.ID, json.RawMessage(`{"text":"`+cjk+`"}`))
+	if err != nil || strings.Contains(string(ed3.Payload), "[[") {
+		t.Fatalf("a multi-byte text escaped the filter: %v", err)
+	}
 	// a source marker in an EDITED text never reaches the composer either
 	ed2, err := s.EditProposal(context.Background(), e, old.ID, json.RawMessage(`{"text":"Olá [[ref:ticket:1]] tudo bem [[ref:x"}`))
 	if err != nil || strings.Contains(string(ed2.Payload), "[[") || !strings.Contains(string(ed2.Payload), "Olá") {
