@@ -24,6 +24,16 @@ func TestResolveCitationsStripsAMarkerWhoseKindIsAToolName(t *testing.T) {
 	}
 }
 
+func TestStripCitationMarkersCleansAReplyDraft(t *testing.T) {
+	got := StripCitationMarkers("Já estamos verificando a instabilidade [[ref:message:e6750cb3-5ea2-4e75-8cb7-bcf1ba5b4c94]]. Sobre o boleto [[ref:ticket:900002]] , confirmamos.")
+	if strings.Contains(got, "[[") || strings.Contains(got, "  ") || !strings.Contains(got, "instabilidade.") {
+		t.Fatalf("got %q", got)
+	}
+	if StripCitationMarkers("sem marcador") != "sem marcador" {
+		t.Fatal("changed a clean text")
+	}
+}
+
 func TestHashBindsContentAndIgnoresKeyOrder(t *testing.T) {
 	a, _ := Hash(ProposalInternalNote, "co-1", "", json.RawMessage(`{"text":"x"}`))
 	b, _ := Hash(ProposalInternalNote, "co-1", "", json.RawMessage(`{ "text" : "x" }`))

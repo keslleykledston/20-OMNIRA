@@ -422,6 +422,11 @@ func buildTools() map[string]tool {
 				if err := strictArgs(args, &m); err != nil {
 					return toolRun{}, err
 				}
+				for k, v := range m { // a proposal text is for the agent/customer: it carries no source markers (real Gemini put [[ref:message:<id>]] inside a reply draft)
+					if str, ok := v.(string); ok {
+						m[k] = domain.StripCitationMarkers(str)
+					}
+				}
 				raw, _ := json.Marshal(m)
 				if err := domain.ValidatePayload(kind, raw); err != nil {
 					return toolRun{}, errToolBadArgs
