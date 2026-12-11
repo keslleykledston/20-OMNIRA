@@ -210,6 +210,10 @@ func (h *Handler) GetSession(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, msgs, props, err := h.svc.Session(r.Context(), rc.tc.TenantID, rc.tc.ActorID, rc.conv)
 	if err != nil {
+		if isAccessLost(err) {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 		log.Printf("copilot: session: %v", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
@@ -237,6 +241,10 @@ func (h *Handler) ClearSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.svc.Clear(r.Context(), rc.tc.TenantID, rc.tc.ActorID, rc.conv); err != nil {
+		if isAccessLost(err) {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 		log.Printf("copilot: clear: %v", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
@@ -303,6 +311,11 @@ func (h *Handler) Ask(w http.ResponseWriter, r *http.Request) {
 	if b.SessionID != "" {
 		// the client was looking at another session (the agent cleared it, or the page is stale): refuse BEFORE paying for an answer it must not show
 		if sid, err := h.svc.SessionID(r.Context(), rc.tc.TenantID, rc.tc.ActorID, rc.conv); err != nil {
+			if isAccessLost(err) {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+			log.Printf("copilot: ask: session id: %v", err)
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		} else if sid.String() != b.SessionID {
@@ -332,8 +345,8 @@ func (h *Handler) Ask(w http.ResponseWriter, r *http.Request) {
 			// the agent gave up (or the screen dropped the question because the access changed): nothing to answer, nothing was stored. The calls in flight were cancelled
 			// on OUR side only (the provider's own processing is not confirmed to have stopped); reads only: a write is never started by an ask.
 			log.Printf("copilot: ask cancelled by the client before it finished")
-		case errors.Is(err, tenancyadapters.ErrServeDenied):
-			// the grant was revoked while the answer was being prepared (the re-authorization at the next step of the same call): the same refusal a stranger gets, not a server error
+		case isAccessLost(err):
+			// the access was revoked while the answer was being prepared (re-checked after every tool round and before anything is stored): the same refusal a stranger gets, never a server error
 			http.Error(w, "not found", http.StatusNotFound)
 		default:
 			log.Printf("copilot: ask: %v", err)
@@ -350,6 +363,11 @@ func (h *Handler) Ask(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"state": "ok", "session_id": ans.Session.ID, "conversation_id": rc.conv, "company_id": b.CompanyID,
 		"message": ans.Message, "proposals": props, "replayed": ans.Replayed})
+}
+
+// isAccessLost: the access ended (a revoked grant, membership or key), as seen by any layer: the refusal is 404, the one a stranger gets.
+func isAccessLost(err error) bool {
+	return errors.Is(err, application.ErrAccessLost) || errors.Is(err, tenancyadapters.ErrServeDenied)
 }
 
 func (h *Handler) proposalID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {

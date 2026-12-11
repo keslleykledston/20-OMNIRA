@@ -12,12 +12,14 @@ import (
 )
 
 var (
-	ErrDisabled       = errors.New("copilot: disabled")
-	ErrUnavailable    = errors.New("copilot: the assistant is unavailable")
-	ErrNoBudget       = errors.New("copilot: the AI budget does not allow this call")
-	ErrBadRequest     = errors.New("copilot: invalid request")
-	ErrMediaDisabled  = errors.New("copilot: looking at files is not enabled on this server")
-	ErrNotFound       = errors.New("copilot: not found")
+	ErrDisabled      = errors.New("copilot: disabled")
+	ErrUnavailable   = errors.New("copilot: the assistant is unavailable")
+	ErrNoBudget      = errors.New("copilot: the AI budget does not allow this call")
+	ErrBadRequest    = errors.New("copilot: invalid request")
+	ErrMediaDisabled = errors.New("copilot: looking at files is not enabled on this server")
+	ErrNotFound      = errors.New("copilot: not found")
+	// ErrAccessLost: the person lost access to the conversation (or to the assistant) while the answer was being prepared: nothing is delivered, stored or proposed.
+	ErrAccessLost     = errors.New("copilot: access to the conversation was lost")
 	ErrContextChanged = errors.New("copilot: the context changed")
 	ErrProposalState  = errors.New("copilot: the proposal is not in a state that allows this")
 	ErrHashMismatch   = errors.New("copilot: the confirmation does not match the proposal's content")
@@ -118,6 +120,9 @@ type Backend interface {
 	GetTicket(ctx context.Context, env Env, externalID string) (*TicketDetailView, error)
 	// CompanyAllowed: nil when env.CompanyID is one of the conversation's companies (or empty); ErrContextChanged when it is not. A CRM that cannot be asked is not a refusal.
 	CompanyAllowed(ctx context.Context, env Env) error
+	// StillAuthorized re-checks, in a fresh short session as the person (a delegate: the hub, contract and grant live), that the assistant and the conversation are still theirs:
+	// nil, or ErrAccessLost. Asked after every tool round and before the exchange is stored, so a revocation during the question ends it.
+	StillAuthorized(ctx context.Context, env Env) error
 }
 
 // NewProposal is a proposal as the model asked for it, already validated.

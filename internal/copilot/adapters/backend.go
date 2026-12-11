@@ -13,6 +13,8 @@ import (
 	"github.com/omnira/omnira/internal/copilot/application"
 	mediaports "github.com/omnira/omnira/internal/media/ports"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
+	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
+	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
 )
 
@@ -59,6 +61,40 @@ func (b *Backend) CompanyAllowed(ctx context.Context, env application.Env) error
 	})
 	if errors.Is(err, ticketsapplication.ErrCompanyNotAllowed) {
 		return application.ErrContextChanged
+	}
+	return err
+}
+
+// StillAuthorized is the live re-check of the access the question started with: a fresh short session as the person (for a delegate the hub, contract, grant and
+// instance are validated again by ShortSession), the key that lets them use the assistant (a delegate also the key that reads the conversation) and the conversation
+// itself under RLS. Anything else that goes wrong is a real error, not a lost access.
+func (b *Backend) StillAuthorized(ctx context.Context, env application.Env) error {
+	tc, _ := tenancydomain.FromContext(ctx)
+	err := b.as(ctx, env, func(ctx context.Context, q platformdb.Querier) error {
+		keys := []string{PermissionUse}
+		if tc != nil && tc.Source == tenancydomain.AccessSourceHubServe {
+			keys = append(keys, "conversation.read")
+		}
+		for _, k := range keys {
+			can, err := tenancyadapters.ActorHasPermission(ctx, q, env.TenantID, env.UserID, k)
+			if err != nil {
+				return err
+			}
+			if !can {
+				return application.ErrAccessLost
+			}
+		}
+		var one bool
+		if err := q.QueryRow(ctx, `SELECT true FROM conversations WHERE tenant_id=$1 AND id=$2`, env.TenantID, env.ConversationID).Scan(&one); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return application.ErrAccessLost
+			}
+			return err
+		}
+		return nil
+	})
+	if errors.Is(err, tenancyadapters.ErrServeDenied) {
+		return application.ErrAccessLost
 	}
 	return err
 }

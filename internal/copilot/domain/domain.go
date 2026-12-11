@@ -10,6 +10,7 @@ import (
 	"errors"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -110,6 +111,42 @@ func ResolveCitations(text string, consulted map[string]Source) (clean string, c
 	})
 	clean = tidyAfterCitations(clean)
 	return clean, cited, invalid
+}
+
+// dbmClaim matches a stated comparison of two optical powers in the same sentence: "<x> dBm ... (acima|abaixo) do limite de <y> dBm". Both numbers are structured in the
+// text, so the claim can be CHECKED instead of trusted: dBm values are negative and a more negative one is LOWER (-31 dBm is below -27 dBm).
+var dbmClaim = regexp.MustCompile(`(?i)(-?\d+(?:[.,]\d+)?)(\s*dBm[^.\n;]{0,60}?\b)(acima|abaixo)(\s+d[oae]s?\s+(?:limite|patamar|alarme|limiar)(?:\s+de\s+alarme)?(?:\s+de|\s*:)?\s*)(-?\d+(?:[.,]\d+)?)(\s*dBm)`)
+
+// FixOpticalPowerComparisons corrects a wrong "acima/abaixo" between two dBm values written in the same clause (real Gemini wrote "-31 dBm, acima do limite de -27 dBm"). It only
+// touches a clause where both numbers parse and the stated direction contradicts them; everything else is left exactly as written. No diagnosis is made here.
+func FixOpticalPowerComparisons(s string) string {
+	if !strings.Contains(strings.ToLower(s), "dbm") {
+		return s
+	}
+	num := func(v string) (float64, bool) {
+		f, err := strconv.ParseFloat(strings.ReplaceAll(v, ",", "."), 64)
+		return f, err == nil
+	}
+	return dbmClaim.ReplaceAllStringFunc(s, func(m string) string {
+		g := dbmClaim.FindStringSubmatch(m)
+		x, ok1 := num(g[1])
+		y, ok2 := num(g[5])
+		if !ok1 || !ok2 || x == y {
+			return m
+		}
+		saysAbove := strings.EqualFold(g[3], "acima")
+		if saysAbove == (x > y) {
+			return m
+		}
+		word := "acima"
+		if saysAbove {
+			word = "abaixo"
+		}
+		if g[3] != strings.ToLower(g[3]) { // keep a capitalised word capitalised
+			word = strings.ToUpper(word[:1]) + word[1:]
+		}
+		return g[1] + g[2] + word + g[4] + g[5] + g[6]
+	})
 }
 
 // StripCitationMarkers removes every [[ref:...]] marker from a text the model wrote for a HUMAN or the customer (a reply draft, a note, a ticket text): those texts

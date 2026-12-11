@@ -251,6 +251,10 @@ func (s *Service) Ask(ctx context.Context, in AskInput) (*Answer, error) {
 			break
 		}
 		results := s.runCalls(lctx, in.Env, resp.Calls, acc)
+		if err := s.backend.StillAuthorized(ctx, in.Env); err != nil {
+			// the access was revoked while the tools ran: no further model round (it would be paid for and its answer discarded), nothing is stored or proposed. The calls already made stay on the budget.
+			return nil, err
+		}
 		if errors.Is(ctx.Err(), context.Canceled) {
 			// the caller gave up (the screen closed or dropped the question: access revoked, tab closed): no further model round, nothing is saved or proposed
 			return nil, context.Canceled
@@ -267,7 +271,12 @@ func (s *Service) Ask(ctx context.Context, in AskInput) (*Answer, error) {
 		// a model or tool that did not honour the cancellation answered anyway: that answer is not stored and no proposal is created
 		return nil, context.Canceled
 	}
+	if err := s.backend.StillAuthorized(ctx, in.Env); err != nil {
+		// the last gate before anything is persisted or shown: access lost during the final model call = no answer, no proposal
+		return nil, err
+	}
 	clean, cited, invalid := domain.ResolveCitations(final, acc.consulted)
+	clean = domain.FixOpticalPowerComparisons(clean)
 	if strings.TrimSpace(clean) == "" {
 		return nil, ErrUnavailable
 	}

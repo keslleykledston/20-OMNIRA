@@ -136,4 +136,15 @@ describe('CopilotPanel — the Hub says the access changed', () => {
     expect(screen.queryByText(/Assistência de IA indisponível/)).not.toBeInTheDocument()
     expect(await screen.findByText('HISTORICO ANTERIOR')).toBeInTheDocument() // reloaded from the server, which still admits
   })
+  // Real-Gemini G19: the access is lost while the answer is being prepared; the server refuses it like a stranger (404) and the panel must show no answer and no proposal from that question.
+  it('a question refused with 404 because the access was lost shows no answer and keeps no new proposal', async () => {
+    vi.mocked(axios.post).mockRejectedValue({ response: { status: 404, data: 'not found' } })
+    mount()
+    fireEvent.click(await screen.findByRole('tab', { name: 'Copiloto' }))
+    await screen.findByText('HISTORICO ANTERIOR')
+    ask('pergunta que perde o acesso')
+    await waitFor(() => expect(screen.queryByText('Consultando fontes autorizadas…')).not.toBeInTheDocument())
+    expect(screen.queryByText('RESPOSTA QUE NÃO DEVE APARECER')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Confirmar' })).not.toBeInTheDocument()
+  })
 })

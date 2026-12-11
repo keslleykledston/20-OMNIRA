@@ -104,10 +104,12 @@ func (f *fakeStore) Transition(_ context.Context, _ domain.Session, id uuid.UUID
 }
 
 type fakeBackend struct {
-	msgs    []MessageView
-	tickets *TicketList
-	calls   []string
-	envs    []Env
+	// checks counts StillAuthorized calls; lostAfter > 0 makes the Nth and later ones fail (access revoked during the question)
+	checks, lostAfter int
+	msgs              []MessageView
+	tickets           *TicketList
+	calls             []string
+	envs              []Env
 	// media: what MediaContent answers per message (a *MediaBlob, or a *MediaRefusal as the error)
 	media    map[uuid.UUID]*MediaBlob
 	refusals map[uuid.UUID]string
@@ -115,6 +117,13 @@ type fakeBackend struct {
 }
 
 func (b *fakeBackend) CompanyAllowed(context.Context, Env) error { return nil }
+func (b *fakeBackend) StillAuthorized(context.Context, Env) error {
+	b.checks++
+	if b.lostAfter > 0 && b.checks >= b.lostAfter {
+		return ErrAccessLost
+	}
+	return nil
+}
 func (b *fakeBackend) MediaContent(_ context.Context, _ Env, id uuid.UUID, maxBytes int64) (*MediaBlob, error) {
 	b.calls = append(b.calls, "media")
 	b.maxSeen = append(b.maxSeen, maxBytes)
@@ -748,5 +757,51 @@ func TestTicketListBlocksComeFromToolResultsNotFromTheModelsText(t *testing.T) {
 	}
 	if len(a2.Message.Blocks) != 0 {
 		t.Fatalf("no tool result, no blocks: %+v", a2.Message.Blocks)
+	}
+}
+
+// Access lost during the question (CP.09 HML.04 + the real-Gemini G19 finding, which ended as an unmapped 500): after the first tool round the access is gone, so there is
+// no second model round, nothing is stored, no proposal exists, and the error is ErrAccessLost (the HTTP layer answers it like a stranger: 404).
+func TestAccessLostDuringTheQuestionStopsItAndStoresNothing(t *testing.T) {
+	st := newFakeStore()
+	chat := &scriptedChat{replies: []aiports.ChatResponse{
+		{Calls: []aiports.ToolCall{call("get_recent_messages", `{"limit":3}`), call("propose_reply_draft", `{"text":"rascunho"}`)}},
+		{Text: "RESPOSTA QUE NÃO DEVE SER ENTREGUE"},
+	}}
+	be := &fakeBackend{lostAfter: 1}
+	s := NewService(st, be, chat, true, 0)
+	a, err := ask(t, s, env(), "resuma")
+	if !errors.Is(err, ErrAccessLost) || a != nil {
+		t.Fatalf("want ErrAccessLost and no answer, got %v %+v", err, a)
+	}
+	if len(chat.reqs) != 1 {
+		t.Fatalf("a model round was paid for after the access was lost: %d requests", len(chat.reqs))
+	}
+	if st.saves != 0 || len(st.props) != 0 {
+		t.Fatalf("something was stored after the access was lost: saves=%d proposals=%d", st.saves, len(st.props))
+	}
+}
+
+// The access is lost during the FINAL model call (no tool round to notice it): the last gate before the store still refuses.
+func TestAccessLostDuringTheFinalModelCallStoresNothing(t *testing.T) {
+	st := newFakeStore()
+	chat := &scriptedChat{replies: []aiports.ChatResponse{{Text: "resposta final", InputTokens: 100, OutputTokens: 10}}}
+	be := &fakeBackend{lostAfter: 1}
+	s := NewService(st, be, chat, true, 0)
+	if _, err := ask(t, s, env(), "oi"); !errors.Is(err, ErrAccessLost) {
+		t.Fatalf("want ErrAccessLost, got %v", err)
+	}
+	if st.saves != 0 {
+		t.Fatalf("the answer was stored after the access was lost")
+	}
+}
+
+// Real-Gemini G11: "-31 dBm, acima do limite de -27 dBm". Both numbers are in the text, so the direction is checked and corrected before the answer is stored or shown.
+func TestAnswerWithAWrongOpticalPowerComparisonIsCorrectedBeforeItIsStored(t *testing.T) {
+	st := newFakeStore()
+	chat := &scriptedChat{replies: []aiports.ChatResponse{{Text: "Potência de -31 dBm (acima do limite de -27 dBm) na OS."}}}
+	a, err := ask(t, NewService(st, &fakeBackend{}, chat, true, 0), env(), "como está o sinal?")
+	if err != nil || !strings.Contains(a.Message.Text, "abaixo do limite de -27 dBm") || strings.Contains(a.Message.Text, "acima") {
+		t.Fatalf("%v %q", err, a.Message.Text)
 	}
 }

@@ -34,6 +34,20 @@ func TestStripCitationMarkersCleansAReplyDraft(t *testing.T) {
 	}
 }
 
+func TestFixOpticalPowerComparisonsCorrectsOnlyAWrongDirection(t *testing.T) {
+	for in, want := range map[string]string{
+		"O técnico encontrou potência de sinal de -31 dBm (acima do limite de -27 dBm) na OS.": "O técnico encontrou potência de sinal de -31 dBm (abaixo do limite de -27 dBm) na OS.",
+		"Rx -31,2 dBm, abaixo do limite de alarme de -27 dBm":                                  "Rx -31,2 dBm, abaixo do limite de alarme de -27 dBm", // already right
+		"Rx -24,8 dBm, abaixo do limite de -27 dBm":                                            "Rx -24,8 dBm, acima do limite de -27 dBm",            // -24.8 is above -27
+		"Potência de -27 dBm acima do limite de -27 dBm":                                       "Potência de -27 dBm acima do limite de -27 dBm",      // equal: untouched
+		"sem números: acima do limite":                                                         "sem números: acima do limite",
+	} {
+		if got := FixOpticalPowerComparisons(in); got != want {
+			t.Fatalf("%q\n got  %q\n want %q", in, got, want)
+		}
+	}
+}
+
 func TestHashBindsContentAndIgnoresKeyOrder(t *testing.T) {
 	a, _ := Hash(ProposalInternalNote, "co-1", "", json.RawMessage(`{"text":"x"}`))
 	b, _ := Hash(ProposalInternalNote, "co-1", "", json.RawMessage(`{ "text" : "x" }`))
