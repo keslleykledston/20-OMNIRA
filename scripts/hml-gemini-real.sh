@@ -73,7 +73,7 @@ IFS='|' read -r CALLS DENIED TOK COST < <(q "SELECT calls, denied, used_tokens, 
 IN=$(q "SELECT coalesce(sum(input_tokens),0) FROM ai_budget_calls WHERE status IN ('settled','expired','released')" || echo 0)
 OUTT=$(q "SELECT coalesce(sum(output_tokens),0) FROM ai_budget_calls WHERE status IN ('settled','expired','released')" || echo 0)
 echo "model calls: ${CALLS:-0} (denied: ${DENIED:-0}) | tokens in/out: $IN/$OUTT (platform counter: ${TOK:-0}) | estimated cost: US\$ ${COST:-0}"
-awk -v c="${COST:-0}" -v t="$CEILING" 'BEGIN { printf "balance of the US$ %s ceiling: US$ %.4f left (the estimate uses the prices typed for the run, at or above the published ones; Google bills)\n", t, t - c }'
+awk -v c="${COST:-0}" -v t="$CEILING" 'BEGIN { printf "VIRTUAL balance of the US$ %s ceiling (paid-tier equivalent of the estimate): US$ %.4f left. This is NOT the financial balance: on the Free Tier Google bills US$ 0, so the financial balance is untouched. (The estimate uses the prices typed for the run.)\n", t, t - c }'
 q "SELECT 'calls by status: ' || coalesce(string_agg(status || '=' || n, ', '), 'none') FROM (SELECT status, count(*) n FROM ai_budget_calls GROUP BY status) x" || true
 echo "observations: $E2E_OUT/gemini-real/observations.md (json next to it), screenshots: $E2E_OUT/gemini-real/screens/"
 echo "playwright exit code: $PW"

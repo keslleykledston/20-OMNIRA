@@ -73,9 +73,9 @@ func TestOpenMarkersAreCountedAndKeepTheTextBetween(t *testing.T) {
 
 func TestMarkersFormedByTheRemovalAreRemovedToo(t *testing.T) {
 	consulted := map[string]Source{"ticket:1": {Kind: SourceTicket, Ref: "1", Label: "Chamado #1", Trust: TrustProven}}
-	in := "x [[re[[ref:x]]f:ticket:1]] y [[[[ref:a]]ref:ticket:1]] z"
+	in := "x [[re[[ref:x]]f:ticket:1]] y [[[[ref:a]]ref:ticket:1]] z [[re([[ref:x]])f:ticket:1]] w"
 	out, cited, invalid := ResolveCitations(in, consulted)
-	if strings.Contains(out, "[[") || len(cited) != 0 || invalid < 2 {
+	if strings.Contains(out, "[[") || len(cited) != 0 || invalid < 3 {
 		t.Fatalf("out=%q cited=%d invalid=%d", out, len(cited), invalid)
 	}
 	if got := StripCitationMarkers(in); strings.Contains(got, "[[") {

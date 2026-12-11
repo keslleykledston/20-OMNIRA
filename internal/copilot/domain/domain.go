@@ -151,10 +151,14 @@ func ResolveCitations(text string, consulted map[string]Source) (clean string, c
 	})
 	// removing a marker can JOIN the text around it into a new one ("[[re[[ref:x]]f:ticket:1]]"): whatever such a pass leaves is forged by the joining, never a citation. Each pass removes at least
 	// one "[[ref:", so this ends.
+	// The tidy-up can join text as well ("[[re([[ref:x]])f:ticket:1]]" -> "[[re()f..." -> "[[ref:ticket:1]]"), so it runs INSIDE the loop and the loop only ends on a text that stays free of the token
+	// after the tidy-up. Every pass that finds the token shortens the text, so this ends.
+	clean = tidyAfterCitations(clean)
 	for strings.Contains(clean, markerOpen) {
 		clean = scanMarkers(clean, func(string, bool) string { invalid++; return "" })
+		clean = tidyAfterCitations(clean)
 	}
-	return tidyAfterCitations(clean), cited, invalid
+	return clean, cited, invalid
 }
 
 // dbmClaim matches a stated comparison of two optical powers in the same sentence: "<x> dBm ... (acima|abaixo) do limite de <y> dBm". Both numbers are structured in the
@@ -231,10 +235,11 @@ func StripCitationMarkers(s string) string {
 	if !strings.Contains(s, "[[ref:") {
 		return s
 	}
-	for strings.Contains(s, markerOpen) { // see ResolveCitations: a removal can join the text into a new marker
-		s = scanMarkers(s, func(string, bool) string { return "" })
+	s = tidyAfterCitations(s)
+	for strings.Contains(s, markerOpen) { // see ResolveCitations: a removal or the tidy-up can join the text into a new marker
+		s = tidyAfterCitations(scanMarkers(s, func(string, bool) string { return "" }))
 	}
-	return tidyAfterCitations(s)
+	return s
 }
 
 var (
