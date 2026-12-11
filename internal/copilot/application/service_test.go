@@ -364,6 +364,11 @@ func TestEditVoidsTheOldConfirmation(t *testing.T) {
 	if err != nil || strings.Contains(string(ed3.Payload), "[[") {
 		t.Fatalf("a multi-byte text escaped the filter: %v", err)
 	}
+	// no gap: padding that ValidatePayload would trim away cannot smuggle a marker past the filter (Codex): the oversized field is refused
+	pad := `{"text":"x [[ref:a]]` + strings.Repeat(" ", 9000) + `"}`
+	if _, err := s.EditProposal(context.Background(), e, old.ID, json.RawMessage(pad)); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("an oversized field must be refused, not passed unfiltered: %v", err)
+	}
 	// a source marker in an EDITED text never reaches the composer either
 	ed2, err := s.EditProposal(context.Background(), e, old.ID, json.RawMessage(`{"text":"Olá [[ref:ticket:1]] tudo bem [[ref:x"}`))
 	if err != nil || strings.Contains(string(ed2.Payload), "[[") || !strings.Contains(string(ed2.Payload), "Olá") {

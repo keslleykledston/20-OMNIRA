@@ -437,24 +437,27 @@ func (s *Service) loadProposal(ctx context.Context, e Env, id uuid.UUID) (domain
 
 const payloadFilterRunes = 8192
 
-// stripPayloadMarkers removes every [[ref:...]] source marker from the string fields of a proposal payload (the same filter the model's own proposals go through). A string longer than
-// payloadFilterRunes runes is left alone: ValidatePayload refuses any field above 4 000 runes, so every text it ACCEPTS is filtered, and the filter never works on an unbounded text (the limit is in runes, like
-// ValidatePayload's, not in bytes: a text of multi-byte characters is not skipped). A payload that is not a JSON object is returned as it came.
-func stripPayloadMarkers(payload json.RawMessage) json.RawMessage {
+// stripPayloadMarkers removes every [[ref:...]] source marker from the string fields of a proposal payload (the same filter the model's own proposals go through). It has NO gap: a string field
+// longer than payloadFilterRunes runes (ValidatePayload accepts at most 4 000 after trimming) is REFUSED here, never passed on unfiltered, so the filter never works on an unbounded text and
+// every payload that is accepted was filtered. A payload that is not a JSON object is returned as it came (ValidatePayload refuses it).
+func stripPayloadMarkers(payload json.RawMessage) (json.RawMessage, bool) {
 	var m map[string]any
 	if json.Unmarshal(payload, &m) != nil {
-		return payload
+		return payload, true
 	}
 	for k, v := range m {
-		if str, ok := v.(string); ok && utf8.RuneCountInString(str) <= payloadFilterRunes {
+		if str, ok := v.(string); ok {
+			if utf8.RuneCountInString(str) > payloadFilterRunes {
+				return nil, false
+			}
 			m[k] = domain.StripCitationMarkers(str)
 		}
 	}
 	raw, err := json.Marshal(m)
 	if err != nil {
-		return payload
+		return payload, true
 	}
-	return raw
+	return raw, true
 }
 
 // EditProposal replaces the content of a proposal still waiting for a decision; the hash is recomputed, so a confirmation of the old content is void.
@@ -469,7 +472,11 @@ func (s *Service) EditProposal(ctx context.Context, e Env, id uuid.UUID, payload
 	if p.State != domain.ProposalProposed {
 		return nil, ErrProposalState
 	}
-	payload = stripPayloadMarkers(payload) // an edited text is for the customer too: no source marker reaches the composer by this path either (pointed Codex review)
+	// an edited text is for the customer too: no source marker reaches the composer by this path either (pointed Codex review)
+	payload, within := stripPayloadMarkers(payload)
+	if !within {
+		return nil, ErrBadRequest
+	}
 	if err := domain.ValidatePayload(p.Kind, payload); err != nil {
 		return nil, ErrBadRequest
 	}
