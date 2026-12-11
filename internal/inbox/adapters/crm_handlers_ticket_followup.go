@@ -10,6 +10,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnira/omnira/internal/platform/authn"
+	platformdb "github.com/omnira/omnira/internal/platform/db"
+	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 	ticketsadapters "github.com/omnira/omnira/internal/tickets/adapters"
 	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
@@ -25,6 +27,30 @@ type externalTicketFollowup interface {
 	ReconcileFollowup(ctx context.Context, cmd ticketsapplication.ReconcileFollowupCommand) (*ticketsapplication.FollowupResult, error)
 	ReconcileFollowupByRead(ctx context.Context, cmd ticketsapplication.ReconcileByReadCommand) (*ticketsapplication.FollowupResult, error)
 	GetFollowup(ctx context.Context, q ticketsapplication.GetFollowupQuery) (*ticketsapplication.FollowupResult, error)
+}
+
+// externalTicketFollowupShort is the optional second door of the follow-up service (CP.09 R9): the same operations with no transaction held while the CRM
+// answers (the text, each file's upload, the read of the timeline). The service decides the sessions; the handler only releases the request's transaction
+// first. A fake without these methods keeps the old path.
+type externalTicketFollowupShort interface {
+	AddExternalTicketFollowupShort(ctx context.Context, act ticketsapplication.SessionRunner, settle ticketsapplication.SettleRunner, cmd ticketsapplication.AddFollowupCommand) (*ticketsapplication.FollowupResult, error)
+	RetryFollowupFilesShort(ctx context.Context, act ticketsapplication.SessionRunner, settle ticketsapplication.SettleRunner, cmd ticketsapplication.RetryFollowupFilesCommand) (*ticketsapplication.FollowupResult, error)
+	ReconcileFollowupByReadShort(ctx context.Context, act ticketsapplication.SessionRunner, cmd ticketsapplication.ReconcileByReadCommand) (*ticketsapplication.FollowupResult, error)
+}
+
+// followupShort: the Short door of the wired service and the runners, after ending the request's own transaction (the authorization the middleware recorded
+// is committed). ok=false: no Short door (or no pool): the caller uses the old path. rejected=true: the answer was already written.
+func (h *CRMHandlers) followupShort(w http.ResponseWriter, r *http.Request, actor uuid.UUID) (short externalTicketFollowupShort, act ticketsapplication.SessionRunner, settle ticketsapplication.SettleRunner, ok, rejected bool) {
+	short, isShort := h.addTicketFollowupService.(externalTicketFollowupShort)
+	if !isShort || h.dbPool == nil {
+		return nil, nil, nil, false, false
+	}
+	if err := platformdb.ReleaseSession(r.Context(), w); err != nil {
+		log.Printf("tickets followup: release session: %v", err)
+		followupFail(w, http.StatusInternalServerError, "INTERNAL", "internal server error")
+		return nil, nil, nil, false, true
+	}
+	return short, ticketsadapters.NewActRunner(h.dbPool, actor), ticketsadapters.NewSettleRunner(h.dbPool), true, false
 }
 
 // SetAddTicketFollowupService wires the follow-up routes. Nil (the default) answers 503 like every ticket route without its service.
@@ -279,10 +305,21 @@ func (h *CRMHandlers) AddTicketFollowup(w http.ResponseWriter, r *http.Request) 
 		followupFail(w, http.StatusBadRequest, "PRIVATE_REQUIRED", "private (true: internal, false: public) is required")
 		return
 	}
-	res, err := h.addTicketFollowupService.AddExternalTicketFollowup(r.Context(), ticketsapplication.AddFollowupCommand{
+	cmd := ticketsapplication.AddFollowupCommand{
 		TenantID: tid, ConversationID: cid, ActorUserID: actor, Content: req.Content, Private: *req.Private,
 		MessageIDs: req.MessageIDs, AttachmentIDs: req.AttachmentIDs, IdempotencyKey: key,
-	})
+	}
+	var (
+		res *ticketsapplication.FollowupResult
+		err error
+	)
+	if short, act, settle, ok, rejected := h.followupShort(w, r, actor); rejected {
+		return
+	} else if ok {
+		res, err = short.AddExternalTicketFollowupShort(r.Context(), act, settle, cmd)
+	} else {
+		res, err = h.addTicketFollowupService.AddExternalTicketFollowup(r.Context(), cmd)
+	}
 	if err != nil {
 		if res != nil && res.Outcome == ticketsapplication.NoteUncertain {
 			// the CRM may have the follow-up and OMNIRA could not record the answer: still "check before sending again", never a plain 500
@@ -331,7 +368,15 @@ func (h *CRMHandlers) RetryTicketFollowupFiles(w http.ResponseWriter, r *http.Re
 	if !decodeFollowupBody(w, r, &req) {
 		return
 	}
-	res, err := h.addTicketFollowupService.RetryFollowupFiles(r.Context(), ticketsapplication.RetryFollowupFilesCommand{TenantID: tid, ConversationID: cid, ActorUserID: actor, AttemptID: aid, FileIDs: req.FileIDs})
+	cmd := ticketsapplication.RetryFollowupFilesCommand{TenantID: tid, ConversationID: cid, ActorUserID: actor, AttemptID: aid, FileIDs: req.FileIDs}
+	var res *ticketsapplication.FollowupResult
+	if short, act, settle, ok, rejected := h.followupShort(w, r, actor); rejected {
+		return
+	} else if ok {
+		res, err = short.RetryFollowupFilesShort(r.Context(), act, settle, cmd)
+	} else {
+		res, err = h.addTicketFollowupService.RetryFollowupFiles(r.Context(), cmd)
+	}
 	if err != nil {
 		failFollowup(w, err)
 		return
@@ -365,7 +410,15 @@ func (h *CRMHandlers) ReconcileTicketFollowup(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if req.Decision == "auto" {
-		res, err := h.addTicketFollowupService.ReconcileFollowupByRead(r.Context(), ticketsapplication.ReconcileByReadCommand{TenantID: tid, ConversationID: cid, ActorUserID: actor, AttemptID: aid})
+		cmd := ticketsapplication.ReconcileByReadCommand{TenantID: tid, ConversationID: cid, ActorUserID: actor, AttemptID: aid}
+		var res *ticketsapplication.FollowupResult
+		if short, act, _, ok, rejected := h.followupShort(w, r, actor); rejected {
+			return
+		} else if ok {
+			res, err = short.ReconcileFollowupByReadShort(r.Context(), act, cmd)
+		} else {
+			res, err = h.addTicketFollowupService.ReconcileFollowupByRead(r.Context(), cmd)
+		}
 		if err != nil {
 			failFollowup(w, err)
 			return
@@ -428,6 +481,9 @@ func failFollowup(w http.ResponseWriter, err error) {
 		followupFail(w, http.StatusConflict, "CANDIDATE_NOT_CURRENT", "the confirmed CRM item is not the current candidate: check the CRM again")
 	case errors.Is(err, ticketsapplication.ErrNoteIdempotencyMismatch):
 		followupFail(w, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED", "idempotency key already used with a different follow-up")
+	case errors.Is(err, tenancyadapters.ErrServeDenied):
+		// the Hub grant was revoked while the CRM answered (the last session re-authorizes): the refusal a stranger gets, no data
+		followupFail(w, http.StatusNotFound, "NOT_FOUND", "not found")
 	default:
 		log.Printf("tickets followup: %v", err)
 		followupFail(w, http.StatusInternalServerError, "INTERNAL", "internal server error")

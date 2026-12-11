@@ -12,6 +12,8 @@ import (
 
 	"github.com/omnira/omnira/internal/copilot/application"
 	"github.com/omnira/omnira/internal/copilot/domain"
+	platformdb "github.com/omnira/omnira/internal/platform/db"
+	ticketsadapters "github.com/omnira/omnira/internal/tickets/adapters"
 	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
 	ticketsdomain "github.com/omnira/omnira/internal/tickets/domain"
 )
@@ -29,6 +31,18 @@ type statusMutator interface {
 }
 type followuper interface {
 	AddExternalTicketFollowup(ctx context.Context, cmd ticketsapplication.AddFollowupCommand) (*ticketsapplication.FollowupResult, error)
+}
+
+// The optional second door of each service (CP.09 R9): the same operation with no database transaction held while the CRM answers. The executor uses it when the
+// wired service has it; a service (or a test fake) without it keeps the old way, the whole call inside one session.
+type ticketCreatorShort interface {
+	CreateExternalTicketShort(ctx context.Context, act ticketsapplication.SessionRunner, settle ticketsapplication.SettleRunner, cmd ticketsapplication.CreateExternalTicketCommand, after func(ctx context.Context, res *ticketsapplication.Result)) (*ticketsapplication.Result, error)
+}
+type statusMutatorShort interface {
+	UpdateExternalTicketStatusShort(ctx context.Context, act ticketsapplication.SessionRunner, settle ticketsapplication.SettleRunner, cmd ticketsapplication.UpdateExternalTicketStatusCommand) (*ticketsapplication.StatusResult, error)
+}
+type followuperShort interface {
+	AddExternalTicketFollowupShort(ctx context.Context, act ticketsapplication.SessionRunner, settle ticketsapplication.SettleRunner, cmd ticketsapplication.AddFollowupCommand) (*ticketsapplication.FollowupResult, error)
 }
 
 // Executor runs a CONFIRMED proposal through the same services the buttons of the Workspace use; each of them authorizes the person again, keeps its own
@@ -125,6 +139,38 @@ func (x *Executor) isActive(ctx context.Context, e application.ExecEnv, external
 	return ok, err
 }
 
+// recordedAfterError: a Short service returned an error with no result. If the error came from its LAST step (the person lost access, or the permission, while the
+// CRM was answering) the write may already have happened: the attempt row it committed first says so. Read in a system session of the proposal's tenant
+// (the row is found by tenant + this proposal's key, never by anything the payload says), it turns the error into what really happened, so a write that was
+// executed is never reported to the person as "refused" and an uncertain one stays uncertain. ok=false: no attempt exists, the error is the answer.
+func (x *Executor) recordedAfterError(ctx context.Context, e application.ExecEnv, table, key string) (json.RawMessage, application.Outcome, bool) {
+	var state string
+	err := ticketsadapters.NewSettleRunner(x.pool)(ctx, e.TenantID, func(c context.Context) error {
+		return platformdb.QuerierFromContext(c, x.pool).QueryRow(c,
+			`SELECT state FROM `+table+` WHERE tenant_id = $1 AND idempotency_key = $2`, e.TenantID, key).Scan(&state)
+	})
+	if err != nil {
+		return nil, application.OutcomeFailed, false
+	}
+	switch ticketsdomain.AttemptState(state) {
+	case ticketsdomain.AttemptConfirmedSuccess:
+		b, _ := json.Marshal(map[string]any{"outcome": "done_access_lost_meanwhile"})
+		return b, application.OutcomeDone, true
+	case ticketsdomain.AttemptConfirmedFailure:
+		return nil, application.OutcomeFailed, true
+	default: // in_flight, outcome_unknown
+		return nil, application.OutcomeUncertain, true
+	}
+}
+
+// recordedErr is the error that goes with a recorded outcome: only a refused write carries one.
+func (x *Executor) recordedErr(o application.Outcome) error {
+	if o == application.OutcomeFailed {
+		return &application.ExecError{Msg: "o CRM recusou o pedido; nada foi alterado", Code: "crm_rejected"}
+	}
+	return nil
+}
+
 func (x *Executor) Execute(ctx context.Context, e application.ExecEnv) (json.RawMessage, application.Outcome, error) {
 	var p map[string]any
 	if err := json.Unmarshal(e.Proposal.Payload, &p); err != nil {
@@ -132,6 +178,15 @@ func (x *Executor) Execute(ctx context.Context, e application.ExecEnv) (json.Raw
 	}
 	str := func(k string) string { s, _ := p[k].(string); return s }
 	key := "copilot:" + e.Proposal.ID.String()
+	// CP.09 R9: with the Short door of a service, the executor opens NO session around the call: the service records its intent in a short session as the
+	// person (committed before the request leaves), waits for the CRM holding nothing, records the result in a system session of the attempt's tenant (even if
+	// the person lost access meanwhile: the write that happened is recorded and reconcilable) and revalidates the person last. Both runners come from the
+	// person of the proposal, never from the payload.
+	act := ticketsadapters.NewActRunner(x.pool, e.UserID)
+	settle := ticketsadapters.NewSettleRunner(x.pool)
+	direct := func(fn func(ctx context.Context) (json.RawMessage, application.Outcome, error)) (json.RawMessage, application.Outcome, error) {
+		return fn(ctx)
+	}
 	run := func(fn func(ctx context.Context) (json.RawMessage, application.Outcome, error)) (json.RawMessage, application.Outcome, error) {
 		var (
 			res json.RawMessage
@@ -168,9 +223,28 @@ func (x *Executor) Execute(ctx context.Context, e application.ExecEnv) (json.Raw
 				}
 			}
 		}
-		return run(func(ctx context.Context) (json.RawMessage, application.Outcome, error) {
-			res, err := x.followup.AddExternalTicketFollowup(ctx, ticketsapplication.AddFollowupCommand{TenantID: e.TenantID, ConversationID: e.ConversationID, ActorUserID: e.UserID,
-				Content: str("text"), Private: private, MessageIDs: msgIDs, IdempotencyKey: key, ExpectedExternalTicketID: str("external_ticket_id")})
+		short, isShort := x.followup.(followuperShort)
+		runner := run
+		if isShort && x.pool != nil {
+			runner = direct
+		}
+		return runner(func(ctx context.Context) (json.RawMessage, application.Outcome, error) {
+			cmd := ticketsapplication.AddFollowupCommand{TenantID: e.TenantID, ConversationID: e.ConversationID, ActorUserID: e.UserID,
+				Content: str("text"), Private: private, MessageIDs: msgIDs, IdempotencyKey: key, ExpectedExternalTicketID: str("external_ticket_id")}
+			var (
+				res *ticketsapplication.FollowupResult
+				err error
+			)
+			if isShort && x.pool != nil {
+				res, err = short.AddExternalTicketFollowupShort(ctx, act, settle, cmd)
+				if res == nil && err != nil {
+					if out, o, ok := x.recordedAfterError(ctx, e, "ticket_external_note_attempts", key); ok {
+						return out, o, x.recordedErr(o)
+					}
+				}
+			} else {
+				res, err = x.followup.AddExternalTicketFollowup(ctx, cmd)
+			}
 			if res != nil {
 				switch res.Outcome {
 				case ticketsapplication.NoteSent, ticketsapplication.NoteReplaySent, ticketsapplication.NoteDuplicate:
@@ -189,9 +263,28 @@ func (x *Executor) Execute(ctx context.Context, e application.ExecEnv) (json.Raw
 		} else if !ok {
 			return nil, application.OutcomeFailed, errNotActive
 		}
-		return run(func(ctx context.Context) (json.RawMessage, application.Outcome, error) {
-			res, err := x.status.UpdateExternalTicketStatus(ctx, ticketsapplication.UpdateExternalTicketStatusCommand{TenantID: e.TenantID, ConversationID: e.ConversationID, ActorUserID: e.UserID,
-				TargetStatus: str("status_code"), IdempotencyKey: key, ExpectedExternalTicketID: str("external_ticket_id")})
+		short, isShort := x.status.(statusMutatorShort)
+		runner := run
+		if isShort && x.pool != nil {
+			runner = direct
+		}
+		return runner(func(ctx context.Context) (json.RawMessage, application.Outcome, error) {
+			cmd := ticketsapplication.UpdateExternalTicketStatusCommand{TenantID: e.TenantID, ConversationID: e.ConversationID, ActorUserID: e.UserID,
+				TargetStatus: str("status_code"), IdempotencyKey: key, ExpectedExternalTicketID: str("external_ticket_id")}
+			var (
+				res *ticketsapplication.StatusResult
+				err error
+			)
+			if isShort && x.pool != nil {
+				res, err = short.UpdateExternalTicketStatusShort(ctx, act, settle, cmd)
+				if res == nil && err != nil {
+					if out, o, ok := x.recordedAfterError(ctx, e, "ticket_external_status_attempts", key); ok {
+						return out, o, x.recordedErr(o)
+					}
+				}
+			} else {
+				res, err = x.status.UpdateExternalTicketStatus(ctx, cmd)
+			}
 			if res != nil {
 				switch res.Outcome {
 				case ticketsapplication.OutcomeStatusUpdated, ticketsapplication.OutcomeStatusReplaySuccess, ticketsapplication.OutcomeStatusReconciledSuccess:
@@ -205,17 +298,46 @@ func (x *Executor) Execute(ctx context.Context, e application.ExecEnv) (json.Raw
 			return nil, application.OutcomeFailed, refused(err)
 		})
 	case domain.ProposalNewTicket:
-		return run(func(ctx context.Context) (json.RawMessage, application.Outcome, error) {
+		short, isShort := x.create.(ticketCreatorShort)
+		runner := run
+		if isShort && x.pool != nil {
+			runner = direct
+		}
+		return runner(func(ctx context.Context) (json.RawMessage, application.Outcome, error) {
 			company := e.CompanyID
 			if x.resolveCompany != nil {
-				resolved, rerr := x.resolveCompany(ctx, e.TenantID, e.ConversationID, company)
+				var resolved string
+				var rerr error
+				if isShort && x.pool != nil {
+					// the resolution reads the database (the conversation's company): its own short session
+					rerr = act(ctx, func(c context.Context) (err error) {
+						resolved, err = x.resolveCompany(c, e.TenantID, e.ConversationID, company)
+						return err
+					})
+				} else {
+					resolved, rerr = x.resolveCompany(ctx, e.TenantID, e.ConversationID, company)
+				}
 				if rerr != nil {
 					return nil, application.OutcomeFailed, &application.ExecError{Msg: "a empresa deste chamado não pertence mais ao atendimento; nada foi criado", Code: "company_mismatch"}
 				}
 				company = resolved
 			}
-			res, err := x.create.CreateExternalTicket(ctx, ticketsapplication.CreateExternalTicketCommand{TenantID: e.TenantID, ConversationID: e.ConversationID, ActorUserID: e.UserID,
-				SelectedCustomerExternalID: company, Subject: str("subject"), Description: str("description"), IdempotencyKey: key})
+			cmd := ticketsapplication.CreateExternalTicketCommand{TenantID: e.TenantID, ConversationID: e.ConversationID, ActorUserID: e.UserID,
+				SelectedCustomerExternalID: company, Subject: str("subject"), Description: str("description"), IdempotencyKey: key}
+			var (
+				res *ticketsapplication.Result
+				err error
+			)
+			if isShort && x.pool != nil {
+				res, err = short.CreateExternalTicketShort(ctx, act, settle, cmd, nil)
+				if res == nil && err != nil {
+					if out, o, ok := x.recordedAfterError(ctx, e, "ticket_external_create_attempts", key); ok {
+						return out, o, x.recordedErr(o)
+					}
+				}
+			} else {
+				res, err = x.create.CreateExternalTicket(ctx, cmd)
+			}
 			if res != nil {
 				switch res.Outcome {
 				case ticketsapplication.OutcomeCreated, ticketsapplication.OutcomeReplaySuccess, ticketsapplication.OutcomeAlreadyLinked:
