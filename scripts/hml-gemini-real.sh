@@ -31,6 +31,14 @@ else
   echo "== SIMULATED Gemini (development): no key, no cost, CRM at $E2E_CRM_HOST:8443"
 fi
 
+# this host's Docker default address pools can be exhausted by other projects: take a free /24 of 10.211.0.0/16 for the stack network (override with E2E_DOCKER_SUBNET)
+if [ -z "${E2E_DOCKER_SUBNET:-}" ]; then
+  for x in $(seq 77 140); do
+    if ! ip -4 route | grep -q "^10\.211\.$x\." && ! docker network ls -q | xargs -r docker network inspect --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | grep -q "^10\.211\.$x\."; then E2E_DOCKER_SUBNET="10.211.$x.0/24"; break; fi
+  done
+  export E2E_DOCKER_SUBNET
+fi
+echo "== docker subnet for the stack: ${E2E_DOCKER_SUBNET:-default}"
 export E2E_OUT="${HML_GEMINI_OUT:-/data/cafegpt/omnira-hml/gemini/runs/$(date +%Y%m%d-%H%M%S)$([ "$SIM" = 1 ] && echo -sim)}"
 mkdir -p "$E2E_OUT"; chmod 700 "$E2E_OUT"
 echo "== output: $E2E_OUT"
