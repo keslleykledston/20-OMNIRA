@@ -197,6 +197,8 @@ func failDomain(w http.ResponseWriter, err error) {
 	switch {
 	case errors.As(err, &dirErr):
 		http.Error(w, dirErr.message, dirErr.status)
+	case errors.Is(err, errClassifyForbidden), errors.Is(err, tenancyadapters.ErrServeDenied):
+		http.Error(w, "forbidden", http.StatusForbidden)
 	case errors.Is(err, domain.ErrContactNotFound), errors.Is(err, domain.ErrLinkNotFound):
 		http.Error(w, "not found", http.StatusNotFound)
 	case errors.Is(err, domain.ErrAccountMissing):
@@ -224,53 +226,71 @@ type directoryError struct {
 
 func (e *directoryError) Error() string { return e.message }
 
-// resolveRef turns one request entry into a link input. A directory company is revalidated against the tenant's own
-// CompanyDirectory, materialized as account + external link (source directory_selection) in the caller's transaction,
-// and refused when it is unknown or inactive in the provider.
-func (h *ClassificationHandler) resolveRef(ctx context.Context, tc *tenancydomain.TenantContext, contactID uuid.UUID, ref accountRefDTO) (domain.AccountLinkInput, error) {
+// refShape validates one request entry's shape and returns the link input it starts from and the directory company id it names ("" when it names
+// a local account, whose id is already in the input).
+func refShape(ref accountRefDTO) (domain.AccountLinkInput, string, error) {
 	in := domain.AccountLinkInput{Relationship: domain.RelationshipType(ref.RelationshipType), Primary: ref.Primary, VerifiedByActor: true}
 	dirID := strings.TrimSpace(ref.DirectoryCompanyID)
 	switch {
 	case ref.AccountID != nil && dirID != "", ref.AccountID == nil && dirID == "":
-		return in, domain.ErrInvalidInput
+		return in, "", domain.ErrInvalidInput
 	case ref.EvidenceID != nil && dirID == "":
-		return in, domain.ErrInvalidInput // evidence names a provider company: it needs the directory id
+		return in, "", domain.ErrInvalidInput // evidence names a provider company: it needs the directory id
 	case ref.AccountID != nil:
 		in.AccountID = *ref.AccountID
-		return in, nil
+		return in, "", nil
 	}
+	return in, dirID, nil
+}
+
+// resolveRuntime reads the tenant's CRM runtime (credential) with the caller's session.
+func (h *ClassificationHandler) resolveRuntime(ctx context.Context, tc *tenancydomain.TenantContext) (*ticketsports.TicketingRuntime, error) {
 	if h.resolver == nil {
-		return in, &directoryError{http.StatusServiceUnavailable, "company directory is not configured"}
+		return nil, &directoryError{http.StatusServiceUnavailable, "company directory is not configured"}
 	}
 	rt, err := h.resolver.Resolve(ctx, tc.TenantID)
 	if err != nil {
 		var resErr *ticketsports.ResolutionError
 		if errors.As(err, &resErr) {
-			return in, &directoryError{http.StatusServiceUnavailable, "company directory is not available"}
+			return nil, &directoryError{http.StatusServiceUnavailable, "company directory is not available"}
 		}
-		return in, err
+		return nil, err
 	}
+	return rt, nil
+}
+
+// listDirectory asks the CRM for the companies. It touches no database: callers run it with no transaction open.
+func listDirectory(ctx context.Context, rt *ticketsports.TicketingRuntime) ([]ticketsports.Company, error) {
 	companies, err := rt.CompanyDirectory.ListCompanies(ctx)
 	if err != nil {
 		log.Printf("contacts classification: list companies: %v", err)
-		return in, &directoryError{http.StatusBadGateway, "company directory failed"}
+		return nil, &directoryError{http.StatusBadGateway, "company directory failed"}
 	}
-	var picked *ticketsports.Company
+	return companies, nil
+}
+
+// pickCompany finds the directory company an entry named; unknown or inactive is refused.
+func pickCompany(companies []ticketsports.Company, dirID string) (*ticketsports.Company, error) {
 	for i := range companies {
 		if companies[i].ExternalID == dirID {
-			picked = &companies[i]
-			break
+			if !companies[i].Active {
+				break
+			}
+			return &companies[i], nil
 		}
 	}
-	if picked == nil || !picked.Active {
-		return in, &directoryError{http.StatusUnprocessableEntity, "company not found or inactive in the directory"}
-	}
+	return nil, &directoryError{http.StatusUnprocessableEntity, "company not found or inactive in the directory"}
+}
+
+// materializePick records a picked directory company for this contact: checks the evidence, then finds or creates the account + external link.
+// It only touches the database (with ctx's session); the company was already validated against the CRM.
+func (h *ClassificationHandler) materializePick(ctx context.Context, tc *tenancydomain.TenantContext, contactID uuid.UUID, ref accountRefDTO, in domain.AccountLinkInput, connectionID uuid.UUID, picked *ticketsports.Company) (domain.AccountLinkInput, error) {
 	if ref.EvidenceID != nil {
 		var ok bool
 		if err := platformdb.QuerierFromContext(ctx, h.pool).QueryRow(ctx, `
 			SELECT EXISTS(SELECT 1 FROM crm_contact_company_evidence
 			              WHERE tenant_id=$1 AND id=$2 AND contact_id=$3 AND connection_id=$4 AND external_company_id=$5 AND revoked_at IS NULL)`,
-			tc.TenantID, *ref.EvidenceID, contactID, rt.ConnectionID, picked.ExternalID).Scan(&ok); err != nil {
+			tc.TenantID, *ref.EvidenceID, contactID, connectionID, picked.ExternalID).Scan(&ok); err != nil {
 			return in, err
 		}
 		if !ok {
@@ -281,7 +301,7 @@ func (h *ClassificationHandler) resolveRef(ctx context.Context, tc *tenancydomai
 	if actingForHub(tc) {
 		// a Hub agent attending the instance has no direct insert on accounts or links: the database function does the find-or-create for contact.classify,
 		// after THIS handler validated the company against the instance's own directory
-		id, err := h.accounts.MaterializeDelegatedCompanyAccount(ctx, tc.TenantID, rt.ConnectionID, picked.ExternalID, picked.Name, accountsdomain.SourceDirectorySelection)
+		id, err := h.accounts.MaterializeDelegatedCompanyAccount(ctx, tc.TenantID, connectionID, picked.ExternalID, picked.Name, accountsdomain.SourceDirectorySelection)
 		if err != nil {
 			return in, err
 		}
@@ -291,7 +311,7 @@ func (h *ClassificationHandler) resolveRef(ctx context.Context, tc *tenancydomai
 	// find-or-create the local account for this directory pick, and keep its external link in sync — shared with
 	// group-account linking (internal/groups/adapters.Handler.LinkAccount, ADR-0059 addendum 3) via
 	// accountsadapters.PostgresRepository.EnsureFromDirectoryPick, so a repeated pick never creates a second account.
-	accountID, err := h.accounts.EnsureFromDirectoryPick(ctx, tc.TenantID, rt.ConnectionID, picked.ExternalID, picked.Name)
+	accountID, err := h.accounts.EnsureFromDirectoryPick(ctx, tc.TenantID, connectionID, picked.ExternalID, picked.Name)
 	if err != nil {
 		return in, err
 	}
@@ -299,11 +319,127 @@ func (h *ClassificationHandler) resolveRef(ctx context.Context, tc *tenancydomai
 	return in, nil
 }
 
+// resolveRef turns one request entry into a link input. A directory company is revalidated against the tenant's own
+// CompanyDirectory, materialized as account + external link (source directory_selection) in the caller's transaction,
+// and refused when it is unknown or inactive in the provider.
+// This is the one-session form (the CRM is asked inside the caller's transaction); the handlers use prefetchDirectory + resolveRefsFrom so no transaction
+// is open while the CRM answers (CP.09 R9).
+func (h *ClassificationHandler) resolveRef(ctx context.Context, tc *tenancydomain.TenantContext, contactID uuid.UUID, ref accountRefDTO) (domain.AccountLinkInput, error) {
+	in, dirID, err := refShape(ref)
+	if err != nil || dirID == "" {
+		return in, err
+	}
+	rt, err := h.resolveRuntime(ctx, tc)
+	if err != nil {
+		return in, err
+	}
+	companies, err := listDirectory(ctx, rt)
+	if err != nil {
+		return in, err
+	}
+	picked, err := pickCompany(companies, dirID)
+	if err != nil {
+		return in, err
+	}
+	return h.materializePick(ctx, tc, contactID, ref, in, rt.ConnectionID, picked)
+}
+
+// directorySnapshot is the CRM's answer, read ONCE per request with no transaction open.
+type directorySnapshot struct {
+	connectionID uuid.UUID
+	companies    []ticketsports.Company
+}
+
+// needsDirectory is true when any entry names a directory company (an entry of the wrong shape is refused later, by the same checks).
+func needsDirectory(refs []accountRefDTO) bool {
+	for _, ref := range refs {
+		if _, dirID, err := refShape(ref); err == nil && dirID != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// prefetchDirectory is the "A" and "B" of the split (CP.09 R9): validate the shape of every entry, read the tenant's CRM runtime in the request's
+// transaction, COMMIT it and give the connection back, then ask the CRM ONCE (the old per-entry loop asked it once per company). After it the
+// handler must not touch the database through the request's context. On failure it has already answered.
+func (h *ClassificationHandler) prefetchDirectory(w http.ResponseWriter, r *http.Request, tc *tenancydomain.TenantContext, refs []accountRefDTO) (*directorySnapshot, bool) {
+	if len(refs) > 20 {
+		failDomain(w, domain.ErrInvalidInput)
+		return nil, false
+	}
+	for _, ref := range refs {
+		if _, _, err := refShape(ref); err != nil {
+			failDomain(w, err)
+			return nil, false
+		}
+	}
+	rt, err := h.resolveRuntime(r.Context(), tc)
+	if err != nil {
+		failDomain(w, err)
+		return nil, false
+	}
+	if err := platformdb.ReleaseSession(r.Context(), w); err != nil {
+		http.Error(w, "failed to commit", http.StatusInternalServerError)
+		return nil, false
+	}
+	companies, err := listDirectory(platformdb.WithQuerier(r.Context(), h.pool), rt)
+	if err != nil {
+		failDomain(w, err)
+		return nil, false
+	}
+	return &directorySnapshot{connectionID: rt.ConnectionID, companies: companies}, true
+}
+
+// resolveRefFrom is resolveRef against a snapshot already read: no CRM call, only the database work (evidence, find-or-create) in ctx's session.
+func (h *ClassificationHandler) resolveRefFrom(ctx context.Context, tc *tenancydomain.TenantContext, contactID uuid.UUID, ref accountRefDTO, dir *directorySnapshot) (domain.AccountLinkInput, error) {
+	in, dirID, err := refShape(ref)
+	if err != nil || dirID == "" {
+		return in, err
+	}
+	picked, err := pickCompany(dir.companies, dirID)
+	if err != nil {
+		return in, err
+	}
+	return h.materializePick(ctx, tc, contactID, ref, in, dir.connectionID, picked)
+}
+
+// errClassifyForbidden: the actor no longer holds the permission when the short session re-asked.
+var errClassifyForbidden = errors.New("contact.classify revoked")
+
+// afterDirectory runs the database half of a handler in a NEW short session of the actor (a Hub agent is re-admitted by ShortSession): the
+// permission is asked again, so access lost while the CRM answered ends the request with 403 and nothing written.
+func (h *ClassificationHandler) afterDirectory(r *http.Request, tc *tenancydomain.TenantContext, fn func(ctx context.Context) error) error {
+	return tenancyadapters.ShortSession(r.Context(), h.pool, tc.ActorID, func(ctx context.Context) error {
+		ok, err := memberHas(ctx, h.pool, tc, permClassify)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errClassifyForbidden
+		}
+		return fn(ctx)
+	})
+}
+
 func (h *ClassificationHandler) resolveRefs(ctx context.Context, tc *tenancydomain.TenantContext, contactID uuid.UUID, refs []accountRefDTO) ([]domain.AccountLinkInput, error) {
+	return h.resolveRefsWith(ctx, refs, func(ref accountRefDTO) (domain.AccountLinkInput, error) {
+		return h.resolveRef(ctx, tc, contactID, ref)
+	})
+}
+
+// resolveRefsFrom is resolveRefs over a directory snapshot (no CRM call).
+func (h *ClassificationHandler) resolveRefsFrom(ctx context.Context, tc *tenancydomain.TenantContext, contactID uuid.UUID, refs []accountRefDTO, dir *directorySnapshot) ([]domain.AccountLinkInput, error) {
+	return h.resolveRefsWith(ctx, refs, func(ref accountRefDTO) (domain.AccountLinkInput, error) {
+		return h.resolveRefFrom(ctx, tc, contactID, ref, dir)
+	})
+}
+
+func (h *ClassificationHandler) resolveRefsWith(_ context.Context, refs []accountRefDTO, resolve func(accountRefDTO) (domain.AccountLinkInput, error)) ([]domain.AccountLinkInput, error) {
 	out := make([]domain.AccountLinkInput, 0, len(refs))
 	primaries := 0
 	for _, ref := range refs {
-		in, err := h.resolveRef(ctx, tc, contactID, ref)
+		in, err := resolve(ref)
 		if err != nil {
 			return nil, err
 		}
@@ -352,6 +488,10 @@ func (h *ClassificationHandler) standaloneAccount(ctx context.Context, tc *tenan
 }
 
 func (h *ClassificationHandler) record(r *http.Request, tc *tenancydomain.TenantContext, action auditdomain.AuditAction, contactID uuid.UUID, meta map[string]any) {
+	h.recordCtx(r.Context(), tc, action, contactID, meta)
+}
+
+func (h *ClassificationHandler) recordCtx(ctx context.Context, tc *tenancydomain.TenantContext, action auditdomain.AuditAction, contactID uuid.UUID, meta map[string]any) {
 	if h.audit == nil {
 		return
 	}
@@ -362,15 +502,19 @@ func (h *ClassificationHandler) record(r *http.Request, tc *tenancydomain.Tenant
 	for k, v := range meta {
 		ev.SetMetadata(k, v)
 	}
-	_ = h.audit.Store(r.Context(), ev)
+	_ = h.audit.Store(ctx, ev)
 }
 
 // recordKindRecompute audits the derived conversation_kind changes a reclassification caused (one entry, with counts).
 func (h *ClassificationHandler) recordKindRecompute(r *http.Request, tc *tenancydomain.TenantContext, contactID uuid.UUID, c Change) {
+	h.recordKindRecomputeCtx(r.Context(), tc, contactID, c)
+}
+
+func (h *ClassificationHandler) recordKindRecomputeCtx(ctx context.Context, tc *tenancydomain.TenantContext, contactID uuid.UUID, c Change) {
 	if c.ConversationsRecomputed == 0 && c.GroupsRecomputed == 0 {
 		return
 	}
-	h.record(r, tc, auditdomain.ActionConversationKindChanged, contactID, map[string]any{"conversations": c.ConversationsRecomputed, "groups": c.GroupsRecomputed, "contact_kind": string(c.Kind)})
+	h.recordCtx(ctx, tc, auditdomain.ActionConversationKindChanged, contactID, map[string]any{"conversations": c.ConversationsRecomputed, "groups": c.GroupsRecomputed, "contact_kind": string(c.Kind)})
 }
 
 type suggestionDTO struct {
@@ -496,6 +640,39 @@ func (h *ClassificationHandler) PutClassification(w http.ResponseWriter, r *http
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	// With a directory company in the request the CRM is asked ONCE and with no transaction open (CP.09 R9): the request's transaction is committed and
+	// released after the runtime is read, and the database half runs in a new short session that asks the permission again. Without one nothing external
+	// is involved and everything stays in the request's transaction, as before.
+	if needsDirectory(req.Accounts) {
+		dir, ok := h.prefetchDirectory(w, r, tc, req.Accounts)
+		if !ok {
+			return
+		}
+		var change Change
+		var v classificationView
+		err := h.afterDirectory(r, tc, func(ctx context.Context) error {
+			if err := atomically(ctx, h.pool, func(ctx context.Context) error {
+				inputs, err := h.resolveRefsFrom(ctx, tc, contactID, req.Accounts, dir)
+				if err != nil {
+					return err
+				}
+				change, err = h.repo.ClassifyWithRole(ctx, tc.TenantID, tc.ActorID, contactID, kind, domain.SourceManual, inputs, req.EndLinks, domain.InternalRole(req.InternalRole))
+				return err
+			}); err != nil {
+				return err
+			}
+			var err error
+			v, err = h.afterClassify(ctx, tc, contactID, kind, req, change)
+			return err
+		})
+		if err != nil {
+			failDomain(w, err)
+			return
+		}
+		h.countChange(r.Context(), change, domain.SourceManual)
+		writeJSONStatus(w, http.StatusOK, v)
+		return
+	}
 	var change Change
 	err := atomically(r.Context(), h.pool, func(ctx context.Context) error {
 		inputs, err := h.resolveRefs(ctx, tc, contactID, req.Accounts)
@@ -515,25 +692,30 @@ func (h *ClassificationHandler) PutClassification(w http.ResponseWriter, r *http
 		return
 	}
 	h.countChange(r.Context(), change, domain.SourceManual)
-	if change.Changed {
-		if kind == domain.KindSpam || kind == domain.KindInternal {
-			_, _ = dequeueSpam(r.Context(), platformdb.QuerierFromContext(r.Context(), h.pool), tc, contactID)
-		}
-		action := auditdomain.ActionContactReclassified
-		if change.PreviousKind == domain.KindUnclassified {
-			action = auditdomain.ActionContactClassified
-		}
-		h.record(r, tc, action, contactID, map[string]any{"kind_from": string(change.PreviousKind), "kind_to": string(kind), "internal_role_from": string(change.PreviousRole), "internal_role_to": string(change.Role), "classification_source": string(domain.SourceManual), "accounts": len(req.Accounts), "standalone": req.Standalone})
-		h.recordKindRecompute(r, tc, contactID, change)
-	} else if len(req.Accounts) > 0 {
-		h.record(r, tc, auditdomain.ActionContactAccountLinked, contactID, map[string]any{"accounts": len(req.Accounts), "classification_source": string(domain.SourceManual)})
-	}
-	v, err := h.view(r.Context(), tc.TenantID, contactID)
+	v, err := h.afterClassify(r.Context(), tc, contactID, kind, req, change)
 	if err != nil {
 		failDomain(w, err)
 		return
 	}
 	writeJSONStatus(w, http.StatusOK, v)
+}
+
+// afterClassify is what follows a successful classification, in the session of ctx: spam dequeue, audit and the view to answer with.
+func (h *ClassificationHandler) afterClassify(ctx context.Context, tc *tenancydomain.TenantContext, contactID uuid.UUID, kind domain.ContactKind, req putClassificationRequest, change Change) (classificationView, error) {
+	if change.Changed {
+		if kind == domain.KindSpam || kind == domain.KindInternal {
+			_, _ = dequeueSpam(ctx, platformdb.QuerierFromContext(ctx, h.pool), tc, contactID)
+		}
+		action := auditdomain.ActionContactReclassified
+		if change.PreviousKind == domain.KindUnclassified {
+			action = auditdomain.ActionContactClassified
+		}
+		h.recordCtx(ctx, tc, action, contactID, map[string]any{"kind_from": string(change.PreviousKind), "kind_to": string(kind), "internal_role_from": string(change.PreviousRole), "internal_role_to": string(change.Role), "classification_source": string(domain.SourceManual), "accounts": len(req.Accounts), "standalone": req.Standalone})
+		h.recordKindRecomputeCtx(ctx, tc, contactID, change)
+	} else if len(req.Accounts) > 0 {
+		h.recordCtx(ctx, tc, auditdomain.ActionContactAccountLinked, contactID, map[string]any{"accounts": len(req.Accounts), "classification_source": string(domain.SourceManual)})
+	}
+	return h.view(ctx, tc.TenantID, contactID)
 }
 
 // LinkAccount: POST /contacts/{contact_id}/accounts (contact.classify)
@@ -544,6 +726,34 @@ func (h *ClassificationHandler) LinkAccount(w http.ResponseWriter, r *http.Reque
 	}
 	var ref accountRefDTO
 	if !decodeStrict(w, r, &ref) {
+		return
+	}
+	if _, dirID, shapeErr := refShape(ref); shapeErr == nil && dirID != "" {
+		// the CRM is asked with no transaction open (CP.09 R9); the link is written in a new short session that asks the permission again
+		dir, ok := h.prefetchDirectory(w, r, tc, []accountRefDTO{ref})
+		if !ok {
+			return
+		}
+		var link *Link
+		err := h.afterDirectory(r, tc, func(ctx context.Context) error {
+			if err := atomically(ctx, h.pool, func(ctx context.Context) error {
+				in, err := h.resolveRefFrom(ctx, tc, contactID, ref, dir)
+				if err != nil {
+					return err
+				}
+				link, err = h.repo.LinkAccount(ctx, tc.TenantID, tc.ActorID, contactID, in, domain.SourceManual)
+				return err
+			}); err != nil {
+				return err
+			}
+			h.recordCtx(ctx, tc, auditdomain.ActionContactAccountLinked, contactID, map[string]any{"account_id": link.AccountID.String(), "relationship_type": string(link.Relationship), "primary": link.Primary, "classification_source": string(domain.SourceManual)})
+			return nil
+		})
+		if err != nil {
+			failDomain(w, err)
+			return
+		}
+		writeJSONStatus(w, http.StatusOK, toLinkDTO(*link))
 		return
 	}
 	var link *Link

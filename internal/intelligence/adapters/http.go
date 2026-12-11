@@ -944,7 +944,33 @@ func (h *TopicHandler) GenerateSummary(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s, created, err := h.summaries.Generate(r.Context(), id)
+	tc, err := tenancydomain.FromContext(r.Context())
+	if err != nil || tc.TenantID == uuid.Nil {
+		http.Error(w, "tenant context not found", http.StatusInternalServerError)
+		return
+	}
+	// CP.09 R9: the model is called with NO transaction open and no connection held. The gate above ran in the request's transaction, which is
+	// committed and released here; the work around the call runs in new short sessions of the actor, each of which asks the gate again
+	// (a Hub delegate is re-admitted by ShortSession), so access lost during the wait ends in 403 with nothing stored.
+	if err := platformdb.ReleaseSession(r.Context(), w); err != nil {
+		http.Error(w, "failed to commit", http.StatusInternalServerError)
+		return
+	}
+	act := func(ctx context.Context, fn func(ctx context.Context) error) error {
+		return tenancyadapters.ShortSession(ctx, h.pool, tc.ActorID, func(c context.Context) error {
+			if ok, err := h.has(c, tc, permTopicManage); err != nil || !ok {
+				return firstErr(err, errForbidden)
+			}
+			if ok, err := h.canOperateTopic(c, tc, id); err != nil || !ok {
+				return firstErr(err, errForbidden)
+			}
+			return fn(c)
+		})
+	}
+	s, created, err := h.summaries.GenerateShort(platformdb.WithQuerier(r.Context(), h.pool), id, act)
+	if errors.Is(err, tenancyadapters.ErrServeDenied) {
+		err = errForbidden
+	}
 	if err != nil {
 		fail(w, err)
 		return

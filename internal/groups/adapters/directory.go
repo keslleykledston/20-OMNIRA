@@ -31,10 +31,32 @@ func NewWahaDirectory(conns ConnectionFinder, lister GroupLister) *WahaDirectory
 	return &WahaDirectory{conns: conns, lister: lister}
 }
 
+var _ SplitDirectory = (*WahaDirectory)(nil)
+
+// List chooses the connection and lists its groups in one piece (callers that hold a session while they wait). The HTTP handlers use Choose and
+// ListChosen apart, so WhatsApp is asked with no transaction open (CP.09 R9).
 func (d *WahaDirectory) List(ctx context.Context, tenantID, connectionHint uuid.UUID) (uuid.UUID, []channeldomain.ProviderGroup, error) {
-	all, err := d.conns.FindByTenant(ctx, tenantID)
+	chosen, err := d.Choose(ctx, tenantID, connectionHint)
 	if err != nil {
 		return uuid.Nil, nil, err
+	}
+	groups, err := d.ListChosen(ctx, chosen)
+	if err != nil {
+		return uuid.Nil, nil, err
+	}
+	return chosen.ID, groups, nil
+}
+
+// ListChosen asks WhatsApp for the groups of a connection Choose returned. It reads no database row.
+func (d *WahaDirectory) ListChosen(ctx context.Context, conn channeldomain.ChannelConnection) ([]channeldomain.ProviderGroup, error) {
+	return d.lister.ListGroups(ctx, conn)
+}
+
+// Choose reads the tenant's connections (database) and picks the one to list: the hint, or the single active WAHA connection.
+func (d *WahaDirectory) Choose(ctx context.Context, tenantID, connectionHint uuid.UUID) (channeldomain.ChannelConnection, error) {
+	all, err := d.conns.FindByTenant(ctx, tenantID)
+	if err != nil {
+		return channeldomain.ChannelConnection{}, err
 	}
 	var active []*channeldomain.ChannelConnection
 	for _, c := range all {
@@ -51,21 +73,17 @@ func (d *WahaDirectory) List(ctx context.Context, tenantID, connectionHint uuid.
 			}
 		}
 		if chosen == nil {
-			return uuid.Nil, nil, ErrNoConnection
+			return channeldomain.ChannelConnection{}, ErrNoConnection
 		}
 	} else {
 		switch len(active) {
 		case 0:
-			return uuid.Nil, nil, ErrNoConnection
+			return channeldomain.ChannelConnection{}, ErrNoConnection
 		case 1:
 			chosen = active[0]
 		default:
-			return uuid.Nil, nil, ErrAmbiguousConnection
+			return channeldomain.ChannelConnection{}, ErrAmbiguousConnection
 		}
 	}
-	groups, err := d.lister.ListGroups(ctx, *chosen)
-	if err != nil {
-		return uuid.Nil, nil, err
-	}
-	return chosen.ID, groups, nil
+	return *chosen, nil
 }
