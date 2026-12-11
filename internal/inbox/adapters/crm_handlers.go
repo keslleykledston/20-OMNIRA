@@ -15,6 +15,7 @@ import (
 	crmevidenceports "github.com/omnira/omnira/internal/crmevidence/ports"
 	"github.com/omnira/omnira/internal/platform/authn"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
+	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
 	ticketsports "github.com/omnira/omnira/internal/tickets/ports"
@@ -350,6 +351,11 @@ type ticketProjectionRefresher interface {
 	RefreshTicketProjection(ctx context.Context, cmd ticketsapplication.RefreshTicketProjectionCommand) (*ticketsapplication.TicketReadResult, error)
 }
 
+// ticketProjectionRefresherShort is the refresh service's variant that touches the database only in short sessions (CP.09 R9).
+type ticketProjectionRefresherShort interface {
+	RefreshTicketProjectionShort(ctx context.Context, run ticketsapplication.SessionRunner, cmd ticketsapplication.RefreshTicketProjectionCommand) (*ticketsapplication.TicketReadResult, error)
+}
+
 // RefreshTicket — PRODUCT.6-O1R: the real, conversation-scoped, EXPLICIT
 // provider projection refresh. Authorized identically to CreateTicket
 // (ticket.create + conversation ownership) — never tenant-wide ticket.read.
@@ -390,9 +396,19 @@ func (h *CRMHandlers) RefreshTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := h.refreshTicketService.RefreshTicketProjection(ctx, ticketsapplication.RefreshTicketProjectionCommand{
-		TenantID: tid, ConversationID: cid, ActorUserID: tc.ActorID,
-	})
+	cmd := ticketsapplication.RefreshTicketProjectionCommand{TenantID: tid, ConversationID: cid, ActorUserID: tc.ActorID}
+	var result *ticketsapplication.TicketReadResult
+	if short, isShort := h.refreshTicketService.(ticketProjectionRefresherShort); isShort {
+		// CP.09 R9: authorize + load in one short session, the CRM with NO connection held, then a new short session re-authorizes and writes the projection;
+		// the answer below is written only after that session committed
+		run, ok := h.releaseToShortSessions(w, r)
+		if !ok {
+			return
+		}
+		result, err = short.RefreshTicketProjectionShort(ctx, run, cmd)
+	} else {
+		result, err = h.refreshTicketService.RefreshTicketProjection(ctx, cmd)
+	}
 	if err != nil {
 		failRefreshTicketProjection(w, err)
 		return
@@ -416,6 +432,11 @@ func failRefreshTicketProjection(w http.ResponseWriter, err error) {
 	case errors.As(err, &resErr):
 		// PRODUCT.6-L: no/ambiguous/invalid tenant ticketing configuration.
 		ticketingUnavailable(w)
+	case errors.Is(err, tenancyadapters.ErrServeDenied):
+		// a Hub grant revoked while the CRM answered: nothing was written, nothing is returned
+		http.Error(w, "not found", http.StatusNotFound)
+	case errors.Is(err, ticketsapplication.ErrActiveTicketChanged):
+		http.Error(w, "the active ticket changed while it was being refreshed", http.StatusConflict)
 	case errors.Is(err, ticketsapplication.ErrForbidden), errors.Is(err, ticketsapplication.ErrNotAssignedToYou):
 		http.Error(w, "forbidden", http.StatusForbidden)
 	case errors.Is(err, ticketsapplication.ErrConversationNotFound), errors.Is(err, ticketsapplication.ErrNoActiveTicket):
@@ -1267,6 +1288,11 @@ type crmContextReader interface {
 	GetCRMContext(ctx context.Context, tenantID, conversationID uuid.UUID) (*ticketsapplication.CRMContext, error)
 }
 
+// crmContextShort is the context service's variant that touches the database only in short sessions.
+type crmContextShort interface {
+	GetCRMContextShort(ctx context.Context, run ticketsapplication.SessionRunner, tenantID, conversationID uuid.UUID) (*ticketsapplication.CRMContext, error)
+}
+
 // SetCRMContextService enables GET .../crm/context (K3G-CRM-INTEGRATION.md).
 func (h *CRMHandlers) SetCRMContextService(svc crmContextReader) { h.crmContext = svc }
 
@@ -1318,8 +1344,25 @@ func (h *CRMHandlers) GetCRMContext(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid tenant or conversation ID", http.StatusBadRequest)
 		return
 	}
-	cc, err := h.crmContext.GetCRMContext(ctx, tid, cid)
+	var (
+		cc  *ticketsapplication.CRMContext
+		err error
+	)
+	if short, isShort := h.crmContext.(crmContextShort); isShort {
+		// CP.09 R9: the request transaction ends here; the service authorizes and reads OMNIRA's part in one short session, calls the CRM with no connection
+		// held and re-authorizes in a new short session before the answer is delivered
+		run, ok := h.releaseToShortSessions(w, r)
+		if !ok {
+			return
+		}
+		cc, err = short.GetCRMContextShort(ctx, run, tid, cid)
+	} else {
+		cc, err = h.crmContext.GetCRMContext(ctx, tid, cid)
+	}
 	switch {
+	case errors.Is(err, tenancyadapters.ErrServeDenied):
+		http.Error(w, "not found", http.StatusNotFound)
+		return
 	case errors.Is(err, ticketsapplication.ErrForbidden):
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return

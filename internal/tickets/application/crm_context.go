@@ -63,50 +63,75 @@ func NewCRMContextService(perms ports.PermissionChecker, conversation ports.Conv
 // GetCRMContext: who the customer is (by the conversation's OMNIRA links, never by a phone), the company's open tickets in the CRM, and the
 // conversation's own tickets (conversation ticket and one per demand) with their projected status.
 func (s *CRMContextService) GetCRMContext(ctx context.Context, tenantID, conversationID uuid.UUID) (*CRMContext, error) {
+	return s.get(ctx, nil, tenantID, conversationID)
+}
+
+// GetCRMContextShort is GetCRMContext with the database touched only in short sessions (see SessionRunner): one session authorizes and reads the OMNIRA part
+// (links, local tickets, credential), the CRM is called with NO connection held, and a new short session re-authorizes before the answer is delivered, so a
+// permission, grant or company link revoked while the CRM was slow never leaks the CRM's answer (CP.09 R9).
+func (s *CRMContextService) GetCRMContextShort(ctx context.Context, run SessionRunner, tenantID, conversationID uuid.UUID) (*CRMContext, error) {
+	return s.get(ctx, run, tenantID, conversationID)
+}
+
+func (s *CRMContextService) authorize(ctx context.Context, tenantID, conversationID uuid.UUID) error {
 	tc, err := tenancydomain.FromContext(ctx)
 	if err != nil || tc.TenantID != tenantID || tc.ActorID == uuid.Nil || !servesTickets(tc) {
-		return nil, ErrForbidden
+		return ErrForbidden
 	}
 	ok := false
 	for _, key := range []string{PermissionTicketRead, PermissionTicketCreate} {
 		has, err := s.perms.HasPermission(ctx, tc.ActorID, key)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		ok = ok || has
 	}
 	if !ok {
-		return nil, ErrForbidden
+		return ErrForbidden
 	}
 	if _, found, err := s.conversation.LoadAssignment(ctx, conversationID); err != nil {
-		return nil, err
+		return err
 	} else if !found {
-		return nil, ErrConversationNotFound
+		return ErrConversationNotFound
 	}
+	return nil
+}
 
+func (s *CRMContextService) get(ctx context.Context, run SessionRunner, tenantID, conversationID uuid.UUID) (*CRMContext, error) {
 	out := &CRMContext{Identification: IdentificationNotLinked}
-	if out.LocalTickets, err = s.store.ConversationTickets(ctx, conversationID, 50); err != nil {
+	var (
+		rt    *ports.TicketingRuntime
+		cands []ports.CompanyCandidate
+	)
+	// phase A: authorize, read the OMNIRA part, resolve the credential and the conversation's companies (one short session when run != nil)
+	if err := within(ctx, run, func(c context.Context) (err error) {
+		if err = s.authorize(c, tenantID, conversationID); err != nil {
+			return err
+		}
+		if out.LocalTickets, err = s.store.ConversationTickets(c, conversationID, 50); err != nil {
+			return err
+		}
+		rt, err = s.runtime.Resolve(c, tenantID)
+		if err != nil {
+			var re *ports.ResolutionError
+			if errors.As(err, &re) {
+				// no CRM (or a broken configuration): OMNIRA works without it
+				if re.Code != ports.ResolutionNoConfiguration {
+					out.CRMConfigured, out.CRMErrorCode = true, string(re.Code)
+				}
+				rt, err = nil, nil
+			}
+			return err
+		}
+		cands, err = s.store.CompanyCandidates(c, conversationID, rt.ConnectionID)
+		return err
+	}); err != nil {
 		return nil, err
 	}
-
-	rt, err := s.runtime.Resolve(ctx, tenantID)
-	if err != nil {
-		var re *ports.ResolutionError
-		if errors.As(err, &re) {
-			// no CRM (or a broken configuration): OMNIRA works without it
-			if re.Code != ports.ResolutionNoConfiguration {
-				out.CRMConfigured, out.CRMErrorCode = true, string(re.Code)
-			}
-			return out, nil
-		}
-		return nil, err
+	if rt == nil {
+		return out, nil
 	}
 	out.CRMConfigured = true
-
-	cands, err := s.store.CompanyCandidates(ctx, conversationID, rt.ConnectionID)
-	if err != nil {
-		return nil, err
-	}
 	for _, c := range cands {
 		out.Candidates = append(out.Candidates, CRMContextCompany{ExternalID: c.ExternalID, Source: c.Source, Primary: c.Primary})
 	}
@@ -123,11 +148,49 @@ func (s *CRMContextService) GetCRMContext(ctx context.Context, tenantID, convers
 		}
 	}
 
+	// phase B: the CRM answers with no database session held; phase C (below) re-authorizes before anything is delivered
+	if err := s.askCRM(ctx, rt, out, tenantID, conversationID); err != nil {
+		return nil, err
+	}
+	if run != nil {
+		if err := run(ctx, func(c context.Context) error { return s.revalidate(c, tenantID, conversationID, rt, cands) }); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// revalidate (phase C): the caller may still read this conversation and the companies tied to it are the ones the answer was built for.
+func (s *CRMContextService) revalidate(ctx context.Context, tenantID, conversationID uuid.UUID, rt *ports.TicketingRuntime, before []ports.CompanyCandidate) error {
+	if err := s.authorize(ctx, tenantID, conversationID); err != nil {
+		return err
+	}
+	again, err := s.store.CompanyCandidates(ctx, conversationID, rt.ConnectionID)
+	if err != nil {
+		return err
+	}
+	if len(again) != len(before) {
+		return ErrForbidden
+	}
+	seen := map[string]bool{}
+	for _, c := range before {
+		seen[c.ExternalID+"|"+c.Source] = c.Primary
+	}
+	for _, c := range again {
+		if p, ok := seen[c.ExternalID+"|"+c.Source]; !ok || p != c.Primary {
+			return ErrForbidden
+		}
+	}
+	return nil
+}
+
+// askCRM fills out with what the CRM says (directory names, open tickets). It never touches the database.
+func (s *CRMContextService) askCRM(ctx context.Context, rt *ports.TicketingRuntime, out *CRMContext, tenantID, conversationID uuid.UUID) error {
 	companies, err := rt.CompanyDirectory.ListCompanies(ctx)
 	if err != nil {
 		out.CRMErrorCode = string(connectors.TicketingErrorCodeOf(err))
 		log.Printf("crm context: directory unavailable (tenant=%s conversation=%s): %s", tenantID, conversationID, errorCode(err))
-		return out, nil
+		return nil
 	}
 	out.CRMAvailable = true
 	byID := map[string]ports.Company{}
@@ -143,14 +206,14 @@ func (s *CRMContextService) GetCRMContext(ctx context.Context, tenantID, convers
 	lister, ok := rt.TicketingConnector.(connectors.TicketLister)
 	out.ListSupported = ok
 	if !ok || out.Company == nil || !out.Company.InDirectory {
-		return out, nil
+		return nil
 	}
 	page, err := lister.ListTickets(ctx, connectors.TicketListFilter{CustomerExternalID: out.Company.ExternalID, OpenOnly: true})
 	if err != nil {
 		out.CRMAvailable, out.CRMErrorCode = false, string(connectors.TicketingErrorCodeOf(err))
 		log.Printf("crm context: ticket list unavailable (tenant=%s conversation=%s): %s", tenantID, conversationID, errorCode(err))
-		return out, nil
+		return nil
 	}
 	out.OpenTickets, out.OpenTotal, out.OpenTruncated = page.Tickets, page.Total, page.Truncated
-	return out, nil
+	return nil
 }

@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,9 +10,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/omnira/omnira/internal/channels/application"
 	"github.com/omnira/omnira/internal/channels/ports"
 	"github.com/omnira/omnira/internal/entitlements"
+	platformdb "github.com/omnira/omnira/internal/platform/db"
+	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
+	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 )
 
 // ConnectionHandler serves WAHA connection/session management. Mount it
@@ -25,6 +30,16 @@ type ConnectionHandler struct {
 // keep using ConnectionHandler as aliases until the web migrates in I1.
 type ManagementHandler struct {
 	svc *application.ConnectionManagementService
+	// pool, when set, lets TestConnection release the request's transaction and test in short sessions (CP.09 R9)
+	pool *pgxpool.Pool
+}
+
+// WithShortSessions makes POST .../test hold no database connection while the CRM/ERP or Meta is probed: the request's transaction is released and
+// the service touches the database only in short sessions of the same person (re-authorized each time). Applies to a member of the tenant; a Hub manager
+// (hub_manage context) keeps the request's own transaction.
+func (h *ManagementHandler) WithShortSessions(pool *pgxpool.Pool) *ManagementHandler {
+	h.pool = pool
+	return h
 }
 
 func NewManagementHandler(svc *application.ConnectionManagementService) *ManagementHandler {
@@ -191,6 +206,21 @@ func (h *ManagementHandler) TestConnection(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
+	if tc, terr := tenancydomain.FromContext(r.Context()); h.pool != nil && terr == nil && tc.Source == tenancydomain.AccessSourceDirect && tc.ActorID != uuid.Nil {
+		// the credential read and the probe must not share a transaction: commit now, probe with no connection, record in a new short session
+		if err := platformdb.ReleaseSession(r.Context(), w); err != nil {
+			log.Printf("channel connections: release session: %v", err)
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+			return
+		}
+		user := tc.ActorID
+		run := func(ctx context.Context, fn func(ctx context.Context) error) error {
+			return tenancyadapters.ShortSession(ctx, h.pool, user, fn)
+		}
+		v, err := h.svc.TestConnectionShort(r.Context(), run, id)
+		h.respond(w, http.StatusOK, v, err)
+		return
+	}
 	v, err := h.svc.TestConnection(r.Context(), id)
 	h.respond(w, http.StatusOK, v, err)
 }
@@ -268,6 +298,8 @@ func failConnection(w http.ResponseWriter, err error) {
 		http.Error(w, "this capability is disabled for your company", http.StatusForbidden)
 	case errors.Is(err, application.ErrConnNotFound):
 		http.Error(w, "connection not found", http.StatusNotFound)
+	case errors.Is(err, application.ErrConnChanged):
+		http.Error(w, "the connection changed while it was being tested: test it again", http.StatusConflict)
 	case errors.Is(err, application.ErrRiskNotAcknowledged):
 		http.Error(w, "risk_acknowledged must be true for unofficial providers", http.StatusUnprocessableEntity)
 	case errors.Is(err, application.ErrMetaNumberTaken):

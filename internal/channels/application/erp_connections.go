@@ -75,26 +75,49 @@ func (s *ERPConnectionService) WithBaseURLPolicy(check func(tenantID uuid.UUID, 
 // falado com o sistema seria exatamente o "sucesso fantasma" que o projeto
 // proíbe.
 func (s *ERPConnectionService) TestConnection(ctx context.Context, id uuid.UUID) (ConnectionView, error) {
-	tc, err := s.authorize(ctx)
-	if err != nil {
-		return ConnectionView{}, err
-	}
-	conn, err := s.conns.FindByID(ctx, id)
-	if err != nil {
-		return ConnectionView{}, err
-	}
-	if conn == nil || conn.TenantID != tc.TenantID || conn.Provider != s.descriptor.ID {
-		return ConnectionView{}, ErrConnNotFound
-	}
-	if s.probe == nil {
-		return ConnectionView{}, fmt.Errorf("%w: no probe for %s", ports.ErrNotConfigured, s.descriptor.ID)
-	}
-	credential, err := s.credentials.Resolve(ctx, conn.SecretRef)
-	if err != nil {
+	return s.test(ctx, nil, id)
+}
+
+// TestConnectionShort is TestConnection touching the database only in short sessions (CP.09 R9): one reads and authorizes (the connection and its stored
+// credential), the probe runs with NO connection held, and a new one re-authorizes and records the verdict, only if the connection is still as it was read.
+func (s *ERPConnectionService) TestConnectionShort(ctx context.Context, run SessionRunner, id uuid.UUID) (ConnectionView, error) {
+	return s.test(ctx, run, id)
+}
+
+var _ ShortTestableConnectionManager = (*ERPConnectionService)(nil)
+
+func (s *ERPConnectionService) test(ctx context.Context, run SessionRunner, id uuid.UUID) (ConnectionView, error) {
+	var (
+		conn     *domain.ChannelConnection
+		fields   map[string]string
+		loadedAt time.Time
+	)
+	if err := within(ctx, run, func(c context.Context) error {
+		if _, err := s.authorize(c); err != nil {
+			return err
+		}
+		tc, _ := tenancydomain.FromContext(c)
+		found, err := s.conns.FindByID(c, id)
+		if err != nil {
+			return err
+		}
+		if found == nil || found.TenantID != tc.TenantID || found.Provider != s.descriptor.ID {
+			return ErrConnNotFound
+		}
+		if s.probe == nil {
+			return fmt.Errorf("%w: no probe for %s", ports.ErrNotConfigured, s.descriptor.ID)
+		}
+		credential, err := s.credentials.Resolve(c, found.SecretRef)
+		if err != nil {
+			return err
+		}
+		conn, fields, loadedAt = found, credential.Fields, found.UpdatedAt
+		return nil
+	}); err != nil {
 		return ConnectionView{}, err
 	}
 
-	probeErr := s.probe.Probe(ctx, credential.Fields)
+	probeErr := s.probe.Probe(ctx, fields) // no database session is held here when run != nil
 	conn.Status = domain.ConnectionStatusActive
 	outcome := "ok"
 	if probeErr != nil {
@@ -102,13 +125,21 @@ func (s *ERPConnectionService) TestConnection(ctx context.Context, id uuid.UUID)
 		outcome = "failed"
 	}
 	conn.UpdatedAt = time.Now().UTC()
-	if err := s.conns.Update(ctx, conn); err != nil {
-		return ConnectionView{}, err
-	}
-	// Registra o desfecho, não a causa detalhada: mensagens de erro de
-	// provedor às vezes ecoam o que foi enviado.
-	if err := s.audit.Record(ctx, "channel.connection_tested", "channel_connection", conn.ID, map[string]any{
-		"provider": conn.Provider, "host": conn.ExternalAccountID, "outcome": outcome,
+	if err := within(ctx, run, func(c context.Context) error {
+		if run != nil {
+			// still allowed to manage this integration after the wait? (a revoked member or Hub grant records nothing)
+			if _, err := s.authorize(c); err != nil {
+				return err
+			}
+		}
+		if err := recordTestOutcome(c, s.conns, conn, loadedAt, run != nil); err != nil {
+			return err
+		}
+		// Registra o desfecho, não a causa detalhada: mensagens de erro de
+		// provedor às vezes ecoam o que foi enviado.
+		return s.audit.Record(c, "channel.connection_tested", "channel_connection", conn.ID, map[string]any{
+			"provider": conn.Provider, "host": conn.ExternalAccountID, "outcome": outcome,
+		})
 	}); err != nil {
 		return ConnectionView{}, err
 	}

@@ -205,47 +205,109 @@ func (s *MetaConnectionService) Get(ctx context.Context, id uuid.UUID) (Connecti
 // active only when Meta answered, failed when it refused. Without a probe the connection stays pending: "connected"
 // is never claimed without having spoken to Meta.
 func (s *MetaConnectionService) TestConnection(ctx context.Context, id uuid.UUID) (ConnectionView, error) {
-	tc, err := s.authorize(ctx)
-	if err != nil {
+	return s.test(ctx, nil, id)
+}
+
+// TestConnectionShort is TestConnection touching the database only in short sessions (CP.09 R9): one reads and authorizes (the connection and the stored
+// credential), the probe of the Graph API runs with NO connection held, and a new one re-authorizes and records the verdict; the number's facts are written back
+// into the credential ONLY while the credential is still exactly the one the probe used (a token replaced meanwhile is never overwritten with the old one).
+func (s *MetaConnectionService) TestConnectionShort(ctx context.Context, run SessionRunner, id uuid.UUID) (ConnectionView, error) {
+	return s.test(ctx, run, id)
+}
+
+var _ ShortTestableConnectionManager = (*MetaConnectionService)(nil)
+
+func sameFields(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if w, ok := b[k]; !ok || w != v {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *MetaConnectionService) test(ctx context.Context, run SessionRunner, id uuid.UUID) (ConnectionView, error) {
+	var (
+		conn     *domain.ChannelConnection
+		cred     ports.Credential
+		loadedAt time.Time
+	)
+	if err := within(ctx, run, func(c context.Context) error {
+		tc, err := s.authorize(c)
+		if err != nil {
+			return err
+		}
+		found, err := s.load(c, tc, id)
+		if err != nil {
+			return err
+		}
+		if s.probe == nil {
+			return fmt.Errorf("%w: no probe for %s", ports.ErrNotConfigured, s.descriptor.ID)
+		}
+		cr, err := s.credentials.Resolve(c, found.SecretRef)
+		if err != nil {
+			return err
+		}
+		conn, cred, loadedAt = found, cr, found.UpdatedAt
+		return nil
+	}); err != nil {
 		return ConnectionView{}, err
 	}
-	conn, err := s.load(ctx, tc, id)
-	if err != nil {
-		return ConnectionView{}, err
+	used := make(map[string]string, len(cred.Fields)) // what the probe was given: the credential as it stood when it was read
+	for k, v := range cred.Fields {
+		used[k] = v
 	}
-	if s.probe == nil {
-		return ConnectionView{}, fmt.Errorf("%w: no probe for %s", ports.ErrNotConfigured, s.descriptor.ID)
-	}
-	cred, err := s.credentials.Resolve(ctx, conn.SecretRef)
-	if err != nil {
-		return ConnectionView{}, err
-	}
-	info, probeErr := s.probe.Probe(ctx, cred.Fields["access_token"], conn.ExternalNumberID, conn.ExternalAccountID)
+
+	info, probeErr := s.probe.Probe(ctx, cred.Fields["access_token"], conn.ExternalNumberID, conn.ExternalAccountID) // no session held when run != nil
 	conn.Status = domain.ConnectionStatusActive
 	outcome := "ok"
 	if probeErr != nil {
 		conn.Status, outcome = domain.ConnectionStatusFailed, "failed"
 	}
 	conn.UpdatedAt = time.Now().UTC()
-	if err := s.conns.Update(ctx, conn); err != nil {
+	var out ConnectionView
+	if err := within(ctx, run, func(c context.Context) error {
+		if run != nil {
+			if _, err := s.authorize(c); err != nil {
+				return err
+			}
+		}
+		if err := recordTestOutcome(c, s.conns, conn, loadedAt, run != nil); err != nil {
+			return err
+		}
+		if probeErr == nil {
+			// what the number says about itself is shown to the operator (not secret); the secrets stay as they were. With a short session the credential is
+			// read again first: if it is not the one that was probed, nothing is written (the new one is tested on its own).
+			current := cred
+			if run != nil {
+				var err error
+				if current, err = s.credentials.Resolve(c, conn.SecretRef); err != nil {
+					return err
+				}
+			}
+			if run == nil || sameFields(used, current.Fields) {
+				current.Fields["display_phone_number"], current.Fields["verified_name"] = info.DisplayPhoneNumber, info.VerifiedName
+				current.Fields["quality_rating"], current.Fields["number_status"] = info.QualityRating, info.Status
+				delete(current.Fields, "webhook_subscribed")
+				if info.WebhookSubscribed != nil {
+					current.Fields["webhook_subscribed"] = fmt.Sprintf("%t", *info.WebhookSubscribed)
+				}
+				if err := s.credentials.Rotate(c, conn.SecretRef, current); err != nil {
+					return err
+				}
+			}
+		}
+		if err := s.audit.Record(c, "channel.connection_tested", "channel_connection", conn.ID, map[string]any{"provider": conn.Provider, "outcome": outcome}); err != nil {
+			return err
+		}
+		out = s.view(c, conn)
+		return nil
+	}); err != nil {
 		return ConnectionView{}, err
 	}
-	if probeErr == nil {
-		// what the number says about itself is shown to the operator (not secret); the secrets stay as they were
-		cred.Fields["display_phone_number"], cred.Fields["verified_name"] = info.DisplayPhoneNumber, info.VerifiedName
-		cred.Fields["quality_rating"], cred.Fields["number_status"] = info.QualityRating, info.Status
-		delete(cred.Fields, "webhook_subscribed")
-		if info.WebhookSubscribed != nil {
-			cred.Fields["webhook_subscribed"] = fmt.Sprintf("%t", *info.WebhookSubscribed)
-		}
-		if err := s.credentials.Rotate(ctx, conn.SecretRef, cred); err != nil {
-			return ConnectionView{}, err
-		}
-	}
-	if err := s.audit.Record(ctx, "channel.connection_tested", "channel_connection", conn.ID, map[string]any{"provider": conn.Provider, "outcome": outcome}); err != nil {
-		return ConnectionView{}, err
-	}
-	out := s.view(ctx, conn)
 	out.CheckedAt = conn.UpdatedAt
 	if probeErr != nil {
 		if errors.Is(probeErr, ports.ErrAuthentication) {

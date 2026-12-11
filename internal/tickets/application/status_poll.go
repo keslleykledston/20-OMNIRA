@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	ticketsdomain "github.com/omnira/omnira/internal/tickets/domain"
 	"github.com/omnira/omnira/internal/tickets/ports"
 	"github.com/omnira/omnira/internal/tool/connectors"
 )
@@ -59,6 +60,9 @@ func (p *StatusPoller) Tick(ctx context.Context) PollResult {
 		byTenant[d.TenantID] = append(byTenant[d.TenantID], d.TicketID)
 	}
 	for _, tenantID := range order {
+		// CP.09 R9: the tenant's session lives only as long as the database work. One short session resolves the credential (and backs the whole tenant off when
+		// it cannot); every ticket then opens its own short sessions around the CRM read (see pollOne), so no connection is held while the CRM answers.
+		var conn connectors.TicketingConnector
 		err := p.tenant(ctx, tenantID, func(c context.Context) error {
 			rt, err := p.runtime.Resolve(c, tenantID)
 			if err != nil {
@@ -69,20 +73,7 @@ func (p *StatusPoller) Tick(ctx context.Context) PollResult {
 				}
 				return nil
 			}
-			for _, id := range byTenant[tenantID] {
-				changed, err := p.pollOne(c, rt.TicketingConnector, id)
-				res.Checked++
-				if err != nil {
-					res.Failed++
-					// the provider's code only, never the text of its answer (Codex review LOW)
-					log.Printf("ticket status poll: tenant=%s ticket=%s: %s", tenantID, id, errorCode(err))
-					p.backOff(c, tenantID, id)
-					continue
-				}
-				if changed {
-					res.Changed++
-				}
-			}
+			conn = rt.TicketingConnector
 			return nil
 		})
 		if err != nil {
@@ -95,14 +86,37 @@ func (p *StatusPoller) Tick(ctx context.Context) PollResult {
 			}); berr != nil {
 				log.Printf("ticket status poll: tenant=%s: backoff not recorded: %s", tenantID, errorCode(berr))
 			}
+			continue
+		}
+		if conn == nil {
+			continue
+		}
+		for _, id := range byTenant[tenantID] {
+			changed, err := p.pollOne(ctx, tenantID, conn, id)
+			res.Checked++
+			if err != nil {
+				res.Failed++
+				// the provider's code only, never the text of its answer (Codex review LOW)
+				log.Printf("ticket status poll: tenant=%s ticket=%s: %s", tenantID, id, errorCode(err))
+				p.backOffIn(ctx, tenantID, id)
+				continue
+			}
+			if changed {
+				res.Changed++
+			}
 		}
 	}
 	return res
 }
 
-func (p *StatusPoller) pollOne(ctx context.Context, conn connectors.TicketingConnector, id uuid.UUID) (bool, error) {
-	t, err := p.store.GetLinkedTicket(ctx, id)
-	if err != nil || t == nil || t.Provider == nil || t.ExternalTicketID == nil {
+// pollOne reads one linked ticket from the CRM: a short session loads the link, the CRM is asked with no connection held, and a new short session
+// re-reads the link (it may have moved while the CRM answered: then nothing is written) and records the change.
+func (p *StatusPoller) pollOne(ctx context.Context, tenantID uuid.UUID, conn connectors.TicketingConnector, id uuid.UUID) (bool, error) {
+	var t *ticketsdomain.Ticket
+	if err := p.tenant(ctx, tenantID, func(c context.Context) (err error) {
+		t, err = p.store.GetLinkedTicket(c, id)
+		return err
+	}); err != nil || t == nil || t.Provider == nil || t.ExternalTicketID == nil {
 		return false, err
 	}
 	if *t.Provider != conn.Name() {
@@ -116,26 +130,50 @@ func (p *StatusPoller) pollOne(ctx context.Context, conn connectors.TicketingCon
 	if snap.ExternalID != *t.ExternalTicketID {
 		return false, ErrExternalIDMismatch
 	}
-	prev := ""
-	if t.ExternalStatus != nil {
-		prev = *t.ExternalStatus
-	}
-	if snap.ExternalStatus == prev {
-		return false, p.store.TouchSynced(ctx, id, now)
-	}
-	if err := p.store.EnrichExternalProjection(ctx, id, *t.Provider, *t.ExternalTicketID, snap.ExternalStatus, snap.ExternalStatusLabel, now); err != nil {
-		return false, err
-	}
-	if err := p.store.RecordExternalStatusChange(ctx, t, snap.ExternalStatus, snap.ExternalStatusLabel, "poll", now); err != nil {
-		return false, err
-	}
-	return true, p.store.TouchSynced(ctx, id, now) // clears the backoff
+	changed := false
+	err = p.tenant(ctx, tenantID, func(c context.Context) error {
+		cur, err := p.store.GetLinkedTicket(c, id)
+		if err != nil {
+			return err
+		}
+		if cur == nil || cur.Provider == nil || cur.ExternalTicketID == nil || *cur.Provider != *t.Provider || *cur.ExternalTicketID != *t.ExternalTicketID {
+			return nil // the link is not the one that was read any more: leave it to the next tick
+		}
+		prev := ""
+		if cur.ExternalStatus != nil {
+			prev = *cur.ExternalStatus
+		}
+		if snap.ExternalStatus == prev {
+			return p.store.TouchSynced(c, id, now)
+		}
+		if err := p.store.EnrichExternalProjection(c, id, *cur.Provider, *cur.ExternalTicketID, snap.ExternalStatus, snap.ExternalStatusLabel, now); err != nil {
+			return err
+		}
+		if err := p.store.RecordExternalStatusChange(c, cur, snap.ExternalStatus, snap.ExternalStatusLabel, "poll", now); err != nil {
+			return err
+		}
+		changed = true
+		return p.store.TouchSynced(c, id, now) // clears the backoff
+	})
+	return changed, err
 }
 
 // backOff records a failed read; a failure to record it is logged and the ticket simply stays due.
 func (p *StatusPoller) backOff(ctx context.Context, tenantID, id uuid.UUID) {
 	if err := p.store.MarkPollFailed(ctx, id, p.now()); err != nil {
 		log.Printf("ticket status poll: tenant=%s ticket=%s: backoff not recorded: %s", tenantID, id, errorCode(err))
+	}
+}
+
+// backOffIn is backOff in a short session of the tenant of its own (the session of the read is closed by then); when that session cannot be opened the
+// platform session records the same backoff.
+func (p *StatusPoller) backOffIn(ctx context.Context, tenantID, id uuid.UUID) {
+	if err := p.tenant(ctx, tenantID, func(c context.Context) error { return p.store.MarkPollFailed(c, id, p.now()) }); err != nil {
+		if berr := p.platform(ctx, func(c context.Context) error {
+			return p.store.BackOffTickets(c, tenantID, []uuid.UUID{id}, p.now())
+		}); berr != nil {
+			log.Printf("ticket status poll: tenant=%s ticket=%s: backoff not recorded: %s", tenantID, id, errorCode(berr))
+		}
 	}
 }
 

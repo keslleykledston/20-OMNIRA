@@ -428,7 +428,7 @@ func main() {
 	} else if err := providerRegistry.RegisterDescriptor(waha.Descriptor(false, wahaReason), nil); err != nil {
 		log.Fatalf("WAHA provider descriptor error: %v", err)
 	}
-	srv.RegisterChannelManagementHandlers(dbPool, channeladapters.NewManagementHandler(management), cfg.HubAPIEnabled && cfg.HubAdminAPIEnabled)
+	srv.RegisterChannelManagementHandlers(dbPool, channeladapters.NewManagementHandler(management).WithShortSessions(dbPool), cfg.HubAPIEnabled && cfg.HubAdminAPIEnabled)
 	srv.RegisterChannelDirectory(dbPool, channeladapters.NewDirectoryHandler(erpConnections, erpCredentials).WithDeliveryReady(func(provider string) bool {
 		return (provider == "waha" && cfg.WahaEnabled) || (provider == "meta_cloud" && cfg.MetaEnabled)
 	}))
