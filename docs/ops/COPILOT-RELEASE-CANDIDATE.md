@@ -9,6 +9,7 @@
 | Commit candidato | o tip de `integ/omnira-copilot-ops-readiness` após o fast-forward (`git rev-parse integ/omnira-copilot-ops-readiness`; o hash vai no relatório de entrega — um documento não pode conter o hash do próprio commit) |
 | Último commit com gate completo | `b93ef6b2` (código de produto idêntico ao candidato, exceto o que 14.11 do documento mestre lista) |
 | Base | `fdcc712e` (CP.08); `950514ce` = main atual |
+| Estabilização operacional (2026-12-11) | branch `fix/omnira-operational-readiness` sobre `c3c4d79a`: R9 sistêmico (§16.2 do documento mestre), CJ27 (`evidence-cj27.md`), portão de legal hold, `idle_in_transaction_session_timeout` só em homologação. Código testado em `d9bbd4d7` (o commit final só acrescenta documentação). **Mesclar na integradora é local e a pedido; nada foi enviado/etiquetado/implantado** |
 | Estado | Implementado + Testado + Homologado em laboratório. **Não** homologado com fornecedor real; **não** aprovado visualmente; **não** liberado em piloto/produção |
 
 ## 2. Migrations (relativas à main `950514ce`: 000208–000244; as do Copiloto são 237–244)
@@ -102,5 +103,5 @@ Gemini (projeto pago + chave), K3G CRM (credencial dedicada), WAHA de homologaç
 | Desenvolvimento / worktrees | **GO** |
 | Homologação **sintética** (simuladores) | **GO** (feita: gate b93ef6b2) |
 | Homologação interna com Gemini/CRM/WhatsApp **reais** (`omnira-hml`) | **NO-GO até** credenciais + participantes + autorização do teto (14.15) |
-| Piloto interno | **NO-GO** até a homologação real passar, aprovação visual do dono e decisão sobre R9/CJ27 |
-| Produção | **NO-GO** (nada implantado; chaves desligadas; poda do backup desligada por decisão do dono; proteção integral do legal hold **não** garantida; ordem explícita necessária para push/merge/tag/deploy) |
+| Piloto interno | **NO-GO** até a homologação real (credenciais) passar e a aprovação visual do dono. **R9 e CJ27 deixaram de ser impeditivos** (corrigidos e provados; ver §16 do documento mestre). Pendências aceitas como risco residual: §16.8 |
+| Produção | **NO-GO** (nada implantado; chaves desligadas; poda do backup desligada por decisão do dono; legal hold: o portão de pré-requisito do processo de atualização bloqueia a implantação com script de backup incompatível (§4A), mas **o host de produção não foi inspecionado**; ordem explícita necessária para push/merge/tag/deploy) |

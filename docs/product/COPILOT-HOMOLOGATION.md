@@ -507,3 +507,81 @@ Preços, capacidades, modalidades inline e retenção foram lidos nas páginas o
 ### 15.6 Processos órfãos
 
 Inventário (PID, dono, cwd, pai, memória) por `ps` + `/proc`; todos de `suporte`. Encerrados **somente** os processos provados desta missão: 16 PIDs de 4 stacks descartáveis do harness (`api`/`worker`/`vite preview` de `tmp.6c2B8J9ykj`, `tmp.W7gjmbaIHQ`, `tmp.K8zdBYcIN0`, `tmp.bYKWduNEuo`; 0 containers restantes dessas execuções; conferido por `cmdline`). Mantidos: 4 `app-server-broker.mjs` do Codex (ociosos, ~13–22 MB cada, ligados a plugin, não à stack) e a stack simulada atual. Sem limpeza Docker indiscriminada; dois containers de teste de integração desta sessão foram removidos pelo nome.
+
+## 16. Estabilização operacional pré-piloto (2026-12-10/11)
+
+Base `c3c4d79a` (integ/omnira-copilot-ops-readiness); trabalho na branch `fix/omnira-operational-readiness`. **Esta seção substitui a §15 onde divergir** (a §15.2 descreve o R9 antes da correção sistêmica; a §15.1 descreve o ambiente simulado antigo). Nada foi enviado (push), mesclado na `main`, marcado (tag) ou implantado em produção. Candidato testado: ver §16.9.
+
+### 16.1 HML.01 — validação no navegador (hml simulado)
+
+Playwright contra a stack mantida (`web/e2e-hml/hml01-browser.spec.ts`, `web/playwright.hml.config.ts`): **18/18**, 28 capturas. Cobriu login Keycloak (OIDC, cookies, redirecionamentos), workspace do Tenant, workspace do Hub e console de Acessos, caixa unificada, atendimento privado e de grupo, seleção de empresa, chamados, Copiloto, análise de mídia simulada, identidade Graphite Teal e logout (sessão encerrada; rota protegida volta ao login). Isolamento: nenhuma chamada saiu para a internet (só 127.0.0.1; WAHA/CRM/Gemini/clamd simulados, identificados). Túnel: web **e** SSO nas mesmas portas local/remota (o redirect OIDC exige as duas); nenhuma porta pública. Evidência: `/data/cafegpt/tmp/omnira-evidence/copilot/cp09/hml01/`.
+
+Achados de produto (reportados, **não corrigidos**, fora do escopo): cartão do tenant sem o rótulo de papel; texto do painel de chamado no Hub; re-login silencioso do Keycloak depois do logout local.
+
+O ambiente simulado foi **recriado a partir do candidato final** depois das rodadas (o anterior rodava a árvore `2daec32d`, sem as correções, e ocupava a porta 8443 do CRM simulado de que as rodadas precisam). Acesso: `/data/cafegpt/omnira-hml/lab-sim/access.txt` (600, fora do repositório).
+
+### 16.2 HML.02 — R9 sistêmico: nenhuma espera externa segura transação PostgreSQL
+
+Contrato aplicado: **A** sessão curta (autorização, contexto, registro da intenção — tentativa `in_flight` COMMITADA) → conexão devolvida → **B** chamada externa sem conexão → **C** nova sessão curta (grava o resultado, revalida, audita). Escritas externas gravam o resultado em sessão de **sistema do tenant tirado da linha da tentativa** (`ticketsapplication.SettleRunner`), nunca como o agente: ação já executada é registrada e reconciliável mesmo que o agente perca o acesso (a resposta a ele não devolve dados: 403/404). Sessões curtas do Hub reautorizam a cada sessão (`tenancyadapters.ShortSession` → `EnterServing`). `ReleaseSession` só onde a rota é leitura pura. Estados de proposta/tentativa/reconciliação existentes foram reaproveitados; sem segundo motor, sem migration. Novos 409: `ErrActiveTicketChanged`, `ErrConnChanged`. Antes o registro `in_flight` era escrito na transação da requisição (queda ou falha do commit → POST repetido → duplicação); agora é commitado antes.
+
+| Classe | Rota / caminho | Correção |
+|---|---|---|
+| 1 leitura | `GET /crm/companies` | `ReleaseSession` após o `Resolve` (`21b1d681`) |
+| 1 | `GET /crm/tickets`, `/crm/tickets/{id}`, `/crm/context` | sessões curtas (`crm_browse`, `crm_context`) |
+| 1 | grupos: listar escolhidos/diretório | `Choose`/`ListChosen`, `prefetchDirectoryPick` |
+| 2 grava local depois de ler fora | `POST /ticket/refresh`, `StatusPoller` (worker) | ler/Resolve em A, `GetTicket` fora, gravar condicionado ao ticket externo |
+| 2 | reconciliação `external_exists` | A valida e resolve, `GetTicket` fora, B reabre `FOR UPDATE` e confere estado |
+| 2 | classificação do contato, grupos `LinkAccount`/`Enable` | uma `ListCompanies`, CRM/WAHA fora de qualquer `FOR UPDATE` |
+| 2 | `TestConnection` ERP/Meta, teste da chave de IA | sonda fora; `Update` condicionado a `updated_at`/`last_test_at` |
+| 2 | resumo de tópico (intelligence) | `GenerateShort` |
+| 3 escrita externa | status do chamado, nota, criar chamado | A (Acquire commitado) / B (CRM) / C (`settle`); projeção de status ordenada por ticket |
+| 3 | follow-up com arquivos, Retry, "Conferir no CRM" | `AddExternalTicketFollowupShort`, `RetryFollowupFilesShort`, `ReconcileFollowupByReadShort`; `BeginSend` commitado antes do upload |
+| 3 | executor do Copiloto | usa as variantes `...Short` (`recordedAfterError` registra o desfecho) |
+| 4 resultado incerto | resumo de IA da conversa | auditoria `requested` commitada **antes** do provedor; `completed` em sessão de sistema |
+
+**Não alterado (decisão registrada):** entrega de saída do worker (`FOR UPDATE` da mensagem durante `SendText` 15 s / `SendMedia` 90 s é a exclusão mútua; separar exige estado "envio iniciado" = migration + ADR); upload de anexo (clamd antes de qualquer sessão; Hub legado usa duas conexões — P3); `copilot_proposals` (política de escrita de sistema precisa de migration); `TestConnection` do console do Hub. Ver riscos (§16.8).
+
+Regressões (PostgreSQL real, CRM simulado com canais entered/release, pool `MaxConns=2`): para cada caminho, teste que **falha no código anterior e passa no corrigido** (`internal/hub/adapters/r9_*`, `r9b_*`, `r9c_*`, `h1_*`, `*_release_integration_test.go` por módulo). Cobrem: `idle in transaction` = 0 e conexões adquiridas = 0 durante a espera; resposta correta depois; revogação durante a espera (membro e Hub) → sem dados e resultado já gravado; Tenant A/B; mesma chave → CRM chamado 1 vez; falha após o efeito externo → `in_flight` permanece, nova tentativa dá `ReconciliationRequired` sem segundo POST; resultado incerto → reconciliável; cancelamento do cliente não prende conexão.
+
+### 16.3 HML.03 — `idle_in_transaction_session_timeout` = 60 s (só homologação)
+
+Aplicado **na URL do banco da API** (`deploy/compose/k3g-homologation.yml`: `idle_in_transaction_session_timeout=${HML_API_IDLE_TX_TIMEOUT_MS:-60000}`, mais `application_name` `omnira-api`/`omnira-worker`), **não no papel `omnira_app`**: o papel é compartilhado com o worker, cuja entrega de saída segura legitimamente uma transação durante o upload de mídia (até 90 s); um timeout de 60 s no papel mataria envios legítimos. Impacto medido (`internal/platform/db/idle_tx_timeout_integration_test.go`, PostgreSQL real): transação ociosa além do limite é terminada pelo servidor; a próxima instrução do handler falha, `WithTenantSession` devolve o erro e nada é gravado (sem travar); a conexão morta sai do pool e a requisição seguinte recebe uma saudável; transação que continua trabalhando e conexão ociosa **fora** de transação não são tocadas; transação curta commita. **Não esconde o R9:** as correções da §16.2 valem com o timeout em 0. Reversão: `HML_API_IDLE_TX_TIMEOUT_MS=0` (em `stack.env` e `up.sh`) ou remover os dois parâmetros. **Produção:** não aplicado; recomendação operacional: monitorar `pg_stat_activity` (`state='idle in transaction'`, por `application_name`) e só considerar o timeout depois de resolvida a entrega do worker (§16.8).
+
+### 16.4 HML.04 — CJ27 (propagação da revogação)
+
+Detalhe e latências em `docs/product/evidence-cj27.md`. Quatro rotas de silêncio comprovadas e corrigidas (sem nova infraestrutura de eventos): sem reverificação após `Subscribe`; tick de 10 s mudo; perda de acesso fechava sem `access`; cliente reconectava sem `onAccess`; backoff do LISTEN dobrava para sempre; estado do painel (`useState`) não era limpo. Medido no servidor (PostgreSQL + NATS reais): canal saudável 256–435 ms (mediana 257 ms; piso = `settle` de 250 ms); LISTEN derrubado 4× → ~510 ms; aviso perdido → o tick (até ~10 s em produção) e o polling de 15 s do cliente (preservado); duas réplicas informadas independentemente; revogação entre admissão e `Subscribe` → 3 ms. O backend recusa a próxima operação imediatamente (sem cache de decisão; sessões curtas reautorizam). Pergunta em voo é abortada no cliente e barrada no servidor sem gravar; **a chamada ao Gemini/CRM é cancelada do nosso lado, sem confirmação do fornecedor** (pode ter sido recebida/cobrada). Escrita externa confirmada nunca é cortada pelo cliente: o desfecho é gravado e reconciliável. Achado HIGH do Codex (revogar só uma permissão do grant ficava mudo) corrigido (`reachOf`). Resultado em navegador (CJ27 em 3 rodadas): §16.9.
+
+### 16.5 HML.05 — legal hold e instalação
+
+`MEDIA_BACKUP_PRUNE=off` (padrão; só o valor exato `on` liga) — **não religado**. O script antigo deixa de ser operacional: `scripts/backup-omnira-media.sh` declara `MEDIA_BACKUP_CONTRACT=2` e tem `--self-check`; `scripts/backup-media-prereq-check.sh` + `apps/updatectl/mediagate` fazem a compatibilidade script × migration 239 um **pré-requisito verificável do processo de atualização existente** (`omnira-updatectl`/`omnira-update-agent`), para releases com `migrations.target >= 000239`: confere o script instalado e a versão realmente executada pelo agendamento, agendas, poda desligada, capacidade/alerta de 85 %, backup e restauração. Se a compatibilidade não puder ser garantida, **bloqueia a implantação**. Ordem segura e reversão que não reintroduz exclusão insegura: `docs/release/runbooks/02-release-e-promocao.md` §3A e `03-rollback-e-recovery.md` §1A; `docs/ops/COPILOT-RELEASE-CANDIDATE.md` §4A. Não há outro módulo de atualização. O host de produção **não foi acessado**. Testes: `test-backup-media.sh`, `test-backup-media-hold-pg.sh`, `test-backup-media-prereq.sh` (e `backup-restore-check.sh`, corrida de cluster pronto corrigida). Achados HIGH do Codex nesta área (parser de comando agendado; fonte de mídia inacessível/divergente) corrigidos.
+
+### 16.6 HML.06 — revisão independente (Codex)
+
+| Rodada | Foco | Resultado |
+|---|---|---|
+| 1 | CJ27 e portão do legal hold | 3 HIGH, corrigidos (parser de agendamento; fonte de mídia inacessível; revogação só de permissão) |
+| 2 | reescrita transacional do R9 | 2 HIGH, corrigidos: projeção de status antiga sobrescrevia a mais nova; anexos de follow-up presos entre confirmar o texto e `BeginSend` |
+| 3 (xhigh) | as duas correções | 2 HIGH, corrigidos: ordem por `created_at` (início da transação) → `Acquire` com advisory lock por ticket e `clock_timestamp()`; recuperação de arquivo podia liberar envio já iniciado → `ReleaseNeverBegun` atômico (`state='pending' AND send_count=0`) |
+| 4 (xhigh) | idem | 2 HIGH: (a) caminho de falha do primeiro envio ainda usava `Settle` → corrigido com `ReleaseNeverBegun`; (b) tentativas **antigas** (anteriores à correção) com `created_at` invertido podem ter a projeção descartada → **aceito como residual** (§16.8) |
+| 5 (xhigh) | correção 4(a) | **sem HIGH/CRITICAL comprovável** (análise estática) |
+
+A aprovação de um commit anterior não vale para o código final: a última rodada cobriu apenas o diff `0c3b0837..d9bbd4d7`; as demais cobriram o resto. Saídas completas no scratchpad da sessão e em `.../hml-final/`.
+
+### 16.7 Integrações reais (Gemini, K3G CRM, WAHA, WhatsApp Official)
+
+Preparadas, **não executadas**: nenhuma chamada paga, nenhum segredo por chat, nenhum dado real de cliente. Gemini: US$ 10 dependem da autorização expressa do dono antes da primeira chamada (§15.5). Correções locais não dependeram de credenciais.
+
+### 16.8 Riscos residuais
+
+1. **Tentativas de status anteriores à correção** com `created_at` invertido (requer queda entre confirmar e projetar na atualização): a projeção local pode ficar com o status errado até a próxima releitura do CRM (`/ticket/refresh`/poller). Sem backfill (sem migration).
+2. **Entrega de saída do worker** segura transação durante o envio (até 90 s): exige estado "envio iniciado" (migration + ADR). É o motivo de o timeout de 60 s não estar no papel.
+3. **Upload de anexo**, **`TestConnection` do console do Hub** e política de escrita de sistema de `copilot_proposals`: não alterados (P3/decisão de dono).
+4. `refresh_ticket_projection`/`status_poll`: uma releitura do CRM antiga pode regravar o status de uma mudança confirmada entre a leitura e a gravação (caso diferente da confirmação; corrigida na próxima releitura).
+5. Recuperação de anexos presos entre texto e envio é pelo "reenviar" depois de 10 min (sem recuperação automática); a UI mostra `pending` até lá.
+6. Legal hold: janela de milissegundos entre a checagem do servidor e a remoção (§14.7); poda segue desligada.
+7. CJ27: janela entre a leitura de admissão do cliente e a abertura do stream (coberta pelo polling de 15 s); cancelamento sem confirmação do fornecedor.
+8. Achados de produto do HML.01 (§16.1) e integrações reais pendentes (§16.7).
+
+### 16.9 HML.07 — gate final e GO/NO-GO
+
+(preenchido ao fim da execução; ver abaixo)
