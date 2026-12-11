@@ -80,8 +80,14 @@ MEDIA_PREREQ_SCHEDULES=/etc/omnira/media-backup/crontab.snapshot   # ':' separa 
 MEDIA_PREREQ_ENV_FILES=/etc/omnira/media-backup.env                # o que alimenta o ambiente do job (se houver)
 MEDIA_PREREQ_RELEASE_SCRIPT=/opt/omnira/release/scripts/backup-omnira-media.sh   # opcional: script da release; exige bytes idênticos (sha256)
 MEDIA_PREREQ_EXTERNAL_MOUNT=/mnt/omnira-backup-external            # none = host só com nuvem
+MEDIA_PREREQ_MEDIA_SRC=/opt/omnira-media/clean                     # opcional: se dado, TEM de ser igual ao MEDIA_SRC que o job agendado usa (linha do cron/env/unit; sem nada, o default do script)
+MEDIA_PREREQ_UNRELATED_CMDS=/etc/omnira/media-backup/unrelated.txt # opcional: comandos agendados que o operador AFIRMA não tocarem o backup de mídia (abaixo)
 # OMNIRA_AGENT_MEDIA_PREREQ_CHECK=scripts/backup-media-prereq-check.sh   (default; relativo ao WorkingDirectory)
 ```
+
+**O que a checagem varre além do script de mídia.** TODO comando que os arquivos de agendamento executam é resolvido (caminho absoluto, ou relativo ao `cd`/`WorkingDirectory` do job). Script legível é lido, junto com o que ele chama ou `source` (2 níveis): referência às raízes do backup de mídia (MEDIA_SRC efetivo, disco/diretório externo, remote/conf do rclone, `omnira_media`) **combinada** com exclusão (`-delete`, `rm`, `rclone delete|purge|sync`, `--delete`) => **BLOQUEIA**; o texto da própria linha do cron recebe o mesmo teste. Comando que não resolve, não é legível ou é binário e não está em `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin` => **BLOQUEIA** (`cannot verify`), a menos que o operador o declare. **Declaração auditável** (`MEDIA_PREREQ_UNRELATED_CMDS`, um por linha, `#` comenta): `<caminho absoluto> <sha256>`, por exemplo `/opt/omnira/20-OMNIRA/scripts/backup-omnira-db.sh <sha256sum>` (o backup do banco apaga dumps antigos e usa o mesmo disco/remote, então aparece como "toca as raízes" até ser declarado, depois de lido). Editar o arquivo invalida a declaração (sha256 diferente = BLOQUEIA); a saída registra cada declaração usada. Limite: um script que só alcança o backup por variável que a checagem não resolve não é visto; não declare o que você não leu.
+
+**Origem de mídia.** A checagem lê o `MEDIA_SRC` que o job de fato usa (linha do cron, env file, `Environment=`/`EnvironmentFile=`; sem nada, o default do script) e o compara com `MEDIA_PREREQ_MEDIA_SRC` quando dado. Origem ausente, ilegível/sem permissão (`find` com status != 0), divergente do job, ou valores conflitantes entre fontes => **BLOQUEIA**. "Nada a proteger" só vale depois de uma leitura bem-sucedida que não encontra arquivo.
 
 **Ordem segura de atualização (host de destino):**
 1. Somente leitura, como root/operador (nada disto altera o host; a saída serve de evidência):

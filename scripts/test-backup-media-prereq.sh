@@ -5,7 +5,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
-CHECK=$ROOT/scripts/backup-media-prereq-check.sh
+CHECK=${PREREQ_CHECK_OVERRIDE:-$ROOT/scripts/backup-media-prereq-check.sh}   # override: run the cases against another version of the checker (e.g. the one before HML.05 review fixes)
 WORK=$(mktemp -d)
 trap 'chmod -R u+rwx "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
 pass=0; fail=0
@@ -40,7 +40,7 @@ setdf() { printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacit
 setdf 40
 touch "$NEW/backups/omnira_media/.external-last-ok"
 
-CRON_GOOD=$WORK/crontab.good; echo "35 * * * * cd $NEW && ./scripts/backup-omnira-media.sh >> backups/omnira_media/backup.log 2>&1" > "$CRON_GOOD"
+CRON_GOOD=$WORK/crontab.good; echo "35 * * * * cd $NEW && MEDIA_SRC=$MEDIA ./scripts/backup-omnira-media.sh >> backups/omnira_media/backup.log 2>&1" > "$CRON_GOOD"
 chk() { # chk <script> <state-dir> <extra args...> ; prints output, returns checker rc via global RC
   local script=$1 state=$2; shift 2
   OUT=$(env -u MEDIA_BACKUP_PRUNE PATH="$WORK/bin:$PATH" MEDIA_PREREQ_REQUIRE_MOUNTPOINT=0 "$CHECK" --script "$script" --repo-root "$NEW" --external-mount "$EXT" --media-src "$MEDIA" --state-dir "$state" "$@" 2>&1); RC=$?
@@ -55,7 +55,7 @@ chk "$NS" "$NST" --schedule "$CRON_GOOD" --release-script "$ROOT/scripts/backup-
 [ "${1:-}" = "--against-old" ] || { check "1. byte-identical release script: PASS" "$RC" "0"; contains "1. hash line" "$OUT" "byte-identical"; }
 
 echo "=== 2. the OLD script ==="
-CRON_OLD=$WORK/crontab.old; echo "35 * * * * cd $OLD && ./scripts/backup-omnira-media.sh >> backups/omnira_media/backup.log 2>&1" > "$CRON_OLD"
+CRON_OLD=$WORK/crontab.old; echo "35 * * * * cd $OLD && MEDIA_SRC=$MEDIA ./scripts/backup-omnira-media.sh >> backups/omnira_media/backup.log 2>&1" > "$CRON_OLD"
 chk "$OLD/scripts/backup-omnira-media.sh" "$NST" --schedule "$CRON_OLD" --repo-root "$OLD"
 check "2. old installed script: BLOCK" "$RC" "1"; contains "2. says it is the old one" "$OUT" "OLD media backup"
 check "2. the old script was never executed by the checker" "$([ -e "$SENTINEL" ] && echo executed || echo no)" "no"
@@ -64,9 +64,9 @@ check "2. new script installed but the schedule still points at the old copy: BL
 check "2. still not executed" "$([ -e "$SENTINEL" ] && echo executed || echo no)" "no"
 
 echo "=== 3. prune must be off (every place it can be set) ==="
-echo "35 * * * * cd $NEW && MEDIA_BACKUP_PRUNE=on ./scripts/backup-omnira-media.sh" > "$WORK/cron.pruneon"
+echo "35 * * * * cd $NEW && MEDIA_BACKUP_PRUNE=on MEDIA_SRC=$MEDIA ./scripts/backup-omnira-media.sh" > "$WORK/cron.pruneon"
 chk "$NS" "$NST" --schedule "$WORK/cron.pruneon"; check "3. inline MEDIA_BACKUP_PRUNE=on: BLOCK" "$RC" "1"; contains "3. says prune" "$OUT" "prune-off FAIL"
-printf 'MEDIA_BACKUP_PRUNE=on\n35 * * * * cd %s && ./scripts/backup-omnira-media.sh\n' "$NEW" > "$WORK/cron.pruneon2"
+printf 'MEDIA_BACKUP_PRUNE=on\n35 * * * * cd %s && MEDIA_SRC=%s ./scripts/backup-omnira-media.sh\n' "$NEW" "$MEDIA" > "$WORK/cron.pruneon2"
 chk "$NS" "$NST" --schedule "$WORK/cron.pruneon2"; check "3. crontab variable line: BLOCK" "$RC" "1"
 echo 'MEDIA_BACKUP_PRUNE="on"' > "$WORK/job.env"
 chk "$NS" "$NST" --schedule "$CRON_GOOD" --env-file "$WORK/job.env"; check "3. env file (quoted): BLOCK" "$RC" "1"
@@ -78,6 +78,7 @@ mkdir -p "$WORK/sd"
 cat > "$WORK/sd/media.service" <<EOT
 [Service]
 WorkingDirectory=$NEW
+Environment=MEDIA_SRC=$MEDIA
 EnvironmentFile=$WORK/sd/prune.env
 ExecStart=/bin/bash -c './scripts/backup-omnira-media.sh'
 EOT
@@ -89,7 +90,7 @@ chk "$NS" "$NST" --schedule "$WORK/sd/media.service" --schedule "$WORK/sd/media.
 
 echo "=== 4. schedule missing ==="
 chk "$NS" "$NST"; check "4. no schedule file: BLOCK" "$RC" "1"; contains "4. says so" "$OUT" "no schedule file supplied"
-echo "# 35 * * * * cd $NEW && ./scripts/backup-omnira-media.sh" > "$WORK/cron.commented"
+echo "# 35 * * * * cd $NEW && MEDIA_SRC=$MEDIA ./scripts/backup-omnira-media.sh" > "$WORK/cron.commented"
 chk "$NS" "$NST" --schedule "$WORK/cron.commented"; check "4. only a commented-out line: BLOCK" "$RC" "1"; contains "4. not scheduled" "$OUT" "not scheduled"
 echo "0 3 * * * /usr/bin/true" > "$WORK/cron.other"
 chk "$NS" "$NST" --schedule "$WORK/cron.other"; check "4. crontab without the backup: BLOCK" "$RC" "1"
@@ -127,7 +128,8 @@ OUT=$(env -u MEDIA_BACKUP_PRUNE PATH="$WORK/bin:$PATH" "$CHECK" --script "$NS" -
 touch -d '3 days ago' "$NST/.external-last-ok"; chk "$NS" "$NST" --schedule "$CRON_GOOD"; check "7. stale marker with media to protect: BLOCK" "$RC" "1"
 touch "$NST/.cloud-last-ok"; chk "$NS" "$NST" --schedule "$CRON_GOOD"; check "7. fresh cloud marker: PASS" "$RC" "0"
 rm -f "$NST/.cloud-last-ok"; touch "$NST/.external-last-ok"
-chk "$NS" "$NST" --schedule "$CRON_GOOD" --media-src "$WORK/no-media"; check "7. no media at all: nothing to protect, PASS" "$RC" "0"
+EMPTYD=$WORK/empty-media; mkdir -p "$EMPTYD"; sed "s#MEDIA_SRC=$MEDIA#MEDIA_SRC=$EMPTYD#" "$CRON_GOOD" > "$WORK/cron.empty"
+chk "$NS" "$NST" --schedule "$WORK/cron.empty" --media-src "$EMPTYD"; check "7. legitimately empty source, read OK: nothing to protect, PASS" "$RC" "0"; contains "7. says it was read" "$OUT" "was read successfully"
 
 echo "=== 8. rollback mode ==="
 chk "$NS" "$NST" --mode rollback --active-holds 3 --schedule "$CRON_GOOD"; check "8. rollback, 3 active holds, hold-aware script scheduled: PASS" "$RC" "0"; contains "8. reports holds" "$OUT" "active rows: 3"
@@ -135,9 +137,79 @@ chk "$OLD/scripts/backup-omnira-media.sh" "$NST" --mode rollback --active-holds 
 chk "$NS" "$NST" --mode rollback --active-holds 3 --schedule "$CRON_OLD"; check "8. rollback, holds, schedule back on the old copy: BLOCK" "$RC" "1"
 chk "$NS" "$NST" --mode rollback --active-holds 0 --schedule "$CRON_GOOD" --rollback-target-script "$OLD/scripts/backup-omnira-media.sh"; check "8. rollback target would reinstall the old script (even with 0 holds): BLOCK" "$RC" "1"; contains "8. says so" "$OUT" "must not reinstall"
 chk "$NS" "$NST" --mode rollback --active-holds unknown --schedule "$CRON_GOOD" --rollback-target-script "$NEW/scripts/backup-omnira-media.sh"; check "8. rollback target hold-aware, holds unknown: PASS" "$RC" "0"
-echo "35 * * * * cd $NEW && MEDIA_BACKUP_PRUNE=on ./scripts/backup-omnira-media.sh" > "$WORK/cron.rb"
+echo "35 * * * * cd $NEW && MEDIA_BACKUP_PRUNE=on MEDIA_SRC=$MEDIA ./scripts/backup-omnira-media.sh" > "$WORK/cron.rb"
 chk "$NS" "$NST" --mode rollback --active-holds 0 --schedule "$WORK/cron.rb"; check "8. rollback with prune on: BLOCK" "$RC" "1"
 check "8. bad mode is a usage error" "$("$CHECK" --mode nope >/dev/null 2>&1; echo $?)" "2"
+
+echo "=== 10. EVERY scheduled command is verified (not only the ones named like a media backup) ==="
+mkdir -p "$WORK/legacy"
+LEG=$WORK/legacy/nightly.sh
+cat > "$LEG" <<EOT
+#!/bin/bash
+find $EXT/Backup/omnira_media -type f -mtime +90 -delete
+EOT
+chmod +x "$LEG"
+CRON_MIX=$WORK/crontab.mix
+{ cat "$CRON_GOOD"; echo "10 2 * * * $LEG"; } > "$CRON_MIX"
+chk "$NS" "$NST" --schedule "$CRON_MIX"; check "10. new script + legacy nightly.sh with find -delete on the tree: BLOCK" "$RC" "1"; contains "10. names the legacy script" "$OUT" "nightly.sh references the media backup roots AND deletes"
+check "10. (control) the new script alone still passes" "$(chk "$NS" "$NST" --schedule "$CRON_GOOD"; echo $RC)" "0"
+# a wrapper with an arbitrary name that calls the OLD script (2 levels: wrapper -> old script)
+cp "$OLD/scripts/backup-omnira-media.sh" "$WORK/legacy/media-old-copy.sh"; chmod +x "$WORK/legacy/media-old-copy.sh"
+printf '#!/bin/bash\nexec %s "$@"\n' "$WORK/legacy/media-old-copy.sh" > "$WORK/legacy/housekeeping.sh"; chmod +x "$WORK/legacy/housekeeping.sh"
+{ cat "$CRON_GOOD"; echo "30 4 * * * cd $WORK/legacy && ./housekeeping.sh"; } > "$WORK/crontab.wrap"
+chk "$NS" "$NST" --schedule "$WORK/crontab.wrap"; check "10. wrapper with an arbitrary name that calls the old script: BLOCK" "$RC" "1"; contains "10. shows the chain" "$OUT" "housekeeping.sh -> "
+# the scheduled line itself deleting under the roots (no script file)
+{ cat "$CRON_GOOD"; echo "0 5 * * * find $EXT/Backup/omnira_media -mtime +30 -delete"; } > "$WORK/crontab.inline"
+chk "$NS" "$NST" --schedule "$WORK/crontab.inline"; check "10. inline find -delete on the backup tree: BLOCK" "$RC" "1"
+{ cat "$CRON_GOOD"; echo "0 5 * * * /usr/bin/rclone sync /tmp/x omnira-backup:omnira_media"; } > "$WORK/crontab.rclone"
+chk "$NS" "$NST" --schedule "$WORK/crontab.rclone"; check "10. inline rclone sync to the backup remote: BLOCK" "$RC" "1"
+# a legacy command that does not mention the roots at all but cannot be inspected: binary / unreadable / missing => cannot verify
+printf '\x7fELF\x00\x01binary' > "$WORK/legacy/blob"; chmod +x "$WORK/legacy/blob"
+{ cat "$CRON_GOOD"; echo "0 6 * * * $WORK/legacy/blob --run"; } > "$WORK/crontab.blob"
+chk "$NS" "$NST" --schedule "$WORK/crontab.blob"; check "10. binary command not declared: BLOCK (cannot verify)" "$RC" "1"; contains "10. says cannot verify" "$OUT" "cannot verify"
+printf '#!/bin/bash\necho hi\n' > "$WORK/legacy/secret.sh"; chmod 000 "$WORK/legacy/secret.sh"
+{ cat "$CRON_GOOD"; echo "0 6 * * * $WORK/legacy/secret.sh"; } > "$WORK/crontab.unread"
+if [ "$(id -u)" != 0 ]; then chk "$NS" "$NST" --schedule "$WORK/crontab.unread"; check "10. unreadable command not declared: BLOCK" "$RC" "1"; contains "10. says not readable" "$OUT" "not readable"; fi
+{ cat "$CRON_GOOD"; echo "0 6 * * * $WORK/legacy/does-not-exist.sh"; } > "$WORK/crontab.missing"
+chk "$NS" "$NST" --schedule "$WORK/crontab.missing"; check "10. command that resolves to no file, not declared: BLOCK" "$RC" "1"; contains "10. says so" "$OUT" "does not resolve to a file"
+# declared unrelated: path + sha256, auditable; a changed file no longer matches
+chmod 644 "$WORK/legacy/secret.sh"; printf '#!/bin/bash\ndate >> /tmp/x.log\n' > "$WORK/legacy/report.sh"; chmod +x "$WORK/legacy/report.sh"
+{ cat "$CRON_GOOD"; echo "0 7 * * * $WORK/legacy/report.sh"; } > "$WORK/crontab.report"
+chk "$NS" "$NST" --schedule "$WORK/crontab.report"; check "10. harmless readable script (no roots, no delete): PASS" "$RC" "0"
+{ cat "$CRON_GOOD"; echo "0 6 * * * $WORK/legacy/blob --run"; } > "$WORK/crontab.blob"
+echo "# blob: vendor binary, reads nothing under the media backup (reviewed 2026-12)" > "$WORK/unrelated.txt"; echo "$WORK/legacy/blob $(sha256sum < "$WORK/legacy/blob" | cut -d' ' -f1)" >> "$WORK/unrelated.txt"
+chk "$NS" "$NST" --schedule "$WORK/crontab.blob" --unrelated-cmds "$WORK/unrelated.txt"; check "10. binary command declared unrelated (path + sha256): PASS" "$RC" "0"; contains "10. audit line" "$OUT" "DECLARED unrelated by the operator"
+printf 'changed' >> "$WORK/legacy/blob"
+chk "$NS" "$NST" --schedule "$WORK/crontab.blob" --unrelated-cmds "$WORK/unrelated.txt"; check "10. declared command whose bytes changed: BLOCK" "$RC" "1"; contains "10. sha changed" "$OUT" "sha256 changed"
+echo "$LEG $(sha256sum < "$LEG" | cut -d' ' -f1)" > "$WORK/unrelated2.txt"
+chk "$NS" "$NST" --schedule "$CRON_MIX" --unrelated-cmds "$WORK/unrelated2.txt"; check "10. the operator may declare even a readable deleting script (audited by path + sha256): PASS with a loud NOTE" "$RC" "0"; contains "10. the NOTE is printed" "$OUT" "references the backup roots and deletes"
+echo "$WORK/legacy/housekeeping.sh $(sha256sum < "$WORK/legacy/housekeeping.sh" | cut -d' ' -f1)" > "$WORK/unrelated4.txt"
+chk "$NS" "$NST" --schedule "$WORK/crontab.wrap" --unrelated-cmds "$WORK/unrelated4.txt"; check "10. a declared wrapper is not descended into: PASS" "$RC" "0"
+printf '#!/bin/bash\necho edited\n' >> "$LEG"
+chk "$NS" "$NST" --schedule "$CRON_MIX" --unrelated-cmds "$WORK/unrelated2.txt"; check "10. the declared script was edited after the declaration: BLOCK" "$RC" "1"
+echo "bad line" > "$WORK/unrelated3.txt"
+chk "$NS" "$NST" --schedule "$CRON_GOOD" --unrelated-cmds "$WORK/unrelated3.txt"; check "10. malformed declaration (no sha256): BLOCK" "$RC" "1"
+chk "$NS" "$NST" --schedule "$CRON_GOOD" --unrelated-cmds "$WORK/missing-decl.txt"; check "10. unreadable declaration file: BLOCK" "$RC" "1"
+rm -f "$WORK/unrelated.txt"
+# system binaries (/usr/bin, /bin) are unrelated by themselves
+{ cat "$CRON_GOOD"; echo "0 8 * * * /usr/bin/flock -n /tmp/x.lock /usr/bin/true"; } > "$WORK/crontab.sys"
+chk "$NS" "$NST" --schedule "$WORK/crontab.sys"; check "10. unrelated system binaries: PASS" "$RC" "0"
+
+echo "=== 11. the media source of the JOB: absent / unreadable / divergent / legitimately empty ==="
+sed "s#MEDIA_SRC=$MEDIA#MEDIA_SRC=$WORK/no-such-media#" "$CRON_GOOD" > "$WORK/cron.nosrc"
+chk "$NS" "$NST" --schedule "$WORK/cron.nosrc" --media-src "$WORK/no-such-media"; check "11. source missing: BLOCK (not 'nothing to protect')" "$RC" "1"; contains "11. says inaccessible" "$OUT" "an inaccessible source is not an empty one"
+chk "$NS" "$NST" --schedule "$CRON_GOOD" --media-src "$EMPTYD"; check "11. the host declares another area than the job's: BLOCK" "$RC" "1"; contains "11. says divergent" "$OUT" "but the scheduled job protects"
+sed "s#MEDIA_SRC=$MEDIA ##" "$CRON_GOOD" > "$WORK/cron.nosetting"
+chk "$NS" "$NST" --schedule "$WORK/cron.nosetting"; check "11. job sets no MEDIA_SRC: the script default (/opt/omnira-media/clean) is the area; absent here: BLOCK" "$RC" "1"
+if [ "$(id -u)" != 0 ]; then
+  NOPERM=$WORK/noperm; mkdir -p "$NOPERM/sub"; echo x > "$NOPERM/sub/f"; chmod 000 "$NOPERM"
+  sed "s#MEDIA_SRC=$MEDIA#MEDIA_SRC=$NOPERM#" "$CRON_GOOD" > "$WORK/cron.noperm"
+  chk "$NS" "$NST" --schedule "$WORK/cron.noperm" --media-src "$NOPERM"; check "11. source without permission: BLOCK (not 'nothing to protect')" "$RC" "1"; contains "11. says cannot list" "$OUT" "cannot list the media area"
+  chmod 755 "$NOPERM"
+fi
+printf 'MEDIA_SRC=%s\n' "$WORK/other" > "$WORK/job2.env"
+chk "$NS" "$NST" --schedule "$CRON_GOOD" --env-file "$WORK/job2.env"; check "11. job sources disagree on MEDIA_SRC: BLOCK" "$RC" "1"
+chk "$NS" "$NST" --schedule "$CRON_GOOD"; check "11. (control) matching, readable, with fresh marker: PASS" "$RC" "0"
 
 echo "=== 9. the real script --self-check is free of side effects ==="
 SC=$WORK/sc; mkdir -p "$SC"; before=$(find "$ROOT/backups" 2>/dev/null | wc -l)

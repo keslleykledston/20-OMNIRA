@@ -138,15 +138,18 @@ func host(t *testing.T, old bool) {
 			t.Fatal(err)
 		}
 	}
+	media := filepath.Join(h, "media")
+	if err := os.MkdirAll(media, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	cron := filepath.Join(h, "crontab")
-	if err := os.WriteFile(cron, []byte("35 * * * * cd "+h+" && ./scripts/backup-omnira-media.sh\n"), 0o644); err != nil {
+	if err := os.WriteFile(cron, []byte("35 * * * * cd "+h+" && MEDIA_SRC="+media+" ./scripts/backup-omnira-media.sh\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(EnvCheckScript, filepath.Join(root, "scripts/backup-media-prereq-check.sh"))
 	t.Setenv("MEDIA_PREREQ_REPO_ROOT", h)
 	t.Setenv("MEDIA_PREREQ_SCHEDULES", cron)
 	t.Setenv("MEDIA_PREREQ_EXTERNAL_MOUNT", "none")
-	t.Setenv("MEDIA_PREREQ_MEDIA_SRC", filepath.Join(h, "no-media"))
 	os.Unsetenv("MEDIA_BACKUP_PRUNE")
 }
 
@@ -180,5 +183,25 @@ func TestRealChecker_ReleasesNewScriptButBlocksPruneOn(t *testing.T) {
 	t.Setenv("MEDIA_BACKUP_PRUNE", "on")
 	if err := WrapMigrate(&fakeMigrate{}).Up(context.Background(), "000239", "x"); !errors.Is(err, ErrBlocked) {
 		t.Fatalf("prune on deve bloquear: %v", err)
+	}
+}
+
+func TestRealChecker_BlocksLegacyScheduledCommandThatDeletesUnderTheBackupRoots(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash ausente")
+	}
+	host(t, false)
+	legacy := filepath.Join(t.TempDir(), "nightly.sh")
+	if err := os.WriteFile(legacy, []byte("#!/bin/bash\nfind /mnt/omnira-backup-external/Backup/omnira_media -mtime +90 -delete\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cron := os.Getenv("MEDIA_PREREQ_SCHEDULES")
+	b, _ := os.ReadFile(cron)
+	if err := os.WriteFile(cron, append(b, []byte("10 2 * * * "+legacy+"\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := WrapMigrate(&fakeMigrate{}).Up(context.Background(), "000239", "x")
+	if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "nightly.sh") {
+		t.Fatalf("um comando agendado legado que apaga sob as raízes do backup deve bloquear: %v", err)
 	}
 }
