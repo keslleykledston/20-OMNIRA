@@ -481,3 +481,51 @@ func TestReconcile_ASuspensionInFlightIsNotRaced(t *testing.T) {
 		t.Fatalf("once the suspension was rolled back: n=%d err=%v, want 1", n, err)
 	}
 }
+
+// Many reconcilers at once (several worker replicas, each with its own pool): every stranded message gets exactly ONE new send event, never one per
+// reconciler. The candidate scan checks "no unpublished event" on a snapshot, so without a guard a reconciler that locks the message right AFTER another
+// one committed still inserts (the row lock re-checks only the message row). Fails intermittently without the advisory guard (HML.07 gate, under load).
+func TestReconcile_ManyConcurrentReconcilersCreateExactlyOneEventPerMessage(t *testing.T) {
+	e := newReconcileEnv(t)
+	seedURL, _ := testhelpers.RequireIntegrationDatabase(t)
+	const reconcilers, rounds = 8, 600
+	stores := make([]*delivery.PostgresReconciliationStore, reconcilers)
+	for i := range stores {
+		p, err := pgxpool.New(context.Background(), seedURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		stores[i] = delivery.NewPostgresReconciliationStore(p)
+	}
+	for r := 0; r < rounds; r++ {
+		msg := e.seedMessage("queued")
+		old := 2 * time.Hour
+		e.seedSendEvent(msg, &old)
+		counts := make(chan int, reconcilers)
+		errs := make(chan error, reconcilers)
+		start := make(chan struct{})
+		for _, s := range stores {
+			go func(s *delivery.PostgresReconciliationStore) {
+				<-start
+				n, err := s.ReconcileStrandedQueuedSends(context.Background(), testMaxAge, testGrace, 200)
+				counts <- n
+				errs <- err
+			}(s)
+		}
+		close(start)
+		total := 0
+		for i := 0; i < reconcilers; i++ {
+			if err := <-errs; err != nil {
+				t.Fatal(err)
+			}
+			total += <-counts
+		}
+		if total != 1 {
+			t.Fatalf("round %d: %d events created by %d concurrent reconcilers, want exactly 1", r, total, reconcilers)
+		}
+		if got := e.totalEventCount(msg); got != 2 {
+			t.Fatalf("round %d: total events=%d, want 2", r, got)
+		}
+	}
+}

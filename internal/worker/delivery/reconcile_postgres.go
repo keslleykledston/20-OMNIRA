@@ -51,6 +51,19 @@ func (s *PostgresReconciliationStore) ReconcileStrandedQueuedSends(ctx context.C
 
 	var created int
 	err := platformdb.WithTenantSession(ctx, s.pool, uuid.Nil, true, func(scoped context.Context) error {
+		// One reconciler at a time (several worker replicas tick independently). The candidate scan checks "no unpublished event" on a snapshot, and the row
+		// lock re-checks only the message row: a reconciler that locks the message right AFTER another one committed would insert a second event. The
+		// advisory lock is taken BEFORE the scan's statement (READ COMMITTED: a fresh snapshot per statement), so the later reconciler either skips this
+		// tick or sees the first one's committed event. The next tick picks up whatever it skipped.
+		var got bool
+		if err := platformdb.QuerierFromContext(scoped, s.pool).QueryRow(scoped,
+			`SELECT pg_try_advisory_xact_lock(hashtextextended('omnira.channel_send_reconcile', 0))`).Scan(&got); err != nil {
+			return err
+		}
+		if !got {
+			created = 0
+			return nil
+		}
 		return platformdb.QuerierFromContext(scoped, s.pool).QueryRow(scoped, `
 			WITH candidates AS (
 			  SELECT m.id AS message_id, m.tenant_id
