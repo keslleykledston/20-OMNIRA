@@ -616,3 +616,45 @@ Preparadas, **não executadas**: nenhuma chamada paga, nenhum segredo por chat, 
 | Produção | **NO-GO** — nada implantado/enviado/etiquetado; o portão do legal hold precisa ser exercitado no host real (não acessado), poda do backup continua **desligada** |
 
 **Candidato para integração:** o tip de `fix/omnira-operational-readiness` (hash no relatório de entrega — um documento não contém o hash do próprio commit). A branch integradora `integ/omnira-copilot-ops-readiness` **não foi avançada** (decisão do dono); nada foi mesclado na `main`.
+
+## 17. Homologação com Gemini real — Free Tier, dados sintéticos (2026-12-11)
+
+> **Escopo desta seção:** homologação **técnica** do Copiloto contra o Gemini real, com dados 100% sintéticos. **Não é aprovação comercial** para processar dados reais (ver 17.6). Os resultados das jornadas são preenchidos em 17.7 conforme a bateria roda.
+
+### 17.1 Credencial, modelo, modalidade (fatos medidos em 2026-12-11)
+- Credencial: `OMNIRA_GEMINI_API_KEY` (lida por `internal/platform/config/config.go`, `aiAPIKeyFromEnv`); o valor nunca foi impresso, copiado para doc/log ou versionado. Para o laboratório, uma cópia **modo 600** fora do repositório (`/data/cafegpt/omnira-hml/gemini/key`, diretório 700), usada via `E2E_GEMINI_KEY_FILE`.
+- Projeto associado: a API não o expõe; só o AI Studio/Cloud Console (pendência do dono).
+- **Modalidade: Free Tier.** Provas: `cachedContents` (recurso só pago) → 429 `TotalCachedContentStorageTokensPerModelFreeTier limit=0`; rajada de 40 chamadas → 429 `GenerateRequestsPerMinutePerProjectPerModel-FreeTier` (≈15 req/min por modelo) e 503 "high demand" ocasional. Consequências: nenhuma cobrança nesta bateria (o teto autorizado de US$ 10 fica como trava de segurança, aplicada por `ai_budget_limits.max_cost_usd` + `ai_model_prices` com preço ≥ publicado); latência medida de chamada mínima 1,7–2,0 s (curl), mas 25–35 s por chamada em rajada/paralelismo (fila do tier gratuito).
+- Modelo usado: `gemini-3.5-flash-lite` (entrada US$ 0,30 / saída US$ 2,50 por 1 M tokens, preços oficiais; multimodal: texto, imagem, áudio, vídeo, PDF; 1 M de contexto). Não fixado em código: `OMNIRA_AI_MODEL`/`E2E_GEMINI_MODEL`.
+- Termos de dados (documentação oficial): no tier gratuito o conteúdo pode ser usado para melhorar produtos Google, com revisão humana; no tier pago, não. **Logo o Free Tier nunca pode receber dado real de cliente.**
+
+### 17.2 A credencial de produção já processou dados reais? (leitura somente, só agregados)
+Consulta read-only (transação `default_transaction_read_only=on`, apenas `count/min/max/group by`; nenhum conteúdo, prompt ou segredo lido) no banco de produção:
+- **A chave do laboratório é exatamente a de produção** (comparação por hash dentro do container `omnira-api`; nada impresso).
+- **Ela já processou dados operacionais reais.** `ai_usage` registra, de 2026-10-07 a 2026-12-07, ≈3 680 chamadas Gemini no tenant real `K3G_Grupos` (a produção tem 4 tenants, 243 conversas, 3 811 mensagens, 176 contatos): `context_window_analyze` (texto de conversas; 245 ok / 550 falhas, quase todas `invalid_output`), `group_memory` (55 ok), `description` e `document_text` (descrição/extração de mídia; modelo `gemini-2.5-flash`, 801+6 ok e ≈2 000 falhas `transient`, provável 429/503 do tier gratuito), `closing_suggest` (1 falha). `message_media_analysis`: 69 transcrições, todas por Whisper local (não Gemini). Não há `ai_tool_calls` (Copiloto não usado).
+- Conclusão: a credencial **não está só disponível: já foi usada com conteúdo real** de um tenant do próprio operador (grupos WhatsApp). Não verifiquei, por não ler conteúdo, se há dado pessoal de clientes finais nesses grupos. Como a chave é Free Tier, **isto é achado de governança para o dono decidir** (ver 17.6); eu não alterei nada em produção.
+- Observação: a produção implantada ainda não tem as tabelas de orçamento (`ai_budget_*`, `ai_model_prices`): os registros são do mecanismo antigo (custo `NULL`).
+
+### 17.3 Separação futura Gemini LAB × PROD (sem novo gateway)
+Reaproveita o mecanismo existente (variáveis de ambiente lidas por `config.go`; chave por arquivo no harness):
+| | LAB (homologação, dados sintéticos) | PROD (dados reais) |
+|---|---|---|
+| Projeto Google | projeto próprio, **Free Tier aceitável** | projeto próprio com **faturamento ativo** (tier pago) |
+| Onde fica a chave | arquivo modo 600 fora do repo → `E2E_GEMINI_KEY_FILE` (harness) | `.env` do destino, `OMNIRA_GEMINI_API_KEY` (como hoje) |
+| Orçamento | `E2E_GEMINI_CAP_USD`/`E2E_GEMINI_CAP_TOKENS` → `ai_budget_limits` da stack descartável | `ai_budget_limits`/`ai_model_prices` com `OMNIRA_AI_REQUIRE_BUDGET=true` |
+| Regra | nunca dado real | nunca a chave do LAB; só liga IA com dados reais após confirmar tier pago |
+**Estado hoje:** LAB e PROD usam a MESMA chave Free Tier. Pendente do dono (nada foi alterado): criar um projeto/chave LAB separado e habilitar faturamento no projeto PROD (ou aceitar conscientemente o risco). Nenhuma mudança de código é necessária: trocar a chave é troca de variável. Opcional futuro (não feito, fora de escopo): um aviso de inicialização quando `OMNIRA_ENV=production` e o provedor devolver erro de tier gratuito.
+
+### 17.4 Controle de ritmo e quotas
+Bateria ritmada (`E2E_GEMINI_PACE_MS`, padrão 20 s entre ações que chamam o modelo), no máximo **uma** retentativa por jornada após 65 s em 429/503 (registrada como `provider_rate_limited`, nunca contada como falha de produto); nenhuma tentativa de contornar quota (sem rodízio de chaves/projetos). Trava de orçamento da bateria: para em US$ 7 acumulados (`E2E_GEMINI_STOP_USD`); no Free Tier o custo cobrado é zero, mas o custo estimado é contabilizado.
+
+### 17.5 HIGH residual do Codex — tentativas antigas de status
+Ver 16.6 (rodada 4, item b). **Cenário:** atualização de status do chamado no CRM, A e depois B quase simultâneas; antes da correção de ordenação a tentativa gravava `created_at = now()` (início da transação); se A (a mais nova no CRM) ficou `confirmed` sem projeção quando a atualização foi instalada, o replay encontra B com `created_at` maior e descarta a projeção de A. **Impacto:** o chamado local fica com o status de B até a próxima releitura do CRM (`/ticket/refresh`/poller); sem escrita externa, sem perda de dado. **Pode afetar o piloto? Não, comprovado:** a produção tem `ticket_external_status_attempts` com **0 linhas** (e 0 chamados com 2+ tentativas); o risco só existe para linhas antigas, que não existem. Estado da revisão: 8 de 9 HIGH corrigidos e revistos, 1 aceito como residual de dados legados (sem backfill/migration, por mandato).
+
+### 17.6 Homologação técnica ≠ aprovação comercial
+- **Técnica (esta seção):** o Copiloto funciona de ponta a ponta com o Gemini real, mede latência/tokens, respeita orçamento e quotas, em dados sintéticos. Isso **não** aprova processar dados reais.
+- **Comercial/governança (não aprovada):** dados reais exigem (a) projeto Gemini com **faturamento ativo (tier pago)** e termos de dados do tier pago aceitos pelo dono, (b) chave PROD separada da LAB, (c) decisão do dono sobre o uso já ocorrido em 17.2, (d) SLA/limites (RPM/TPM/RPD) do tier pago conferidos, (e) base legal/LGPD e política de retenção para o conteúdo enviado ao Google. **Free Tier não está autorizado para dados reais.**
+- Estado: GO técnico condicionado aos resultados de 17.7; **NO-GO** para dados reais com a chave atual.
+
+### 17.7 Resultados das jornadas
+(preenchido após a execução — ver abaixo)
