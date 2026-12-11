@@ -103,6 +103,24 @@ type ReconcileByReadCommand struct {
 // ReconcileFollowupByRead reads the CRM ticket's timeline and settles what it can prove. See the comment of the file. The same door as every follow-up action
 // (ticket.update + the conversation's holder or conversation.manage), the same ticket (the conversation's own, never one named by the caller).
 func (s *AddExternalTicketFollowupService) ReconcileFollowupByRead(ctx context.Context, cmd ReconcileByReadCommand) (*FollowupResult, error) {
+	rc, err := s.prepareRead(ctx, cmd)
+	if err != nil {
+		return nil, err
+	}
+	tl, why := s.readTimeline(ctx, rc)
+	return s.applyRead(ctx, cmd, rc, tl, why)
+}
+
+// readCall is what the preparation of a reading leaves for the CRM read: the proven target and the attempt as the first session saw it.
+type readCall struct {
+	target    *followupTarget
+	attempt   *ticketsdomain.ExternalNoteAttempt
+	scope     ResolveScope
+	uncertain []ticketsdomain.FollowupFile
+}
+
+// prepareRead is everything a reading asks before the CRM is read: the door, the target, the attempt (locked) and what is uncertain in it.
+func (s *AddExternalTicketFollowupService) prepareRead(ctx context.Context, cmd ReconcileByReadCommand) (*readCall, error) {
 	if cmd.TenantID == uuid.Nil || cmd.ConversationID == uuid.Nil || cmd.ActorUserID == uuid.Nil || cmd.AttemptID == uuid.Nil {
 		return nil, ErrInvalidFollowupCommand
 	}
@@ -124,43 +142,56 @@ func (s *AddExternalTicketFollowupService) ReconcileFollowupByRead(ctx context.C
 		return nil, ErrAttemptOtherTicket
 	}
 
-	var scope ResolveScope
-	var uncertain []ticketsdomain.FollowupFile
+	rc := &readCall{target: t, attempt: attempt}
 	switch {
 	case attempt.State == ticketsdomain.AttemptOutcomeUnknown && attempt.FollowupID == nil && attempt.ManualResolution == nil:
-		scope = ResolveFollowup
+		rc.scope = ResolveFollowup
 	case attempt.State == ticketsdomain.AttemptConfirmedSuccess && attempt.FollowupID != nil:
-		scope = ResolveFiles
+		rc.scope = ResolveFiles
 		all, err := s.files.List(ctx, attempt.ID)
 		if err != nil {
 			return nil, err
 		}
 		for _, f := range all {
 			if f.State == ticketsdomain.FileUncertain {
-				uncertain = append(uncertain, f)
+				rc.uncertain = append(rc.uncertain, f)
 			}
 		}
-		if len(uncertain) == 0 {
+		if len(rc.uncertain) == 0 {
 			return nil, ErrNothingToResolve
 		}
 	default:
 		return nil, ErrNothingToResolve
 	}
+	return rc, nil
+}
 
+// readTimeline reads the CRM (one GET, never repeated). why is the stable reason when there is no timeline to compare with.
+func (s *AddExternalTicketFollowupService) readTimeline(ctx context.Context, rc *readCall) (*connectors.TicketTimeline, string) {
+	reader, ok := rc.target.rt.TicketingConnector.(connectors.TicketTimelineReader)
+	if !ok {
+		return nil, ReasonNotSupported
+	}
+	tl, err := reader.GetTicketTimeline(ctx, rc.attempt.ExternalTicketID)
+	if err != nil {
+		return nil, string(connectors.TicketingErrorCodeOf(err))
+	}
+	return tl, ""
+}
+
+// applyRead compares what the reading found with what OMNIRA recorded, records the verdict and the audit, and answers. It touches the database only.
+func (s *AddExternalTicketFollowupService) applyRead(ctx context.Context, cmd ReconcileByReadCommand, rc *readCall, tl *connectors.TicketTimeline, why string) (*FollowupResult, error) {
+	attempt, scope, uncertain := rc.attempt, rc.scope, rc.uncertain
 	report := &ReadReport{Scope: scope, Result: ReadUnreadable}
-	reader, ok := t.rt.TicketingConnector.(connectors.TicketTimelineReader)
 	switch {
-	case !ok:
-		report.Reason = ReasonNotSupported
+	case tl == nil:
+		report.Reason = why
+	case scope == ResolveFollowup:
+		if err := s.settleFollowupByRead(ctx, cmd.TenantID, attempt, tl, report); err != nil {
+			return nil, err
+		}
 	default:
-		tl, rerr := reader.GetTicketTimeline(ctx, attempt.ExternalTicketID)
-		if rerr != nil {
-			report.Reason = string(connectors.TicketingErrorCodeOf(rerr))
-		} else if scope == ResolveFollowup {
-			if err := s.settleFollowupByRead(ctx, cmd.TenantID, attempt, tl, report); err != nil {
-				return nil, err
-			}
-		} else if err := s.settleFilesByRead(ctx, attempt, uncertain, tl, report); err != nil {
+		if err := s.settleFilesByRead(ctx, attempt, uncertain, tl, report); err != nil {
 			return nil, err
 		}
 	}

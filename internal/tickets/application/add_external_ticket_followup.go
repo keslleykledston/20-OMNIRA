@@ -338,58 +338,63 @@ func uniqueIDs(ids []uuid.UUID) bool {
 	return true
 }
 
-// AddExternalTicketFollowup sends a follow-up (text) to the conversation's CRM ticket and, when files were selected, attaches them to THAT follow-up. It
-// is the note's door and the note's rules (one attempt row before anything leaves, the follow-up created ONCE, never repeated by the application, an
-// uncertain answer is for a person to check), plus the file rules:
-//   - a file is read from the media store by the same reader that serves it to the agent, only when clean, and streamed;
-//   - the follow-up id is kept the moment the CRM answers, and the files use THAT id: a retry never creates another follow-up;
-//   - what the CRM did with each file is recorded per file; a confirmed file is never sent again; refused files are sent again only by RetryFollowupFiles;
-//   - 200 or ok:true is not proof: the connector confirms a file only when the CRM lists it with eventId equal to the follow-up.
-func (s *AddExternalTicketFollowupService) AddExternalTicketFollowup(ctx context.Context, cmd AddFollowupCommand) (*FollowupResult, error) {
+// followupCall is what phase A leaves for the call: the attempt this request owns (in_flight), the connector pieces and the files recorded for it.
+type followupCall struct {
+	target   *followupTarget
+	noter    connectors.TicketNoter
+	uploader connectors.TicketAttachmentUploader
+	content  string
+	files    []ports.NewFollowupFile
+	attempt  *ticketsdomain.ExternalNoteAttempt
+}
+
+// beginFollowup is phase A: validate, authorize, resolve, Acquire the attempt, record the files and the audit of the submission. Everything it writes is in
+// the session ctx belongs to; the short variant commits it BEFORE the first request leaves. A non-nil result means "answered without sending".
+func (s *AddExternalTicketFollowupService) beginFollowup(ctx context.Context, cmd AddFollowupCommand) (*followupCall, *FollowupResult, error) {
 	if cmd.TenantID == uuid.Nil || cmd.ConversationID == uuid.Nil || cmd.ActorUserID == uuid.Nil || strings.TrimSpace(cmd.Content) == "" {
-		return nil, ErrInvalidFollowupCommand
+		return nil, nil, ErrInvalidFollowupCommand
 	}
 	if !idempotencyKeyPattern.MatchString(cmd.IdempotencyKey) {
-		return nil, ErrInvalidIdempotencyKey
+		return nil, nil, ErrInvalidIdempotencyKey
 	}
 	if err := s.authorizeActor(ctx, cmd.TenantID, cmd.ConversationID, cmd.ActorUserID); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(cmd.AttachmentIDs) > MaxFollowupAttachments {
-		return nil, ErrTooManyAttachments
+		return nil, nil, ErrTooManyAttachments
 	}
 	if len(cmd.MessageIDs) > MaxFollowupMessages || !uniqueIDs(cmd.MessageIDs) || !uniqueIDs(cmd.AttachmentIDs) {
-		return nil, ErrFollowupInvalid
+		return nil, nil, ErrFollowupInvalid
 	}
 	content, err := connectors.ValidateTicketNote(cmd.Content)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrNoteInvalid, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrNoteInvalid, err)
 	}
 	t, err := s.resolveTarget(ctx, cmd.TenantID, cmd.ConversationID, cmd.ExpectedExternalTicketID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	noter, ok := t.rt.TicketingConnector.(connectors.TicketNoter)
 	if !ok {
-		return nil, ErrNoteNotSupported
+		return nil, nil, ErrNoteNotSupported
 	}
 	var uploader connectors.TicketAttachmentUploader
 	if len(cmd.AttachmentIDs) > 0 {
 		if uploader, ok = t.rt.TicketingConnector.(connectors.TicketAttachmentUploader); !ok {
-			return nil, ErrAttachmentsNotSupported
+			return nil, nil, ErrAttachmentsNotSupported
 		}
 	}
 	// the selection must be of THIS conversation (and visible to the caller) BEFORE anything durable
 	inConv, err := s.media.MessagesInConversation(ctx, cmd.ConversationID, cmd.MessageIDs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !inConv {
-		return nil, ErrSelectionOutsideConversation
+		return nil, nil, ErrSelectionOutsideConversation
 	}
 	newFiles, err := s.describeAttachments(ctx, cmd.ConversationID, cmd.AttachmentIDs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	chars := utf8.RuneCountInString(content)
@@ -400,26 +405,44 @@ func (s *AddExternalTicketFollowupService) AddExternalTicketFollowup(ctx context
 		MessageCount: len(cmd.MessageIDs), AttachmentCount: len(newFiles),
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	switch outcome {
 	case ports.AcquireIdempotencyMismatch:
-		return nil, ErrNoteIdempotencyMismatch
+		return nil, nil, ErrNoteIdempotencyMismatch
 	case ports.AcquireBlockedByUnresolvedOperation:
-		return s.view(ctx, NoteDuplicate, attempt)
+		res, err := s.view(ctx, NoteDuplicate, attempt)
+		return nil, res, err
 	case ports.AcquireExistingSameIntent:
-		return s.replay(ctx, attempt)
+		res, err := s.replay(ctx, attempt)
+		return nil, res, err
 	case ports.AcquireAcquired:
 	default:
-		return nil, fmt.Errorf("tickets: unknown acquire outcome %q", outcome)
+		return nil, nil, fmt.Errorf("tickets: unknown acquire outcome %q", outcome)
 	}
 
 	if err := s.files.Add(ctx, attempt.ID, cmd.ConversationID, newFiles); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := s.auditSubmitted(ctx, cmd, t, attempt, chars, newFiles); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	return &followupCall{target: t, noter: noter, uploader: uploader, content: content, files: newFiles, attempt: attempt}, nil, nil
+}
+
+// AddExternalTicketFollowup sends a follow-up (text) to the conversation's CRM ticket and, when files were selected, attaches them to THAT follow-up. It
+// is the note's door and the note's rules (one attempt row before anything leaves, the follow-up created ONCE, never repeated by the application, an
+// uncertain answer is for a person to check), plus the file rules:
+//   - a file is read from the media store by the same reader that serves it to the agent, only when clean, and streamed;
+//   - the follow-up id is kept the moment the CRM answers, and the files use THAT id: a retry never creates another follow-up;
+//   - what the CRM did with each file is recorded per file; a confirmed file is never sent again; refused files are sent again only by RetryFollowupFiles;
+//   - 200 or ok:true is not proof: the connector confirms a file only when the CRM lists it with eventId equal to the follow-up.
+func (s *AddExternalTicketFollowupService) AddExternalTicketFollowup(ctx context.Context, cmd AddFollowupCommand) (*FollowupResult, error) {
+	fc, early, err := s.beginFollowup(ctx, cmd)
+	if err != nil || early != nil {
+		return early, err
+	}
+	noter, uploader, newFiles, attempt, content := fc.noter, fc.uploader, fc.files, fc.attempt, fc.content
 
 	// the follow-up: created ONCE
 	res, sendErr := noter.AddTicketNote(ctx, attempt.ExternalTicketID, content, cmd.Private)
@@ -495,29 +518,43 @@ func (s *AddExternalTicketFollowupService) sendFiles(ctx context.Context, upload
 		}}
 	}
 	res, err := uploader.AddTicketAttachments(ctx, attempt.ExternalTicketID, *attempt.FollowupID, tf)
+	for _, st := range fileSettlements(files, res, err) {
+		if err := s.files.Settle(ctx, st.id, st.to, st.code, st.ext); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fileSettlement is what to record for one file after its upload request.
+type fileSettlement struct {
+	id        uuid.UUID
+	to        ticketsdomain.FileState
+	code, ext string
+}
+
+// fileSettlements turns the connector's answer into one settlement per file (the connector's own failures are results, never errors). A refusal before
+// anything left (bad input) is safe to send again (rejected); an answer that does not line up with what was sent is not known (uncertain).
+func fileSettlements(files []ticketsdomain.FollowupFile, res *connectors.TicketAttachmentsResult, err error) []fileSettlement {
+	out := make([]fileSettlement, 0, len(files))
 	if err != nil || res == nil || len(res.Files) != len(files) {
-		// refused before anything left (bad input), or an answer that does not line up: the first is safe to send again, the second is not known
 		to, code := ticketsdomain.FileRejected, "NOT_SENT"
 		if err == nil {
 			to, code = ticketsdomain.FileUncertain, "UNEXPECTED_RESULT"
 		}
 		for _, f := range files {
-			if serr := s.files.Settle(ctx, f.ID, to, code, ""); serr != nil {
-				return serr
-			}
+			out = append(out, fileSettlement{id: f.ID, to: to, code: code})
 		}
-		return nil
+		return out
 	}
 	for i, f := range files {
 		r := res.Files[i]
 		if r.Name != f.Name {
 			r = connectors.TicketFileResult{Name: f.Name, Outcome: connectors.TicketFileUncertain, FailureCode: "UNEXPECTED_RESULT"}
 		}
-		if err := s.files.Settle(ctx, f.ID, fileStateOf(r.Outcome), r.FailureCode, r.ExternalAttachmentID); err != nil {
-			return err
-		}
+		out = append(out, fileSettlement{id: f.ID, to: fileStateOf(r.Outcome), code: r.FailureCode, ext: r.ExternalAttachmentID})
 	}
-	return nil
+	return out
 }
 
 func fileStateOf(o connectors.TicketFileOutcome) ticketsdomain.FileState {
@@ -539,6 +576,40 @@ func (s *AddExternalTicketFollowupService) RetryFollowupFiles(ctx context.Contex
 	if cmd.TenantID == uuid.Nil || cmd.ConversationID == uuid.Nil || cmd.ActorUserID == uuid.Nil || cmd.AttemptID == uuid.Nil || len(cmd.FileIDs) == 0 || !uniqueIDs(cmd.FileIDs) {
 		return nil, ErrInvalidFollowupCommand
 	}
+	rc, err := s.prepareRetry(ctx, cmd)
+	if err != nil {
+		return nil, err
+	}
+	attempt, uploader := rc.attempt, rc.uploader
+	moved, err := s.files.BeginSend(ctx, attempt.ID, cmd.FileIDs, []ticketsdomain.FileState{ticketsdomain.FileRejected, ticketsdomain.FileNotAssociated})
+	if err != nil {
+		return nil, err
+	}
+	if len(moved) != len(cmd.FileIDs) {
+		// a race changed some file between the check and the move: what moved is already pending and must be settled, never left hanging
+		for _, f := range moved {
+			if serr := s.files.Settle(ctx, f.ID, ticketsdomain.FileRejected, "NOT_SENT", ""); serr != nil {
+				return nil, serr
+			}
+		}
+		return nil, ErrFileNotRetryable
+	}
+	if err := s.sendFiles(ctx, uploader, cmd.ConversationID, attempt, moved); err != nil {
+		return nil, err
+	}
+	return s.view(ctx, NoteReplaySent, attempt)
+}
+
+// retryCall is what the preparation of a retry leaves for the sends: the proven target, the confirmed attempt and the files that may be sent again.
+type retryCall struct {
+	target   *followupTarget
+	uploader connectors.TicketAttachmentUploader
+	attempt  *ticketsdomain.ExternalNoteAttempt
+}
+
+// prepareRetry is everything a retry asks before a file is marked or sent: the door, the target, the attempt (locked), the files' states, the media re-check
+// and the audit. It is phase A of the short variant.
+func (s *AddExternalTicketFollowupService) prepareRetry(ctx context.Context, cmd RetryFollowupFilesCommand) (*retryCall, error) {
 	if err := s.authorizeActor(ctx, cmd.TenantID, cmd.ConversationID, cmd.ActorUserID); err != nil {
 		return nil, err
 	}
@@ -601,23 +672,7 @@ func (s *AddExternalTicketFollowupService) RetryFollowupFiles(ctx context.Contex
 	if err := s.auditRetried(ctx, cmd, t, attempt, len(cmd.FileIDs)); err != nil {
 		return nil, err
 	}
-	moved, err := s.files.BeginSend(ctx, attempt.ID, cmd.FileIDs, []ticketsdomain.FileState{ticketsdomain.FileRejected, ticketsdomain.FileNotAssociated})
-	if err != nil {
-		return nil, err
-	}
-	if len(moved) != len(cmd.FileIDs) {
-		// a race changed some file between the check and the move: what moved is already pending and must be settled, never left hanging
-		for _, f := range moved {
-			if serr := s.files.Settle(ctx, f.ID, ticketsdomain.FileRejected, "NOT_SENT", ""); serr != nil {
-				return nil, serr
-			}
-		}
-		return nil, ErrFileNotRetryable
-	}
-	if err := s.sendFiles(ctx, uploader, cmd.ConversationID, attempt, moved); err != nil {
-		return nil, err
-	}
-	return s.view(ctx, NoteReplaySent, attempt)
+	return &retryCall{target: t, uploader: uploader, attempt: attempt}, nil
 }
 
 // ReconcileFollowup records what a PERSON found in the CRM about something uncertain: the explicit, audited way out when reading the timeline
