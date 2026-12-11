@@ -556,7 +556,7 @@ tickAll('G18', 'trocar de atendimento durante uma consulta: a resposta tardia n�
     },
   });
   void t;
-  const probe = lateText.replace(/[*_`#>]/g, '').split('\n').find((l) => l.trim())?.trim().slice(0, 30) ?? 'G18: RESPOSTA';
+  const probe = lateText.replace(/[*_`#>]/g, '').split('\n').map((l) => l.replace(/^\s*(?:[-•]|\d+[.)])\s+/, '').trim()).find((l) => l)?.slice(0, 30) ?? 'G18: RESPOSTA'; // markdown list markers are not on screen
   check(o, 'the late answer does not show up in the other attendance', (await x.page.getByText(probe, { exact: false }).count()) === 0, probe);
   check(o, 'the "Consultando" state did not carry over to the other attendance', (await x.page.getByText('Consultando fontes autorizadas…').count()) === 0);
   const other = JSON.stringify((await x.api.get(`${A}/conversations/${S.conv2}/copilot/session`)).body);
