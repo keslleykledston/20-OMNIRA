@@ -36,14 +36,15 @@ func TestStripCitationMarkersCleansAReplyDraft(t *testing.T) {
 
 func TestFixOpticalPowerComparisonsCorrectsOnlyAWrongDirection(t *testing.T) {
 	for in, want := range map[string]string{
-		"O técnico encontrou potência de sinal de -31 dBm (acima do limite de -27 dBm) na OS.": "O técnico encontrou potência de sinal de -31 dBm (abaixo do limite de -27 dBm) na OS.",
-		"Rx -31,2 dBm, abaixo do limite de alarme de -27 dBm":                                  "Rx -31,2 dBm, abaixo do limite de alarme de -27 dBm", // already right
-		"Rx -24,8 dBm, abaixo do limite de -27 dBm":                                            "Rx -24,8 dBm, acima do limite de -27 dBm",            // -24.8 is above -27
-		"Potência de -27 dBm acima do limite de -27 dBm":                                       "Potência de -27 dBm acima do limite de -27 dBm",      // equal: untouched
-		"sem números: acima do limite":                                                         "sem números: acima do limite",
-		"Antes -31 dBm e agora -25 dBm, acima do limite de -27 dBm":                            "Antes -31 dBm e agora -25 dBm, acima do limite de -27 dBm",                   // another measurement in between: untouched (Codex)
-		"Antes -31 dBm e agora -25 dBm, a primeira ficou abaixo do limite de -27 dBm":          "Antes -31 dBm e agora -25 dBm, a primeira ficou abaixo do limite de -27 dBm", // ambiguous: untouched (Codex r2)
-		"Rx −31,2 dBm, acima do limite de −27 dBm":                                             "Rx −31,2 dBm, abaixo do limite de −27 dBm",                                   // Unicode minus, as the PDF writes it
+		"O técnico encontrou potência de sinal de -31 dBm (acima do limite de -27 dBm) na OS.":     "O técnico encontrou potência de sinal de -31 dBm (abaixo do limite de -27 dBm) na OS.",
+		"Rx -31,2 dBm, abaixo do limite de alarme de -27 dBm":                                      "Rx -31,2 dBm, abaixo do limite de alarme de -27 dBm", // already right
+		"Rx -24,8 dBm, abaixo do limite de -27 dBm":                                                "Rx -24,8 dBm, acima do limite de -27 dBm",            // -24.8 is above -27
+		"Potência de -27 dBm acima do limite de -27 dBm":                                           "Potência de -27 dBm acima do limite de -27 dBm",      // equal: untouched
+		"sem números: acima do limite":                                                             "sem números: acima do limite",
+		"Antes -31 dBm e agora -25 dBm, acima do limite de -27 dBm":                                "Antes -31 dBm e agora -25 dBm, acima do limite de -27 dBm",                                // another measurement in between: untouched (Codex)
+		"Antes -31 dBm e agora -25 dBm, a primeira ficou abaixo do limite de -27 dBm":              "Antes -31 dBm e agora -25 dBm, a primeira ficou abaixo do limite de -27 dBm",              // ambiguous: untouched (Codex r2)
+		"Antes -31 dBm na porta 1.2 e agora -25 dBm, a primeira ficou abaixo do limite de -27 dBm": "Antes -31 dBm na porta 1.2 e agora -25 dBm, a primeira ficou abaixo do limite de -27 dBm", // a decimal point is not a sentence end (Codex r3)
+		"Rx −31,2 dBm, acima do limite de −27 dBm":                                                 "Rx −31,2 dBm, abaixo do limite de −27 dBm",                                                // Unicode minus, as the PDF writes it
 	} {
 		if got := FixOpticalPowerComparisons(in); got != want {
 			t.Fatalf("%q\n got  %q\n want %q", in, got, want)
@@ -55,11 +56,18 @@ func TestMalformedCitationMarkersNeverSurvive(t *testing.T) {
 	long := strings.Repeat("a", 900)
 	in := "Um [[ref:message:abc/def]] dois [[ref:ticket:]] três [[ref:message:" + long + "]] quatro [[ref:ticket:1]] cinco [[ref:message:com\nquebra]] seis [[ref:ticket:x]y]] sete [[ref:aberto sem fim."
 	out, cited, invalid := ResolveCitations(in, map[string]Source{"ticket:1": {Kind: SourceTicket, Ref: "1", Label: "Chamado #1", Trust: TrustProven}})
-	if strings.Contains(out, "[[") || len(cited) != 1 || invalid != 5 {
+	if strings.Contains(out, "[[") || len(cited) != 1 || invalid != 6 {
 		t.Fatalf("out=%q cited=%d invalid=%d", out, len(cited), invalid)
 	}
 	if got := StripCitationMarkers(in); strings.Contains(got, "[[") {
 		t.Fatalf("StripCitationMarkers left a marker: %q", got)
+	}
+}
+
+func TestOpenMarkersAreCountedAndKeepTheTextBetween(t *testing.T) {
+	out, cited, invalid := ResolveCitations("A [[ref:ticket:999 segue o texto B [[ref:ticket:1]] fim.", map[string]Source{"ticket:1": {Kind: SourceTicket, Ref: "1", Label: "Chamado #1", Trust: TrustProven}})
+	if strings.Contains(out, "[[") || invalid != 1 || len(cited) != 1 || !strings.Contains(out, "segue o texto B") {
+		t.Fatalf("out=%q invalid=%d cited=%d", out, invalid, len(cited))
 	}
 }
 

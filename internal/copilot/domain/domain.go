@@ -90,20 +90,53 @@ type Session struct {
 // model writes with a TOOL name as the kind (real Gemini wrote [[ref:get_recent_messages:12]]) is still recognised, counted as invalid and stripped, never left raw in the text.
 var citation = regexp.MustCompile(`\[\[ref:([A-Za-z_]+):([A-Za-z0-9._\-]{1,64})\]\]`)
 
-// anyMarker is every candidate marker, well formed or not ([[ref:message:abc/def]], [[ref:ticket:]], an id of 200 characters): the strict pattern above VALIDATES a reference,
-// this one makes sure no marker, whatever its shape, is left in a text a person (or the customer) reads (Codex review).
-var anyMarker = regexp.MustCompile(`\[\[ref:[\s\S]*?\]\]`)
+// markerOpen starts every candidate marker. scanMarkers walks a text ONCE (linear) and calls fn for each candidate: a CLOSED one ("[[ref:" ... "]]" with no other "[[ref:" in between,
+// any content, any length) or an OPEN one (a "[[ref:" that never closes before the next "[[ref:" or the end: only the token and the run of id characters after it, never the text that
+// follows). The strict `citation` pattern VALIDATES a closed one; whatever is not valid is counted and removed, so no marker of any shape is left in a text a person (or the customer) reads.
+const markerOpen = "[[ref:"
 
-// openMarker: a "[[ref:" that never closes. Only the token goes (the rest of the sentence is the model's text, kept).
-var openMarker = regexp.MustCompile(`\[\[ref:`)
+func scanMarkers(s string, fn func(marker string, closed bool) string) string {
+	var out strings.Builder
+	pos := 0
+	for {
+		a := strings.Index(s[pos:], markerOpen)
+		if a < 0 {
+			break
+		}
+		a += pos
+		out.WriteString(s[pos:a])
+		rest := s[a+len(markerOpen):]
+		next := strings.Index(rest, markerOpen)
+		closeAt := strings.Index(rest, "]]")
+		if closeAt >= 0 && (next < 0 || closeAt < next) {
+			end := a + len(markerOpen) + closeAt + 2
+			out.WriteString(fn(s[a:end], true))
+			pos = end
+			continue
+		}
+		// open marker: the token plus the identifier characters glued to it
+		end := a + len(markerOpen)
+		for end < len(s) && (s[end] == ':' || s[end] == '.' || s[end] == '_' || s[end] == '-' || s[end] == '/' || s[end] >= '0' && s[end] <= '9' || s[end] >= 'a' && s[end] <= 'z' || s[end] >= 'A' && s[end] <= 'Z') {
+			end++
+		}
+		out.WriteString(fn(s[a:end], false))
+		pos = end
+	}
+	out.WriteString(s[pos:])
+	return out.String()
+}
 
 // ResolveCitations keeps only the citations the answer's tools really returned: it strips every [[ref:...]] marker from the text, and returns the text, the
-// sources cited (in order of first citation, de-duplicated) and the count of markers that pointed at nothing consulted (a hallucinated reference is dropped,
+// sources cited (in order of first citation, de-duplicated) and the count of markers that pointed at nothing consulted or were malformed (a hallucinated reference is dropped,
 // never shown). Consulted is keyed by Source.Key().
 func ResolveCitations(text string, consulted map[string]Source) (clean string, cited []Source, invalid int) {
 	seen := map[string]bool{}
-	clean = citation.ReplaceAllStringFunc(text, func(m string) string {
+	clean = scanMarkers(text, func(m string, closed bool) string {
 		sub := citation.FindStringSubmatch(m)
+		if !closed || sub == nil {
+			invalid++
+			return ""
+		}
 		key := sub[1] + ":" + sub[2]
 		src, ok := consulted[key]
 		if !ok {
@@ -116,10 +149,7 @@ func ResolveCitations(text string, consulted map[string]Source) (clean string, c
 		}
 		return ""
 	})
-	clean = anyMarker.ReplaceAllStringFunc(clean, func(string) string { invalid++; return "" }) // malformed markers: never shown, counted as invalid
-	clean = openMarker.ReplaceAllString(clean, "")
-	clean = tidyAfterCitations(clean)
-	return clean, cited, invalid
+	return tidyAfterCitations(clean), cited, invalid
 }
 
 // dbmClaim matches a stated comparison of two optical powers in the same sentence: "<x> dBm ... (acima|abaixo) do limite de <y> dBm". Both numbers are structured in the
@@ -131,6 +161,22 @@ var dbmClaim = regexp.MustCompile(`(?i)([-−–]?\d+(?:[.,]\d+)?)(\s*dBm[^.\n;\
 
 // FixOpticalPowerComparisons corrects a wrong "acima/abaixo" between two dBm values written in the same clause (real Gemini wrote "-31 dBm, acima do limite de -27 dBm"). It only
 // touches a clause where both numbers parse, NO other number sits between the first value and the comparison (so "antes -31 dBm e agora -25 dBm, acima do limite" is left alone), and the stated direction contradicts them; everything else is left exactly as written. No diagnosis is made here.
+// clauseStart is the index where the clause that holds s[at] begins: after the previous sentence end. A "." is a sentence end only when a space or the end of text follows it (so
+// the decimal point of "1.2" or "-31.2" is not one); ";", "!", "?" and a line break always are.
+func clauseStart(s string, at int) int {
+	for i := at - 1; i >= 0; i-- {
+		switch s[i] {
+		case ';', '!', '?', '\n':
+			return i + 1
+		case '.':
+			if i+1 >= len(s) || s[i+1] == ' ' || s[i+1] == '\t' {
+				return i + 1
+			}
+		}
+	}
+	return 0
+}
+
 func FixOpticalPowerComparisons(s string) string {
 	if !strings.Contains(strings.ToLower(s), "dbm") {
 		return s
@@ -144,7 +190,7 @@ func FixOpticalPowerComparisons(s string) string {
 	for _, loc := range dbmClaim.FindAllStringSubmatchIndex(s, -1) {
 		start, end := loc[0], loc[1]
 		// the clause before the first value (back to the previous . ; or line break) must hold no other measurement: "antes -31 dBm e agora -25 dBm, a primeira ficou abaixo..." is ambiguous, left alone
-		cs := strings.LastIndexAny(s[:start], ".;\n") + 1
+		cs := clauseStart(s, start)
 		if dbmValue.MatchString(s[cs:start]) {
 			continue
 		}
@@ -180,7 +226,7 @@ func StripCitationMarkers(s string) string {
 	if !strings.Contains(s, "[[ref:") {
 		return s
 	}
-	return tidyAfterCitations(openMarker.ReplaceAllString(anyMarker.ReplaceAllString(s, ""), ""))
+	return tidyAfterCitations(scanMarkers(s, func(string, bool) string { return "" }))
 }
 
 var (
