@@ -69,3 +69,56 @@ Método: `docker exec` de leitura nos containers dev, consultas SELECT no banco 
 
 ### Ambientes alternativos exclusivos
 Para o H5 (retentativa, SIGTERM, 2 réplicas do worker) **não** é preciso tocar o WAHA do dev: o stack `omnira-hml` (parado, WAHA próprio na 19300, banco próprio) e o lab-sim com simulador de WAHA/CRM permitem falhas controladas sem ligação com operação real. O dev só entra nos passos que exigem a linha real/contato de teste.
+
+## 7. Execução (2026-12-11, após autorização do dono) — resultados
+Evidência: `/data/cafegpt/tmp/omnira-evidence/hom01/` (`IDENTITY.txt`, `h1-*.json`, `h5/results*.jsonl`, `h5/go-delivery.log`, `hml-*.log`). Segredos nunca impressos; CNPJ omitido.
+
+### 7.1 IA desligada no dev (feito)
+Overlay `/data/cafegpt/tmp/omnira-dev-config/dev-overrides.env` (cópia de rollback em `rollback/dev-overrides.env.before-ai-off-20261211`; `.env` real intocado): `OMNIRA_AI_ENABLED=false`, `OMNIRA_COPILOT_ENABLED=false`, `OMNIRA_COPILOT_CONTACT_MEMORY_ENABLED=false`, `OMNIRA_GEMINI_API_KEY=` e, explícitos, multimodal, mídia de grupo, observador de grupo, roteamento/resumo por tópico, tool gateway, política automática de chamado e Context Intelligence v2 = false. Antes: outbox 0, NATS 0 em voo, nenhuma query ativa; recriados só `api` e `worker` (WAHA e sessões inalterados: 475fe23c WORKING, 85af82d7 STOPPED). Depois: flags efetivas conferidas nos dois containers; boot do worker registra "Image/PDF analysis disabled", "Group image/PDF analysis disabled", "Group AI observer disabled"; `ai_usage` segue 1 linha (2026-10-07), `ai_tool_calls`/`ai_budget_calls` = 0; conexões TCP de api/worker só para NATS/Postgres/Valkey e o host (172.17.0.1:443, Keycloak); nenhuma menção a gemini nos logs; testes unitários do gate (`AIReady`, resumo 503, copiloto) verdes. Atendimento convencional: api healthy, web 200, consumidor de saída ativo (`waha=true meta=false`), distribuidor/projetor do Hub e mídia de entrada ativos.
+**Credencial própria do tenant K3G (tenant_ai_integrations):** usada só (a) pela visão de imagem/PDF do worker (privado e grupo), que nem é criada com as flags `OMNIRA_MULTIMODAL_ANALYSIS_ENABLED`/`OMNIRA_GROUP_MEDIA_ANALYSIS_ENABLED` desligadas, e (b) por `POST …/integrations/ai/test`, que **ignora as flags globais**: faz só um `GET /v1beta/models` com a chave no cabeçalho (nenhum conteúdo de tenant), exige `tenant.manage` e clique humano. Não é bloqueável por configuração existente (nginx do host é de root). Credencial e histórico mantidos (nada apagado). Residual aceito para decisão do dono (§8).
+
+### 7.2 Ambiente HML (omnira-hml) — DISPONÍVEL
+Árvore `/data/cafegpt/tmp/wt-hml-0b9f8dc3` (detached) no commit **`0b9f8dc3`** = `integ/omnira-copilot-ops-readiness`; imagens `omnira-hml-{api,worker,web}:latest` ids `cdcef8c2…`, `581166df…`, `9ea82c9f…` (build 2026-12-11 18:31); 231 migrations do tree aplicadas pelo migrador de produção; `OMNIRA_ENV=staging`, OIDC + MFA admin enforce, IA/Meta/poller/fluxos/Copiloto OFF, allowlist = valor fechado (`+99999999999`), WAHA real **sem sessão e sem número**, 0 conexões de canal, portas só em 127.0.0.1 (app.omnira-hml.test:19443, hosts locais), `scripts/homologation/status.sh` = **PASS**. Intercorrências resolvidas: (1) o pool de endereços do Docker esgotado (44 redes; `all predefined address pools have been fully subnetted`) — rede `omnira-hml_omnira-network` criada com sub-rede explícita 10.250.77.0/24 e rótulos do compose; **qualquer novo stack compose neste host vai falhar do mesmo modo** até liberar redes; (2) segredo do provisioner obsoleto no `stack.env` (de 2026-12-09; Keycloak novo) — removido com backup `stack.env.before-hom01-20261211` e recriado pelo up.sh. O lab-sim `jrn-4052942` segue no ar (4 containers).
+
+### 7.3 H1 — CRM (leitura, só GET)
+Host `api.k3gsolutions.com.br` (**produção**); credencial JSON `{base_url, token}` lida da conexão `ad4cdcfa` só em memória; superfície permitida pelo script = `GET /api/support/tickets/{28677|28647}[/timeline]`. HTTP 200 nas quatro leituras; latência 400–424 ms; limite do CRM `600 req/60 s` (cabeçalho `RateLimit`). **28677:** status 1 "Novo", `acceptanceState=in_attendance`, com técnico, sem solicitante, empresa associada = K3G Solutions (id registrado, CNPJ omitido), `date_mod` = criação (as notas privadas não alteram o chamado); timeline com 6 entradas (5 privadas, 2 anexos). **28647:** status 5 "Resolvido", 8 entradas (2 privadas), 0 anexos, só leitura. Permissões: a chave lê chamados e timelines; escrita não exercitada nesta etapa. Nada exportado além de contagens/campos.
+
+### 7.4 H2 — escrita privada no 28677: NÃO EXECUTADA (decisão específica faltante)
+Autorização de 2026-12-09 (memória): escrita **privada** (`isPrivate=true`) só no 28677. O que **não** está confirmado: (a) `isPrivate=true` não notifica o solicitante/e-mail/WhatsApp nem dispara automação do CRM — a pergunta P4 do `PEDIDO-CRM-TIMELINE-ANEXOS-TOKEN.md` segue sem resposta do time do CRM; o chamado está `in_attendance` com técnico, e o histórico mostra 5 notas privadas já gravadas em 2026-12-09 sem efeito observado no chamado (mas efeitos externos não são observáveis daqui); (b) se **anexo** está dentro do escopo (a nota diz "só privadas" e "GET/POST timeline e POST attachments provados no conector"). O CRM ignora `Idempotency-Key`: sem retentativa automática.
+
+### 7.5 H5 — resiliência do worker (SIMULADO; não é canal real)
+Harness: `scripts/waha-homologation/sim/stack.sh` (api+worker **binários da árvore 0b9f8dc3**, Postgres/NATS descartáveis, WAHA falso, clamd falso) + um shim TCP (atraso na resposta / recusa de conexão) + driver `h5/h5_driver_v3.py`. WAHA do dev e WAHA compartilhado **não** tocados. Resultados:
+| Cenário | Resultado |
+|---|---|
+| Latência de base (30 envios, simulada) | p50 912 ms, p95 1175 ms, máx 1191 ms (piso ≈ intervalo de 1 s do publicador da outbox) |
+| `Idempotency-Key` repetida | mesma mensagem (202→200), 1 chamada ao WAHA |
+| WAHA 500 transitório | 2×500 → retentativa → 201; estado final `sent`; 0 duplicados |
+| WAHA indisponível (conexão recusada) 20 s | 5 mensagens ficam `queued`; recuperação: 5 entregues, 0 duplicados |
+| Destinatário fora da allowlist | `failed|recipient_not_allowlisted`, 0 chamadas ao WAHA |
+| 2 réplicas, rajada de 40 | 40 entregues, 40×201, 0 ids repetidos |
+| SIGTERM durante entrega (réplica A; envios lentos 3 s) | A encerra de imediato ("graceful shutdown" → "shutdown complete" no mesmo segundo: o worker **não espera** o envio em voo, que é cancelado e registrado como `retry`/`provider_unavailable`); a mensagem é reentregue ≈1 min depois (AckWait 60 s) pela réplica B (attempt=2); 12/12 entregues, 0 duplicados |
+| SIGKILL durante entrega | 8/8 entregues, 0 ids repetidos (id reservado reaproveitado) |
+| SIGTERM com a resposta do WAHA em trânsito (WAHA já aceitou) | 1 envio, estado final `delivered` (confirmação do WAHA), **nenhum reenvio** após a janela de redelivery |
+| Webhooks duplicados (3 entregas + redelivery) | 1 mensagem recebida, 0 novas |
+| Mídia, 2 réplicas, 8 imagens | 8×201 (contagem; ids de mídia não são enviados ao WAHA falso), 0 excesso |
+| Testes de integração Postgres/NATS do pacote `internal/worker/delivery` | 59 PASS, 0 FAIL (máquina de estados, reserva de id, reconciliação incl. reconciliadores concorrentes, guarda de destinatário, mídia, incerto/fim de retentativas) |
+**Achado (observação, não defeito de correção):** durante a chamada ao provedor o worker mantém uma sessão de tenant aberta: conexões `idle in transaction` por toda a latência do WAHA (3,9 s com 4 s de atraso) segurando `tenants … FOR SHARE`; limitado por `MaxInFlight=8` entregas por réplica e pool ≥ 24; pico medido 18 conexões `omnira_app` (api + 2 réplicas) na rajada lenta. Com WAHA real lento ou em timeout, até 8 conexões por réplica ficam presas pelo tempo do timeout e uma suspensão de tenant (`FOR UPDATE`) espera. É desenho documentado (`TestASuspensionInFlightIsNotRaced`); precisa ser medido com o canal real. Outro: a porta de métricas do worker (9090) é fixa — duas réplicas no mesmo host sem namespace de rede conflitam (não fatal; em containers separados não há conflito).
+**Não provado (exige canal real):** latência real do WAHA/WhatsApp, timeout real, comportamento com a sessão real caindo, mídia real, duplicidade com WhatsApp real. **O worker NÃO está integralmente homologado.**
+
+### 7.6 GO / NO-GO por integração
+| Integração | Decisão |
+|---|---|
+| Dev local sem IA | GO (IA efetivamente desligada; atendimento convencional íntegro) |
+| Ambiente HML 0b9f8dc3 | GO como ambiente interno isolado (status PASS; sem canal, sem CRM, sem IA) |
+| Worker de saída — simulado | GO (sem perda/duplicidade nos cenários acima; 59 testes) |
+| Worker de saída — canal real | NO-GO até medição com a linha/destino autorizados |
+| CRM K3G — leitura | GO (verificado ao vivo, 4×200, 400–424 ms, 600/min) |
+| CRM K3G — escrita privada no 28677 | NO-GO até decisão do dono (§8) |
+| WhatsApp real (H3/H4/H6) | NO-GO até identificar a linha 475fe23c e os destinos |
+| Copiloto/Gemini com dados reais | NO-GO (HIGH de revogação; Free Tier; inalterado) |
+
+## 8. Dependem do dono (lista mínima)
+1. **H2:** aceitar o risco de P4 (não confirmado que `isPrivate=true` é invisível ao cliente/sem notificação) para gravar UMA nota privada de teste no 28677, e dizer se **anexo** entra no escopo — ou pedir ao time do CRM a resposta de P4 antes.
+2. **Linha `475fe23c`** (…8736, "K3G Solutions", WORKING, 0 mensagens): real ou de teste? + destino(s) autorizado(s) além do contato da allowlist do dev.
+3. **Chave do tenant K3G:** manter (rota de teste da chave ainda chama o Google quando um admin clica) ou decidir bloquear com mudança de nginx (root) / código.
+4. Janela com o contato de teste (H3/H4/H6) e avaliador do Workspace (H7).
