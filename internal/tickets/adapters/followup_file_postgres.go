@@ -83,6 +83,8 @@ func stateStrings(in []domain.FileState) []string {
 	return out
 }
 
+// BeginSend marks files as being sent (send_count + 1) and is atomic on the state AND the count: a file that is already pending with send_count > 0 was marked by
+// another request (or by a dead one) and belongs to the reconciliation; it is never begun again, so two concurrent begins never both get the same file.
 func (s *FollowupFileStore) BeginSend(ctx context.Context, attemptID uuid.UUID, fileIDs []uuid.UUID, from []domain.FileState) ([]domain.FollowupFile, error) {
 	tenantID, err := attemptTenantOf(ctx)
 	if err != nil {
@@ -91,7 +93,7 @@ func (s *FollowupFileStore) BeginSend(ctx context.Context, attemptID uuid.UUID, 
 	rows, err := platformdb.QuerierFromContext(ctx, s.pool).Query(ctx, `
 		UPDATE ticket_external_followup_files
 		SET state = 'pending', failure_code = NULL, send_count = send_count + 1, updated_at = now()
-		WHERE tenant_id = $1 AND attempt_id = $2 AND id = ANY($3) AND state = ANY($4)
+		WHERE tenant_id = $1 AND attempt_id = $2 AND id = ANY($3) AND state = ANY($4) AND (state <> 'pending' OR send_count = 0)
 		RETURNING `+followupFileColumns, tenantID, attemptID, fileIDs, stateStrings(from))
 	if err != nil {
 		return nil, fmt.Errorf("tickets: begin follow-up file send: %w", err)
