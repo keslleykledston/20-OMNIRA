@@ -375,3 +375,27 @@ func (s *AddExternalTicketFollowupService) healInterruptedFiles(ctx context.Cont
 	}
 	return nil
 }
+
+// releaseNeverBegunFiles recovers the files of a follow-up whose process died AFTER the text was confirmed (committed) and BEFORE BeginSend: they are "pending" with
+// send_count 0 on a confirmed_success attempt, nothing of them ever left, and no step of the flow would move them. Once the attempt is older than InFlightFreshFor
+// (a legitimate send is only ever between those two commits for an instant) they are settled as "rejected" NOT_SENT: exactly what a first send that could not begin
+// does, and what the retry already accepts. The caller holds the attempt's lock, is authorized, and BeginSend (atomic on state and send_count) is still the one
+// that lets a single request send. A file with send_count > 0 is never touched here: that one may have reached the CRM and belongs to the reconciliation.
+// Returns the files as they are after.
+func (s *AddExternalTicketFollowupService) releaseNeverBegunFiles(ctx context.Context, attempt *ticketsdomain.ExternalNoteAttempt, files []ticketsdomain.FollowupFile) ([]ticketsdomain.FollowupFile, error) {
+	if attempt.State != ticketsdomain.AttemptConfirmedSuccess || attempt.UpdatedAt.IsZero() || time.Since(attempt.UpdatedAt) < InFlightFreshFor {
+		return files, nil
+	}
+	out := make([]ticketsdomain.FollowupFile, len(files))
+	copy(out, files)
+	for i, f := range out {
+		if f.State == ticketsdomain.FilePending && f.SendCount == 0 {
+			if err := s.files.Settle(ctx, f.ID, ticketsdomain.FileRejected, "NOT_SENT", ""); err != nil {
+				return nil, err
+			}
+			code := "NOT_SENT"
+			out[i].State, out[i].FailureCode = ticketsdomain.FileRejected, &code
+		}
+	}
+	return out, nil
+}

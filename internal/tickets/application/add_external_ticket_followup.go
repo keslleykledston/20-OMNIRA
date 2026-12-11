@@ -639,6 +639,9 @@ func (s *AddExternalTicketFollowupService) prepareRetry(ctx context.Context, cmd
 	if err != nil {
 		return nil, err
 	}
+	if current, err = s.releaseNeverBegunFiles(ctx, attempt, current); err != nil {
+		return nil, err
+	}
 	byID := map[uuid.UUID]ticketsdomain.FollowupFile{}
 	for _, f := range current {
 		byID[f.ID] = f
