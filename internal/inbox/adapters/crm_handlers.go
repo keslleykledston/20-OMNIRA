@@ -17,6 +17,7 @@ import (
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
+	ticketsadapters "github.com/omnira/omnira/internal/tickets/adapters"
 	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
 	ticketsports "github.com/omnira/omnira/internal/tickets/ports"
 	"github.com/omnira/omnira/internal/tool/connectors"
@@ -459,6 +460,17 @@ func failRefreshTicketProjection(w http.ResponseWriter, err error) {
 	}
 }
 
+// externalTicketStatusShort is the optional second door of the status service (CP.09 R9): the same change with no transaction held while the CRM answers.
+// *ticketsapplication.UpdateExternalTicketStatusService satisfies it; a fake that does not keeps the old, in-transaction call.
+type externalTicketStatusShort interface {
+	UpdateExternalTicketStatusShort(ctx context.Context, act ticketsapplication.SessionRunner, settle ticketsapplication.SettleRunner, cmd ticketsapplication.UpdateExternalTicketStatusCommand) (*ticketsapplication.StatusResult, error)
+}
+
+// externalTicketCreatorShort is the same for the create service (two external calls: the company list and CreateTicket).
+type externalTicketCreatorShort interface {
+	CreateExternalTicketShort(ctx context.Context, act ticketsapplication.SessionRunner, settle ticketsapplication.SettleRunner, cmd ticketsapplication.CreateExternalTicketCommand, after func(ctx context.Context, res *ticketsapplication.Result)) (*ticketsapplication.Result, error)
+}
+
 // updateTicketStatusRequest — PRODUCT.6-O2B3 external status mutation body
 type updateTicketStatusRequest struct {
 	TargetStatus string `json:"target_status"`
@@ -533,13 +545,27 @@ func (h *CRMHandlers) UpdateTicketStatus(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Call application service
-	result, err := h.updateExternalTicketStatusService.UpdateExternalTicketStatus(ctx, ticketsapplication.UpdateExternalTicketStatusCommand{
+	statusCmd := ticketsapplication.UpdateExternalTicketStatusCommand{
 		TenantID:       tid,
 		ConversationID: cid,
 		ActorUserID:    tc.ActorID,
 		TargetStatus:   req.TargetStatus,
 		IdempotencyKey: idempotencyKey,
-	})
+	}
+	var result *ticketsapplication.StatusResult
+	if short, ok := h.updateExternalTicketStatusService.(externalTicketStatusShort); ok && h.dbPool != nil {
+		// CP.09 R9: the CRM is written with no transaction held (see ticketsapplication/settle.go). The request's own transaction ends here: the authorization the
+		// middleware recorded is committed, and the service opens its own short sessions (as the agent to authorize and record the intent, as the system to
+		// record the result).
+		if rerr := platformdb.ReleaseSession(ctx, w); rerr != nil {
+			log.Printf("update ticket status: release session: %v", rerr)
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+			return
+		}
+		result, err = short.UpdateExternalTicketStatusShort(ctx, ticketsadapters.NewActRunner(h.dbPool, tc.ActorID), ticketsadapters.NewSettleRunner(h.dbPool), statusCmd)
+	} else {
+		result, err = h.updateExternalTicketStatusService.UpdateExternalTicketStatus(ctx, statusCmd)
+	}
 	if err != nil {
 		failUpdateTicketStatus(w, err)
 		return
@@ -565,6 +591,11 @@ func (h *CRMHandlers) UpdateTicketStatus(w http.ResponseWriter, r *http.Request)
 			Reconciled:          result.Reconciled,
 		})
 	case ticketsapplication.OutcomeStatusReconciliationRequired:
+		if result.InProgress {
+			// the same key is still being sent (young in_flight attempt): neither a replay nor a reconciliation yet
+			http.Error(w, "ticket status update is still in progress", http.StatusConflict)
+			return
+		}
 		http.Error(w, "ticket status requires reconciliation", http.StatusConflict)
 	case ticketsapplication.OutcomeStatusDefinitiveFailure:
 		http.Error(w, "ticketing provider rejected the request", http.StatusUnprocessableEntity)
@@ -590,6 +621,11 @@ func failUpdateTicketStatus(w http.ResponseWriter, err error) {
 		http.Error(w, "active ticket is not linked to an external ticket", http.StatusConflict)
 	case errors.Is(err, ticketsapplication.ErrInconsistentExternalLink), errors.Is(err, ticketsapplication.ErrProviderMismatch):
 		http.Error(w, "ticket requires reconciliation", http.StatusConflict)
+	case errors.Is(err, ticketsapplication.ErrActiveTicketChanged):
+		http.Error(w, "the active ticket of the conversation changed", http.StatusConflict)
+	case errors.Is(err, tenancyadapters.ErrServeDenied):
+		// the Hub grant was revoked while the CRM answered (phase C re-authorizes): the refusal a stranger gets, no data
+		http.Error(w, "not found", http.StatusNotFound)
 	case errors.Is(err, ticketsapplication.ErrStatusIdempotencyMismatch):
 		http.Error(w, "idempotency key already used with different request", http.StatusUnprocessableEntity)
 	case errors.Is(err, ticketsapplication.ErrProviderUnavailable):
@@ -719,14 +755,36 @@ func (h *CRMHandlers) CreateTicket(w http.ResponseWriter, r *http.Request) {
 		}
 		caseID = &id
 	}
-	result, err := h.externalTicketService.CreateExternalTicket(ctx, ticketsapplication.CreateExternalTicketCommand{
+	createCmd := ticketsapplication.CreateExternalTicketCommand{
 		TenantID: tid, ConversationID: cid, ActorUserID: tc.ActorID,
 		SelectedCustomerExternalID: req.SelectedCustomerExternalID,
 		Subject:                    req.Subject,
 		Description:                req.Description,
 		IdempotencyKey:             r.Header.Get("Idempotency-Key"),
 		ServiceCaseID:              caseID,
-	})
+	}
+	if short, ok := h.externalTicketService.(externalTicketCreatorShort); ok && h.dbPool != nil {
+		// CP.09 R9: neither the company list nor CreateTicket waits with a transaction open. The request's transaction ends here (what the middleware recorded
+		// is committed); the service opens short sessions: as the agent to authorize and record the intent BEFORE the POST, as the system to record the
+		// result, as the agent again to revalidate and run the best-effort hooks (evidence, notice), and the answer leaves only after that last commit.
+		if rerr := platformdb.ReleaseSession(ctx, w); rerr != nil {
+			log.Printf("tickets create external: release session: %v", rerr)
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+			return
+		}
+		result, err := short.CreateExternalTicketShort(ctx, ticketsadapters.NewActRunner(h.dbPool, tc.ActorID), ticketsadapters.NewSettleRunner(h.dbPool), createCmd,
+			func(c context.Context, res *ticketsapplication.Result) {
+				h.recordTicketSelectionEvidence(c, tid, cid, tc.ActorID, req.SelectedCustomerExternalID, res)
+				h.notifyTicketOpened(c, tid, cid, res)
+			})
+		if err != nil {
+			failExternalTicketCreate(w, err)
+			return
+		}
+		writeExternalTicketResult(w, result)
+		return
+	}
+	result, err := h.externalTicketService.CreateExternalTicket(ctx, createCmd)
 	if err != nil {
 		failExternalTicketCreate(w, err)
 		return
@@ -857,6 +915,9 @@ func failExternalTicketCreate(w http.ResponseWriter, err error) {
 		writeProblem(w, http.StatusNotFound, "the demand does not belong to this conversation", "CASE_NOT_IN_CONVERSATION")
 	case errors.Is(err, ticketsapplication.ErrCaseTicketsUnsupported):
 		ticketingUnavailable(w)
+	case errors.Is(err, tenancyadapters.ErrServeDenied):
+		// the Hub grant was revoked while the CRM answered (phase C re-authorizes): the refusal a stranger gets, no data
+		http.Error(w, "not found", http.StatusNotFound)
 	default:
 		log.Printf("tickets create external: %v", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -901,6 +962,15 @@ func writeExternalTicketResult(w http.ResponseWriter, res *ticketsapplication.Re
 		// (yet) complete, and a different key blocked by another
 		// in-progress attempt on the same local ticket (PRODUCT.6-M5) —
 		// never an automatic retry.
+		if res.InProgress {
+			// the same key is still being sent (a young in_flight attempt, CP.09 R9): not a reconciliation yet, and still never a second POST
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(externalTicketProblemResponse{
+				Error: "ticket creation is still in progress", Code: "TICKET_IN_PROGRESS",
+				AttemptID: attemptIDOrEmpty(res.AttemptID), AttemptState: string(res.AttemptState),
+			})
+			return
+		}
 		w.WriteHeader(http.StatusConflict)
 		_ = json.NewEncoder(w).Encode(externalTicketProblemResponse{
 			Error: "ticket creation outcome requires reconciliation before any retry", Code: "TICKET_RECONCILIATION_REQUIRED",

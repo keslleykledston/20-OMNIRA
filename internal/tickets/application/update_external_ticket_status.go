@@ -118,6 +118,9 @@ type StatusResult struct {
 	// (success or ambiguity) could not itself be made durable — mirrors
 	// CreateExternalTicket's Result.Severe.
 	Severe bool
+	// InProgress: OutcomeStatusReconciliationRequired because the same key is STILL in flight and young (it may be running in another request): the HTTP
+	// layer answers 409 "in progress" rather than "reconciliation required".
+	InProgress bool
 }
 
 // UpdateExternalTicketStatusService implements PRODUCT.6-O2B3. It never
@@ -182,7 +185,21 @@ func (s *UpdateExternalTicketStatusService) UpdateExternalTicketStatus(ctx conte
 	if err := validateStatusCommand(cmd); err != nil {
 		return nil, err
 	}
+	ticket, rt, hash, err := s.prepare(ctx, cmd)
+	if err != nil {
+		return nil, err
+	}
+	attempt, outcome, err := s.acquire(ctx, cmd, ticket, rt, hash)
+	if err != nil {
+		return nil, err
+	}
+	return s.dispatch(ctx, nil, attempt, outcome, ticket, rt.TicketingConnector)
+}
 
+// authorizeTicket is everything the status change asks of the caller BEFORE any provider-facing or durable-attempt work: the context, ticket.update, the Hub's
+// switch, the ownership of the conversation, and the conversation's active, consistently linked ticket (the caller never names it). It reads the database
+// through ctx, so it runs in the session the caller is in; the short-session variant runs it again after the CRM answered (phase C).
+func (s *UpdateExternalTicketStatusService) authorizeTicket(ctx context.Context, cmd UpdateExternalTicketStatusCommand) (*ticketsdomain.Ticket, error) {
 	tc, err := tenancydomain.FromContext(ctx)
 	if err != nil || tc.TenantID == uuid.Nil || tc.TenantID != cmd.TenantID || tc.ActorID != cmd.ActorUserID || !servesTickets(tc) {
 		return nil, ErrForbidden
@@ -246,28 +263,38 @@ func (s *UpdateExternalTicketStatusService) UpdateExternalTicketStatus(ctx conte
 	if cmd.ExpectedExternalTicketID != "" && cmd.ExpectedExternalTicketID != *ticket.ExternalTicketID {
 		return nil, ErrActiveTicketChanged
 	}
+	return ticket, nil
+}
 
-	// PRODUCT.6-L: resolve THIS tenant's TicketingConnector fresh for this
-	// call, after authorization, exactly like CreateExternalTicket/
-	// RefreshTicketProjection.
+// prepare: authorizeTicket, then PRODUCT.6-L: resolve THIS tenant's TicketingConnector fresh for this call, after authorization, exactly like
+// CreateExternalTicket/RefreshTicketProjection, and require the resolved provider to match the ticket's linked provider.
+func (s *UpdateExternalTicketStatusService) prepare(ctx context.Context, cmd UpdateExternalTicketStatusCommand) (*ticketsdomain.Ticket, *ports.TicketingRuntime, string, error) {
+	ticket, err := s.authorizeTicket(ctx, cmd)
+	if err != nil {
+		return nil, nil, "", err
+	}
 	rt, err := s.runtime.Resolve(ctx, cmd.TenantID)
 	if err != nil {
-		return nil, err
+		return nil, nil, "", err
 	}
 	if rt.TicketingConnector.Name() != *ticket.Provider {
-		return nil, ErrProviderMismatch
+		return nil, nil, "", ErrProviderMismatch
 	}
-
 	hash := statusRequestHash(cmd.TenantID, ticket.ID, cmd.ConversationID, *ticket.Provider, *ticket.ExternalTicketID, cmd.TargetStatus)
-	attempt, outcome, err := s.attempts.Acquire(ctx, ports.AcquireStatusMutationAttemptCommand{
+	return ticket, rt, hash, nil
+}
+
+// acquire records the durable status-mutation attempt (state in_flight) or finds the one that already owns this key / this local ticket.
+func (s *UpdateExternalTicketStatusService) acquire(ctx context.Context, cmd UpdateExternalTicketStatusCommand, ticket *ticketsdomain.Ticket, _ *ports.TicketingRuntime, hash string) (*ticketsdomain.ExternalStatusAttempt, ports.AcquireOutcome, error) {
+	return s.attempts.Acquire(ctx, ports.AcquireStatusMutationAttemptCommand{
 		LocalTicketID: ticket.ID, ConversationID: cmd.ConversationID, ActorUserID: cmd.ActorUserID,
 		IdempotencyKey: cmd.IdempotencyKey, RequestHash: hash,
 		Provider: *ticket.Provider, ExternalTicketID: *ticket.ExternalTicketID, TargetStatus: cmd.TargetStatus,
 	})
-	if err != nil {
-		return nil, err
-	}
+}
 
+// dispatch answers what the acquire outcome says. settle is nil in the request-transaction flow (every database write then runs inline in ctx's transaction).
+func (s *UpdateExternalTicketStatusService) dispatch(ctx context.Context, settle SettleRunner, attempt *ticketsdomain.ExternalStatusAttempt, outcome ports.AcquireOutcome, ticket *ticketsdomain.Ticket, connector connectors.TicketingConnector) (*StatusResult, error) {
 	switch outcome {
 	case ports.AcquireIdempotencyMismatch:
 		return nil, ErrStatusIdempotencyMismatch
@@ -278,9 +305,9 @@ func (s *UpdateExternalTicketStatusService) UpdateExternalTicketStatus(ctx conte
 		return &StatusResult{Outcome: OutcomeStatusReconciliationRequired, AttemptID: attempt.ID, AttemptState: attempt.State,
 			LocalTicketID: ticket.ID, Provider: attempt.Provider, ExternalTicketID: attempt.ExternalTicketID}, nil
 	case ports.AcquireAcquired:
-		return s.mutateAndRecord(ctx, attempt, ticket, rt.TicketingConnector)
+		return s.mutateAndRecord(ctx, settle, attempt, ticket, connector)
 	case ports.AcquireExistingSameIntent:
-		return s.replay(ctx, attempt, ticket, rt.TicketingConnector)
+		return s.replay(ctx, settle, attempt, ticket, connector)
 	default:
 		return nil, fmt.Errorf("tickets: unknown acquire outcome %q", outcome)
 	}
@@ -289,7 +316,7 @@ func (s *UpdateExternalTicketStatusService) UpdateExternalTicketStatus(ctx conte
 // replay implements PRODUCT.6-O2B3 section 10: EXISTING_SAME_INTENT
 // behavior depends entirely on the durable attempt's current state. Never
 // issues a PUT.
-func (s *UpdateExternalTicketStatusService) replay(ctx context.Context, attempt *ticketsdomain.ExternalStatusAttempt, ticket *ticketsdomain.Ticket, connector connectors.TicketingConnector) (*StatusResult, error) {
+func (s *UpdateExternalTicketStatusService) replay(ctx context.Context, settle SettleRunner, attempt *ticketsdomain.ExternalStatusAttempt, ticket *ticketsdomain.Ticket, connector connectors.TicketingConnector) (*StatusResult, error) {
 	switch attempt.State {
 	case ticketsdomain.AttemptConfirmedSuccess:
 		if attempt.ProjectionSyncedAt != nil {
@@ -303,7 +330,7 @@ func (s *UpdateExternalTicketStatusService) replay(ctx context.Context, attempt 
 		}
 		// Projection-only recovery from the attempt's OWN durable confirmed
 		// snapshot (PRODUCT.6-O2B3 section 16) — never a PUT, never a GetTicket.
-		return s.syncProjection(ctx, attempt, ticket, OutcomeStatusReplaySuccess)
+		return s.syncProjection(ctx, settle, attempt, ticket, OutcomeStatusReplaySuccess)
 	case ticketsdomain.AttemptConfirmedFailure:
 		// No fabricated FailureCode on replay — same documented decision as
 		// CreateExternalTicket's OutcomeDefinitiveFailure.
@@ -311,10 +338,12 @@ func (s *UpdateExternalTicketStatusService) replay(ctx context.Context, attempt 
 	case ticketsdomain.AttemptInFlight:
 		// Never auto-reconcile an in_flight row — the original request may
 		// still be executing. No stale-timeout unlock (section 10 IMPORTANT).
+		// InProgress: young enough to be running in another request (CP.09 R9) - the caller answers "in progress" instead of "reconciliation".
 		return &StatusResult{Outcome: OutcomeStatusReconciliationRequired, AttemptID: attempt.ID, AttemptState: attempt.State,
-			LocalTicketID: ticket.ID, Provider: attempt.Provider, ExternalTicketID: attempt.ExternalTicketID}, nil
+			LocalTicketID: ticket.ID, Provider: attempt.Provider, ExternalTicketID: attempt.ExternalTicketID,
+			InProgress: inFlightFresh(attempt.CreatedAt, attempt.UpdatedAt)}, nil
 	case ticketsdomain.AttemptOutcomeUnknown:
-		return s.reconcileAmbiguous(ctx, attempt, ticket, connector)
+		return s.reconcileAmbiguous(ctx, settle, attempt, ticket, connector)
 	default:
 		return nil, fmt.Errorf("tickets: unknown status attempt state %q", attempt.State)
 	}
@@ -335,27 +364,41 @@ func isDefinitiveStatusRejection(code connectors.TicketingErrorCode) bool {
 // provider UpdateTicketStatus call, durable recording of its outcome
 // BEFORE any local projection write, and — only after that durable record
 // succeeds — enrichment of the local ticket.
-func (s *UpdateExternalTicketStatusService) mutateAndRecord(ctx context.Context, attempt *ticketsdomain.ExternalStatusAttempt, ticket *ticketsdomain.Ticket, connector connectors.TicketingConnector) (*StatusResult, error) {
-	result, err := connector.UpdateTicketStatus(ctx, attempt.ExternalTicketID, connectors.ExternalStatusTarget{Code: attempt.TargetStatus})
+//
+// settle is nil in the request-transaction flow. In the short-session flow (CP.09 R9) the call is made with NO connection held and every database write goes
+// through settle: a system session of the attempt's own tenant, by attempt id.
+func (s *UpdateExternalTicketStatusService) mutateAndRecord(ctx context.Context, settle SettleRunner, attempt *ticketsdomain.ExternalStatusAttempt, ticket *ticketsdomain.Ticket, connector connectors.TicketingConnector) (*StatusResult, error) {
+	callCtx, stop := ctx, context.CancelFunc(func() {})
+	if settle != nil {
+		callCtx, stop = detachedExternalCall(ctx)
+	}
+	result, err := connector.UpdateTicketStatus(callCtx, attempt.ExternalTicketID, connectors.ExternalStatusTarget{Code: attempt.TargetStatus})
+	stop()
+	unresolved := func() *StatusResult {
+		return &StatusResult{Outcome: OutcomeStatusReconciliationRequired, AttemptID: attempt.ID, AttemptState: attempt.State,
+			LocalTicketID: ticket.ID, Provider: attempt.Provider, ExternalTicketID: attempt.ExternalTicketID}
+	}
 	if err != nil {
 		code := connectors.TicketingErrorCodeOf(err)
 		if !isDefinitiveStatusRejection(code) {
 			// Section 19: ambiguous write — durably record BEFORE any
 			// reconciliation read.
-			marked, markErr := s.attempts.MarkOutcomeUnknown(ctx, attempt.ID)
+			marked, markErr := s.markOutcomeUnknown(ctx, settle, attempt)
 			if markErr != nil {
-				return &StatusResult{Outcome: OutcomeStatusReconciliationRequired, AttemptID: attempt.ID, AttemptState: attempt.State,
-					LocalTicketID: ticket.ID, Provider: attempt.Provider, ExternalTicketID: attempt.ExternalTicketID}, nil
+				return unresolved(), nil
 			}
-			return s.reconcileAmbiguous(ctx, marked, ticket, connector)
+			return s.reconcileAmbiguous(ctx, settle, marked, ticket, connector)
 		}
 		// Section 18: definitive provider rejection.
-		confirmed, markErr := s.attempts.MarkConfirmedFailure(ctx, attempt.ID)
+		var confirmed *ticketsdomain.ExternalStatusAttempt
+		markErr := settleIn(ctx, settle, attempt.TenantID, func(c context.Context) (e error) {
+			confirmed, e = s.attempts.MarkConfirmedFailure(c, attempt.ID)
+			return e
+		})
 		if markErr != nil {
 			// Durable operation state is still unresolved — never present a
 			// clean definitive outcome in that case.
-			return &StatusResult{Outcome: OutcomeStatusReconciliationRequired, AttemptID: attempt.ID, AttemptState: attempt.State,
-				LocalTicketID: ticket.ID, Provider: attempt.Provider, ExternalTicketID: attempt.ExternalTicketID}, nil
+			return unresolved(), nil
 		}
 		return &StatusResult{Outcome: OutcomeStatusDefinitiveFailure, AttemptID: confirmed.ID, AttemptState: confirmed.State,
 			LocalTicketID: ticket.ID, FailureCode: code}, nil
@@ -366,25 +409,38 @@ func (s *UpdateExternalTicketStatusService) mutateAndRecord(ctx context.Context,
 	// adopted, and reconciliation (if any) always targets the DURABLE
 	// external_ticket_id, never the foreign one.
 	if result.ExternalID != attempt.ExternalTicketID || result.ExternalStatus != attempt.TargetStatus {
-		marked, markErr := s.attempts.MarkOutcomeUnknown(ctx, attempt.ID)
+		marked, markErr := s.markOutcomeUnknown(ctx, settle, attempt)
 		if markErr != nil {
-			return &StatusResult{Outcome: OutcomeStatusReconciliationRequired, AttemptID: attempt.ID, AttemptState: attempt.State,
-				LocalTicketID: ticket.ID, Provider: attempt.Provider, ExternalTicketID: attempt.ExternalTicketID}, nil
+			return unresolved(), nil
 		}
-		return s.reconcileAmbiguous(ctx, marked, ticket, connector)
+		return s.reconcileAmbiguous(ctx, settle, marked, ticket, connector)
 	}
 
 	// Section 14: durable success BEFORE local projection.
-	confirmed, err := s.attempts.MarkConfirmedSuccess(ctx, attempt.ID, result.ExternalStatus, result.ExternalStatusLabel)
+	var confirmed *ticketsdomain.ExternalStatusAttempt
+	err = settleIn(ctx, settle, attempt.TenantID, func(c context.Context) (e error) {
+		confirmed, e = s.attempts.MarkConfirmedSuccess(c, attempt.ID, result.ExternalStatus, result.ExternalStatusLabel)
+		return e
+	})
 	if err != nil {
 		// Section 15: provider success is real, but OMNIRA could not
 		// durably record it. Never PUT again; never project first.
-		return &StatusResult{Outcome: OutcomeStatusReconciliationRequired, AttemptID: attempt.ID, AttemptState: attempt.State,
-				LocalTicketID: ticket.ID, Provider: attempt.Provider, ExternalTicketID: attempt.ExternalTicketID, Severe: true},
-			fmt.Errorf("tickets: status mutation succeeded but could not be durably recorded: %w", err)
+		r := unresolved()
+		r.Severe = true
+		return r, fmt.Errorf("tickets: status mutation succeeded but could not be durably recorded: %w", err)
 	}
 
-	return s.syncProjection(ctx, confirmed, ticket, OutcomeStatusUpdated)
+	return s.syncProjection(ctx, settle, confirmed, ticket, OutcomeStatusUpdated)
+}
+
+// markOutcomeUnknown records the ambiguity (the attempt stays blocking and is never sent again).
+func (s *UpdateExternalTicketStatusService) markOutcomeUnknown(ctx context.Context, settle SettleRunner, attempt *ticketsdomain.ExternalStatusAttempt) (*ticketsdomain.ExternalStatusAttempt, error) {
+	var marked *ticketsdomain.ExternalStatusAttempt
+	err := settleIn(ctx, settle, attempt.TenantID, func(c context.Context) (e error) {
+		marked, e = s.attempts.MarkOutcomeUnknown(c, attempt.ID)
+		return e
+	})
+	return marked, err
 }
 
 // reconcileAmbiguous implements PRODUCT.6-O2B3 section 20: exactly ONE
@@ -392,13 +448,18 @@ func (s *UpdateExternalTicketStatusService) mutateAndRecord(ctx context.Context,
 // provider's current identity/status against what this operation durably
 // owns. Never issues a second PUT. Never marks confirmed_failure — the
 // provider's true state remains unknown, not rejected.
-func (s *UpdateExternalTicketStatusService) reconcileAmbiguous(ctx context.Context, attempt *ticketsdomain.ExternalStatusAttempt, ticket *ticketsdomain.Ticket, connector connectors.TicketingConnector) (*StatusResult, error) {
+func (s *UpdateExternalTicketStatusService) reconcileAmbiguous(ctx context.Context, settle SettleRunner, attempt *ticketsdomain.ExternalStatusAttempt, ticket *ticketsdomain.Ticket, connector connectors.TicketingConnector) (*StatusResult, error) {
 	unresolved := func() *StatusResult {
 		return &StatusResult{Outcome: OutcomeStatusReconciliationRequired, AttemptID: attempt.ID, AttemptState: attempt.State,
 			LocalTicketID: ticket.ID, Provider: attempt.Provider, ExternalTicketID: attempt.ExternalTicketID}
 	}
 
-	snapshot, err := connector.GetTicket(ctx, attempt.ExternalTicketID)
+	callCtx, stop := ctx, context.CancelFunc(func() {})
+	if settle != nil {
+		callCtx, stop = detachedExternalCall(ctx)
+	}
+	snapshot, err := connector.GetTicket(callCtx, attempt.ExternalTicketID)
+	stop()
 	if err != nil {
 		// Case C: GetTicket itself fails (includes NOT_FOUND/NOT_MIGRATED —
 		// the durable link is historical evidence, never reinterpreted as
@@ -417,34 +478,46 @@ func (s *UpdateExternalTicketStatusService) reconcileAmbiguous(ctx context.Conte
 	}
 
 	// Case A: reconciled success.
-	confirmed, err := s.attempts.MarkConfirmedSuccess(ctx, attempt.ID, snapshot.ExternalStatus, snapshot.ExternalStatusLabel)
+	var confirmed *ticketsdomain.ExternalStatusAttempt
+	err = settleIn(ctx, settle, attempt.TenantID, func(c context.Context) (e error) {
+		confirmed, e = s.attempts.MarkConfirmedSuccess(c, attempt.ID, snapshot.ExternalStatus, snapshot.ExternalStatusLabel)
+		return e
+	})
 	if err != nil {
 		r := unresolved()
 		r.Severe = true
 		return r, fmt.Errorf("tickets: status mutation reconciled but could not be durably recorded: %w", err)
 	}
-	return s.syncProjection(ctx, confirmed, ticket, OutcomeStatusReconciledSuccess)
+	return s.syncProjection(ctx, settle, confirmed, ticket, OutcomeStatusReconciledSuccess)
 }
 
 // syncProjection enriches the local ticket from a confirmed_success
 // attempt's durable snapshot and marks the attempt's projection synced.
 // Idempotent and safe to call repeatedly. outcome fixes the caller's
 // intended StatusResult.Outcome; Replayed/Reconciled are derived from it.
-func (s *UpdateExternalTicketStatusService) syncProjection(ctx context.Context, confirmed *ticketsdomain.ExternalStatusAttempt, ticket *ticketsdomain.Ticket, outcome StatusOutcome) (*StatusResult, error) {
+// The two writes are separate sessions in the short flow: a failed projection must not roll back the confirmed fact (it is already committed).
+func (s *UpdateExternalTicketStatusService) syncProjection(ctx context.Context, settle SettleRunner, confirmed *ticketsdomain.ExternalStatusAttempt, ticket *ticketsdomain.Ticket, outcome StatusOutcome) (*StatusResult, error) {
 	externalStatus := derefOr(confirmed.ConfirmedExternalStatus, "")
 	externalStatusLabel := derefOr(confirmed.ConfirmedExternalStatusLabel, "")
 	now := time.Now().UTC()
-	if err := s.localTickets.EnrichExternalProjection(ctx, ticket.ID, confirmed.Provider, confirmed.ExternalTicketID, externalStatus, externalStatusLabel, now); err != nil {
+	pending := func() *StatusResult {
+		return &StatusResult{Outcome: OutcomeStatusReconciliationRequired, AttemptID: confirmed.ID, AttemptState: confirmed.State,
+			LocalTicketID: ticket.ID, Provider: confirmed.Provider, ExternalTicketID: confirmed.ExternalTicketID}
+	}
+	if err := settleIn(ctx, settle, confirmed.TenantID, func(c context.Context) error {
+		return s.localTickets.EnrichExternalProjection(c, ticket.ID, confirmed.Provider, confirmed.ExternalTicketID, externalStatus, externalStatusLabel, now)
+	}); err != nil {
 		// Section 16/17: provider success remains durable on the attempt
 		// row even though local enrichment failed. Never PUT again; a
 		// later replay retries only this projection step.
-		return &StatusResult{Outcome: OutcomeStatusReconciliationRequired, AttemptID: confirmed.ID, AttemptState: confirmed.State,
-			LocalTicketID: ticket.ID, Provider: confirmed.Provider, ExternalTicketID: confirmed.ExternalTicketID}, nil
+		return pending(), nil
 	}
-	synced, err := s.attempts.MarkProjectionSynced(ctx, confirmed.ID)
-	if err != nil {
-		return &StatusResult{Outcome: OutcomeStatusReconciliationRequired, AttemptID: confirmed.ID, AttemptState: confirmed.State,
-			LocalTicketID: ticket.ID, Provider: confirmed.Provider, ExternalTicketID: confirmed.ExternalTicketID}, nil
+	var synced *ticketsdomain.ExternalStatusAttempt
+	if err := settleIn(ctx, settle, confirmed.TenantID, func(c context.Context) (e error) {
+		synced, e = s.attempts.MarkProjectionSynced(c, confirmed.ID)
+		return e
+	}); err != nil {
+		return pending(), nil
 	}
 	return &StatusResult{
 		Outcome: outcome, AttemptID: synced.ID, AttemptState: synced.State, LocalTicketID: ticket.ID,
@@ -452,4 +525,72 @@ func (s *UpdateExternalTicketStatusService) syncProjection(ctx context.Context, 
 		ExternalStatus: externalStatus, ExternalStatusLabel: externalStatusLabel, SyncStatus: "synced", LastSyncedAt: &now,
 		Replayed: outcome != OutcomeStatusUpdated, Reconciled: outcome == OutcomeStatusReconciledSuccess,
 	}, nil
+}
+
+// UpdateExternalTicketStatusShort is UpdateExternalTicketStatus WITHOUT a transaction held while the CRM answers (CP.09 R9; see settle.go for the three phases).
+// ctx carries the caller's TenantContext but the caller's request transaction must already be released (platformdb.ReleaseSession): nothing here touches the
+// database through ctx; act and settle open their own short sessions.
+//
+//	A (act)    authorize, load the ticket, resolve the runtime, Acquire the attempt (in_flight), COMMIT.
+//	B (settle) exactly one PUT with no connection; Mark* and the projection are written by attempt id in a system session of the attempt's tenant.
+//	C (act)    revalidate the agent; if they lost access: ErrForbidden/ErrNoActiveTicket... and no data, the result stays recorded.
+//
+// A replay (the key already has an attempt) never sends: it answers from the row, or reads the CRM once for an outcome_unknown one (also with no connection held).
+func (s *UpdateExternalTicketStatusService) UpdateExternalTicketStatusShort(ctx context.Context, act SessionRunner, settle SettleRunner, cmd UpdateExternalTicketStatusCommand) (*StatusResult, error) {
+	if act == nil || settle == nil {
+		return nil, ErrShortRunnersRequired
+	}
+	if err := validateStatusCommand(cmd); err != nil {
+		return nil, err
+	}
+	var (
+		ticket  *ticketsdomain.Ticket
+		rt      *ports.TicketingRuntime
+		attempt *ticketsdomain.ExternalStatusAttempt
+		outcome ports.AcquireOutcome
+	)
+	if err := act(ctx, func(c context.Context) error {
+		var hash string
+		var err error
+		if ticket, rt, hash, err = s.prepare(c, cmd); err != nil {
+			return err
+		}
+		attempt, outcome, err = s.acquire(c, cmd, ticket, rt, hash)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	res, err := s.dispatch(ctx, settle, attempt, outcome, ticket, rt.TicketingConnector)
+	if res == nil {
+		return nil, err
+	}
+	if !statusWaited(outcome, attempt) {
+		return res, err // nothing external or settled in between: the authorization of phase A is still the current one
+	}
+	// Phase C: the CRM (and the settle sessions) took time; the agent may have lost the conversation, the ticket, the permission or the Hub grant meanwhile.
+	// What they must not get is the data. The attempt is already recorded either way.
+	if rerr := act(ctx, func(c context.Context) error {
+		again, e := s.authorizeTicket(c, cmd)
+		if e != nil {
+			return e
+		}
+		if again.ID != ticket.ID {
+			return ErrActiveTicketChanged
+		}
+		return nil
+	}); rerr != nil {
+		return nil, rerr
+	}
+	return res, err
+}
+
+// statusWaited: whether the flow went out to the CRM or wrote through settle after phase A, so that phase C must revalidate.
+func statusWaited(outcome ports.AcquireOutcome, a *ticketsdomain.ExternalStatusAttempt) bool {
+	switch outcome {
+	case ports.AcquireAcquired:
+		return true
+	case ports.AcquireExistingSameIntent:
+		return a.State == ticketsdomain.AttemptOutcomeUnknown || (a.State == ticketsdomain.AttemptConfirmedSuccess && a.ProjectionSyncedAt == nil)
+	}
+	return false
 }

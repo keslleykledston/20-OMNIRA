@@ -9,7 +9,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnira/omnira/internal/platform/authn"
+	platformdb "github.com/omnira/omnira/internal/platform/db"
+	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
+	ticketsadapters "github.com/omnira/omnira/internal/tickets/adapters"
 	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
 	ticketsports "github.com/omnira/omnira/internal/tickets/ports"
 )
@@ -18,6 +21,11 @@ import (
 // *ticketsapplication.AddExternalTicketNoteService satisfies it.
 type externalTicketNoter interface {
 	AddExternalTicketNote(ctx context.Context, cmd ticketsapplication.AddExternalTicketNoteCommand) (*ticketsapplication.NoteResult, error)
+}
+
+// externalTicketNoterShort is the optional second door of the note service (CP.09 R9): the same note with no transaction held while the CRM answers.
+type externalTicketNoterShort interface {
+	AddExternalTicketNoteShort(ctx context.Context, act ticketsapplication.SessionRunner, settle ticketsapplication.SettleRunner, cmd ticketsapplication.AddExternalTicketNoteCommand) (*ticketsapplication.NoteResult, error)
 }
 
 // SetAddTicketNoteService wires the note route. Nil (the default) answers 503 like every ticket route without its service.
@@ -109,9 +117,23 @@ func (h *CRMHandlers) AddTicketNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := h.addTicketNoteService.AddExternalTicketNote(ctx, ticketsapplication.AddExternalTicketNoteCommand{
+	noteCmd := ticketsapplication.AddExternalTicketNoteCommand{
 		TenantID: tid, ConversationID: cid, ActorUserID: tc.ActorID, Content: req.Content, Private: *req.Private, IdempotencyKey: key,
-	})
+	}
+	var res *ticketsapplication.NoteResult
+	if short, ok := h.addTicketNoteService.(externalTicketNoterShort); ok && h.dbPool != nil {
+		// CP.09 R9: the CRM is written with no transaction held. The request's own transaction ends here (the authorization the middleware recorded is
+		// committed); the service records its intent and the audit of the submission in a short session BEFORE the request leaves, the outcome in a system
+		// session of the attempt's tenant, and revalidates the agent in a last short session. The answer leaves only after that last commit.
+		if rerr := platformdb.ReleaseSession(ctx, w); rerr != nil {
+			log.Printf("tickets add note: release session: %v", rerr)
+			noteFail(w, http.StatusInternalServerError, "INTERNAL", "internal server error")
+			return
+		}
+		res, err = short.AddExternalTicketNoteShort(ctx, ticketsadapters.NewActRunner(h.dbPool, tc.ActorID), ticketsadapters.NewSettleRunner(h.dbPool), noteCmd)
+	} else {
+		res, err = h.addTicketNoteService.AddExternalTicketNote(ctx, noteCmd)
+	}
 	if err != nil {
 		if res != nil && res.Outcome == ticketsapplication.NoteUncertain {
 			// the CRM may have the note and OMNIRA could not record the answer: still "check before sending again", never a plain 500
@@ -173,6 +195,9 @@ func failAddTicketNote(w http.ResponseWriter, err error) {
 		noteFail(w, http.StatusConflict, "NOTE_NOT_SUPPORTED", "this ticketing provider does not accept notes")
 	case errors.Is(err, ticketsapplication.ErrNoteIdempotencyMismatch):
 		noteFail(w, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED", "idempotency key already used with a different note")
+	case errors.Is(err, tenancyadapters.ErrServeDenied):
+		// the Hub grant was revoked while the CRM answered (phase C re-authorizes): the refusal a stranger gets, no data
+		noteFail(w, http.StatusNotFound, "NOT_FOUND", "not found")
 	default:
 		log.Printf("tickets add note: %v", err)
 		noteFail(w, http.StatusInternalServerError, "INTERNAL", "internal server error")
