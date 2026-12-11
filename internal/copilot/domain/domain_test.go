@@ -71,6 +71,18 @@ func TestOpenMarkersAreCountedAndKeepTheTextBetween(t *testing.T) {
 	}
 }
 
+func TestMarkersFormedByTheRemovalAreRemovedToo(t *testing.T) {
+	consulted := map[string]Source{"ticket:1": {Kind: SourceTicket, Ref: "1", Label: "Chamado #1", Trust: TrustProven}}
+	in := "x [[re[[ref:x]]f:ticket:1]] y [[[[ref:a]]ref:ticket:1]] z"
+	out, cited, invalid := ResolveCitations(in, consulted)
+	if strings.Contains(out, "[[") || len(cited) != 0 || invalid < 2 {
+		t.Fatalf("out=%q cited=%d invalid=%d", out, len(cited), invalid)
+	}
+	if got := StripCitationMarkers(in); strings.Contains(got, "[[") {
+		t.Fatalf("StripCitationMarkers left a joined marker: %q", got)
+	}
+}
+
 func TestHashBindsContentAndIgnoresKeyOrder(t *testing.T) {
 	a, _ := Hash(ProposalInternalNote, "co-1", "", json.RawMessage(`{"text":"x"}`))
 	b, _ := Hash(ProposalInternalNote, "co-1", "", json.RawMessage(`{ "text" : "x" }`))

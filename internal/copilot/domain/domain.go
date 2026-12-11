@@ -149,6 +149,11 @@ func ResolveCitations(text string, consulted map[string]Source) (clean string, c
 		}
 		return ""
 	})
+	// removing a marker can JOIN the text around it into a new one ("[[re[[ref:x]]f:ticket:1]]"): whatever such a pass leaves is forged by the joining, never a citation. Each pass removes at least
+	// one "[[ref:", so this ends.
+	for strings.Contains(clean, markerOpen) {
+		clean = scanMarkers(clean, func(string, bool) string { invalid++; return "" })
+	}
 	return tidyAfterCitations(clean), cited, invalid
 }
 
@@ -226,7 +231,10 @@ func StripCitationMarkers(s string) string {
 	if !strings.Contains(s, "[[ref:") {
 		return s
 	}
-	return tidyAfterCitations(scanMarkers(s, func(string, bool) string { return "" }))
+	for strings.Contains(s, markerOpen) { // see ResolveCitations: a removal can join the text into a new marker
+		s = scanMarkers(s, func(string, bool) string { return "" })
+	}
+	return tidyAfterCitations(s)
 }
 
 var (
