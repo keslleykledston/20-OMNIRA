@@ -153,6 +153,10 @@ func (s *Store) SaveExchange(ctx context.Context, sess domain.Session, requestID
 	var saved domain.Message
 	var props []domain.Proposal
 	err := s.as(ctx, sess.UserID, func(ctx context.Context, q platformdb.Querier) error {
+		// the last access check IS this transaction: nothing of a question whose person lost the assistant or the conversation is written (Codex review of the revocation fix)
+		if err := accessStillHeld(ctx, q, sess.TenantID, sess.UserID, sess.ConversationID); err != nil {
+			return err
+		}
 		if _, err := q.Exec(ctx, `INSERT INTO copilot_messages (tenant_id, user_id, session_id, role, text, client_request_id, company_id) VALUES ($1,$2,$3,'user',$4,$5,$6)
 			ON CONFLICT DO NOTHING`, sess.TenantID, sess.UserID, sess.ID, question, requestID, nullIfEmpty(companyID)); err != nil {
 			return err

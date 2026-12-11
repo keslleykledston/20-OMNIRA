@@ -69,34 +69,41 @@ func (b *Backend) CompanyAllowed(ctx context.Context, env application.Env) error
 // instance are validated again by ShortSession), the key that lets them use the assistant (a delegate also the key that reads the conversation) and the conversation
 // itself under RLS. Anything else that goes wrong is a real error, not a lost access.
 func (b *Backend) StillAuthorized(ctx context.Context, env application.Env) error {
-	tc, _ := tenancydomain.FromContext(ctx)
 	err := b.as(ctx, env, func(ctx context.Context, q platformdb.Querier) error {
-		keys := []string{PermissionUse}
-		if tc != nil && tc.Source == tenancydomain.AccessSourceHubServe {
-			keys = append(keys, "conversation.read")
-		}
-		for _, k := range keys {
-			can, err := tenancyadapters.ActorHasPermission(ctx, q, env.TenantID, env.UserID, k)
-			if err != nil {
-				return err
-			}
-			if !can {
-				return application.ErrAccessLost
-			}
-		}
-		var one bool
-		if err := q.QueryRow(ctx, `SELECT true FROM conversations WHERE tenant_id=$1 AND id=$2`, env.TenantID, env.ConversationID).Scan(&one); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return application.ErrAccessLost
-			}
-			return err
-		}
-		return nil
+		return accessStillHeld(ctx, q, env.TenantID, env.UserID, env.ConversationID)
 	})
 	if errors.Is(err, tenancyadapters.ErrServeDenied) {
 		return application.ErrAccessLost
 	}
 	return err
+}
+
+// accessStillHeld runs INSIDE a short session of the person: the key that lets them use the assistant (a delegate also the key that reads the conversation) and the
+// conversation itself under RLS. It is shared by the early gate (StillAuthorized) and by the transaction that stores the exchange (Store.SaveExchange), so the last
+// check and the write are the same transaction: no revocation can slip between them. ErrAccessLost, or a real error.
+func accessStillHeld(ctx context.Context, q platformdb.Querier, tenantID, userID, conversationID uuid.UUID) error {
+	tc, _ := tenancydomain.FromContext(ctx)
+	keys := []string{PermissionUse}
+	if tc != nil && tc.Source == tenancydomain.AccessSourceHubServe {
+		keys = append(keys, "conversation.read")
+	}
+	for _, k := range keys {
+		can, err := tenancyadapters.ActorHasPermission(ctx, q, tenantID, userID, k)
+		if err != nil {
+			return err
+		}
+		if !can {
+			return application.ErrAccessLost
+		}
+	}
+	var one bool
+	if err := q.QueryRow(ctx, `SELECT true FROM conversations WHERE tenant_id=$1 AND id=$2`, tenantID, conversationID).Scan(&one); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return application.ErrAccessLost
+		}
+		return err
+	}
+	return nil
 }
 
 func (b *Backend) ConversationInfo(ctx context.Context, env application.Env) (application.ConversationInfo, error) {

@@ -2,6 +2,7 @@ package adapters_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	channeladapters "github.com/omnira/omnira/internal/channels/adapters"
 	copilotadapters "github.com/omnira/omnira/internal/copilot/adapters"
 	copilotapp "github.com/omnira/omnira/internal/copilot/application"
+	"github.com/omnira/omnira/internal/copilot/domain"
 	"github.com/omnira/omnira/internal/platform/authn"
 	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
 	tenancyapplication "github.com/omnira/omnira/internal/tenancy/application"
@@ -189,6 +191,25 @@ func TestCopilotAccessLostDuringTheQuestionOnRealPostgres(t *testing.T) {
 		nothingStored(t, member, "rev-req-000003")
 		if settledTokens(77) != 1 {
 			t.Fatalf("the member's call (77 input tokens) must be on the budget, settled")
+		}
+	})
+	// Codex (revocation fix): the last check IS the storing transaction. A person whose key to the assistant is gone cannot have an exchange written, even by a caller that skipped the early gate.
+	t.Run("the transaction that stores the exchange refuses a person who lost the key to the assistant", func(t *testing.T) {
+		role := uuid.New()
+		w.exec(`INSERT INTO roles (id, tenant_id, key, name) VALUES ($1, $2, $3, 'Agente sem copilot')`, role, w.tenant["A"], "no-copilot-"+role.String())
+		w.exec(`INSERT INTO role_permissions (role_id, permission_key) SELECT $1, rp.permission_key FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
+			WHERE r.tenant_id IS NULL AND r.key = 'tenant_agent' AND rp.permission_key <> 'copilot.use'`, role)
+		u := w.user("member-no-copilot")
+		w.exec(`INSERT INTO memberships (tenant_id, user_id, role_id, status) VALUES ($1, $2, $3, 'active')`, w.tenant["A"], u, role)
+		store := copilotadapters.NewStore(w.app)
+		sess, err := store.EnsureSession(w.ctx, w.tenant["A"], u, conv)
+		w.must(err)
+		_, _, err = store.SaveExchange(w.ctx, sess, "rev-req-000009", "", "pergunta", domain.Message{Role: domain.RoleAssistant, Text: "NÃO DEVE SER GRAVADA", Sources: []domain.Source{}}, nil)
+		if !errors.Is(err, copilotapp.ErrAccessLost) {
+			t.Fatalf("want ErrAccessLost from the storing transaction, got %v", err)
+		}
+		if n := w.count(`SELECT count(*) FROM copilot_messages WHERE tenant_id=$1 AND user_id=$2`, w.tenant["A"], u); n != 0 {
+			t.Fatalf("%d message(s) written for a person without the key", n)
 		}
 	})
 }
