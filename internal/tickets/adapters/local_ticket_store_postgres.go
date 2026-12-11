@@ -101,7 +101,7 @@ func (s *LocalTicketStore) SetCustomerAccount(ctx context.Context, ticketID, acc
 // The confirmation of a status attempt is committed before its projection and a confirmed attempt no longer blocks the next one, so two changes of the same
 // ticket can be projected out of order. Here the projections of ONE ticket are serialized by a transaction-scoped advisory lock (taken in the same session that
 // writes, released at its commit), and the write happens only if no later attempt of the ticket is confirmed_success. A later attempt exists only after this one
-// left in_flight/outcome_unknown (the partial unique index), so its created_at order is the order of the CRM writes; the id breaks a theoretical tie.
+// left in_flight/outcome_unknown (the partial unique index), so its created_at order is the order of the CRM writes (created_at is read at the INSERT, under a per-ticket lock: see Acquire); the id breaks a theoretical tie.
 // A later attempt that is not confirmed yet (in_flight, outcome_unknown, failure) does not supersede: if it succeeds it will project over this one itself.
 func (s *LocalTicketStore) EnrichFromStatusAttempt(ctx context.Context, attemptID, ticketID uuid.UUID, provider, externalTicketID, externalStatus, externalStatusLabel string, syncedAt time.Time) (bool, error) {
 	tenantID, err := attemptTenantOf(ctx)

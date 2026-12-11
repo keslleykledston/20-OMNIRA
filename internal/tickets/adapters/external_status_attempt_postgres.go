@@ -63,11 +63,18 @@ func (s *StatusMutationAttemptStore) Acquire(ctx context.Context, cmd ports.Acqu
 	}
 	q := platformdb.QuerierFromContext(ctx, s.pool)
 	id := uuid.New()
+	// H1: created_at is what orders the projections of a ticket (EnrichFromStatusAttempt), so it must be taken when the attempt is INSERTED, not when the
+	// transaction began (now()): a request can open its transaction, be suspended, and acquire only after another attempt of the same ticket acquired, wrote the CRM and
+	// was confirmed. The advisory lock (released at this transaction's commit) makes the clock reading come after the commit of any earlier acquire of the ticket, and
+	// the partial unique index lets a later attempt exist only after the earlier one left in_flight/outcome_unknown: created_at order = order of the CRM writes.
+	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('ticket-status-acquire:' || $1::text, 0))`, cmd.LocalTicketID); err != nil {
+		return nil, "", fmt.Errorf("tickets: lock external status attempt order: %w", err)
+	}
 	row := q.QueryRow(ctx, `
 		INSERT INTO ticket_external_status_attempts
 		  (id, tenant_id, local_ticket_id, conversation_id, actor_user_id, idempotency_key, request_hash,
-		   provider, external_ticket_id, target_status, state)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'in_flight')
+		   provider, external_ticket_id, target_status, state, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'in_flight', clock_timestamp(), clock_timestamp())
 		ON CONFLICT DO NOTHING
 		RETURNING `+statusAttemptColumns,
 		id, tenantID, cmd.LocalTicketID, cmd.ConversationID, cmd.ActorUserID, cmd.IdempotencyKey, cmd.RequestHash,

@@ -16,6 +16,8 @@ import (
 	channelcrypto "github.com/omnira/omnira/internal/channels/adapters/crypto"
 	ticketsadapters "github.com/omnira/omnira/internal/tickets/adapters"
 	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
+	ticketsdomain "github.com/omnira/omnira/internal/tickets/domain"
+	"github.com/omnira/omnira/internal/tickets/ports"
 )
 
 // pausingSettle pauses ONE call of the settle runner just before its n-th database session opens (the first session of a status change is the confirmation, the
@@ -131,6 +133,90 @@ func h1OlderProjection(t *testing.T, ambiguous bool) {
 	}
 	if e.crm.n("status") != 2 {
 		t.Errorf("CRM status calls after the replay = %d, want 2", e.crm.n("status"))
+	}
+	e.nothingHeld("after the interleaving")
+}
+
+// gatedAcquire holds ONE Acquire call (by number) inside its session, i.e. after the request's transaction already started (now() is fixed at that moment) and
+// before the attempt row exists.
+type gatedAcquire struct {
+	ports.StatusMutationAttemptStore
+	mu              sync.Mutex
+	calls, gateCall int
+	entered         chan struct{}
+	release         chan struct{}
+}
+
+func (g *gatedAcquire) Acquire(ctx context.Context, cmd ports.AcquireStatusMutationAttemptCommand) (*ticketsdomain.ExternalStatusAttempt, ports.AcquireOutcome, error) {
+	g.mu.Lock()
+	g.calls++
+	hold := g.calls == g.gateCall
+	g.mu.Unlock()
+	if hold {
+		g.entered <- struct{}{}
+		<-g.release
+	}
+	return g.StatusMutationAttemptStore.Acquire(ctx, cmd)
+}
+
+// H1 (second Codex round, HIGH): the order of the projections was taken from created_at = now() = the START of the transaction. A request B that opens its
+// transaction, is suspended, and only then acquires the attempt (after A acquired, wrote the CRM and was confirmed) got a created_at OLDER than A's, so its
+// projection was discarded as "superseded" while the CRM held B's value.
+func TestH1TheProjectionOrderFollowsTheAcquireNotTheStartOfTheTransaction(t *testing.T) {
+	e := newR9Env(t)
+	w, p := e.w, e.small
+	cipher, err := channelcrypto.NewAESGCM([]byte(erpCipherKey))
+	w.must(err)
+	resolver := ticketsadapters.NewK3GTicketingRuntimeResolver(p, channeladapters.NewPostgresChannelConnectionRepository(p), channeladapters.NewPostgresCredentialStore(p, cipher)).WithNet(w.testCRMNet())
+	gate := &gatedAcquire{StatusMutationAttemptStore: ticketsadapters.NewStatusMutationAttemptStore(p), gateCall: 1, entered: make(chan struct{}, 1), release: make(chan struct{})}
+	svcB := ticketsapplication.NewUpdateExternalTicketStatusService(channeladapters.NewPostgresPermissionChecker(p), ticketsadapters.NewConversationAuthorizer(p), gate, ticketsadapters.NewLocalTicketStore(p), resolver)
+	svcA := e.statusService()
+
+	a := e.member()
+	act, settle, ctx := e.shortRuns(a.user)
+	conv := e.conv(a.user, e.ext())
+	tenant := w.tenant["A"]
+	cmd := func(target string) ticketsapplication.UpdateExternalTicketStatusCommand {
+		return ticketsapplication.UpdateExternalTicketStatusCommand{TenantID: tenant, ConversationID: conv, ActorUserID: a.user, TargetStatus: target, IdempotencyKey: e.key()}
+	}
+
+	// B (status 4) opens its transaction and stops right before its Acquire
+	type answer struct {
+		res *ticketsapplication.StatusResult
+		err error
+	}
+	bDone := make(chan answer, 1)
+	go func() {
+		res, err := svcB.UpdateExternalTicketStatusShort(ctx, act, settle, cmd("4"))
+		bDone <- answer{res, err}
+	}()
+	select {
+	case <-gate.entered:
+	case <-time.After(20 * time.Second):
+		t.Fatal("B never reached its Acquire")
+	}
+	// A (status 2) runs completely: acquires, writes the CRM, is confirmed and projected
+	if res, err := svcA.UpdateExternalTicketStatusShort(ctx, act, settle, cmd("2")); err != nil || res.Outcome != ticketsapplication.OutcomeStatusUpdated {
+		t.Fatalf("A = %+v / %v, want updated", res, err)
+	}
+	if got := w.ownerOne(`SELECT external_status FROM tickets WHERE conversation_id = $1`, conv); got != "2" {
+		t.Fatalf("setup: after A the projection = %q, want 2", got)
+	}
+	// B resumes: its CRM write comes AFTER A's
+	close(gate.release)
+	select {
+	case r := <-bDone:
+		if r.err != nil || r.res == nil || r.res.Outcome != ticketsapplication.OutcomeStatusUpdated {
+			t.Fatalf("B = %+v / %v, want updated", r.res, r.err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("B never finished")
+	}
+	if got := w.ownerOne(`SELECT external_status FROM tickets WHERE conversation_id = $1`, conv); got != "4" {
+		t.Errorf("local status = %q, want 4 (the CRM's last write, B's)", got)
+	}
+	if e.crm.n("status") != 2 {
+		t.Errorf("CRM status calls = %d, want 2", e.crm.n("status"))
 	}
 	e.nothingHeld("after the interleaving")
 }
