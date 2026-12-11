@@ -211,7 +211,15 @@ func (s *AddExternalTicketFollowupService) sendFilesShort(ctx context.Context, a
 		return err
 	}); err != nil {
 		if !retry {
-			notSent(files) // never begun: still pending with nothing sent
+			// never begun by THIS request; but a retry may have taken a file over meanwhile (pending, send_count > 0): that file is its upload's, not ours to settle
+			_ = settle(ctx, attempt.TenantID, func(c context.Context) error {
+				for _, f := range files {
+					if _, e := s.files.ReleaseNeverBegun(c, f.ID, ticketsdomain.FileRejected, "NOT_SENT"); e != nil {
+						return e
+					}
+				}
+				return nil
+			})
 		}
 		return err
 	}
