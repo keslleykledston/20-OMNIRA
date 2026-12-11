@@ -32,6 +32,10 @@ type FollowupFileStore interface {
 	BeginSend(ctx context.Context, attemptID uuid.UUID, fileIDs []uuid.UUID, from []ticketsdomain.FileState) ([]ticketsdomain.FollowupFile, error)
 	// Settle records what the CRM said about one file; it only applies to a file that is pending.
 	Settle(ctx context.Context, fileID uuid.UUID, to ticketsdomain.FileState, failureCode string, externalAttachmentID string) error
+	// ReleaseNeverBegun settles as `to` a file that is STILL pending with send_count 0 (never marked as being sent), in ONE conditional UPDATE: it reports false (and touches
+	// nothing) when another request marked it as being sent first. It is the only way the recovery of a stuck file may move it: Settle (state only) would take a file that is
+	// being uploaded.
+	ReleaseNeverBegun(ctx context.Context, fileID uuid.UUID, to ticketsdomain.FileState, failureCode string) (bool, error)
 	// SettleAll moves every still-pending file of the attempt to `to` (the follow-up was refused, or the files could not even be offered to the provider).
 	SettleAll(ctx context.Context, attemptID uuid.UUID, to ticketsdomain.FileState, failureCode string) error
 	// ResolveFiles records the decision of a person about files that are uncertain: exists = confirmed (by hand), missing = rejected (MANUAL_NOT_FOUND). It returns how many it moved.

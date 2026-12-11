@@ -390,8 +390,15 @@ func (s *AddExternalTicketFollowupService) releaseNeverBegunFiles(ctx context.Co
 	copy(out, files)
 	for i, f := range out {
 		if f.State == ticketsdomain.FilePending && f.SendCount == 0 {
-			if err := s.files.Settle(ctx, f.ID, ticketsdomain.FileRejected, "NOT_SENT", ""); err != nil {
+			// one UPDATE conditional on send_count = 0: the original send may have committed its BeginSend after this List. Losing that race leaves the file as the
+			// original's (it is uploading): it stays pending (and send_count 1), so the caller refuses it as not retryable instead of sending it a second time.
+			released, err := s.files.ReleaseNeverBegun(ctx, f.ID, ticketsdomain.FileRejected, "NOT_SENT")
+			if err != nil {
 				return nil, err
+			}
+			if !released {
+				out[i].SendCount = 1
+				continue
 			}
 			code := "NOT_SENT"
 			out[i].State, out[i].FailureCode = ticketsdomain.FileRejected, &code

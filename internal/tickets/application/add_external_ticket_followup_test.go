@@ -124,6 +124,13 @@ func (f *fakeFileStore) Settle(ctx context.Context, id uuid.UUID, to ticketsdoma
 	}
 	return nil
 }
+func (f *fakeFileStore) ReleaseNeverBegun(ctx context.Context, fileID uuid.UUID, to ticketsdomain.FileState, code string) (bool, error) {
+	if x := f.files[fileID]; x != nil && x.State == ticketsdomain.FilePending && x.SendCount == 0 {
+		x.State, x.FailureCode = to, &code
+		return true, nil
+	}
+	return false, nil
+}
 func (f *fakeFileStore) SettleAll(ctx context.Context, attemptID uuid.UUID, to ticketsdomain.FileState, code string) error {
 	for _, x := range f.files {
 		if x.AttemptID == attemptID && x.State == ticketsdomain.FilePending {
