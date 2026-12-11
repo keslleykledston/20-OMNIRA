@@ -85,8 +85,9 @@ type Session struct {
 	CompanyID      string
 }
 
-// citation matches [[ref:kind:id]] in an answer; ids are the plain identifiers OMNIRA and the CRM use.
-var citation = regexp.MustCompile(`\[\[ref:([a-z]+):([A-Za-z0-9._\-]{1,64})\]\]`)
+// citation matches [[ref:kind:id]] in an answer; ids are the plain identifiers OMNIRA and the CRM use. The kind also accepts underscores and capitals so a marker the
+// model writes with a TOOL name as the kind (real Gemini wrote [[ref:get_recent_messages:12]]) is still recognised, counted as invalid and stripped, never left raw in the text.
+var citation = regexp.MustCompile(`\[\[ref:([A-Za-z_]+):([A-Za-z0-9._\-]{1,64})\]\]`)
 
 // ResolveCitations keeps only the citations the answer's tools really returned: it strips every [[ref:...]] marker from the text, and returns the text, the
 // sources cited (in order of first citation, de-duplicated) and the count of markers that pointed at nothing consulted (a hallucinated reference is dropped,

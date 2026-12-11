@@ -17,6 +17,13 @@ func TestResolveCitationsDropsWhatWasNeverConsulted(t *testing.T) {
 	}
 }
 
+func TestResolveCitationsStripsAMarkerWhoseKindIsAToolName(t *testing.T) {
+	out, cited, invalid := ResolveCitations("A cliente levantou quatro assuntos [[ref:get_recent_messages:12]] e [[ref:get_recent_messages:c8859d06-c138-45e6-a299-53d8cf57e166]].", map[string]Source{})
+	if len(cited) != 0 || invalid != 2 || strings.Contains(out, "[[") {
+		t.Fatalf("cited=%v invalid=%d out=%q", cited, invalid, out)
+	}
+}
+
 func TestHashBindsContentAndIgnoresKeyOrder(t *testing.T) {
 	a, _ := Hash(ProposalInternalNote, "co-1", "", json.RawMessage(`{"text":"x"}`))
 	b, _ := Hash(ProposalInternalNote, "co-1", "", json.RawMessage(`{ "text" : "x" }`))
