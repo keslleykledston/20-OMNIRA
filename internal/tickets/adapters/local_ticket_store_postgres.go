@@ -96,6 +96,44 @@ func (s *LocalTicketStore) SetCustomerAccount(ctx context.Context, ticketID, acc
 	return nil
 }
 
+// EnrichFromStatusAttempt implements ports.LocalTicketStore.EnrichFromStatusAttempt (H1).
+//
+// The confirmation of a status attempt is committed before its projection and a confirmed attempt no longer blocks the next one, so two changes of the same
+// ticket can be projected out of order. Here the projections of ONE ticket are serialized by a transaction-scoped advisory lock (taken in the same session that
+// writes, released at its commit), and the write happens only if no later attempt of the ticket is confirmed_success. A later attempt exists only after this one
+// left in_flight/outcome_unknown (the partial unique index), so its created_at order is the order of the CRM writes; the id breaks a theoretical tie.
+// A later attempt that is not confirmed yet (in_flight, outcome_unknown, failure) does not supersede: if it succeeds it will project over this one itself.
+func (s *LocalTicketStore) EnrichFromStatusAttempt(ctx context.Context, attemptID, ticketID uuid.UUID, provider, externalTicketID, externalStatus, externalStatusLabel string, syncedAt time.Time) (bool, error) {
+	tenantID, err := attemptTenantOf(ctx)
+	if err != nil {
+		return false, err
+	}
+	q := platformdb.QuerierFromContext(ctx, s.pool)
+	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('ticket-status-projection:' || $1::text, 0))`, ticketID); err != nil {
+		return false, fmt.Errorf("tickets: lock status projection: %w", err)
+	}
+	var superseded bool
+	if err := q.QueryRow(ctx, `
+		SELECT EXISTS (
+		  SELECT 1
+		  FROM ticket_external_status_attempts me
+		  JOIN ticket_external_status_attempts later
+		    ON later.tenant_id = me.tenant_id AND later.local_ticket_id = me.local_ticket_id AND later.id <> me.id
+		   AND later.state = 'confirmed_success'
+		   AND (later.created_at, later.id) > (me.created_at, me.id)
+		  WHERE me.tenant_id = $1 AND me.id = $2 AND me.local_ticket_id = $3)`,
+		tenantID, attemptID, ticketID).Scan(&superseded); err != nil {
+		return false, fmt.Errorf("tickets: check status projection order: %w", err)
+	}
+	if superseded {
+		return false, nil
+	}
+	if err := s.EnrichExternalProjection(ctx, ticketID, provider, externalTicketID, externalStatus, externalStatusLabel, syncedAt); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (s *LocalTicketStore) EnrichExternalProjection(ctx context.Context, ticketID uuid.UUID, provider, externalTicketID, externalStatus, externalStatusLabel string, syncedAt time.Time) error {
 	tenantID, err := attemptTenantOf(ctx)
 	if err != nil {

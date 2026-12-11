@@ -111,6 +111,10 @@ type LocalTicketStore interface {
 	// a DIFFERENT external_ticket_id than the one being written — a local
 	// ticket is enriched by exactly one external create attempt in V1.
 	EnrichExternalProjection(ctx context.Context, ticketID uuid.UUID, provider, externalTicketID, externalStatus, externalStatusLabel string, syncedAt time.Time) error
+	// EnrichFromStatusAttempt is EnrichExternalProjection for the projection of a confirmed STATUS attempt (H1). In one session it serializes the projections of the
+	// ticket and writes ONLY if no later attempt of the same local ticket was confirmed already (a later change reached the CRM after this one, so its status is
+	// the newer one); applied=false means "discarded because superseded" and nothing was written. The caller records the discard.
+	EnrichFromStatusAttempt(ctx context.Context, attemptID, ticketID uuid.UUID, provider, externalTicketID, externalStatus, externalStatusLabel string, syncedAt time.Time) (applied bool, err error)
 }
 
 // AttemptStore is the durable safety foundation from PRODUCT.6-K1

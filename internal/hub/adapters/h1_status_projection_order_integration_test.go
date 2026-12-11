@@ -46,6 +46,12 @@ func (e *r9Env) statusService() *ticketsapplication.UpdateExternalTicketStatusSe
 }
 
 func TestH1AnOlderStatusProjectionNeverOverwritesALaterOne(t *testing.T) {
+	t.Run("confirmed by the CRM's answer", func(t *testing.T) { h1OlderProjection(t, false) })
+	// the ambiguous write (unreadable answer) confirmed by the single read-back: the same confirm -> project gap, through reconcileAmbiguous
+	t.Run("reconciled after an unreadable answer", func(t *testing.T) { h1OlderProjection(t, true) })
+}
+
+func h1OlderProjection(t *testing.T, ambiguous bool) {
 	e := newR9Env(t)
 	svc := e.statusService()
 	a := e.member()
@@ -59,13 +65,18 @@ func TestH1AnOlderStatusProjectionNeverOverwritesALaterOne(t *testing.T) {
 	// attempt 1 (status 2): the CRM answered, the confirmation is committed, and it stops right before its projection
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	first := cmd("2")
+	pauseAt := 2 // settle sessions of attempt 1: confirmation, then projection
+	if ambiguous {
+		e.crm.mode("status", "badbody") // the write is applied but the answer is unreadable: outcome_unknown, then the read-back (the fixture reads status 2)
+		pauseAt = 3                     // marked unknown, confirmed by the read-back, then projected
+	}
 	type answer struct {
 		res *ticketsapplication.StatusResult
 		err error
 	}
 	firstDone := make(chan answer, 1)
 	go func() {
-		res, err := svc.UpdateExternalTicketStatusShort(ctx, act, pausingSettle(settle, 2, entered, release), first)
+		res, err := svc.UpdateExternalTicketStatusShort(ctx, act, pausingSettle(settle, pauseAt, entered, release), first)
 		firstDone <- answer{res, err}
 	}()
 	select {
@@ -80,6 +91,7 @@ func TestH1AnOlderStatusProjectionNeverOverwritesALaterOne(t *testing.T) {
 		t.Fatalf("setup: attempt 1 = %s / synced=%v, want confirmed_success and not projected", state, synced)
 	}
 
+	e.crm.mode("status", "")
 	// attempt 2 (status 4) starts AFTER the first one was confirmed: nothing blocks it, it updates the CRM and projects completely
 	second, err := svc.UpdateExternalTicketStatusShort(ctx, act, settle, cmd("4"))
 	if err != nil || second.Outcome != ticketsapplication.OutcomeStatusUpdated {
@@ -97,8 +109,12 @@ func TestH1AnOlderStatusProjectionNeverOverwritesALaterOne(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("the first change never finished")
 	}
-	if r.err != nil || r.res == nil || r.res.Outcome != ticketsapplication.OutcomeStatusUpdated {
-		t.Fatalf("the first change = %+v / %v, want updated (the CRM did apply it)", r.res, r.err)
+	wantOutcome := ticketsapplication.OutcomeStatusUpdated
+	if ambiguous {
+		wantOutcome = ticketsapplication.OutcomeStatusReconciledSuccess
+	}
+	if r.err != nil || r.res == nil || r.res.Outcome != wantOutcome {
+		t.Fatalf("the first change = %+v / %v, want %s (the CRM did apply it)", r.res, r.err, wantOutcome)
 	}
 	if got := e.w.ownerOne(`SELECT external_status FROM tickets WHERE conversation_id = $1`, conv); got != "4" {
 		t.Errorf("local status = %q after the older attempt resumed, want 4 (the CRM's last write)", got)

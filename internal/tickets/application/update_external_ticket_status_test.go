@@ -773,3 +773,7 @@ func TestUpdateExternalTicketStatusBlockingSemantics(t *testing.T) {
 		t.Fatalf("provider UpdateTicketStatus called %d times, want 1", h.ticketing.fakeTicketing.updateCalls)
 	}
 }
+
+func (f *fakeLocalTicketsForStatus) EnrichFromStatusAttempt(ctx context.Context, attemptID, ticketID uuid.UUID, provider, externalTicketID, externalStatus, externalStatusLabel string, syncedAt time.Time) (bool, error) {
+	return true, f.EnrichExternalProjection(ctx, ticketID, provider, externalTicketID, externalStatus, externalStatusLabel, syncedAt)
+}

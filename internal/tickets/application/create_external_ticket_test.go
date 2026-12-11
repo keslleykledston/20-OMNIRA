@@ -1117,3 +1117,7 @@ func TestCreateExternalTicketSameKeyOtherPayloadIsAMismatchEvenWhenLinked(t *tes
 		t.Fatalf("CreateTicket calls = %d, want 1", h.ticketing.calls)
 	}
 }
+
+func (f *fakeLocalTickets) EnrichFromStatusAttempt(ctx context.Context, attemptID, ticketID uuid.UUID, provider, externalTicketID, externalStatus, externalStatusLabel string, syncedAt time.Time) (bool, error) {
+	return true, f.EnrichExternalProjection(ctx, ticketID, provider, externalTicketID, externalStatus, externalStatusLabel, syncedAt)
+}

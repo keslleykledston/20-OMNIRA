@@ -17,6 +17,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -121,6 +122,8 @@ type StatusResult struct {
 	// InProgress: OutcomeStatusReconciliationRequired because the same key is STILL in flight and young (it may be running in another request): the HTTP
 	// layer answers 409 "in progress" rather than "reconciliation required".
 	InProgress bool
+	// Superseded: the CRM applied this change but a LATER confirmed change of the same ticket already owns the local status, so this projection was discarded (logged).
+	Superseded bool
 }
 
 // UpdateExternalTicketStatusService implements PRODUCT.6-O2B3. It never
@@ -504,8 +507,13 @@ func (s *UpdateExternalTicketStatusService) syncProjection(ctx context.Context, 
 		return &StatusResult{Outcome: OutcomeStatusReconciliationRequired, AttemptID: confirmed.ID, AttemptState: confirmed.State,
 			LocalTicketID: ticket.ID, Provider: confirmed.Provider, ExternalTicketID: confirmed.ExternalTicketID}
 	}
+	// H1: the confirmation is committed before this projection and no longer blocks the next change, so a LATER change of the same ticket may already have been
+	// confirmed (and projected) while this one waited. The store serializes the projections of the ticket and refuses to write over a later confirmed attempt.
+	superseded := false
 	if err := settleIn(ctx, settle, confirmed.TenantID, func(c context.Context) error {
-		return s.localTickets.EnrichExternalProjection(c, ticket.ID, confirmed.Provider, confirmed.ExternalTicketID, externalStatus, externalStatusLabel, now)
+		applied, e := s.localTickets.EnrichFromStatusAttempt(c, confirmed.ID, ticket.ID, confirmed.Provider, confirmed.ExternalTicketID, externalStatus, externalStatusLabel, now)
+		superseded = e == nil && !applied
+		return e
 	}); err != nil {
 		// Section 16/17: provider success remains durable on the attempt
 		// row even though local enrichment failed. Never PUT again; a
@@ -519,8 +527,14 @@ func (s *UpdateExternalTicketStatusService) syncProjection(ctx context.Context, 
 	}); err != nil {
 		return pending(), nil
 	}
+	if superseded {
+		// The discard is recorded, not silent: the attempt stays confirmed_success with ITS status (what the CRM was told), the ticket keeps the newer one, and this line
+		// names both. Marking it synced keeps a replay of this key from trying (and discarding) again.
+		log.Printf("tickets: status projection superseded (attempt=%s ticket=%s tenant=%s status=%q): a later confirmed change owns the local status", confirmed.ID, ticket.ID, confirmed.TenantID, externalStatus)
+	}
 	return &StatusResult{
-		Outcome: outcome, AttemptID: synced.ID, AttemptState: synced.State, LocalTicketID: ticket.ID,
+		Superseded: superseded,
+		Outcome:    outcome, AttemptID: synced.ID, AttemptState: synced.State, LocalTicketID: ticket.ID,
 		Provider: synced.Provider, ExternalTicketID: synced.ExternalTicketID,
 		ExternalStatus: externalStatus, ExternalStatusLabel: externalStatusLabel, SyncStatus: "synced", LastSyncedAt: &now,
 		Replayed: outcome != OutcomeStatusUpdated, Reconciled: outcome == OutcomeStatusReconciledSuccess,

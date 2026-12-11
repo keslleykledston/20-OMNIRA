@@ -541,3 +541,11 @@ func TestCreateExternalTicketHTTPPathTenantMismatchWithSessionRejected(t *testin
 // crm_handlers_routes_test.go (TestCRMHandlersReadRouteWildcards), reused
 // here rather than duplicated: those routes still check h.crm == nil,
 // untouched by PRODUCT.6-M.
+
+func (f *httpFakeLocalTickets) EnrichFromStatusAttempt(ctx context.Context, attemptID, ticketID uuid.UUID, provider, externalTicketID, externalStatus, externalStatusLabel string, syncedAt time.Time) (bool, error) {
+	return true, f.EnrichExternalProjection(ctx, ticketID, provider, externalTicketID, externalStatus, externalStatusLabel, syncedAt)
+}
+
+func (f *failingProjectionLocalTickets) EnrichFromStatusAttempt(ctx context.Context, attemptID, ticketID uuid.UUID, provider, externalTicketID, externalStatus, externalStatusLabel string, syncedAt time.Time) (bool, error) {
+	return true, f.EnrichExternalProjection(ctx, ticketID, provider, externalTicketID, externalStatus, externalStatusLabel, syncedAt)
+}
