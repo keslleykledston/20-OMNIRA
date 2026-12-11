@@ -106,3 +106,9 @@ Gemini (projeto pago + chave), K3G CRM (credencial dedicada), WAHA de homologaç
 | Homologação interna com CRM/WhatsApp **reais** (`omnira-hml`) | **NO-GO até** credenciais + participantes (14.15); worker de saída ainda não medido com WhatsApp real |
 | Piloto interno | **NO-GO** até a homologação real (credenciais) passar e a aprovação visual do dono. **R9 e CJ27 deixaram de ser impeditivos** (corrigidos e provados; ver §16 do documento mestre). Pendências aceitas como risco residual: §16.8 |
 | Produção | **NO-GO** (nada implantado; chaves desligadas; poda do backup desligada por decisão do dono; legal hold: o portão de pré-requisito do processo de atualização bloqueia a implantação com script de backup incompatível (§4A), mas **o host de produção não foi inspecionado**; ordem explícita necessária para push/merge/tag/deploy) |
+
+## 9. Integração final e decisões do dono (2026-12-11)
+- **Candidato integrado:** `integ/omnira-copilot-ops-readiness` = `eaab64a5` (fast-forward local autorizado; branch de correção preservada; sem push/main/tag/deploy). Ciclo técnico Copiloto + Gemini real com dados sintéticos: **ENCERRADO**.
+- **Planejado, não aplicado:** retenção 60 d padrão / 180 d K3G / backup de mídia K3G 210 d por tenant (sem 210 d global), legal hold até liberação formal, derivados com política própria; Nginx `proxy_read_timeout 150s` só nas rotas do Copiloto (validar limites internos/streaming/cancelamento antes). Poda de backup OFF; nenhuma exclusão.
+- **Bloqueadores para dados reais (inalterados):** HIGH de revogação do membro direto (não aceito definitivamente), credencial Gemini Free Tier/desconhecida, separação LAB/PROD com chave PROD paga própria.
+- **Próximo:** homologação operacional K3G CRM + WhatsApp + worker de saída + avaliação humana do Workspace + preparação do piloto interno K3G (`AI_HANDOFF.md`, bloco "Encerramento definitivo").
