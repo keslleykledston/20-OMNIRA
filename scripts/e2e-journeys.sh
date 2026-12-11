@@ -20,7 +20,7 @@
 #   --real-gemini   with --copilot: the platform AI is the REAL Gemini instead of the simulator (WhatsApp, CRM and clamd stay simulated; every conversation is synthetic).
 #                   The key comes ONLY from a file (never the chat, never argv): E2E_GEMINI_KEY_FILE=<path, mode 600>, plus E2E_GEMINI_MODEL (a model id the owner chose; none is
 #                   fixed in the code), E2E_GEMINI_PRICE_IN / E2E_GEMINI_PRICE_OUT (USD per 1M tokens, AT OR ABOVE the published price of the day: the guard over-reserves) and
-#                   E2E_GEMINI_CAP_TOKENS (hard stop of the platform budget; default 200000). Run only the real spec: `-g REAL`. Costs real money, within that cap.
+#                   E2E_GEMINI_CAP_TOKENS (hard stop of the platform budget; default 200000) and optionally E2E_GEMINI_CAP_USD (hard stop in US$; the guard reserves above the published price). Run only the real spec: `-g REAL`. Costs real money, within that cap.
 #   --ref <commit>  run against that commit: `git archive` of it into the work dir; only the harness (web/e2e-journeys, the Playwright config)
 #                   is taken from this checkout. Default: the working tree of this checkout.
 #   --keep          leave the stack running and print how to re-run Playwright against it (stop it with: docker rm -fv $(docker ps -aq -f name=jrn-<run>))
@@ -235,7 +235,7 @@ if [ "$COPILOT" = 1 ]; then
   # (scripts/hub-health-check.sh expects it), so the harness does too. Without it the Hub agent's "Assumir" from the unified list answers 404 (this was mistaken for "assign is not delegable" in CP.08).
   COMMON+=(OMNIRA_HUB_PROJECTOR_ENABLED=true OMNIRA_HUB_PROJECTOR_INTERVAL_SECONDS=3)
   # the guard refuses a model it has no price for ("OMNIRA does not invent prices"): a synthetic price for the simulated model, platform token limit 5M/month
-  psql_o -c "INSERT INTO ai_model_prices (provider, model, input_usd_per_mtok, output_usd_per_mtok) VALUES ('gemini', '$GEM_MODEL', $GEM_IN, $GEM_OUT)" -c "INSERT INTO ai_budget_limits (tenant_id, set_by, period, max_tokens) VALUES (NULL, 'operator', 'month', $GEM_CAP)" >/dev/null
+  psql_o -c "INSERT INTO ai_model_prices (provider, model, input_usd_per_mtok, output_usd_per_mtok) VALUES ('gemini', '$GEM_MODEL', $GEM_IN, $GEM_OUT)" -c "INSERT INTO ai_budget_limits (tenant_id, set_by, period, max_tokens, max_cost_usd) VALUES (NULL, 'operator', 'month', $GEM_CAP, ${E2E_GEMINI_CAP_USD:-NULL})" >/dev/null
 fi
 start_api() {
   # application_name tells the processes apart in pg_stat_activity (CP.09: evidence for an intermittent idle-in-transaction; replicas inherit it)
