@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 	"time"
@@ -279,8 +280,15 @@ func normalizeBaseURL(value string) (string, error) {
 	return strings.TrimRight(parsed.String(), "/"), nil
 }
 
+// isLocalHost: plain http is accepted only for this machine: "localhost" or any loopback address (127.0.0.0/8, ::1). The whole /8 (not just 127.0.0.1) lets a second
+// throwaway stack run its simulated CRM on another loopback address (E2E_CRM_HOST) while the first keeps 127.0.0.1:8443. The network policy (CRMNet.ValidateBaseURL: AllowHTTP
+// only outside staging/production, and a per-tenant release of the address) still decides; production refuses http outright.
 func isLocalHost(host string) bool {
-	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func hostOf(rawURL string) string {
