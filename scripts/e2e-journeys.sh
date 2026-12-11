@@ -49,8 +49,11 @@ WORK=$(mktemp -d); chmod 700 "$WORK"
 OUT="${E2E_OUT:-$WORK/out}"; mkdir -p "$OUT"; chmod 700 "$OUT"
 LBL=(--label com.omnira.integration-test=true --label "com.omnira.integration-test.run=$RUN")
 free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
-# the CRM network policy only accepts ports 443/8443 (production policy, not relaxable), so the simulated CRM must own 127.0.0.1:8443
-if (exec 3<>/dev/tcp/127.0.0.1/8443) 2>/dev/null; then echo "127.0.0.1:8443 is in use: the simulated CRM needs it (CRM network policy: ports 443/8443 only)"; exit 1; fi
+# the CRM network policy only accepts ports 443/8443 (production policy, not relaxable), so the simulated CRM must own <loopback address>:8443. A second stack at the same time
+# (e.g. the real-Gemini one next to a kept synthetic stack) takes another loopback address: E2E_CRM_HOST=127.0.0.2 (the whole 127.0.0.0/8 is released for the tenants below)
+CRMHOST="${E2E_CRM_HOST:-127.0.0.1}"
+case "$CRMHOST" in 127.*.*.*) ;; *) echo "E2E_CRM_HOST must be a 127.x.y.z loopback address"; exit 1 ;; esac
+if (exec 3<>/dev/tcp/$CRMHOST/8443) 2>/dev/null; then echo "$CRMHOST:8443 is in use: the simulated CRM needs it (CRM network policy: ports 443/8443 only; another stack? use E2E_CRM_HOST=127.0.0.2)"; exit 1; fi
 APIPORT=$(free_port); WEBPORT=$(free_port); KCPORT=$(free_port); WAHAPORT=$(free_port); CRMPORT=8443; AVPORT=$(free_port); CTLPORT=$(free_port); GEMPORT=$(free_port)
 PIDS=()
 cleanup() {
@@ -190,7 +193,7 @@ ctl reconcile >/dev/null
 
 echo "== simulated providers (WAHA, CRM, clamd)"
 WAHA_KEY=$(rnd 24); CRM_TOKEN=$(rnd 24)
-FAKE_GEMINI_PORT=$([ "$COPILOT" = 1 ] && echo "$GEMPORT" || echo 0) FAKE_WAHA_PORT=$WAHAPORT FAKE_CRM_PORT=$CRMPORT FAKE_AV_PORT=$AVPORT FAKE_CTL_PORT=$CTLPORT FAKE_WAHA_KEY=$WAHA_KEY FAKE_CRM_TOKEN=$CRM_TOKEN \
+FAKE_GEMINI_PORT=$([ "$COPILOT" = 1 ] && echo "$GEMPORT" || echo 0) FAKE_WAHA_PORT=$WAHAPORT FAKE_CRM_PORT=$CRMPORT FAKE_CRM_HOST=$CRMHOST FAKE_AV_PORT=$AVPORT FAKE_CTL_PORT=$CTLPORT FAKE_WAHA_KEY=$WAHA_KEY FAKE_CRM_TOKEN=$CRM_TOKEN \
   FAKE_SESSIONS_FILE="$WORK/fake-sessions.json" node "$SRC/web/e2e-journeys/fake-providers.mjs" >"$OUT/fake-providers.log" 2>&1 &
 PIDS+=($!)
 for i in $(seq 1 40); do curl -sf --max-time 2 "http://127.0.0.1:$CTLPORT/health" >/dev/null 2>&1 && break; sleep 0.25; done
@@ -258,7 +261,7 @@ sleep 2; kill -0 "${PIDS[2]}" 2>/dev/null || { echo "worker exited"; tail -30 "$
 # everything the specs need (and nothing that is not this run's): written for --keep re-runs
 {
   echo "export E2E_BASE_URL=http://127.0.0.1:$WEBPORT E2E_API_URL=http://127.0.0.1:$APIPORT E2E_KC_URL=http://127.0.0.1:$KCPORT E2E_CTL_URL=http://127.0.0.1:$CTLPORT"
-  echo "export E2E_CRM_URL=http://127.0.0.1:$CRMPORT E2E_CRM_TOKEN=$CRM_TOKEN E2E_TA=$TA E2E_TB=$TB E2E_HUB=$HUB E2E_PG=$PG E2E_RUN=$RUN E2E_OUT=$OUT E2E_HUBCTL=$WORK/bin/hubctl E2E_APPDB='$APPDB'"
+  echo "export E2E_CRM_URL=http://$CRMHOST:$CRMPORT E2E_CRM_TOKEN=$CRM_TOKEN E2E_TA=$TA E2E_TB=$TB E2E_HUB=$HUB E2E_PG=$PG E2E_RUN=$RUN E2E_OUT=$OUT E2E_HUBCTL=$WORK/bin/hubctl E2E_APPDB='$APPDB'"
   for p in "${PEOPLE[@]}"; do key=${p%%:*}; echo "export E2E_${key^^}_EMAIL=${MAIL_OF[$key]} E2E_${key^^}_PW='${PW_OF[$key]}' E2E_${key^^}_ID=${UID_OF[$key]}"; done
   echo "export OMNIRA_SESSION_CTX_KEY=$OMNIRA_SESSION_CTX_KEY"
 } >"$WORK/env.sh"; chmod 600 "$WORK/env.sh"

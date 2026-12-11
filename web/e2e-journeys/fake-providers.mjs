@@ -300,7 +300,7 @@ const ctlServer = http.createServer(async (req, res) => {
 });
 
 wahaServer.listen(WAHA_PORT, '127.0.0.1');
-crmServer.listen(CRM_PORT, '127.0.0.1');
+crmServer.listen(CRM_PORT, process.env.FAKE_CRM_HOST ?? '127.0.0.1');
 avServer.listen(AV_PORT, '127.0.0.1');
 if (GEMINI_PORT) geminiServer.listen(GEMINI_PORT, '127.0.0.1');
 ctlServer.listen(CTL_PORT, '127.0.0.1', () => log(`fake providers up: waha:${WAHA_PORT} crm:${CRM_PORT} clamd:${AV_PORT} control:${CTL_PORT}`));

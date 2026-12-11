@@ -8,7 +8,7 @@ export function assertDisposableTarget(env: Record<string, string | undefined>):
     if (!v) { problems.push(`${k} is not set`); continue; }
     let host = '';
     try { host = new URL(v).hostname; } catch { problems.push(`${k} is not a URL`); continue; }
-    if (!['127.0.0.1', 'localhost', '[::1]', '::1'].includes(host)) problems.push(`${k} points at ${host}, not loopback`);
+    if (!['localhost', '[::1]', '::1'].includes(host) && !/^127(\.\d{1,3}){3}$/.test(host)) problems.push(`${k} points at ${host}, not loopback`);
   }
   if (!/^jrn-\d+$/.test(env.E2E_RUN ?? '')) problems.push('E2E_RUN (the disposable-run marker written by scripts/e2e-journeys.sh) is missing');
   if (problems.length) throw new Error(`refusing to run the journeys outside the disposable stack: ${problems.join('; ')}`);
