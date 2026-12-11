@@ -8,12 +8,15 @@ package adapters_test
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 	ticketsadapters "github.com/omnira/omnira/internal/tickets/adapters"
 	ticketsdomain "github.com/omnira/omnira/internal/tickets/domain"
+	ticketsports "github.com/omnira/omnira/internal/tickets/ports"
 )
 
 // interrupted sends the follow-up with every update of the file rows failing (what a dead process looks like to the database: the text is confirmed and kept, the
@@ -176,4 +179,65 @@ func TestR9CFollowupFilesStuckRetryByAnAgentWithoutAccessOrOfAnotherTenant(t *te
 	if got := c.w.ownerOne(`SELECT state || ':' || send_count::text FROM ticket_external_followup_files WHERE id = $1`, fid); got != "pending:0" {
 		t.Errorf("tenant A's file after tenant B's try = %q", got)
 	}
+}
+
+// afterListGate holds the FIRST List call (by the retry's preparation) once it has returned: the retry has read the file as pending/0 and has not yet touched it.
+type afterListGate struct {
+	ticketsports.FollowupFileStore
+	armed   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *afterListGate) List(ctx context.Context, attemptID uuid.UUID) ([]ticketsdomain.FollowupFile, error) {
+	out, err := g.FollowupFileStore.List(ctx, attemptID)
+	if g.armed.CompareAndSwap(true, false) {
+		g.entered <- struct{}{}
+		<-g.release
+	}
+	return out, err
+}
+
+// Codex HIGH (second round): the retry reads the file as pending/send_count 0, and BEFORE it settles it the ORIGINAL (suspended) send commits its BeginSend. The
+// recovery used to settle by state only and turned a file that is being uploaded into rejected NOT_SENT; the retry then marked it again and uploaded it twice.
+// The recovery is now one UPDATE conditional on send_count = 0: it loses the race, touches nothing, and the retry refuses with 409.
+func TestR9CFollowupRecoveryLosesTheRaceToABeginSendAndNeverUploadsTwice(t *testing.T) {
+	c := newR9cFU(t)
+	a := c.member()
+	s, aid, fid := c.interrupted(a)
+	c.ageAttempt(aid)
+	gate := &afterListGate{FollowupFileStore: ticketsadapters.NewFollowupFileStore(c.small), entered: make(chan struct{}, 1), release: make(chan struct{})}
+	c.h = c.apiWith(gate)
+	rt := c.url(s.conv) + "/" + aid + "/retry-files"
+
+	gate.armed.Store(true)
+	retry := c.start(context.Background(), a, rt, `{"file_ids":["`+fid+`"]}`, c.key())
+	select {
+	case <-gate.entered:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the retry never read the files")
+	}
+	// the original send commits its BeginSend now (what it does, in its own short session, before it uploads)
+	store := ticketsadapters.NewFollowupFileStore(c.w.app)
+	var begun int
+	c.w.must(platformdb.WithSystemTenantSession(c.w.ctx, c.w.app, c.w.tenant["A"], func(ctx context.Context) error {
+		got, err := store.BeginSend(ctx, uuid.MustParse(aid), []uuid.UUID{uuid.MustParse(fid)}, []ticketsdomain.FileState{ticketsdomain.FilePending})
+		begun = len(got)
+		return err
+	}))
+	if begun != 1 {
+		t.Fatalf("setup: the original's BeginSend took %d files, want 1", begun)
+	}
+	close(gate.release)
+
+	if code, b := retry.wait(t); code != 409 || !strings.Contains(b, "FILE_NOT_RETRYABLE") {
+		t.Errorf("retry that lost the race: %d %s, want 409 FILE_NOT_RETRYABLE", code, b)
+	}
+	if got := c.fileStates(s.key); got != "pending:1" {
+		t.Errorf("file after the lost race = %q, want pending:1 (still the original's, being sent)", got)
+	}
+	if c.crm.n("upload") != 0 {
+		t.Errorf("the retry uploaded %d times, want 0 (the original owns the file)", c.crm.n("upload"))
+	}
+	c.nothingHeld("after the lost race")
 }

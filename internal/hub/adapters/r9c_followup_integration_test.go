@@ -30,6 +30,7 @@ import (
 	"github.com/omnira/omnira/internal/testhelpers"
 	ticketsadapters "github.com/omnira/omnira/internal/tickets/adapters"
 	ticketsapplication "github.com/omnira/omnira/internal/tickets/application"
+	ticketsports "github.com/omnira/omnira/internal/tickets/ports"
 )
 
 type r9cFU struct {
@@ -97,7 +98,9 @@ func newR9cFU(t *testing.T) *r9cFU {
 	return c
 }
 
-func (c *r9cFU) api() http.Handler {
+func (c *r9cFU) api() http.Handler { return c.apiWith(ticketsadapters.NewFollowupFileStore(c.small)) }
+
+func (c *r9cFU) apiWith(files ticketsports.FollowupFileStore) http.Handler {
 	w, p := c.w, c.small
 	tenancyadapters.EnableDelegatedServing(true)
 	c.t.Cleanup(func() { tenancyadapters.EnableDelegatedServing(false) })
@@ -109,7 +112,7 @@ func (c *r9cFU) api() http.Handler {
 	crm := inboxadapters.NewCRMHandlers(p)
 	crm.SetAddTicketFollowupService(ticketsapplication.NewAddExternalTicketFollowupService(
 		channeladapters.NewPostgresPermissionChecker(p), ticketsadapters.NewConversationAuthorizer(p), ticketsadapters.NewNoteAttemptStore(p),
-		ticketsadapters.NewFollowupFileStore(p), ticketsadapters.NewFollowupMedia(p, mediaadapters.NewReader(p, store)),
+		files, ticketsadapters.NewFollowupMedia(p, mediaadapters.NewReader(p, store)),
 		ticketsadapters.NewLocalTicketStore(p), resolver, auditadapters.NewPostgresAuditEventRepository(p)))
 	authz := tenancyapplication.NewAuthorizationService(tenancyadapters.NewPostgresMembershipRepository(p), tenancyadapters.NewPostgresTenantRepository(p))
 	session := tenancyadapters.AuthorizationMiddleware(p, authz)

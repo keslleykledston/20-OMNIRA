@@ -146,6 +146,26 @@ func (s *FollowupFileStore) Settle(ctx context.Context, fileID uuid.UUID, to dom
 	return nil
 }
 
+// ReleaseNeverBegun implements ports.FollowupFileStore.ReleaseNeverBegun: atomic on state AND send_count, like BeginSend. Zero rows = a request marked the file as
+// being sent between the reader's List and this UPDATE (or it was settled): the caller must leave the file alone.
+func (s *FollowupFileStore) ReleaseNeverBegun(ctx context.Context, fileID uuid.UUID, to domain.FileState, failureCode string) (bool, error) {
+	tenantID, err := attemptTenantOf(ctx)
+	if err != nil {
+		return false, err
+	}
+	var code *string
+	if failureCode != "" {
+		code = &failureCode
+	}
+	tag, err := platformdb.QuerierFromContext(ctx, s.pool).Exec(ctx, `
+		UPDATE ticket_external_followup_files SET state = $3, failure_code = $4, updated_at = now()
+		WHERE tenant_id = $1 AND id = $2 AND state = 'pending' AND send_count = 0`, tenantID, fileID, string(to), code)
+	if err != nil {
+		return false, fmt.Errorf("tickets: release never-begun follow-up file: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 func (s *FollowupFileStore) SettleAll(ctx context.Context, attemptID uuid.UUID, to domain.FileState, failureCode string) error {
 	tenantID, err := attemptTenantOf(ctx)
 	if err != nil {
