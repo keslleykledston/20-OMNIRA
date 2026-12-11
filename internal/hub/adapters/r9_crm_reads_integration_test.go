@@ -281,7 +281,9 @@ func newR9Refresh(t *testing.T) (*r9Reads, uuid.UUID) {
 	ticket := w.linkedTicket("A", "29001")
 	r := &r9Reads{w: w, crm: crm, appName: appName, conv: conv, member: member, entered: make(chan struct{}), release: make(chan struct{}),
 		base: "/api/v1/tenants/" + w.tenant["A"].String() + "/conversations/" + conv.String()}
-	r.call = func(method, path string, user uuid.UUID, acting string) (int, string) { return api.do(method, path, "", user, acting) }
+	r.call = func(method, path string, user uuid.UUID, acting string) (int, string) {
+		return api.do(method, path, "", user, acting)
+	}
 	t.Cleanup(r.letGo)
 	return r, ticket
 }
