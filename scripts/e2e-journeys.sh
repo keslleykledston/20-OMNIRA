@@ -125,7 +125,8 @@ PG=$RUN-pg; NATS=$RUN-nats; KC=$RUN-kc; VK=$RUN-valkey
 echo "== throwaway PostgreSQL, NATS, Valkey, Keycloak"
 # Keycloak keeps its own data in a separate database of the same throwaway PostgreSQL (its own network), NOT the dev-mode H2 file: under heavy host
 # load H2 corrupts its file when a connection acquisition times out (seen 2026-12-08: MVStoreException -> every login "invalid_user_credentials").
-docker network create "${LBL[@]}" "$RUN-net" >/dev/null
+# E2E_DOCKER_SUBNET=<cidr>: an explicit subnet for the stack network, for a host whose Docker default address pools are exhausted ("all predefined address pools have been fully subnetted")
+docker network create "${LBL[@]}" ${E2E_DOCKER_SUBNET:+--subnet "$E2E_DOCKER_SUBNET"} "$RUN-net" >/dev/null
 docker run -d --name "$PG" --network "$RUN-net" "${LBL[@]}" -e POSTGRES_USER=omnira -e POSTGRES_PASSWORD=pw -e POSTGRES_DB=journeys -p 127.0.0.1::5432 postgres:16-alpine >/dev/null
 docker run -d --name "$NATS" "${LBL[@]}" -p 127.0.0.1::4222 nats:2.10-alpine -js >/dev/null
 # presence (Valkey) is throwaway too: without it the processes used the host's own Valkey (OMNIRA_VALKEY_URL default redis://localhost:6379) and wrote the synthetic users' presence there (HML.01)
