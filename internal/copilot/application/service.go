@@ -435,6 +435,25 @@ func (s *Service) loadProposal(ctx context.Context, e Env, id uuid.UUID) (domain
 	return sess, p, nil
 }
 
+// stripPayloadMarkers removes every [[ref:...]] source marker from the string fields of a proposal payload (the same filter the model's own proposals go through). A string longer than
+// 8 KiB is left alone: ValidatePayload refuses it by its own length limit, so the filter never works on an unbounded text. A payload that is not a JSON object is returned as it came.
+func stripPayloadMarkers(payload json.RawMessage) json.RawMessage {
+	var m map[string]any
+	if json.Unmarshal(payload, &m) != nil {
+		return payload
+	}
+	for k, v := range m {
+		if str, ok := v.(string); ok && len(str) <= 8192 {
+			m[k] = domain.StripCitationMarkers(str)
+		}
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return payload
+	}
+	return raw
+}
+
 // EditProposal replaces the content of a proposal still waiting for a decision; the hash is recomputed, so a confirmation of the old content is void.
 func (s *Service) EditProposal(ctx context.Context, e Env, id uuid.UUID, payload json.RawMessage) (*domain.Proposal, error) {
 	if !s.enabled {
@@ -447,6 +466,7 @@ func (s *Service) EditProposal(ctx context.Context, e Env, id uuid.UUID, payload
 	if p.State != domain.ProposalProposed {
 		return nil, ErrProposalState
 	}
+	payload = stripPayloadMarkers(payload) // an edited text is for the customer too: no source marker reaches the composer by this path either (pointed Codex review)
 	if err := domain.ValidatePayload(p.Kind, payload); err != nil {
 		return nil, ErrBadRequest
 	}

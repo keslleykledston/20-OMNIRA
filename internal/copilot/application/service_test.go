@@ -358,6 +358,11 @@ func TestEditVoidsTheOldConfirmation(t *testing.T) {
 	if _, err := s.EditProposal(context.Background(), e, old.ID, json.RawMessage(`{"text":"x","extra":1}`)); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("an edit is validated like a proposal: %v", err)
 	}
+	// a source marker in an EDITED text never reaches the composer either
+	ed2, err := s.EditProposal(context.Background(), e, old.ID, json.RawMessage(`{"text":"Olá [[ref:ticket:1]] tudo bem [[ref:x"}`))
+	if err != nil || strings.Contains(string(ed2.Payload), "[[") || !strings.Contains(string(ed2.Payload), "Olá") {
+		t.Fatalf("edited text keeps a marker or lost its content: %v %s", err, ed2.Payload)
+	}
 }
 
 type fakeExec struct {
