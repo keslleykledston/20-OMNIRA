@@ -83,8 +83,8 @@ Overlay `/data/cafegpt/tmp/omnira-dev-config/dev-overrides.env` (cópia de rollb
 ### 7.3 H1 — CRM (leitura, só GET)
 Host `api.k3gsolutions.com.br` (**produção**); credencial JSON `{base_url, token}` lida da conexão `ad4cdcfa` só em memória; superfície permitida pelo script = `GET /api/support/tickets/{28677|28647}[/timeline]`. HTTP 200 nas quatro leituras; latência 400–424 ms; limite do CRM `600 req/60 s` (cabeçalho `RateLimit`). **28677:** status 1 "Novo", `acceptanceState=in_attendance`, com técnico, sem solicitante, empresa associada = K3G Solutions (id registrado, CNPJ omitido), `date_mod` = criação (as notas privadas não alteram o chamado); timeline com 6 entradas (5 privadas, 2 anexos). **28647:** status 5 "Resolvido", 8 entradas (2 privadas), 0 anexos, só leitura. Permissões: a chave lê chamados e timelines; escrita não exercitada nesta etapa. Nada exportado além de contagens/campos.
 
-### 7.4 H2 — escrita privada no 28677: NÃO EXECUTADA (decisão específica faltante)
-Autorização de 2026-12-09 (memória): escrita **privada** (`isPrivate=true`) só no 28677. O que **não** está confirmado: (a) `isPrivate=true` não notifica o solicitante/e-mail/WhatsApp nem dispara automação do CRM — a pergunta P4 do `PEDIDO-CRM-TIMELINE-ANEXOS-TOKEN.md` segue sem resposta do time do CRM; o chamado está `in_attendance` com técnico, e o histórico mostra 5 notas privadas já gravadas em 2026-12-09 sem efeito observado no chamado (mas efeitos externos não são observáveis daqui); (b) se **anexo** está dentro do escopo (a nota diz "só privadas" e "GET/POST timeline e POST attachments provados no conector"). O CRM ignora `Idempotency-Key`: sem retentativa automática.
+### 7.4 H2 — escrita privada no 28677: EXECUTADA (2026-12-12)
+Decisão do dono em 2026-12-12: aceita o risco de P4 e uma nova nota privada no 28677; anexo **não** foi autorizado e não foi enviado. Execução: script restrito (único `POST /api/support/tickets/28677/timeline` com `isPrivate=true`, uma tentativa, trava anti-repetição). Resultado: HTTP 201 em 337 ms, `ok:true`, `source:crm`; a timeline foi de 6 para 7 entradas (exatamente 1 nova, privada, tipo `ITILFollowup`); status do chamado inalterado ("Novo"). Efeitos externos (notificação) continuam não observáveis daqui; P4 segue sem resposta do CRM. Evidência: `/data/cafegpt/tmp/omnira-evidence/hom01/h2-crm-write-28677.txt`.
 
 ### 7.5 H5 — resiliência do worker (SIMULADO; não é canal real)
 Harness: `scripts/waha-homologation/sim/stack.sh` (api+worker **binários da árvore 0b9f8dc3**, Postgres/NATS descartáveis, WAHA falso, clamd falso) + um shim TCP (atraso na resposta / recusa de conexão) + driver `h5/h5_driver_v3.py`. WAHA do dev e WAHA compartilhado **não** tocados. Resultados:
@@ -105,20 +105,36 @@ Harness: `scripts/waha-homologation/sim/stack.sh` (api+worker **binários da ár
 **Achado (observação, não defeito de correção):** durante a chamada ao provedor o worker mantém uma sessão de tenant aberta: conexões `idle in transaction` por toda a latência do WAHA (3,9 s com 4 s de atraso) segurando `tenants … FOR SHARE`; limitado por `MaxInFlight=8` entregas por réplica e pool ≥ 24; pico medido 18 conexões `omnira_app` (api + 2 réplicas) na rajada lenta. Com WAHA real lento ou em timeout, até 8 conexões por réplica ficam presas pelo tempo do timeout e uma suspensão de tenant (`FOR UPDATE`) espera. É desenho documentado (`TestASuspensionInFlightIsNotRaced`); precisa ser medido com o canal real. Outro: a porta de métricas do worker (9090) é fixa — duas réplicas no mesmo host sem namespace de rede conflitam (não fatal; em containers separados não há conflito).
 **Não provado (exige canal real):** latência real do WAHA/WhatsApp, timeout real, comportamento com a sessão real caindo, mídia real, duplicidade com WhatsApp real. **O worker NÃO está integralmente homologado.**
 
+### 7.7 H3/H4 — WhatsApp real, cliente simulado (2026-12-12)
+Ambiente: dev (commit 6e33765a, IA/Copiloto/Gemini desligados, automações e aviso de protocolo desligados). Entrada pela sessão WAHA do dev (linha …8736, **real**, nenhuma mensagem enviada a ela). Telefone de teste = pessoal do dono (final …2864), adicionado pelo dono à allowlist (rollback guardado), simulando o cliente. Allowlist ativa: todo outro destinatário é recusado antes do provedor.
+| Passo | Resultado |
+|---|---|
+| Entrada texto | recebido |
+| Entrada áudio (ogg/opus, 5,7 KB) | `clean` em 1,1 s |
+| Entrada imagem (jpeg, 162 KB) | `pending`→`quarantined`→`clean` em 9,2 s |
+| Entrada PDF | 2 de 3 PDFs **rejeitados** `pdf_active_content`; o 3º `clean` |
+| Saída texto (humano) | WAHA 3 s; `read` em 5,3 s; 1 tentativa, sem duplicata |
+| Saída imagem PNG 730 KB | WAHA 4 s; `read` em 5,8 s; 1 tentativa, sem duplicata |
+| Saída texto final + finalizar | entregue e lida (8,2 s); conversa `closed`; aviso de protocolo desligado, nada automático enviado |
+
+Confirmação visual do dono (2026-12-12): as respostas de texto e de imagem chegaram no telefone de teste …2864.
+
+Achado F2 (média, não corrigido, sem código novo): a regra `hasPDFActiveContent` (`internal/media/domain/classify.go`) é busca de substring no arquivo inteiro (`/JS`, `/JavaScript`, `/Launch`, `/EmbeddedFile`, `/RichMedia`, `/SubmitForm`, `/J#`); PDFs legítimos (formulários interativos, ou bytes coincidentes em fluxos binários) são recusados e o arquivo recusado não é retido (tamanho 0), então não dá para provar qual marcador disparou. É conservador por desenho; decidir no piloto se aceita. Medições H4: 2 respostas, amostra pequena; **não** substitui a medição p50/p95 sob carga (o worker segue sem homologação completa de carga real).
+
 ### 7.6 GO / NO-GO por integração
 | Integração | Decisão |
 |---|---|
 | Dev local sem IA | GO (IA efetivamente desligada; atendimento convencional íntegro) |
 | Ambiente HML 0b9f8dc3 | GO como ambiente interno isolado (status PASS; sem canal, sem CRM, sem IA) |
 | Worker de saída — simulado | GO (sem perda/duplicidade nos cenários acima; 59 testes) |
-| Worker de saída — canal real | NO-GO até medição com a linha/destino autorizados |
+| Worker de saída — canal real | GO limitado: 3 saídas reais ao telefone de teste (texto, imagem, texto), 1 tentativa cada, sem duplicata; falta amostra maior e p50/p95 |
 | CRM K3G — leitura | GO (verificado ao vivo, 4×200, 400–424 ms, 600/min) |
-| CRM K3G — escrita privada no 28677 | NO-GO até decisão do dono (§8) |
-| WhatsApp real (H3/H4/H6) | NO-GO até identificar a linha 475fe23c e os destinos |
+| CRM K3G — escrita privada no 28677 | GO (1 nota privada gravada, 201, sem duplicata, status inalterado); anexo e nota pública fora de escopo |
+| WhatsApp real (H3/H4) | GO com cliente simulado `…2864` (texto/áudio/imagem; PDF com ressalva F2). Linha …8736 é real: nada enviado a ela. H6 NO-GO até "sim" explícito para criar chamado de teste no CRM de produção |
 | Copiloto/Gemini com dados reais | NO-GO (HIGH de revogação; Free Tier; inalterado) |
 
 ## 8. Dependem do dono (lista mínima)
-1. **H2:** aceitar o risco de P4 (não confirmado que `isPrivate=true` é invisível ao cliente/sem notificação) para gravar UMA nota privada de teste no 28677, e dizer se **anexo** entra no escopo — ou pedir ao time do CRM a resposta de P4 antes.
-2. **Linha `475fe23c`** (…8736, "K3G Solutions", WORKING, 0 mensagens): real ou de teste? + destino(s) autorizado(s) além do contato da allowlist do dev.
-3. **Chave do tenant K3G:** manter (rota de teste da chave ainda chama o Google quando um admin clica) ou decidir bloquear com mudança de nginx (root) / código.
-4. Janela com o contato de teste (H3/H4/H6) e avaliador do Workspace (H7).
+1. **H6:** "sim" explícito para criar um chamado de teste na empresa K3G Solutions no CRM de produção (a autorização atual cobre só o 28677).
+2. Decidir F2 (filtro de PDF) para o piloto.
+3. **H7:** avaliador e horário do Workspace.
+4. Standing: HIGH de revogação, Gemini pago/chave PROD separada, LGPD/retenção.
