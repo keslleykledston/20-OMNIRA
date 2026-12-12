@@ -211,7 +211,10 @@ export function TicketPanel({ conversationId, crmContactId, conversationUnassign
 
   // Runs once per conversation: fetches the real O1 GET before rendering
   // anything create/linked-shaped, so the form never flashes on screen
-  // only to be replaced a moment later (section 10).
+  // only to be replaced a moment later (section 10). It also runs again when
+  // the conversation gains or loses its holder: while nobody holds it the API
+  // answers 403, so reading only on conversation change left the panel stuck on
+  // "forbidden" (no form) after the attendant took the conversation (HOM.01 F3).
   useEffect(() => {
     let active = true;
     setReadPhase('loading');
@@ -248,7 +251,7 @@ export function TicketPanel({ conversationId, crmContactId, conversationUnassign
     return () => {
       active = false;
     };
-  }, [conversationId]);
+  }, [conversationId, conversationUnassigned]);
 
   // PRODUCT.6-O1RF state. refreshRequestIdRef is bumped on every new
   // refresh click AND on every conversation switch — a stale response

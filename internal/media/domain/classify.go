@@ -11,6 +11,7 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"regexp"
 	"unicode/utf8"
 )
 
@@ -256,7 +257,21 @@ func containsActiveMarkup(data []byte) bool {
 	return false
 }
 
-var pdfActive = [][]byte{[]byte("/JavaScript"), []byte("/JS"), []byte("/Launch"), []byte("/EmbeddedFile"), []byte("/RichMedia"), []byte("/SubmitForm")}
+// pdfActive holds the long name tokens: a coincidence in compressed binary data is practically impossible (>= 7 bytes), so a plain
+// substring match is exact enough. The two short, ambiguous keys (/JS and the "/J#" escape stem) are matched by pdfJSKey and pdfEscapedStem.
+var pdfActive = [][]byte{[]byte("/JavaScript"), []byte("/Launch"), []byte("/EmbeddedFile"), []byte("/RichMedia"), []byte("/SubmitForm")}
+
+const pdfWS = `[\x00\t\n\f\r ]`
+
+var (
+	// pdfJSKey is the /JS action key with its value: a literal string "(", a hex string "<" or an indirect reference "N G R". The bare
+	// three bytes "/JS" occur by chance in compressed streams (about one in 16 million positions, so roughly one large PDF in three),
+	// which refused legitimate documents; requiring the value that a real /JS entry must carry makes that coincidence negligible.
+	pdfJSKey = regexp.MustCompile(`/JS` + pdfWS + `*(?:\(|<|[0-9]+` + pdfWS + `+[0-9]+` + pdfWS + `+R)`)
+	// pdfEscapedStem is a "/J#" name whose #xx escape did not decode (the decodable ones are handled by unescapePDFNames): it must look
+	// like a name (3-14 printable characters ended by a PDF delimiter) to count, again to avoid matching binary noise.
+	pdfEscapedStem = regexp.MustCompile(`/J#[\x21-\x7e]{3,14}[\x00\t\n\f\r /<>\[\]()]`)
+)
 
 // hasPDFActiveContent refuses PDFs that can run code, launch programs or carry attachments. Name tokens can be
 // obfuscated with #xx escapes, so any escaped name token in the dangerous family also counts.
@@ -267,11 +282,11 @@ func hasPDFActiveContent(data []byte) bool {
 			return true
 		}
 	}
-	return bytes.Contains(data, []byte("/J#")) || bytes.Contains(data, []byte("/Java#")) || bytes.Contains(data, []byte("/Launc#"))
+	return pdfJSKey.Match(data) || pdfEscapedStem.Match(data) || bytes.Contains(data, []byte("/Java#")) || bytes.Contains(data, []byte("/Launc#"))
 }
 
 // unescapePDFNames resolves #xx escapes (PDF 1.2 name syntax) so "/J#61vaScript" is seen as "/JavaScript". Applied to the whole file: the
-// worst case is a false positive on binary data that happens to contain "/JS" after unescaping, which is acceptable for a security filter.
+// worst case is a false positive on binary data that happens to form a complete active-content token after unescaping.
 func unescapePDFNames(data []byte) []byte {
 	if !bytes.Contains(data, []byte("#")) {
 		return data

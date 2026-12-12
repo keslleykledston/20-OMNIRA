@@ -82,6 +82,9 @@ func TestClassifyAcceptsTheAllowList(t *testing.T) {
 		{"mp4", ftyp("isom"), KindVideo, "video/mp4"},
 		{"webm", append([]byte{0x1a, 0x45, 0xdf, 0xa3}, make([]byte, 32)...), KindVideo, "video/webm"},
 		{"clean pdf", []byte("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n%%EOF"), KindDocument, "application/pdf"},
+		// Regression (HOM.01 F2): "/JS" and "/J#" turning up by chance inside a compressed stream must not refuse a legitimate PDF.
+		{"pdf with /JS bytes inside a binary stream", []byte("%PDF-1.7\n1 0 obj\n<< /Length 9 /Filter /FlateDecode >>\nstream\n\x8f\xe3/JS\x5c\x47\xe1\x02/J#\x01\xff\nendstream\nendobj\n%%EOF"), KindDocument, "application/pdf"},
+		{"pdf with the name /JSON and no action", []byte("%PDF-1.7\n<< /Type /Catalog /JSON true >>\n%%EOF"), KindDocument, "application/pdf"},
 		{"plain text", []byte("nome;valor\nfulano;10\n"), KindDocument, "text/plain"},
 	}
 	for _, c := range cases {
@@ -125,6 +128,12 @@ func TestClassifyRefusesHostileAndUnknownContent(t *testing.T) {
 		{"pdf with launch", []byte("%PDF-1.7\n<< /S /Launch /F (cmd.exe) >>"), ReasonPDFActiveContent},
 		{"pdf with embedded file", []byte("%PDF-1.7\n<< /Type /EmbeddedFile >>"), ReasonPDFActiveContent},
 		{"pdf with obfuscated name", []byte("%PDF-1.7\n<< /J#61vaScript (x) >>"), ReasonPDFActiveContent},
+		{"pdf with a bare /JS string action", []byte("%PDF-1.7\n<< /S /Foo /JS (app.alert(1)) >>"), ReasonPDFActiveContent},
+		{"pdf with a /JS hex string", []byte("%PDF-1.7\n<< /JS<6170702e616c657274283129> >>"), ReasonPDFActiveContent},
+		{"pdf with a /JS indirect reference", []byte("%PDF-1.7\n<< /JS 12 0 R >>"), ReasonPDFActiveContent},
+		{"pdf with /JS and whitespace before the value", []byte("%PDF-1.7\n<< /JS\n\t(app.alert(1)) >>"), ReasonPDFActiveContent},
+		{"pdf with an obfuscated /JS key", []byte("%PDF-1.7\n<< /J#53 (app.alert(1)) >>"), ReasonPDFActiveContent},
+		{"pdf with a partly escaped name stem", []byte("%PDF-1.7\n<< /J#zzvaScript (x) >>"), ReasonPDFActiveContent},
 		{"jpeg with a php web shell appended", append(jpegBytes(t), []byte("<?php system($_GET['c']); ?>")...), ReasonPolyglot},
 		{"png with a script appended", append(pngBytes(t, 4, 4), []byte("<script>alert(1)</script>")...), ReasonPolyglot},
 		{"png pixel bomb", pngBytes(t, 4000, 4000), ReasonImageTooLarge},

@@ -1483,3 +1483,34 @@ describe('TicketPanel — through the Hub', () => {
     expect(await screen.findByText(/desligado para o Hub/)).toBeInTheDocument();
   });
 });
+
+// HOM.01 F3: while nobody holds the conversation the ticket GET answers 403, and the panel used to read only once per conversation,
+// so after the attendant took it the panel stayed on "forbidden" and never showed the create form.
+describe('TicketPanel — re-reads when the conversation gains a holder', () => {
+  it('shows the create form after the conversation is taken, without a page reload', async () => {
+    let held = false;
+    vi.mocked(axios.get).mockImplementation(async (url: string) => {
+      if (url.endsWith('/crm/companies')) return { data: { items: [COMPANY] } };
+      if (url.endsWith('/ticket')) {
+        if (!held) return Promise.reject({ response: { status: 403, data: 'forbidden' } });
+        return { data: { local_ticket_id: 'lt-1', linked: false } };
+      }
+      return Promise.reject({ response: { status: 404 } });
+    });
+    function Harness() {
+      const [unassigned, setUnassigned] = useState(true);
+      return (
+        <div>
+          <button onClick={() => { held = true; setUnassigned(false); }}>assumir</button>
+          <TicketPanel conversationId={CONV} conversationUnassigned={unassigned} />
+        </div>
+      );
+    }
+    renderAt(<Harness />);
+    expect(await screen.findByText(/Assuma a conversa se quiser abrir um/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Abrir chamado' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'assumir' }));
+    expect(await screen.findByRole('button', { name: 'Abrir chamado' })).toBeInTheDocument();
+    expect(screen.queryByText(/Assuma a conversa se quiser abrir um/)).not.toBeInTheDocument();
+  });
+});
