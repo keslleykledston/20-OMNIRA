@@ -121,6 +121,10 @@ Confirmação visual do dono (2026-12-12): as respostas de texto e de imagem che
 
 Achado F2 (média, CAUSA IDENTIFICADA em 2026-12-12; código não alterado): os dois PDFs recusados eram o mesmo arquivo reenviado (iOS, 7,9 MB, sem JavaScript, sem AcroForm, sem OpenAction). Reanálise do arquivo rebaixado do WAHA: a única ocorrência do marcador é UMA sequência `/JS` no meio de dados binários comprimidos, coincidência de bytes. O 3º PDF (6,8 MB, Google Docs) não tinha o padrão e passou. A regra `hasPDFActiveContent` (`internal/media/domain/classify.go`) faz busca de substring no arquivo inteiro; a chance de uma sequência de 3 bytes aparecer por acaso é ≈1/16,7 milhões por posição, ou seja, ≈37% para um arquivo de 8 MB e ≈11% para 2 MB: PDFs de cliente (digitalizações, fotos) serão recusados com frequência. Efeito inverso: marcadores dentro de fluxos comprimidos (`/ObjStm`) não são vistos pela regra. Correção mínima proposta (NÃO aplicada, exige autorização): exigir delimitador PDF depois do nome, ignorar o conteúdo de `stream…endstream` e tratar `/ObjStm` por parser. Medições H4: 3 saídas, amostra pequena; **não** substitui p50/p95 sob carga.
 
+### 7.8 H6 — chamado de ponta a ponta (2026-12-12, autorizado pelo dono)
+Autorização do dono: criar um chamado de teste na empresa K3G Solutions. Caminho real do produto: cliente simulado (…2864) abriu conversa nova, o dono assumiu e clicou em "Abrir chamado" na tela. Resultado: chamado **28684** criado no CRM de produção e projetado localmente (`provider=k3g`, `sync_status=synced`, status "Novo"; sincronização em 170 s contados da criação do registro local até `last_synced_at`, incluindo o tempo do operador na tela). Leitura posterior só GET: ticket 200 em 424 ms; timeline 200 em 427 ms com 1 entrada (`ticket.created`, pública, 0 privadas); o CRM já atribuiu técnico. **Nenhuma mensagem automática ao cliente** (aviso de protocolo desligado; só a mensagem de entrada na conversa). Nenhuma escrita adicional no 28684 por esta homologação; o chamado fica aberto no CRM e deve ser encerrado pelo dono/CRM (sem autorização para mudar status). Evidência: `h6-crm-28684-read.txt`, `h6-watch.log`.
+Achado F3 (baixa, não corrigido): o painel "Chamado" não relê o estado depois que a conversa é assumida; mostra o aviso antigo (`forbidden`) e esconde o formulário até recarregar a página.
+
 ### 7.6 GO / NO-GO por integração
 | Integração | Decisão |
 |---|---|
@@ -130,11 +134,11 @@ Achado F2 (média, CAUSA IDENTIFICADA em 2026-12-12; código não alterado): os 
 | Worker de saída — canal real | GO limitado: 3 saídas reais ao telefone de teste (texto, imagem, texto), 1 tentativa cada, sem duplicata; falta amostra maior e p50/p95 |
 | CRM K3G — leitura | GO (verificado ao vivo, 4×200, 400–424 ms, 600/min) |
 | CRM K3G — escrita privada no 28677 | GO (1 nota privada gravada, 201, sem duplicata, status inalterado); anexo e nota pública fora de escopo |
-| WhatsApp real (H3/H4) | GO com cliente simulado `…2864` (texto/áudio/imagem; PDF com ressalva F2). Linha …8736 é real: nada enviado a ela. H6 NO-GO até "sim" explícito para criar chamado de teste no CRM de produção |
+| WhatsApp real (H3/H4) | GO com cliente simulado `…2864` (texto/áudio/imagem; PDF com ressalva F2). Linha …8736 é real: nada enviado a ela. H6 GO (chamado 28684 criado e sincronizado; F3 ressalva de UX) |
 | Copiloto/Gemini com dados reais | NO-GO (HIGH de revogação; Free Tier; inalterado) |
 
 ## 8. Dependem do dono (lista mínima)
-1. **H6:** "sim" explícito para criar um chamado de teste na empresa K3G Solutions no CRM de produção (a autorização atual cobre só o 28677).
-2. Decidir F2 (filtro de PDF) para o piloto.
+1. Encerrar/arquivar o chamado de teste 28684 no CRM (não há autorização para mudar status por esta homologação).
+2. Decidir F2 (filtro de PDF, falso positivo em arquivos grandes) e F3 (painel Chamado não atualiza após assumir) para o piloto.
 3. **H7:** avaliador e horário do Workspace.
 4. Standing: HIGH de revogação, Gemini pago/chave PROD separada, LGPD/retenção.
