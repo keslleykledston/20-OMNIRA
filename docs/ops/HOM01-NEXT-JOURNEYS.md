@@ -64,3 +64,9 @@ Duplo clique, chave repetida e duplicata contra o CRM real (provados em Postgres
 | Operação do CRM pelo conector Go | H2b feita **por script**; conector completo (caso de uso + rota) **nunca** exercido no CRM real | §2 | autorização específica (§2.2) |
 | Avaliação humana (H7) | material pronto: galeria antes/depois e relatório da revisão visual | avaliador e horário | dono |
 Ordem sugerida: (1) WhatsApp real + worker de saída (já no dev, sem deploy); (2) J-CRM, com a autorização do §2.2; (3) Workspace + H7, quando houver ambiente.
+
+## 4. Backlog registrado (2026-12-13) — NÃO implementar; sem CP.10
+**Vincular um chamado já existente a um atendimento do OMNIRA.** Hoje o OMNIRA só abre chamado novo a partir da conversa; um chamado que já existe no CRM (como o 28677) é inalcançável pelo fluxo do produto (§2.1). Necessidade futura: buscar chamados da empresa autorizada, selecionar um, vincular ao atendimento e depois registrar follow-ups e anexos nele. Requisitos a preservar quando for desenhado: permissões (`ticket.update`, `media.read`) e isolamento por tenant/empresa; auditoria do vínculo (quem, quando, qual chamado) sem conteúdo sensível; busca restrita à empresa autorizada; sem escrita no CRM ao apenas buscar/vincular; sem herdar solicitante ou notificações do chamado; ligar a conversa ao chamado **pelo produto**, nunca por SQL. Fora do escopo da HOM.01.
+
+## 5. Estado em 2026-12-13
+J-CRM (§2): autorizada pelo dono para **1 chamado novo, 1 follow-up privado, 1 upload TXT**, só K3G Solutions, dado sintético; **não executada** (pré-condição de destinatários e dependências do dono em `HOM01-OPERATIONAL-HOMOLOGATION.md` §7.11). HML atualizado para `05431787` (§7.10); o HML não hospeda a J-CRM. Pré-voo e coletor: `/data/cafegpt/tmp/omnira-evidence/hom01/jcrm/`.

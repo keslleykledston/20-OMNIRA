@@ -149,6 +149,41 @@ Achados novos: (1) a nota privada da H2 (2026-12-12) **não alterou o `date_mod`
 
 **As cinco perguntas ao time do CRM continuam abertas** (esta execução não as encerra): 1. efeitos colaterais de `isPrivate=true`; 2. herança de privacidade dos anexos; 3. autorização no endpoint de download; 4. escopo da chave opaca; 5. idempotência e recuperação de anexos órfãos.
 
+### 7.10 HML atualizado para o candidato consolidado (2026-12-13, autorizado pelo dono)
+Autorização: atualizar o `omnira-hml` existente para a versão consolidada da branch integrada; dev, lab-sim, sessões WAHA e produção **não** foram tocados. Evidência: `/data/cafegpt/tmp/omnira-evidence/hom01/hml-update/` (`before.txt`, `after.txt`, `up.log`, dump do banco do HML antes, 600).
+
+| Item | Resultado |
+|---|---|
+| Versão executada | `integ/omnira-copilot-ops-readiness` = **`05431787`**, construída de um worktree limpo (`/data/cafegpt/tmp/wt-hml-05431787`, 0 alterações). Era `0b9f8dc3`; o candidato é `0b9f8dc3` + F2 (PDF, `classify.go`) + F3 (painel do chamado, `TicketPanel.tsx`) + documentação. **Sem as correções visuais** (`fix/cp09-visual-review` fica fora até ser aprovada) |
+| Imagens | api `cdcef8c2eadc`→`37e3641ebc3b`; worker `581166dff6cb`→`8375133c7f09`; web `9ea82c9f6ead`→`bff18d2afea9` (construídas 2026-12-13 07:31–07:32Z). As anteriores ficam marcadas `omnira-hml-*:rollback-0b9f8dc3`; o worktree `wt-hml-0b9f8dc3` foi mantido |
+| Migrations | **nenhuma nova** (`migrations up to date (0 applied now)`); 231 aplicadas, última `000244_copilot_message_blocks`; sem linha sem checksum; RLS em todas as tabelas com `tenant_id`; `omnira_app` sem superuser/bypassrls |
+| Configuração | `stack.env` (600, fora do git) com backup `stack.env.before-h2b-update-20261213`; acrescentadas **10 flags explícitas `false`** (Copilot, gateway de ferramentas de IA, aviso de abertura, roteamento por tópico/IA, análise multimodal, política automática de chamado, observador e mídia de grupo) para não depender do padrão do código. Dump do banco do HML antes da subida (sintético) |
+| Flags efetivas (api e worker) | IA, Copiloto, gateway, fluxos (+IA, +HTTP), avisos de abertura e de protocolo, auto-abrir/finalizar, política automática, poller do CRM, roteamento por IA, Meta = **`false`**; `OMNIRA_ENV=staging`, `OMNIRA_AUTH_ADMIN_MFA=enforce`. Só `WAHA_ENABLED=true` (motor sem sessão) e `HUB_LEGACY_INBOX_ENABLED=true` (padrão); as demais ficaram vazias (padrão do código), como antes |
+| Conexões | **0** conexões de canal; **0** sessões WAHA; nenhuma conexão com CRM (o desenho do HML recusa o CRM de produção) |
+| Isolamento | projeto compose `omnira-hml`, rede e volumes próprios, 13 serviços, **nenhuma porta fora de `127.0.0.1`**, edge TLS em loopback, sem exposição pública, `/internal` fechado (404). Nada copiado do dev; o seed é o sintético do laboratório |
+| Allowlist | **fechada** (`+99999999999`): o worker não alcança ninguém |
+| Workspace CP.09 | presente no bundle web (flag `omnira.copilot.panel` e painel "OMNIRA Copilot"); servidor com Copiloto/IA **desligados**; o painel segue atrás da flag do navegador |
+| Correções de mídia/PDF | F2 e F3 estão no candidato (diff de `classify.go` +18/-3 e `TicketPanel.tsx` +5/-2 sobre `0b9f8dc3`); testes de domínio de mídia (`go test ./internal/media/domain`, incl. `TestObfuscatedPDFNamesAreNoLongerAWayAround`) passam na árvore do candidato |
+| Saúde | `status.sh` **PASS, 52 OK, 0 FAIL**; preflight estático e `-check-config` PASS |
+| Rollback | retag `omnira-hml-*:rollback-0b9f8dc3` e `up -d --no-deps` a partir de `wt-hml-0b9f8dc3`; como não houve migration, o banco não precisa voltar |
+Limite do HML: sem canal, sem CRM e com allowlist fechada **por desenho**, ele não hospeda a J-CRM nem envios reais. Testes de saída real continuam no **dev antigo** (`76c5d04a`, sem F2/F3/CP.09); o HML só cobre o código do candidato por simulação.
+
+### 7.11 J-CRM — estado em 2026-12-13: NÃO EXECUTADA (preparada; dependências abertas)
+Autorização do dono (2026-12-13): uma jornada pelo fluxo normal, só K3G Solutions e dado sintético; máx. 1 chamado novo, 1 follow-up privado, 1 upload TXT; sem nota pública, sem mudar status; o dono encerra o chamado. **Nada foi escrito** porque uma pré-condição falhou e duas dependências são só do dono:
+| Pré-condição | Resultado (pré-voo somente leitura, `hom01/jcrm/jcrm_preflight.sh`: 38 OK, 1 FAIL) |
+|---|---|
+| Flags de automação/IA (api e worker do dev) | OK, todas `false` |
+| CRM de destino | `k3g_crm` `ad4cdcfa` ativa; host `api.k3gsolutions.com.br` (**produção**, o mesmo da H1/H2/H2b); credencial = a da conexão `ad4cdcfa`, lida só em memória pelo conector |
+| Linha WAHA, ClamAV, outbox, nenhuma conversa aberta do `…2864`, nenhuma tentativa de follow-up em curso, trava da H2b | OK |
+| **Destinatários só recursos de teste autorizados** | **FAIL**: a allowlist do dev tem 6 entradas (E.164, `@c.us`, `@lid`) para **2 pessoas**: `…2864` (telefone de teste do dono, autorizado) e `…2183` (contato `internal`, colega da equipe; **autorização não registrada**). `…4513` e `…9230` são, quase certamente, IDs `@lid` desses números (sem contato nem conversa). A J-CRM não envia WhatsApp, mas a condição não pode ser dada como satisfeita |
+| Dependências do dono | (1) mensagem de texto e **1 arquivo TXT** novos enviados do `…2864` à linha `475fe23c`; (2) uma sessão autenticada no Inbox para assumir, abrir o chamado e confirmar o follow-up (não há credencial de usuário disponível ao agente, e scripts não podem substituir o conector Go); (3) confirmação de que `…2183` pode ficar na allowlist (ou remoção por quem edita a configuração do dev) |
+| Ambiente | **dev antigo** (`76c5d04a`): o HML não serve (§7.10). O dev antigo não tem F3; o painel do chamado pode precisar de recarga após "Abrir chamado" |
+O TXT precisa ser UTF-8 válido, ASCII e curto (o pipeline de entrada aceita texto como `text/plain`/documento, `classify.go:172,208`; TXT de WhatsApp ainda **não** foi exercitado ao vivo). Passos, portão G1 (ler o chamado novo e exigir **sem solicitante externo** antes do follow-up) e critérios de parada: `HOM01-NEXT-JOURNEYS.md` §2.
+
+### 7.12 WhatsApp real e worker de saída — preparação e linha de base (dev antigo, 2026-12-13)
+Coletor somente leitura `hom01/jcrm/wa_metrics.py <ISO-UTC> [dev|hml]` (log do worker: início da 1ª tentativa → `sent`, tentativas por mensagem; banco: estado final, criação→última atualização, mídia de saída, outbox). **Linha de base do dev antigo (não é o candidato):** na linha real `475fe23c`, 4 saídas (3 `read`, 1 `delivered`), todas com 1 tentativa e sem duplicata; no log do worker (recriado em 2026-12-12) só 1 envio aparece, com 1 s de latência. **n é pequeno demais para p95.** Saídas totais desde 12-09 no dev: 7 entregues/lidas na linha de teste, 2 `failed` por allowlist (esperado), 0 retentativas na outbox, fila vazia.
+Amostra controlada proposta (só `…2864`, janela com o dono ao telefone, enviada pela tela do Inbox, sem rajadas): 10 textos + 2 imagens + 1 documento, intervalo ≥ 20 s entre envios, medindo p50/p95 de envio, retentativas, entrega/leitura, mídia e ocupação (outbox/conexão). Não há envio nesta etapa: faltam a janela e a confirmação do destino. Teste do dev antigo ≠ teste do candidato: o candidato (HML) não tem canal; amostra real do candidato exige decisão sobre atualizar o dev ou ligar uma linha ao HML.
+
 ### 7.6 GO / NO-GO por integração
 | Integração | Decisão |
 |---|---|
@@ -161,6 +196,10 @@ Achados novos: (1) a nota privada da H2 (2026-12-12) **não alterou o `date_mod`
 | CRM K3G — anexo no 28677 (H2b) | GO **só para arquivo sintético** (1 upload, 201, `eventId` = follow-up privado, download 200 autenticado/401 anônimo, nenhum campo alterado). **NO-GO para anexo confidencial/de cliente** (herança de privacidade, ACL de download, notificações e escopo da chave sem prova); conector completo não exercido |
 | WhatsApp real (H3/H4) | GO com cliente simulado `…2864` (texto/áudio/imagem; PDF com ressalva F2). Linha …8736 é real: nada enviado a ela. H6 GO (chamado 28684 criado e sincronizado; F3 ressalva de UX) |
 | Copiloto/Gemini com dados reais | NO-GO (HIGH de revogação; Free Tier; inalterado) |
+| HML candidato `05431787` (2026-12-13) | GO como ambiente interno isolado (status PASS 52/52; sem canal, sem CRM, allowlist fechada, IA/Copiloto/automações off; F2/F3 e CP.09 presentes; sem as correções visuais) |
+| J-CRM (follow-up privado + TXT pelo produto) | PREPARADA, NÃO EXECUTADA: falta confirmar a allowlist (`…2183`), a mensagem+TXT do `…2864` e a sessão de UI do dono |
+| WhatsApp/worker real — amostra ampliada | NÃO EXECUTADA: linha de base fraca (n=4), faltam janela e confirmação do destino; coletor pronto |
+| Anexo confidencial de cliente | NO-GO (inalterado) |
 
 ## 8. Dependem do dono (lista mínima)
 1. (feito pelo dono em 2026-12-12) chamado de teste 28684 encerrado no CRM.
