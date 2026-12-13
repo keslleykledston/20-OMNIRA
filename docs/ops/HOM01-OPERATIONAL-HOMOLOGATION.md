@@ -145,6 +145,8 @@ Achados novos: (1) a nota privada da H2 (2026-12-12) **não alterou o `date_mod`
 
 **Decisão específica:** anexos **sintéticos** no chamado de teste 28677, via contrato externo: **GO** (provado ao vivo: 1 upload, associado, baixável, sem efeito observável). Anexos **confidenciais** ou de cliente: **NO-GO**, porque seguem sem prova (a) herança da privacidade do follow-up pelo arquivo (o 401 anônimo não a prova), (b) bloqueio no download para perfil sem permissão de notas privadas, (c) ausência de notificação externa, (d) escopo da chave, (e) idempotência e órfãos, (f) o conector completo contra o CRM real.
 
+**Aceite (2026-12-13):** o dono aprovou a H2b **só no escopo do contrato externo com arquivo sintético**; o upload não se repete e a trava `h7-attachment.lock` é preservada. Este documento foi incorporado à `integ/omnira-copilot-ops-readiness` (fast-forward `a51244fe` → `3866f917`, só `docs/`). Verificação do parser (sem rede, snapshot redigido): anexo aninhado sem `eventId` é lido e reconciliado corretamente, sem defeito; detalhes em `HOM01-NEXT-JOURNEYS.md` §1. O próximo teste real **não** será por script: jornada preparada em `HOM01-NEXT-JOURNEYS.md` §2 (não executar sem autorização específica).
+
 **As cinco perguntas ao time do CRM continuam abertas** (esta execução não as encerra): 1. efeitos colaterais de `isPrivate=true`; 2. herança de privacidade dos anexos; 3. autorização no endpoint de download; 4. escopo da chave opaca; 5. idempotência e recuperação de anexos órfãos.
 
 ### 7.6 GO / NO-GO por integração
@@ -166,3 +168,5 @@ Achados novos: (1) a nota privada da H2 (2026-12-12) **não alterou o `date_mod`
 3. **H7:** avaliador e horário do Workspace.
 4. Standing: HIGH de revogação, Gemini pago/chave PROD separada, LGPD/retenção.
 5. Enviar ao time do CRM as 5 perguntas da §7.9 (efeitos de `isPrivate`, herança de privacidade do anexo, ACL do download, escopo da chave, idempotência/órfãos); sem resposta, anexos confidenciais ficam NO-GO.
+6. Decidir sobre a jornada J-CRM (`HOM01-NEXT-JOURNEYS.md` §2): o 28677 não é alcançável pelo fluxo normal (conversa fechada, canal desconectado, sem "ligar chamado existente"); a opção recomendada cria 1 chamado de teste novo na K3G Solutions e precisa de autorização específica.
+7. Ambiente para Workspace/H7 (CP.09 não está no dev) e integração das correções visuais (`fix/cp09-visual-review`).
