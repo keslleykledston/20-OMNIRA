@@ -125,6 +125,28 @@ Achado F2 (média, CAUSA IDENTIFICADA e CORRIGIDO em 2026-12-12, branch `fix/hom
 Autorização do dono: criar um chamado de teste na empresa K3G Solutions. Caminho real do produto: cliente simulado (…2864) abriu conversa nova, o dono assumiu e clicou em "Abrir chamado" na tela. Resultado: chamado **28684** criado no CRM de produção e projetado localmente (`provider=k3g`, `sync_status=synced`, status "Novo"; sincronização em 170 s contados da criação do registro local até `last_synced_at`, incluindo o tempo do operador na tela). Leitura posterior só GET: ticket 200 em 424 ms; timeline 200 em 427 ms com 1 entrada (`ticket.created`, pública, 0 privadas); o CRM já atribuiu técnico. **Nenhuma mensagem automática ao cliente** (aviso de protocolo desligado; só a mensagem de entrada na conversa). Nenhuma escrita adicional no 28684 por esta homologação; o chamado fica aberto no CRM e deve ser encerrado pelo dono/CRM (sem autorização para mudar status). Evidência: `h6-crm-28684-read.txt`, `h6-watch.log`.
 Achado F3 (baixa, CORRIGIDO em 2026-12-12, branch `fix/hom01-f2-f3`; teste vermelho antes/verde depois): o painel "Chamado" não relê o estado depois que a conversa é assumida; mostra o aviso antigo (`forbidden`) e esconde o formulário até recarregar a página.
 
+### 7.9 H2b — anexo sintético no follow-up privado do 28677: EXECUTADA (2026-12-13)
+Autorização expressa do dono: **uma** operação de upload de arquivo TXT sintético no 28677, reutilizando o follow-up privado da H2 (`67394adf-4bc7-4547-879a-77604d676e5c`), com o risco residual de efeitos colaterais ainda não esclarecidos aceito só para este teste (nada de outros chamados, arquivos ou dados de cliente). (A pasta de evidência chama-se `h7/` por engano de nome; não é o H7 do Workspace.) Evidência: `/data/cafegpt/tmp/omnira-evidence/hom01/h7/` (scripts sem segredo, instantâneos redigidos, `after-post-response.json`, `after-download-check.json`, trava `h7-attachment.lock` mantida de propósito).
+
+| Item | Resultado |
+|---|---|
+| Ambiente | CRM de **produção** `api.k3gsolutions.com.br`; credencial da conexão `ad4cdcfa` do dev lida só em memória (formato JSON `{base_url, token}`; tipo da chave e permissões **desconhecidos**); stack dev `20-omnira` (`OMNIRA_ENV=development`, ramo `dev/omnira-devops-local` `76c5d04a`; docs em `integ` `a51244fe`) |
+| Flags (api e worker) | `AI_ENABLED`, `COPILOT_ENABLED`, `AI_TOOL_GATEWAY_ENABLED`, `FLOWS_*`, `TICKET_OPEN_NOTICE`, `SERVICE_PROTOCOL_NOTICE`, `TICKET_STATUS_POLL`, `SERVICE_AUTO_OPEN_ON_CLAIM`, `SERVICE_FINALIZE_HOOK`, `AUTO_TICKET_POLICY`, `TOPIC_AI_ROUTING`, grupos (observador, memória, propostas, mídia, import, auto-analyze) = **false** |
+| Pré-condições (GET 200 ×2, reverificadas imediatamente antes do POST) | empresa = K3G Solutions (mesmo id da H1); **sem solicitante** (`users_id_requester`, `requesterContactId`, `requesterName` nulos); follow-up da H2 existe nesta timeline, privado, `ITILFollowup`, 0 anexos; status 1 "Novo", prioridade 3, urgência 3, responsável (1 usuário do CRM), `time_to_resolve` nulo (**não há campo de SLA além dele**), `date_mod` = `date` = 2026-12-09T17:09:14.865Z; 7 entradas (6 privadas), 2 anexos antigos |
+| Caminho efetivo | **Teste restrito do contrato externo** (script, mesma montagem multipart do conector: `followupId` primeiro, depois `attachments`; uma requisição, sem retry, sem seguir redirecionamento, lock atômico). O mecanismo do OMNIRA **não** permite reutilizar um follow-up: o caso de uso sempre cria o follow-up (`AddTicketNote`) e o upload só usa o `followupId` de uma tentativa gravada (`attempt_id`); a H2 foi feita por script e não deixou tentativa. **O conector completo (caso de uso e rota) segue pendente de execução real.** |
+| Arquivo | `omnira-hom01-h7-synthetic-20261213T054638Z-d47e6e9c.txt`, `text/plain`, 246 bytes, ASCII, só texto de homologação |
+| Resultado HTTP | **201 em 294 ms**, `ok:true`, `attached:1`, `failed:0`, `failures:[]`, `source:crm`; `attachments[0].eventId` = `67394adf-…` = followupId autorizado |
+| Depois (GET 200 ×2) | **nenhum** campo do chamado mudou (status, responsável, prioridade, urgência, `time_to_resolve`, `date_mod` etc.); timeline 7→7 entradas, **nenhuma entrada nova** (nenhum evento do CRM visível), 6→6 privadas; anexos 2→3: **exatamente um novo**, dentro do follow-up da H2, mesmo nome, mime e tamanho; follow-up da H2 intacto (`dateMod` igual, `edited:false`) |
+| Download (só o arquivo novo) | `url` = `/support/tickets/28677/attachments/<id>` (relativa, mesmo chamado e id; sem host, nada a seguir). Autenticado em `/api`+url: **200**, `text/plain`, 246 bytes, SHA-256 igual ao enviado. **Anônimo: 401** `Token não fornecido`. Perfil de teste sem permissão de notas privadas: **não executado** (não existe/autorizado aqui; não foi procurado) |
+| Notificações/eventos | nenhum observável: sem entrada nova na timeline, sem mudança no chamado; OMNIRA dev sem `outbox_events` nem tentativas novas na janela. **Canais externos (e-mail/WhatsApp/push) não são observáveis daqui; caixas de terceiros não foram acessadas** |
+| Reconciliação | desnecessária (resposta e leitura concordam; 1 tentativa; sem retry) |
+
+Achados novos: (1) a nota privada da H2 (2026-12-12) **não alterou o `date_mod`** do chamado (continua 2026-12-09), e o anexo também não; (2) na listagem `GET .../timeline` os `attachments[]` **não trazem `eventId`** (3 de 3, inclusive o novo): a associação ao follow-up só aparece pelo aninhamento e pela resposta do `POST`; a confirmação do conector (`eventId == followupId`) depende da resposta do upload; (3) a mesma credencial autorizou `POST .../attachments` e `GET` do arquivo (parte de P1, sem revelar o tipo da chave, IP allowlist nem expiração).
+
+**Decisão específica:** anexos **sintéticos** no chamado de teste 28677, via contrato externo: **GO** (provado ao vivo: 1 upload, associado, baixável, sem efeito observável). Anexos **confidenciais** ou de cliente: **NO-GO**, porque seguem sem prova (a) herança da privacidade do follow-up pelo arquivo (o 401 anônimo não a prova), (b) bloqueio no download para perfil sem permissão de notas privadas, (c) ausência de notificação externa, (d) escopo da chave, (e) idempotência e órfãos, (f) o conector completo contra o CRM real.
+
+**As cinco perguntas ao time do CRM continuam abertas** (esta execução não as encerra): 1. efeitos colaterais de `isPrivate=true`; 2. herança de privacidade dos anexos; 3. autorização no endpoint de download; 4. escopo da chave opaca; 5. idempotência e recuperação de anexos órfãos.
+
 ### 7.6 GO / NO-GO por integração
 | Integração | Decisão |
 |---|---|
@@ -133,7 +155,8 @@ Achado F3 (baixa, CORRIGIDO em 2026-12-12, branch `fix/hom01-f2-f3`; teste verme
 | Worker de saída — simulado | GO (sem perda/duplicidade nos cenários acima; 59 testes) |
 | Worker de saída — canal real | GO limitado: 3 saídas reais ao telefone de teste (texto, imagem, texto), 1 tentativa cada, sem duplicata; falta amostra maior e p50/p95 |
 | CRM K3G — leitura | GO (verificado ao vivo, 4×200, 400–424 ms, 600/min) |
-| CRM K3G — escrita privada no 28677 | GO (1 nota privada gravada, 201, sem duplicata, status inalterado); anexo e nota pública fora de escopo |
+| CRM K3G — escrita privada no 28677 | GO (1 nota privada gravada, 201, sem duplicata, status inalterado); nota pública fora de escopo |
+| CRM K3G — anexo no 28677 (H2b) | GO **só para arquivo sintético** (1 upload, 201, `eventId` = follow-up privado, download 200 autenticado/401 anônimo, nenhum campo alterado). **NO-GO para anexo confidencial/de cliente** (herança de privacidade, ACL de download, notificações e escopo da chave sem prova); conector completo não exercido |
 | WhatsApp real (H3/H4) | GO com cliente simulado `…2864` (texto/áudio/imagem; PDF com ressalva F2). Linha …8736 é real: nada enviado a ela. H6 GO (chamado 28684 criado e sincronizado; F3 ressalva de UX) |
 | Copiloto/Gemini com dados reais | NO-GO (HIGH de revogação; Free Tier; inalterado) |
 
@@ -142,3 +165,4 @@ Achado F3 (baixa, CORRIGIDO em 2026-12-12, branch `fix/hom01-f2-f3`; teste verme
 2. Integrar `fix/hom01-f2-f3` (F2 e F3) em `integ/omnira-copilot-ops-readiness`: exige nova autorização de fast-forward local.
 3. **H7:** avaliador e horário do Workspace.
 4. Standing: HIGH de revogação, Gemini pago/chave PROD separada, LGPD/retenção.
+5. Enviar ao time do CRM as 5 perguntas da §7.9 (efeitos de `isPrivate`, herança de privacidade do anexo, ACL do download, escopo da chave, idempotência/órfãos); sem resposta, anexos confidenciais ficam NO-GO.
