@@ -32,9 +32,11 @@ explícita do dono. Este documento é a lista de verificação do dia; os númer
    Não mudar `OMNIRA_ENV` para `production` nesta atualização: isso ativa recusas extras na partida e merece janela própria.
 6. `stop_grace_period: 45s` em api/worker: o reinício leva até 45 s por serviço (drenagem), não 10 s.
 7. `OMNIRA_HUB_LEGACY_INBOX_ENABLED` vazio = ligado (igual a hoje); `OMNIRA_SERVICE_EXTERNAL_ORDERS_ENABLED` foi removida (sem efeito).
-8. O host de produção usa `docker-compose.override.yml` (ignorado pelo git, carregado automaticamente). O repositório agora prevê
-   `COMPOSE_FILE=docker-compose.yml:deploy/compose/k3g-production.yml`, mas o override atual continua funcionando sem mudança. **Não migrar nesta
-   atualização.**
+8. **O `docker-compose.override.yml` era VERSIONADO no `main` antigo e esta atualização o remove do repositório** (agora ele é ignorado pelo git e o
+   arquivo de host é `deploy/compose/k3g-production.yml`, ligado por `COMPOSE_FILE`). O fast-forward apagou o arquivo do host e a API nova subiu sem o
+   `extra_hosts` do Keycloak (falha de descoberta OIDC, não ficou `healthy`). Corrigido em 2026-12-18 restaurando o arquivo exato de `ce9c8b0`
+   (`git show ce9c8b0:docker-compose.override.yml > docker-compose.override.yml`, agora untracked/ignorado). **Em qualquer reinstalação ou novo
+   checkout, esse arquivo (ou `COMPOSE_FILE` com o `k3g-production.yml`) é obrigatório.** Migrar para `COMPOSE_FILE` fica para depois.
 
 ## 3. Continua DESLIGADO (padrões do código; nada a fazer)
 
@@ -127,3 +129,11 @@ Receita de `deploy-recipe-destination-host` (build aqui, `docker save/load`, `sc
 - Comportamento do código novo sobre o dado migrado (smoke do §7). Cópia externa do backup: `/mnt/omnira-backup-external` não está montado (só cópia local).
 - Ligar qualquer flag do §3; o módulo de atualização (`/admin/plataforma`, ADR-0054) continua sem agente instalado.
 - `OMNIRA_ENV=production`, migração para `COMPOSE_FILE`, atualização do WAHA (`gows-2026.11.1`), revisão visual CP.09.
+
+## 11. Execução registrada (2026-12-18, ordem do dono)
+
+Backup `omnira_dev_20261218T221900Z` → `.env` com `OMNIRA_AI_REQUIRE_BUDGET=false` (IA como estava; cópia do `.env` em `env-backups/env.pre-deploy-767e4083.20261218`)
+→ checkout da produção em fast-forward para `a70dd5a5` (a partir da branch, sem mexer em `origin/main`) → `migrate` (33 migrations, saída 0, `000244`, 231 linhas)
+→ api recriada (1ª tentativa sem `extra_hosts`: não saudável, §2.8) → override restaurado → api, worker e web `healthy` com `sha-767e4083`; WAHA e Keycloak intocados.
+Smoke público: `/` 200, webhook Meta 401, `/healthz` 200, realm OIDC 200, `/admin/` 200, `/internal/*` 404, API sem token 401. Sessões WhatsApp do WAHA estavam
+desconectadas ANTES do deploy (erros horários de websocket há 48 h; última mensagem entrada em 2026-12-05): não relacionado.
