@@ -61,19 +61,22 @@ rollback (PILOT-RUNBOOK §5). Statements que mexem em dado ou em constraint:
 | 000239 | política de retenção; função com `DELETE` em `copilot_sessions` | só executa com `OMNIRA_RETENTION_EXECUTE_ENABLED` |
 
 Ensaio local (banco descartável, nunca o real): `scripts/test-migration-sequence.sh 000210_community_user_preferences` — baixa da linha-base de
-produção, com dados representativos, aplica 211–244, confere contagens, testa os downs e instalação limpa. **Resultado (2026-12-18): PASS** — `000210 → 000244` com dados representativos (incluindo gêmeas de mensagens de grupo da 000222), downs protegidos recusando quando apagariam histórico, volta à linha-base com esquema idêntico e dados intactos, e instalação limpa. Log: `/data/cafegpt/tmp/omnira-evidence/prod-update-2026-12/migration-sequence-from-210.log`. Isto NÃO substitui o ensaio com dado real (§10).
+produção, com dados representativos, aplica 211–244, confere contagens, testa os downs e instalação limpa. **Resultado (2026-12-18): PASS** — `000210 → 000244` com dados representativos (incluindo gêmeas de mensagens de grupo da 000222), downs protegidos recusando quando apagariam histórico, volta à linha-base com esquema idêntico e dados intactos, e instalação limpa. Log: `/data/cafegpt/tmp/omnira-evidence/prod-update-2026-12/migration-sequence-from-210.log`. **Ensaio com dado real (2026-12-18, no próprio host de produção, banco descartável sem porta publicada, limite de 1 GB; o dado não saiu do host):**
+restaurado o dump `omnira_dev_20261218T180145Z` (0 erros), `migrate up` terminou com saída 0 em **11 s**, 33 migrations aplicadas, schema `000244_copilot_message_blocks`.
+Das 174 tabelas existentes, só mudaram as de semente: `permission_domains` 24→26, `permissions` 65→66, `role_permissions` 107→111 e `schema_migrations`;
+**nenhuma linha de dado perdida**; 18 tabelas novas. Contagens: `/data/cafegpt/tmp/omnira-evidence/prod-update-2026-12/prod-rehearsal-counts-{before,after}.txt`.
+Não prova o comportamento do código novo sobre o dado migrado; isso é o smoke do §7.
 
 ## 5. Antes de começar (nenhum passo abaixo foi feito)
 
-0. **Backup quebrado.** O cron horário de backup do banco **falha desde 2026-12-07 21:03** (1000 falhas): um `/tmp/omnira-backup.err` vazio, de
-   `root`, bloqueia o usuário `omnira` (mesmo defeito de 2026-11-20). Último backup bom: `omnira_dev_20261207T200502Z.dump`. Corrigir e provar ANTES
-   de qualquer deploy: remover o arquivo e rodar
+0. **[FEITO 2026-12-18] Backup corrigido.** O cron horário de backup do banco **falha desde 2026-12-07 21:03** (1000 falhas): um `/tmp/omnira-backup.err` vazio, de
+   `root`, bloqueia o usuário `omnira` (mesmo defeito de 2026-11-20). Último backup bom: `omnira_dev_20261207T200502Z.dump`. Corrigido em 2026-12-18 (arquivo removido, backup rodado como `omnira`, dump `omnira_dev_20261218T180145Z`, 2780 entradas, schema 000210). Repetir imediatamente antes do `migrate`. Procedimento: remover o arquivo e rodar
    `su -s /bin/bash omnira -c "/usr/local/sbin/omnira-cron-env env BACKUP_DIR=/var/backups /opt/omnira/20-OMNIRA/scripts/backup-omnira-db.sh"`
    (nunca como root); conferir `ls -lt /var/backups/omnira_dev | head` e `tail /var/log/omnira/backup.log`. A cópia externa
    (`/mnt/omnira-backup-external`) estava com erro de I/O em 2026-11-20 e não foi reverificada.
 1. Dono confirma a decisão do §2.1 (IA/orçamento) e o horário (api/worker reiniciam; WhatsApp segue conectado porque o WAHA não é tocado).
-2. Fixar `WAHA_IMAGE` (§2.4) e copiar o `.env` para `/opt/omnira/private/env-backups/` antes de editar (usar `printf >>`, preserva inode/ACL).
-3. Imagens do candidato construídas AQUI a partir de worktree limpo em `767e4083` (`20-omnira-{api,worker,web}:sha-767e4083`) e `docker save | gzip |
+2. **[FEITO]** `WAHA_IMAGE=devlikeapro/waha:gows-2026.8.2` gravado no `.env` (cópia prévia em `/opt/omnira/private/env-backups/env.pre-waha-pin.20261218`). Era: fixar `WAHA_IMAGE` (§2.4) e copiar o `.env` para `/opt/omnira/private/env-backups/` antes de editar (usar `printf >>`, preserva inode/ACL).
+3. **[FEITO]** tags `rollback-pre-767e4083` criadas na produção (api, worker, web) e imagens `sha-767e4083` carregadas lá (nenhum contêiner recriado). Era: imagens do candidato construídas AQUI a partir de worktree limpo em `767e4083` (`20-omnira-{api,worker,web}:sha-767e4083`) e `docker save | gzip |
    ssh omnira-remoto 'docker load'`. Antes: `docker tag 20-omnira-X:latest 20-omnira-X:rollback-pre-767e4083` na produção (api, worker, web).
 4. `scripts/production-preflight.sh --static` com o `.env` real (não imprime valores) e `--db` antes do `migrate`.
 5. Janela com o dono presente para o smoke; avisar quem opera o WhatsApp.
@@ -121,7 +124,6 @@ Receita de `deploy-recipe-destination-host` (build aqui, `docker save/load`, `sc
 ## 10. Não provado / fora desta atualização
 
 - Rollback das imagens contra o schema novo (§9.1).
-- Os backfills 219/222/229 contra dado real da produção: o ensaio usa dados representativos; o único ensaio com dado real exige restaurar um dump
-  recente num banco descartável **no próprio host de produção** (dado não sai de lá).
+- Comportamento do código novo sobre o dado migrado (smoke do §7). Cópia externa do backup: `/mnt/omnira-backup-external` não está montado (só cópia local).
 - Ligar qualquer flag do §3; o módulo de atualização (`/admin/plataforma`, ADR-0054) continua sem agente instalado.
 - `OMNIRA_ENV=production`, migração para `COMPOSE_FILE`, atualização do WAHA (`gows-2026.11.1`), revisão visual CP.09.
