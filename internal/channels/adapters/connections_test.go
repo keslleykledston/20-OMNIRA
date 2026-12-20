@@ -67,6 +67,15 @@ func (f *fakeSessions) QR(context.Context, domain.ChannelConnection) (ports.QRIm
 func (f *fakeSessions) Account(context.Context, domain.ChannelConnection) (string, error) {
 	return "5511988887777", nil
 }
+func (f *fakeSessions) Delete(context.Context, domain.ChannelConnection) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rec("delete")
+	if f.err == nil {
+		f.status = ports.SessionMissing
+	}
+	return f.err
+}
 func (f *fakeSessions) set(s ports.SessionStatus, err error) {
 	f.mu.Lock()
 	f.status, f.err = s, err
@@ -184,6 +193,7 @@ func newConnEnv(t *testing.T, publicURL string) *connEnv {
 	e.mux.Handle("POST "+generic+"/{connection_id}/session/start", mw(http.HandlerFunc(mh.StartSession)))
 	e.mux.Handle("POST "+generic+"/{connection_id}/session/stop", mw(http.HandlerFunc(mh.StopSession)))
 	e.mux.Handle("GET "+generic+"/{connection_id}/qr", mw(http.HandlerFunc(mh.QR)))
+	e.mux.Handle("DELETE "+generic+"/{connection_id}", mw(http.HandlerFunc(mh.Remove)))
 	return e
 }
 
@@ -441,4 +451,93 @@ func TestWahaConnectionDegradedSessionIsHTTP200NotAnError(t *testing.T) {
 	if r.m["status"] != "disconnected" || r.m["session_status"] != "stopped" {
 		t.Fatalf("degraded (stopped) session not mapped truthfully: %v", r.m)
 	}
+}
+
+// ADR-0063: removing a connection deletes the provider session and leaves the row "revoked" (the history points at it). Only who may
+// manage channels of THAT company can do it; another company gets the same answer as for an id that does not exist.
+func TestRemoveConnection(t *testing.T) {
+	e := newConnEnv(t, "https://omnira.example.com")
+	root := "/api/v1/tenants/" + e.tenantA.String() + "/channels/connections"
+	rootB := "/api/v1/tenants/" + e.tenantB.String() + "/channels/connections"
+
+	created := e.doAt(e.adminA, "POST", root, `{"provider":"waha","risk_acknowledged":true}`)
+	code(t, created, 201, "create")
+	id := created.m["id"].(string)
+	code(t, e.doAt(e.adminA, "POST", root+"/"+id+"/session/start", ""), 200, "start")
+	createdB := e.doAt(e.adminB, "POST", rootB, `{"provider":"waha","risk_acknowledged":true}`)
+	code(t, createdB, 201, "tenant B create")
+	idB := createdB.m["id"].(string)
+
+	status := func(conn string) (s string) {
+		t.Helper()
+		if err := e.seed.QueryRow(context.Background(), `SELECT status FROM channel_connections WHERE id=$1`, conn).Scan(&s); err != nil {
+			t.Fatalf("status of %s: %v", conn, err)
+		}
+		return
+	}
+	deletes := func() int { return strings.Count(e.fake.called(), "delete") }
+
+	// who may not manage channels of tenant A: a role without channel.manage is refused; someone who is not (or no longer) a member
+	// does not even see the company
+	for name, c := range map[string]struct {
+		user uuid.UUID
+		want int
+	}{"supervisor": {e.supervisorA, 403}, "agent": {e.agentA, 403}, "revoked membership": {e.revoked, 404}, "admin of another company": {e.adminB, 404}} {
+		if r := e.doAt(c.user, "DELETE", root+"/"+id, ""); r.code != c.want {
+			t.Fatalf("%s removing a connection of tenant A: %d %s (want %d)", name, r.code, r.body, c.want)
+		}
+	}
+	// tenant A reaching for tenant B's connection through its own URL: indistinguishable from an unknown id, and B's row is untouched
+	missing := e.doAt(e.adminA, "DELETE", root+"/"+uuid.NewString(), "")
+	foreign := e.doAt(e.adminA, "DELETE", root+"/"+idB, "")
+	if foreign.code != 404 || foreign.body != missing.body {
+		t.Fatalf("cross-tenant oracle: foreign=%d %q missing=%d %q", foreign.code, foreign.body, missing.code, missing.body)
+	}
+	if deletes() != 0 || status(id) == "revoked" || status(idB) == "revoked" {
+		t.Fatalf("a refused removal changed something: provider calls=%q A=%s B=%s", e.fake.called(), status(id), status(idB))
+	}
+
+	// the provider cannot be reached: nothing changes, the operator may try again
+	e.fake.set(ports.SessionNeedsQR, ports.ErrTransient)
+	code(t, e.doAt(e.adminA, "DELETE", root+"/"+id, ""), 502, "provider unavailable")
+	if status(id) == "revoked" {
+		t.Fatal("connection revoked although the provider session was not deleted")
+	}
+	e.fake.set(ports.SessionNeedsQR, nil)
+
+	removed := e.doAt(e.adminA, "DELETE", root+"/"+id, "")
+	code(t, removed, 204, "remove")
+	if removed.body != "" {
+		t.Fatalf("204 with a body: %q", removed.body)
+	}
+	if got := status(id); got != "revoked" {
+		t.Fatalf("status after removal: %s", got)
+	}
+	if n := deletes(); n != 2 { // the refused attempt above reached the provider too
+		t.Fatalf("provider delete calls: %d (%s)", n, e.fake.called())
+	}
+	if n := e.count(`SELECT count(*) FROM audit_events WHERE tenant_id=$1 AND action='channel.connection_removed' AND resource_id=$2 AND actor_id=$3`, e.tenantA, id, e.adminA); n != 1 {
+		t.Fatalf("audit of the removal: %d", n)
+	}
+
+	// final: not readable, not listed, not startable; removing again is the same answer and does not call the provider again
+	code(t, e.doAt(e.adminA, "GET", root+"/"+id, ""), 404, "get after removal")
+	code(t, e.doAt(e.adminA, "POST", root+"/"+id+"/session/start", ""), 404, "start after removal")
+	code(t, e.doAt(e.adminA, "GET", root+"/"+id+"/qr", ""), 404, "qr after removal")
+	code(t, e.do(e.adminA, e.tenantA, "GET", "/"+id, ""), 404, "legacy get after removal")
+	for _, list := range []cres{e.doAt(e.adminA, "GET", root, ""), e.do(e.adminA, e.tenantA, "GET", "", "")} {
+		code(t, list, 200, "list")
+		if strings.Contains(list.body, id) {
+			t.Fatalf("removed connection still listed: %s", list.body)
+		}
+	}
+	code(t, e.doAt(e.adminA, "DELETE", root+"/"+id, ""), 204, "remove again")
+	if n := deletes(); n != 2 {
+		t.Fatalf("removing again called the provider: %s", e.fake.called())
+	}
+	if got := status(id); got != "revoked" {
+		t.Fatalf("status came back: %s", got)
+	}
+	// tenant B is as it was
+	code(t, e.doAt(e.adminB, "GET", rootB+"/"+idB, ""), 200, "tenant B connection")
 }

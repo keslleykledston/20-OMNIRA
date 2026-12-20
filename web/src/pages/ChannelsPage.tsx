@@ -38,6 +38,7 @@ export default function ChannelsPage() {
   const [credProvider, setCredProvider] = useState<ProviderDescriptor | null>(null)
   const [credConnection, setCredConnection] = useState<ChannelConnection | null>(null)
   const [pendingStop, setPendingStop] = useState<ChannelConnection | null>(null)
+  const [pendingRemove, setPendingRemove] = useState<ChannelConnection | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
   const providers = useQuery({
@@ -75,6 +76,18 @@ export default function ChannelsPage() {
     onError: (e) => {
       setPendingStop(null)
       setActionError(integrationErrorMessage(e, 'Não foi possível desconectar a sessão.'))
+    },
+  })
+
+  const remove = useMutation({
+    mutationFn: (id: string) => api.remove(id),
+    onSuccess: () => {
+      setPendingRemove(null)
+      void invalidate()
+    },
+    onError: (e) => {
+      setPendingRemove(null)
+      setActionError(integrationErrorMessage(e, 'Não foi possível remover o canal.'))
     },
   })
 
@@ -153,6 +166,7 @@ export default function ChannelsPage() {
                 onTest={(id) => test.mutate(id)}
                 onStart={(id) => start.mutate(id)}
                 onRequestStop={setPendingStop}
+                onRequestRemove={setPendingRemove}
                 onOpenCredentials={(c, p) => {
                   setCredConnection(c)
                   setCredProvider(p)
@@ -195,6 +209,17 @@ export default function ChannelsPage() {
         onConfirm={() => pendingStop && stop.mutate(pendingStop.id)}
         onCancel={() => setPendingStop(null)}
       />
+
+      <ConfirmDialog
+        open={!!pendingRemove}
+        title="Remover canal"
+        message="O número é desvinculado e o canal sai da lista de vez. As conversas já registradas continuam no histórico, mas não será mais possível enviar por ele. Para usar outro número, adicione um novo canal."
+        confirmLabel="Remover canal"
+        destructive
+        isPending={remove.isPending}
+        onConfirm={() => pendingRemove && remove.mutate(pendingRemove.id)}
+        onCancel={() => setPendingRemove(null)}
+      />
     </div>
   )
 }
@@ -214,6 +239,7 @@ function LiveChannelConnectionCard({
   onTest,
   onStart,
   onRequestStop,
+  onRequestRemove,
   onOpenCredentials,
   testPending,
   startPending,
@@ -223,6 +249,7 @@ function LiveChannelConnectionCard({
   onTest: (id: string) => void
   onStart: (id: string) => void
   onRequestStop: (c: ChannelConnection) => void
+  onRequestRemove: (c: ChannelConnection) => void
   onOpenCredentials: (c: ChannelConnection, p: ProviderDescriptor) => void
   testPending: boolean
   startPending: boolean
@@ -252,6 +279,7 @@ function LiveChannelConnectionCard({
       destructive: true,
       disabled: !isLive && state !== 'qr_required' && state !== 'connecting',
     },
+    { label: 'Remover canal', onSelect: () => onRequestRemove(live), destructive: true },
   ]
 
   return (

@@ -43,6 +43,12 @@ type SessionConnectionManager interface {
 	QR(context.Context, uuid.UUID) (ports.QRImage, error)
 }
 
+// RemovableConnectionManager is implemented by providers whose connection can be taken out of use by the company (ADR-0063).
+type RemovableConnectionManager interface {
+	ConnectionManager
+	Remove(context.Context, uuid.UUID) error
+}
+
 // ConnectionManagementService provides the provider-neutral management API.
 // Concrete managers are registered at bootstrap; adding one does not change
 // handlers or route shapes.
@@ -334,6 +340,33 @@ func (s *ConnectionManagementService) StopSession(ctx context.Context, id uuid.U
 		return ConnectionView{}, err
 	}
 	return manager.StopSession(ctx, id)
+}
+
+// Remove finds the manager that owns the connection and asks it to take the connection out of use. A provider that has no removal
+// answers ErrCapabilityNotSupported instead of pretending. Each manager asks for ITS permission and its own tenant check.
+func (s *ConnectionManagementService) Remove(ctx context.Context, id uuid.UUID) error {
+	if err := s.authorize(ctx); err != nil {
+		return err
+	}
+	unsupported := false
+	for _, manager := range s.managers {
+		removable, ok := manager.(RemovableConnectionManager)
+		if !ok {
+			if _, err := manager.Get(ctx, id); err == nil {
+				unsupported = true
+			}
+			continue
+		}
+		err := removable.Remove(ctx, id)
+		if errors.Is(err, ErrConnNotFound) || errors.Is(err, ErrConnForbidden) {
+			continue
+		}
+		return err
+	}
+	if unsupported {
+		return ports.ErrCapabilityNotSupported
+	}
+	return ErrConnNotFound
 }
 
 func (s *ConnectionManagementService) QR(ctx context.Context, id uuid.UUID) (ports.QRImage, error) {

@@ -88,6 +88,8 @@ export function createIntegrationsAPI(channelsBase: () => string) {
     start: (id: string) => call<ChannelConnection>(() => axios.post(`${connectionsBase()}/${id}/session/start`, undefined, { headers: authHeaders() })),
     test: (id: string) => call<ChannelConnection>(() => axios.post(`${connectionsBase()}/${id}/test`, undefined, { headers: authHeaders() })),
     stop: (id: string) => call<ChannelConnection>(() => axios.post(`${connectionsBase()}/${id}/session/stop`, undefined, { headers: authHeaders() })),
+    /** Takes the connection out of use for good (ADR-0063): the session is deleted and the history is kept. Answers 204. */
+    remove: (id: string) => call<void>(() => axios.delete(`${connectionsBase()}/${id}`, { headers: authHeaders() })),
     qr: (id: string) => call<QRImage>(() => axios.get(`${connectionsBase()}/${id}/qr`, { headers: authHeaders() })),
   };
 }
@@ -104,6 +106,7 @@ export function integrationErrorMessage(err: any, fallback = 'Não foi possível
       return 'Integração não encontrada.';
     case 409:
       if (err?.config?.method === 'post' && /connections$/.test(err?.config?.url ?? '')) return 'Esse número já está conectado.';
+      if (err?.config?.method === 'delete') return 'Este tipo de integração ainda não pode ser removido por aqui.';
       return 'O QR ainda não está disponível. Aguarde um momento e tente novamente.';
     case 422:
       return 'Confira os dados e aceite o aviso de risco para continuar.';

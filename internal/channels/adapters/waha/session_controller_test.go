@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/omnira/omnira/internal/channels/adapters/waha"
@@ -106,5 +107,51 @@ func TestSessionControllerStatusAuthenticationFailure(t *testing.T) {
 	}
 	if !errors.Is(err, waha.ErrAuthentication) {
 		t.Fatalf("expected ErrAuthentication, got %v", err)
+	}
+}
+
+// ADR-0063: removing a connection deletes its provider session. A paired session has its device unlinked first; a session the
+// provider does not know is already the outcome asked for; a provider that cannot be reached is an error (nothing is assumed).
+func TestSessionControllerDelete(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		wahaStatus string
+		logoutCode int
+		want       []string
+		transient  bool
+	}{
+		{name: "paired session: logout then delete", status: 200, wahaStatus: "WORKING", logoutCode: 200, want: []string{"GET", "POST logout", "DELETE"}},
+		{name: "device already unlinked: logout fails, session is still deleted", status: 200, wahaStatus: "WORKING", logoutCode: 422, want: []string{"GET", "POST logout", "DELETE"}},
+		{name: "waiting for QR: nothing to unlink", status: 200, wahaStatus: "SCAN_QR_CODE", want: []string{"GET", "DELETE"}},
+		{name: "failed session", status: 200, wahaStatus: "FAILED", want: []string{"GET", "DELETE"}},
+		{name: "unknown session: nothing to do", status: 404, want: []string{"GET"}},
+		{name: "provider down: error, no delete", status: 503, want: []string{"GET"}, transient: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			ctrl := newStatusServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet:
+					calls = append(calls, "GET")
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(`{"name":"session","status":"` + tc.wahaStatus + `"}`))
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/logout"):
+					calls = append(calls, "POST logout")
+					w.WriteHeader(tc.logoutCode)
+				case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/sessions/omnira_"):
+					calls = append(calls, "DELETE")
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+			})
+			err := ctrl.Delete(context.Background(), wahaConnection())
+			if tc.transient != (err != nil) || (tc.transient && !errors.Is(err, ports.ErrTransient)) {
+				t.Fatalf("err=%v, transient wanted=%v", err, tc.transient)
+			}
+			if strings.Join(calls, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("calls=%v, want %v", calls, tc.want)
+			}
+		})
 	}
 }

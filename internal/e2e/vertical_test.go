@@ -111,6 +111,7 @@ func (pairedSessions) Stop(context.Context, domain.ChannelConnection) error     
 func (pairedSessions) QR(context.Context, domain.ChannelConnection) (ports.QRImage, error) {
 	return ports.QRImage{}, nil
 }
+func (pairedSessions) Delete(context.Context, domain.ChannelConnection) error { return nil }
 func (pairedSessions) Account(context.Context, domain.ChannelConnection) (string, error) {
 	return "5511900000000", nil
 }

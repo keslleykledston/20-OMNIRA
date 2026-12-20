@@ -88,7 +88,9 @@ func (s *WahaConnectionService) load(ctx context.Context, tc *tenancydomain.Tena
 	if err != nil {
 		return nil, err
 	}
-	if conn == nil || conn.TenantID != tc.TenantID || conn.Provider != domain.ProviderWAHA {
+	// A removed connection (revoked) is final: it keeps the history that points at it, but it is no longer something to read,
+	// start, stop or pair. Without this, refresh() would bring it back to "pending" from the provider's "missing" session.
+	if conn == nil || conn.TenantID != tc.TenantID || conn.Provider != domain.ProviderWAHA || conn.Status == domain.ConnectionStatusRevoked {
 		return nil, ErrConnNotFound
 	}
 	return conn, nil
@@ -157,7 +159,7 @@ func (s *WahaConnectionService) List(ctx context.Context) ([]ConnectionView, err
 	}
 	out := []ConnectionView{}
 	for _, c := range all {
-		if c.Provider == domain.ProviderWAHA && c.TenantID == tc.TenantID {
+		if c.Provider == domain.ProviderWAHA && c.TenantID == tc.TenantID && c.Status != domain.ConnectionStatusRevoked {
 			out = append(out, view(c, ""))
 		}
 	}
@@ -274,6 +276,36 @@ func (s *WahaConnectionService) StopSession(ctx context.Context, id uuid.UUID) (
 		return ConnectionView{}, err
 	}
 	return s.refresh(ctx, conn)
+}
+
+// Remove takes the connection out of use for good (ADR-0063): the provider session is deleted (the device is unlinked) and the
+// row becomes "revoked". The row itself stays because conversations, messages and groups point at it; a revoked connection is
+// not listed, cannot be started again and is refused by the delivery path. Removing twice is not an error.
+func (s *WahaConnectionService) Remove(ctx context.Context, id uuid.UUID) error {
+	tc, err := s.authorize(ctx)
+	if err != nil {
+		return err
+	}
+	conn, err := s.conns.FindByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if conn == nil || conn.TenantID != tc.TenantID || conn.Provider != domain.ProviderWAHA {
+		return ErrConnNotFound
+	}
+	if conn.Status == domain.ConnectionStatusRevoked {
+		return nil
+	}
+	// provider first: if it cannot be reached nothing changes here, and the operator can try again
+	if err := s.sessions.Delete(ctx, *conn); err != nil {
+		return err
+	}
+	previous := conn.Status
+	conn.Status = domain.ConnectionStatusRevoked
+	if err := s.conns.Update(ctx, conn); err != nil {
+		return err
+	}
+	return s.audit.Record(ctx, "channel.connection_removed", "channel_connection", conn.ID, map[string]any{"provider": conn.Provider, "previous_status": string(previous)})
 }
 
 // QR returns the pairing code only while the session is waiting for a scan.

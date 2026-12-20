@@ -187,7 +187,9 @@ func (r *WahaWebhookConnectionResolver) ResolveWahaConnection(ctx context.Contex
 	if err != nil {
 		return nil, err
 	}
-	if connection == nil || connection.Provider != domain.ProviderWAHA || connection.ProviderKind != domain.ProviderKindUnofficial {
+	// a removed connection (revoked, ADR-0063) receives nothing: a late callback of its deleted session is refused like an unknown one
+	if connection == nil || connection.Provider != domain.ProviderWAHA || connection.ProviderKind != domain.ProviderKindUnofficial ||
+		connection.Status == domain.ConnectionStatusRevoked {
 		return nil, fmt.Errorf("channel: unknown WAHA connection")
 	}
 	return connection, nil

@@ -257,6 +257,19 @@ func (h *ManagementHandler) QR(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"mimetype": qr.MIMEType, "data": qr.Data})
 }
 
+// Remove answers 204 with no body: the connection is out of use (and removing it again is the same answer).
+func (h *ManagementHandler) Remove(w http.ResponseWriter, r *http.Request) {
+	id, ok := connectionID(w, r)
+	if !ok {
+		return
+	}
+	if err := h.svc.Remove(r.Context(), id); err != nil {
+		h.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (h *ManagementHandler) respond(w http.ResponseWriter, status int, v application.ConnectionView, err error) {
 	if err != nil {
 		h.fail(w, err)

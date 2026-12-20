@@ -174,6 +174,18 @@ func (c *Client) RestartSession(ctx context.Context, name string) (Session, erro
 	return c.sessionAction(ctx, name, "restart")
 }
 
+// LogoutSession unlinks the paired device from the WhatsApp account; the session itself stays.
+func (c *Client) LogoutSession(ctx context.Context, name string) error {
+	_, err := c.do(ctx, http.MethodPost, "/api/sessions/"+url.PathEscape(name)+"/logout", nil, nil)
+	return err
+}
+
+// DeleteSession removes the session and the state WAHA stored for it.
+func (c *Client) DeleteSession(ctx context.Context, name string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/api/sessions/"+url.PathEscape(name), nil, nil)
+	return err
+}
+
 func (c *Client) GetQRCode(ctx context.Context, name string) (QRCode, error) {
 	var qr QRCode
 	_, err := c.doWithHeaders(ctx, http.MethodGet, "/api/"+url.PathEscape(name)+"/auth/qr", nil,
