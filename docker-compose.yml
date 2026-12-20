@@ -446,6 +446,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.api
+      args:
+        VERSION: ${OMNIRA_BUILD_VERSION:-dev}
+        COMMIT: ${OMNIRA_BUILD_COMMIT:-unknown}
+        BUILD_TIME: ${OMNIRA_BUILD_TIME:-unknown}
     container_name: omnira-api
     # CP.09: the application drains HTTP for 10 s and allows OMNIRA_GRACEFUL_SHUTDOWN (30 s) in total; Docker's default 10 s would SIGKILL at the very moment the drain ends.
     stop_grace_period: 45s
@@ -493,6 +497,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.worker
+      args:
+        VERSION: ${OMNIRA_BUILD_VERSION:-dev}
+        COMMIT: ${OMNIRA_BUILD_COMMIT:-unknown}
+        BUILD_TIME: ${OMNIRA_BUILD_TIME:-unknown}
     container_name: omnira-worker
     # CP.09: the application drains HTTP for 10 s and allows OMNIRA_GRACEFUL_SHUTDOWN (30 s) in total; Docker's default 10 s would SIGKILL at the very moment the drain ends.
     stop_grace_period: 45s
@@ -536,6 +544,10 @@ services:
     build:
       context: ./web
       dockerfile: Dockerfile
+      args:
+        VERSION: ${OMNIRA_BUILD_VERSION:-dev}
+        COMMIT: ${OMNIRA_BUILD_COMMIT:-unknown}
+        BUILD_TIME: ${OMNIRA_BUILD_TIME:-unknown}
     container_name: omnira-web
     ports:
       - "127.0.0.1:3000:80"
