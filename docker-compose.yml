@@ -172,6 +172,9 @@ x-omnira-runtime: &omnira-runtime
   OMNIRA_OPERATIONAL_COMMUNITIES_ENABLED: ${OMNIRA_OPERATIONAL_COMMUNITIES_ENABLED-false}
   OMNIRA_OPERATIONAL_COMMUNITIES_AI_CLASSIFY_ENABLED: ${OMNIRA_OPERATIONAL_COMMUNITIES_AI_CLASSIFY_ENABLED-false}
   OMNIRA_AI_MODEL_COMMUNITY_CLASSIFY: ${OMNIRA_AI_MODEL_COMMUNITY_CLASSIFY-}
+  # ADR-0062: grupo como conversa (fila, responsável, demandas, envio pelo composer). Off por padrão; sem ela,
+  # POST .../groups/{id}/attendance responde 404 (nenhuma rota nova é registrada).
+  OMNIRA_GROUP_CONVERSATIONS_ENABLED: ${OMNIRA_GROUP_CONVERSATIONS_ENABLED-false}
 
 services:
   postgres:
