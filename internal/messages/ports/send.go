@@ -40,6 +40,10 @@ type SendContext struct {
 	// ReplyToMessageID, set by the composer when the person quotes a message: it must be a message of the same conversation; the insert
 	// records it in messages.reply_to_message_id and the delivery worker quotes it at the provider.
 	ReplyToMessageID *uuid.UUID
+	// AttendanceName and AttendanceHeader (E1.3) are set ONLY by the person's composer, already cleaned: the insert copies them onto the
+	// message and the delivery worker assembles the header from that copy. Empty name = the message leaves without a header.
+	AttendanceName   string
+	AttendanceHeader string
 }
 
 // QueuedMessage is the persisted outbound message returned to the caller.
@@ -76,6 +80,20 @@ type OutboundStore interface {
 // cannot record a quote, and a send that quotes is refused (ErrInvalidReply).
 type ReplyTargets interface {
 	MessageInConversation(ctx context.Context, conversationID, messageID uuid.UUID) (bool, error)
+}
+
+// AttendanceIdentity is what the attendance header (E1.3) of a person's message is made of, read under the caller's RLS: the company's
+// switch and line, the name the person attends under in this company and the full name of their registration.
+type AttendanceIdentity struct {
+	Enabled  bool
+	Header   string
+	Name     string
+	FullName string
+}
+
+// AttendanceIdentities is implemented by a store that knows the company's attendance header. A store without it sends without a header.
+type AttendanceIdentities interface {
+	LoadAttendanceIdentity(ctx context.Context, userID uuid.UUID) (AttendanceIdentity, error)
 }
 
 // Template is an approved WhatsApp Cloud API template of a connection, as the send use case needs it.

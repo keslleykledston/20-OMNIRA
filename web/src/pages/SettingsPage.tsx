@@ -12,6 +12,7 @@ import { getTenantId } from '../lib/session'
 import { useAccess } from '../lib/useAccess'
 import AIIntegrationCard from '../components/settings/AIIntegrationCard'
 import AIBudgetCard from '../components/settings/AIBudgetCard'
+import AttendanceHeaderCard from '../components/settings/AttendanceHeaderCard'
 import ProtocolPrefixCard from '../components/settings/ProtocolPrefixCard'
 import RetentionCard from '../components/settings/RetentionCard'
 import { SettingsTabs } from '../components/settings/SettingsTabs'
@@ -192,6 +193,12 @@ export default function SettingsPage() {
             )}
           </CardBody>
         </Card>
+        {/* each person sets their own attendance name here, so the card is not for administrators only (the server decides who changes what) */}
+        {accessReady && (
+          <div className="mt-6">
+            <AttendanceHeaderCard />
+          </div>
+        )}
         {accessReady && canManage && (
           <div className="mt-6">
             <ProtocolPrefixCard />

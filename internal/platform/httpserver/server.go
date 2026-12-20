@@ -525,6 +525,12 @@ func (s *Server) RegisterTenancyHandlers(dbPool *pgxpool.Pool, invitationDeliver
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/quick-replies", tenancyadapters.Delegable("conversation.reply", authnMiddleware(tenantSession(http.HandlerFunc(quickReplies.List)))))
 	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/quick-replies", authnMiddleware(tenantSession(http.HandlerFunc(quickReplies.Create))))
 	s.mux.Handle("PATCH /api/v1/tenants/{tenant_id}/quick-replies/{quick_reply_id}", authnMiddleware(tenantSession(http.HandlerFunc(quickReplies.Update))))
+	// E1.3 attendance header (migration 000246): a member reads what the company sends and sets their own attendance name; tenant.manage
+	// changes the company's switch and line. A per-company option, no environment flag.
+	attendanceHeader := messagesadapters.NewAttendanceHeaderHandler(dbPool, auditRepo)
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/attendance-header", authnMiddleware(tenantSession(http.HandlerFunc(attendanceHeader.Get))))
+	s.mux.Handle("PUT /api/v1/tenants/{tenant_id}/attendance-header", authnMiddleware(tenantSession(http.HandlerFunc(attendanceHeader.Put))))
+	s.mux.Handle("PUT /api/v1/tenants/{tenant_id}/attendance-header/my-name", authnMiddleware(tenantSession(http.HandlerFunc(attendanceHeader.PutMyName))))
 	// IAM4 operational agents; legacy /users/agents keeps its co-attendance semantics.
 	agentProfiles := tenancyadapters.NewAgentProfilesHandler(dbPool, auditRepo)
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/agents", authnMiddleware(tenantSession(http.HandlerFunc(agentProfiles.List))))
