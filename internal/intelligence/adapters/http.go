@@ -405,6 +405,11 @@ func (h *TopicHandler) CreateConversationTopic(w http.ResponseWriter, r *http.Re
 		fail(w, firstErr(err, errForbidden))
 		return
 	}
+	if info.Group {
+		// ADR-0062: a group's conversation has no contact to hang a theme on; each demand of a group is an occurrence of the protocol
+		http.Error(w, "group_conversation: a group's demands are the protocol's occurrences, not themes", http.StatusConflict)
+		return
+	}
 	in := application.CreateTopicInput{ConversationID: convID, ContactID: &info.ContactID, Title: req.Title, Intent: req.Intent, Category: req.Category}
 	if req.PrivacyPolicy != nil {
 		in.Privacy = domain.PrivacyPolicy(*req.PrivacyPolicy)

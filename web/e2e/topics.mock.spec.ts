@@ -14,12 +14,12 @@ const SHOTS = 'test-results/topics-ui';
 type Summary = { id: string; version: number; summary_text: string; status: string; authored_by: string; created_at: string };
 
 async function openConversation(page: Page) {
-  const panel = page.getByLabel('Assuntos da conversa');
-  const section = page.locator('summary').filter({ has: page.getByText('Assuntos', { exact: true }) });
+  const panel = page.getByLabel('Temas da conversa');
+  const section = page.locator('summary').filter({ has: page.getByText('Temas', { exact: true }) });
   if (!(await section.isVisible().catch(() => false))) {
     await page.getByText('Maria Souza').first().click();
   }
-  // Desde f4629797 os assuntos ficam numa seção recolhível do painel de detalhes, fechada por padrão: abri-la é o gesto do atendente.
+  // Desde f4629797 os temas ficam numa seção recolhível do painel de detalhes, fechada por padrão: abri-la é o gesto do atendente.
   await section.click();
   await expect(panel).toBeVisible({ timeout: 15_000 });
 }
@@ -93,7 +93,7 @@ function makeApi(page: Page) {
         mt = p.match(/^\/topics\/([^/]+)\/tickets$/);
         if (m === 'GET' && mt) return json(route, { items: [] });
         mt = p.match(/^\/topics\/([^/]+)\/ticket-policy$/);
-        if (m === 'GET' && mt) return json(route, { action: 'adopt_active', reason: 'O chamado ativo da conversa ainda não pertence a nenhum assunto.', allowed_actions: ['adopt_active', 'share_active'] });
+        if (m === 'GET' && mt) return json(route, { action: 'adopt_active', reason: 'O chamado ativo da conversa ainda não pertence a nenhum tema.', allowed_actions: ['adopt_active', 'share_active'] });
         if (m === 'POST' && p === `/topics/${T1}/copilot/suggest-reply`) {
           return json(route, { reply: 'Olá, Maria! Estamos verificando o pedido 837 e já retornamos com a posição. Já cancelei a cobrança.', missing_info: ['confirmar o endereço de entrega'], needs_human: false, warnings: ['claims_action_done'], sent: false, model: 'mock', prompt_version: 'v1' });
         }
@@ -106,12 +106,12 @@ function makeApi(page: Page) {
   };
 }
 
-test.describe('Painel de assuntos (ADR-0017)', () => {
-  // Desde eb36bb3c o painel de detalhes (onde ficam os assuntos) só é uma coluna ao lado da conversa a partir de 1440px;
+test.describe('Painel de temas (ADR-0017)', () => {
+  // Desde eb36bb3c o painel de detalhes (onde ficam os temas) só é uma coluna ao lado da conversa a partir de 1440px;
   // abaixo disso vira gaveta. A spec confere o painel AO LADO da conversa, então usa uma janela larga (o teste de tela
   // estreita abaixo define a própria).
   test.use({ viewport: { width: 1600, height: 900 } });
-  test('abrir conversa, ver assuntos, linha do tempo, resolver ambiguidade e confirmar resumo', async ({ page }) => {
+  test('abrir conversa, ver temas, linha do tempo, resolver ambiguidade e confirmar resumo', async ({ page }) => {
     const api = makeApi(page);
     await api.install();
     await page.goto('/inbox');
@@ -119,26 +119,26 @@ test.describe('Painel de assuntos (ADR-0017)', () => {
     await openConversation(page);
 
     // the topic panel sits beside the conversation, which stays visible
-    const panel = page.getByLabel('Assuntos da conversa');
+    const panel = page.getByLabel('Temas da conversa');
     await expect(panel).toBeVisible();
     await expect(page.getByText('já passaram quatro dias').first()).toBeVisible(); // the physical conversation is still there
-    const list = panel.getByRole('list', { name: 'Lista de assuntos' });
+    const list = panel.getByRole('list', { name: 'Lista de temas' });
     await expect(list.getByText('Pedido 837')).toBeVisible();
     await expect(list.getByText('Nota fiscal 992')).toBeVisible();
 
     // a message waits for a person to decide
     const waiting = panel.getByRole('region', { name: 'Aguardando decisão' });
     await expect(waiting).toBeVisible();
-    await page.screenshot({ path: `${SHOTS}/01-assuntos-e-ambiguidade.png`, fullPage: false });
+    await page.screenshot({ path: `${SHOTS}/01-temas-e-ambiguidade.png`, fullPage: false });
     await waiting.getByRole('button', { name: 'Pedido 837' }).click();
     await expect(waiting).toBeHidden();
     expect(api.state.resolvedWith).toContain(T1);
 
     // select a topic: logical timeline (oldest first) and the summary labelled as a machine draft
     await list.getByRole('button', { name: /Pedido 837/ }).click();
-    const detail = panel.getByLabel('Detalhes do assunto Pedido 837');
+    const detail = panel.getByLabel('Detalhes do tema Pedido 837');
     await expect(detail).toBeVisible();
-    const timeline = detail.getByLabel('Linha do tempo do assunto');
+    const timeline = detail.getByLabel('Linha do tempo do tema');
     await expect(timeline.getByText('meu pedido 837 não chegou')).toBeVisible();
     const order = await timeline.locator('li p').allTextContents();
     expect(order[0]).toContain('meu pedido 837');
@@ -147,7 +147,7 @@ test.describe('Painel de assuntos (ADR-0017)', () => {
     await detail.getByRole('button', { name: 'Confirmar resumo' }).click();
     await expect(detail.getByText('Confirmado pelo atendente')).toBeVisible();
     await expect(detail.getByRole('button', { name: 'Confirmar resumo' })).toHaveCount(0);
-    await page.screenshot({ path: `${SHOTS}/02-assunto-selecionado-resumo-confirmado.png`, fullPage: false });
+    await page.screenshot({ path: `${SHOTS}/02-tema-selecionado-resumo-confirmado.png`, fullPage: false });
   });
 
   test('copiloto só sugere (nunca envia) e o convite privado aparece uma única vez', async ({ page }) => {
@@ -156,9 +156,9 @@ test.describe('Painel de assuntos (ADR-0017)', () => {
     await page.goto('/inbox');
     // the only conversation opens by itself; open it explicitly when the list does not
     await openConversation(page);
-    const panel = page.getByLabel('Assuntos da conversa');
-    await panel.getByRole('list', { name: 'Lista de assuntos' }).getByRole('button', { name: /Pedido 837/ }).click();
-    const detail = panel.getByLabel('Detalhes do assunto Pedido 837');
+    const panel = page.getByLabel('Temas da conversa');
+    await panel.getByRole('list', { name: 'Lista de temas' }).getByRole('button', { name: /Pedido 837/ }).click();
+    const detail = panel.getByLabel('Detalhes do tema Pedido 837');
 
     await detail.getByRole('button', { name: 'Sugerir resposta' }).click();
     await expect(detail.getByTestId('copilot-draft')).toContainText('Estamos verificando o pedido 837');
@@ -178,7 +178,7 @@ test.describe('Painel de assuntos (ADR-0017)', () => {
     const stored = await page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }));
     expect(stored).not.toContain('omn-AAAA');
     // changing subject forgets the code
-    await panel.getByRole('list', { name: 'Lista de assuntos' }).getByRole('button', { name: /Nota fiscal 992/ }).click();
+    await panel.getByRole('list', { name: 'Lista de temas' }).getByRole('button', { name: /Nota fiscal 992/ }).click();
     await expect(page.getByTestId('handoff-token')).toHaveCount(0);
     await page.screenshot({ path: `${SHOTS}/04-convite-privado.png`, fullPage: false });
   });

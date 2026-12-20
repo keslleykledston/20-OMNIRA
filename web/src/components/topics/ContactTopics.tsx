@@ -15,10 +15,10 @@ export default function ContactTopics({ contactId }: { contactId: string }) {
   if (q.isError && (isOff(q.error) || (q.error as any)?.status === 403)) return null
   const items = q.data ?? []
   return (
-    <section aria-label="Assuntos do contato" className="rounded-card border border-border-subtle bg-surface p-4">
-      <SectionTitle>Assuntos do contato</SectionTitle>
-      {q.isError && <p className="text-sm text-text-tertiary">Não foi possível carregar os assuntos.</p>}
-      {!q.isError && items.length === 0 && <p className="text-sm text-text-secondary">Este contato ainda não tem assuntos.</p>}
+    <section aria-label="Temas do contato" className="rounded-card border border-border-subtle bg-surface p-4">
+      <SectionTitle>Temas do contato</SectionTitle>
+      {q.isError && <p className="text-sm text-text-tertiary">Não foi possível carregar os temas.</p>}
+      {!q.isError && items.length === 0 && <p className="text-sm text-text-secondary">Este contato ainda não tem temas.</p>}
       <ul className="space-y-2">
         {items.map((t) => (
           <li key={t.id} className="flex items-center justify-between gap-3 rounded-control bg-surface-muted px-3 py-2">

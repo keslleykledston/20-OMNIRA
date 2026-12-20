@@ -24,13 +24,13 @@ export function TicketSection({ topicId, canManage }: { topicId: string; canMana
   const list = tickets.data ?? []
   const off = isOff(advice.error)
   return (
-    <section aria-label="Chamados do assunto">
-      <SectionTitle>Chamados do assunto</SectionTitle>
-      {list.length === 0 && !tickets.isLoading && <p className="text-xs text-text-secondary">Nenhum chamado vinculado a este assunto.</p>}
+    <section aria-label="Chamados do tema">
+      <SectionTitle>Chamados do tema</SectionTitle>
+      {list.length === 0 && !tickets.isLoading && <p className="text-xs text-text-secondary">Nenhum chamado vinculado a este tema.</p>}
       <ul className="space-y-1.5">
         {list.map((t) => (
           <li key={t.id} className="flex items-center justify-between gap-2 rounded-control bg-surface-muted px-2 py-1.5 text-xs">
-            <span className="min-w-0 truncate text-text-primary">{t.subject || 'Chamado sem assunto'}</span>
+            <span className="min-w-0 truncate text-text-primary">{t.subject || 'Chamado sem título'}</span>
             <span className="flex flex-shrink-0 items-center gap-1.5">
               <Chip tone={t.relation === 'primary' ? 'info' : 'neutral'}>{t.relation === 'primary' ? 'principal' : t.relation === 'merged' ? 'unido' : 'relacionado'}</Chip>
               <Chip tone="neutral">{t.status}</Chip>

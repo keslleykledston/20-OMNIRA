@@ -24,11 +24,11 @@ export function TimelineSection({ topicId }: { topicId: string }) {
   const q = useQuery({ queryKey: ['topic-messages', tenantId, topicId], queryFn: () => topicsAPI.messages(topicId), retry: false })
   const items = [...(q.data ?? [])].reverse()
   return (
-    <section aria-label="Linha do tempo do assunto">
-      <SectionTitle>Linha do tempo do assunto</SectionTitle>
+    <section aria-label="Linha do tempo do tema">
+      <SectionTitle>Linha do tempo do tema</SectionTitle>
       {q.isLoading && <p className="text-xs text-text-tertiary">Carregando…</p>}
-      {q.isError && <p className="text-xs text-text-tertiary">Não foi possível carregar as mensagens deste assunto.</p>}
-      {!q.isLoading && !q.isError && items.length === 0 && <p className="text-xs text-text-secondary">Nenhuma mensagem vinculada a este assunto.</p>}
+      {q.isError && <p className="text-xs text-text-tertiary">Não foi possível carregar as mensagens deste tema.</p>}
+      {!q.isLoading && !q.isError && items.length === 0 && <p className="text-xs text-text-secondary">Nenhuma mensagem vinculada a este tema.</p>}
       <ol className="space-y-1.5">
         {items.map((m) => (
           <li key={m.id} className={clsx('rounded-control px-2 py-1.5 text-xs', m.direction === 'outbound' ? 'bg-accent-primary-soft' : 'bg-surface-muted')}>

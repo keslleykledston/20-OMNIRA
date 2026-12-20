@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed / Fixed (Temas e menções em conversa de grupo — piloto K3G)
+- **"Assuntos" passa a se chamar "Temas"** (painel de detalhes, copiloto, inteligência de contexto e os motivos da política de chamado por tema). É só o nome: continua texto livre, sem migration, sem mudança de API (`/topics`). O campo "Assunto do chamado" não muda.
+- **Conversa de grupo não tem "Temas".** O painel some em conversa de grupo (e em conversa interna, que já não aceitava): no grupo cada demanda é uma ocorrência do protocolo (ADR-0062). `POST .../inbox/conversations/{id}/topics` em conversa de grupo responde `409 group_conversation`; antes o insert quebrava na chave do contato e a pessoa via um 404 ("Não foi possível criar o assunto").
+- **Menção em mensagem de grupo aparece pelo nome em Conversas**, como já aparecia na aba Grupos: apelido dado pela equipe, senão o nome que a própria pessoa usa no WhatsApp; id desconhecido fica como veio. Só participantes da linha do próprio grupo; o texto gravado não muda. As funções saíram de `groups/adapters` para `channels/adapters` (`MentionNames`, `ResolveMentions`).
+- Testes em Postgres real: `TestTopicHTTPCreateIsRefusedOnAGroupConversation`, `TestGroupConversationMessagesShowMentionsByName` (empresa A/B: participante de outra empresa nunca é usado; conversa privada intocada). Vitest: `ContextPaneGroupDemands`.
+
 ### Added (Comunidades Operacionais — ADR-0061, branch `feature/operational-communities`, nunca implantado)
 - Agrupador organizacional tenant-scoped sobre `wa_groups` e opcionalmente `conversations` (migrations `000217`-`000219`, `FORCE ROW LEVEL SECURITY`): comunidades, vínculo grupo/conversa (uma principal por item, secundárias livres), classificação determinística por regra, sugestão de IA (suggest-only, aprovação humana sempre), preferências de favorito/expandido por usuário. Permissões `community.read` (admin+supervisor+**agente** — é a navegação do próprio agente) e `community.manage` (admin+supervisor).
 - `POST /groups/{id}/attendances`: a única forma de um grupo ganhar fila/SLA (ADR-0015 preservada) — clique explícito do agente, nome de pessoa real, reaproveitando 100% do `PostgresInboundStore` existente.

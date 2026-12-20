@@ -478,7 +478,23 @@ func (h *InboxAPIHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		args = []any{tenantID, conversationID, cursor.Timestamp, cursor.ID, opts.Limit + 1}
 		limitPos = 5
 	}
-	rows, err := platformdb.QuerierFromContext(r.Context(), h.pool).Query(r.Context(), `
+	q := platformdb.QuerierFromContext(r.Context(), h.pool)
+	// A mention arrives in a group message as "@<digits of the participant's id>": it is shown by the participant's name, as the Grupos tab does.
+	// Names only of the group's own line, loaded when the conversation is a group's (the caller's row-level rules decide what is readable).
+	var mentions map[string]string
+	if h.groupConversations {
+		var connectionID uuid.UUID
+		err := q.QueryRow(r.Context(), `SELECT channel_connection_id FROM conversations WHERE tenant_id=$1 AND id=$2 AND wa_group_id IS NOT NULL AND channel_connection_id IS NOT NULL`,
+			tenantID, conversationID).Scan(&connectionID)
+		if err == nil {
+			mentions, err = channeladapters.MentionNames(r.Context(), q, tenantID, connectionID)
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			http.Error(w, "failed to list messages", http.StatusInternalServerError)
+			return
+		}
+	}
+	rows, err := q.Query(r.Context(), `
 		SELECT m.id,m.conversation_id,m.channel_connection_id,m.direction,m.message_type,m.body,m.media_ref,m.mime_type,m.size_bytes,m.status,m.created_at,
 		       COALESCE(mm.status, CASE WHEN om.id IS NULL THEN '' WHEN om.file_purged_at IS NOT NULL THEN 'source_gone' ELSE 'clean' END),
 		       CASE WHEN ma.status='done' THEN ma.body ELSE '' END, COALESCE(ma.status,''), COALESCE(ma.suspicious,false),
@@ -513,6 +529,9 @@ func (h *InboxAPIHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		if delegated && last.AuthorPhone != "" { // a Hub agent sees the author of a group message, not their number (ADR-0062)
 			last.AuthorPhone = channeladapters.MaskPhone(last.AuthorPhone)
+		}
+		if last.Direction == "inbound" {
+			last.Body = channeladapters.ResolveMentions(last.Body, mentions)
 		}
 		items = append(items, last)
 	}

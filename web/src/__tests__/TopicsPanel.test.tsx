@@ -68,23 +68,23 @@ describe('TopicsPanel — the topic surface beside the conversation', () => {
     renderAt(<TopicsPanel conversationId={CONV} />)
     await waitFor(() => expect(axios.get).toHaveBeenCalled())
     await new Promise((r) => setTimeout(r, 30))
-    expect(screen.queryByLabelText('Assuntos da conversa')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Temas da conversa')).not.toBeInTheDocument()
   })
 
   it('lists the subjects with counts and opens one on click; a second click closes it', async () => {
     install({})
     renderAt(<TopicsPanel conversationId={CONV} />)
-    const list = await screen.findByRole('list', { name: 'Lista de assuntos' })
+    const list = await screen.findByRole('list', { name: 'Lista de temas' })
     expect(within(list).getByText('Pedido 837')).toBeInTheDocument()
     expect(within(list).getByText('3 mensagens')).toBeInTheDocument()
     expect(within(list).getByText('1 mensagem')).toBeInTheDocument()
     expect(within(list).getByText(/1 chamado/)).toBeInTheDocument()
     expect(within(list).getByText('Resolvido')).toBeInTheDocument()
-    expect(screen.queryByLabelText(/Detalhes do assunto/)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/Detalhes do tema/)).not.toBeInTheDocument()
     await openTopic('Pedido 837')
-    expect(screen.getByLabelText('Detalhes do assunto Pedido 837')).toBeInTheDocument()
+    expect(screen.getByLabelText('Detalhes do tema Pedido 837')).toBeInTheDocument()
     await openTopic('Pedido 837')
-    expect(screen.queryByLabelText(/Detalhes do assunto/)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/Detalhes do tema/)).not.toBeInTheDocument()
   })
 
   it('shows an empty state and lets a manager create a subject', async () => {
@@ -93,8 +93,8 @@ describe('TopicsPanel — the topic surface beside the conversation', () => {
       post: { [`/inbox/conversations/${CONV}/topics`]: (_u, b) => ({ id: 'new-1', title: b.title, status: 'open', last_activity_at: '2026-10-04T12:00:00Z' }) },
     })
     renderAt(<TopicsPanel conversationId={CONV} />)
-    expect(await screen.findByText(/Nenhum assunto ainda/)).toBeInTheDocument()
-    await userEvent.type(screen.getByLabelText('Título do novo assunto'), 'Troca de plano')
+    expect(await screen.findByText(/Nenhum tema ainda/)).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText('Título do novo tema'), 'Troca de plano')
     await userEvent.click(screen.getByRole('button', { name: 'Criar' }))
     await waitFor(() => expect(posts().some((p) => p.url.endsWith(`/inbox/conversations/${CONV}/topics`) && p.body.title === 'Troca de plano')).toBe(true))
   })
@@ -102,8 +102,8 @@ describe('TopicsPanel — the topic surface beside the conversation', () => {
   it('offers no write action to someone without topic.manage', async () => {
     install({ access: ['topic.read'] })
     renderAt(<TopicsPanel conversationId={CONV} />)
-    await screen.findByRole('list', { name: 'Lista de assuntos' })
-    expect(screen.queryByLabelText('Título do novo assunto')).not.toBeInTheDocument()
+    await screen.findByRole('list', { name: 'Lista de temas' })
+    expect(screen.queryByLabelText('Título do novo tema')).not.toBeInTheDocument()
     await openTopic('Pedido 837')
     expect(screen.queryByRole('button', { name: 'Resolver' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Sugerir resposta/ })).not.toBeInTheDocument()
@@ -131,8 +131,8 @@ describe('TopicsPanel — the topic surface beside the conversation', () => {
       post: { '/ambiguities/amb-2/resolve': () => ({}) },
     })
     renderAt(<TopicsPanel conversationId={CONV} />)
-    await userEvent.type(await screen.findByLabelText('Título do novo assunto'), 'Acesso bloqueado')
-    await userEvent.click(within(screen.getByRole('region', { name: 'Aguardando decisão' })).getByRole('button', { name: 'Novo assunto' }))
+    await userEvent.type(await screen.findByLabelText('Título do novo tema'), 'Acesso bloqueado')
+    await userEvent.click(within(screen.getByRole('region', { name: 'Aguardando decisão' })).getByRole('button', { name: 'Novo tema' }))
     await waitFor(() => expect(posts()).toContainEqual({ url: expect.stringContaining('/ambiguities/amb-2/resolve'), body: { new_topic_title: 'Acesso bloqueado' } }))
   })
 
@@ -149,7 +149,7 @@ describe('TopicsPanel — the topic surface beside the conversation', () => {
     })
     renderAt(<TopicsPanel conversationId={CONV} />)
     await openTopic('Pedido 837')
-    const region = await screen.findByLabelText('Linha do tempo do assunto')
+    const region = await screen.findByLabelText('Linha do tempo do tema')
     const texts = (await within(region).findAllByText(/pedido 837 não chegou|Estamos verificando/)).map((n) => n.textContent)
     expect(texts[0]).toContain('pedido 837 não chegou')
     expect(texts[1]).toContain('Estamos verificando')
@@ -207,13 +207,13 @@ describe('TopicsPanel — tickets, copilot and private handoff', () => {
     install({
       get: {
         [`/topics/${T1}/tickets`]: { items: [] },
-        [`/topics/${T1}/ticket-policy`]: { action: 'adopt_active', reason: 'O chamado ativo da conversa ainda não pertence a nenhum assunto.', allowed_actions: ['adopt_active', 'share_active'] },
+        [`/topics/${T1}/ticket-policy`]: { action: 'adopt_active', reason: 'O chamado ativo da conversa ainda não pertence a nenhum tema.', allowed_actions: ['adopt_active', 'share_active'] },
       },
       post: { [`/topics/${T1}/ticket-policy/apply`]: () => ({ ticket_id: 'tk', relation: 'primary', created: false }) },
     })
     renderAt(<TopicsPanel conversationId={CONV} />)
     await openTopic('Pedido 837')
-    expect(await screen.findByText(/ainda não pertence a nenhum assunto/)).toBeInTheDocument()
+    expect(await screen.findByText(/ainda não pertence a nenhum tema/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Abrir chamado/ })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Vincular ao chamado ativo' }))
     await waitFor(() => expect(posts()).toContainEqual({ url: expect.stringContaining(`/topics/${T1}/ticket-policy/apply`), body: { action: 'adopt_active' } }))
@@ -223,7 +223,7 @@ describe('TopicsPanel — tickets, copilot and private handoff', () => {
     install({
       get: {
         [`/topics/${T1}/tickets`]: { items: [{ id: 'tk1', status: 'open', priority: 'medium', subject: 'Atraso', relation: 'primary' }] },
-        [`/topics/${T1}/ticket-policy`]: { action: 'needs_agent', reason: 'O chamado ativo já pertence a outro assunto.', allowed_actions: ['share_active'] },
+        [`/topics/${T1}/ticket-policy`]: { action: 'needs_agent', reason: 'O chamado ativo já pertence a outro tema.', allowed_actions: ['share_active'] },
       },
     })
     renderAt(<TopicsPanel conversationId={CONV} />)
@@ -296,9 +296,9 @@ describe('TopicsPanel — tickets, copilot and private handoff', () => {
     }
     renderAt(<Switcher />)
     await openTopic('Pedido 837')
-    expect(screen.getByLabelText('Detalhes do assunto Pedido 837')).toBeInTheDocument()
+    expect(screen.getByLabelText('Detalhes do tema Pedido 837')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'trocar conversa' }))
-    await waitFor(() => expect(screen.queryByLabelText(/Detalhes do assunto/)).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByLabelText(/Detalhes do tema/)).not.toBeInTheDocument())
   })
 })
 
@@ -315,6 +315,6 @@ describe('ContactTopics', () => {
     renderAt(<ContactTopics contactId="c-2" />)
     await waitFor(() => expect(axios.get).toHaveBeenCalled())
     await new Promise((r) => setTimeout(r, 30))
-    expect(screen.queryByLabelText('Assuntos do contato')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Temas do contato')).not.toBeInTheDocument()
   })
 })

@@ -184,7 +184,7 @@ export const summaryStatusLabel: Record<SummaryStatus, string> = {
 export const ticketActionLabel: Record<'adopt_active' | 'share_active' | 'create', string> = {
   adopt_active: 'Vincular ao chamado ativo',
   share_active: 'Relacionar ao chamado ativo',
-  create: 'Abrir chamado para este assunto',
+  create: 'Abrir chamado para este tema',
 }
 
 export const copilotWarningLabel: Record<string, string> = {

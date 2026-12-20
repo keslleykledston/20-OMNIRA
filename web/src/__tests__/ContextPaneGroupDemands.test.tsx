@@ -56,6 +56,21 @@ describe('ContextPane — group conversation (ADR-0062)', () => {
     expect(urls.some((u) => /\/contacts\//.test(u))).toBe(false)
   })
 
+  it('has no Temas section: a theme hangs on a contact, a group has occurrences', async () => {
+    serve(GROUP, { session: SESSION })
+    renderAt(<ContextPane conversationId={CONV} />)
+    await screen.findByText('Suporte ACME')
+    expect(screen.queryByText('Temas')).toBeNull()
+    const urls = vi.mocked(axios.get).mock.calls.map((c) => c[0] as string)
+    expect(urls.filter((u) => /\/topics/.test(u))).toEqual([])
+  })
+
+  it('keeps the Temas section on a conversation with a contact', async () => {
+    serve({ ...GROUP, conversation_kind: 'customer_service', wa_group_id: undefined, group_name: undefined, contact_id: 'c-1', contact_name: 'Fulano' })
+    renderAt(<ContextPane conversationId={CONV} />)
+    expect(await screen.findByText('Temas')).toBeInTheDocument()
+  })
+
   it('says when the group has no company linked', async () => {
     serve({ ...GROUP, group_account_id: undefined, group_account_name: undefined })
     renderAt(<ContextPane conversationId={CONV} />)
