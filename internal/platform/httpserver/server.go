@@ -1555,6 +1555,7 @@ func (s *Server) RegisterChannelManagementHandlers(dbPool *pgxpool.Pool, h *chan
 	s.mux.Handle("POST "+base+"/{connection_id}/session/stop", wrap(h.StopSession))
 	s.mux.Handle("GET "+base+"/{connection_id}/qr", wrap(h.QR))
 	s.mux.Handle("DELETE "+base+"/{connection_id}", wrap(h.Remove))
+	s.mux.Handle("PATCH "+base+"/{connection_id}", wrap(h.Rename))
 	if hubManaged {
 		// ADR-0038 phase 3: the SAME handlers, reached by a Hub person the contract delegates channel/integration management to.
 		// The middleware proves hub -> contract -> role/grant and builds a `hub_manage` context; each permission is then asked of the
@@ -1571,6 +1572,7 @@ func (s *Server) RegisterChannelManagementHandlers(dbPool *pgxpool.Pool, h *chan
 		s.mux.Handle("POST "+hubBase+"/{connection_id}/session/stop", hubWrap(h.StopSession))
 		s.mux.Handle("GET "+hubBase+"/{connection_id}/qr", hubWrap(h.QR))
 		s.mux.Handle("DELETE "+hubBase+"/{connection_id}", hubWrap(h.Remove))
+		s.mux.Handle("PATCH "+hubBase+"/{connection_id}", hubWrap(h.Rename))
 	}
 }
 

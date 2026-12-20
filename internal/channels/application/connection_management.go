@@ -49,6 +49,12 @@ type RemovableConnectionManager interface {
 	Remove(context.Context, uuid.UUID) error
 }
 
+// LabelableConnectionManager is implemented by providers whose connection the company may name (ADR-0063).
+type LabelableConnectionManager interface {
+	ConnectionManager
+	Rename(context.Context, uuid.UUID, string) (ConnectionView, error)
+}
+
 // ConnectionManagementService provides the provider-neutral management API.
 // Concrete managers are registered at bootstrap; adding one does not change
 // handlers or route shapes.
@@ -367,6 +373,32 @@ func (s *ConnectionManagementService) Remove(ctx context.Context, id uuid.UUID) 
 		return ports.ErrCapabilityNotSupported
 	}
 	return ErrConnNotFound
+}
+
+// Rename finds the manager that owns the connection and sets its label; a provider without labels answers ErrCapabilityNotSupported.
+func (s *ConnectionManagementService) Rename(ctx context.Context, id uuid.UUID, label string) (ConnectionView, error) {
+	if err := s.authorize(ctx); err != nil {
+		return ConnectionView{}, err
+	}
+	unsupported := false
+	for _, manager := range s.managers {
+		labelable, ok := manager.(LabelableConnectionManager)
+		if !ok {
+			if _, err := manager.Get(ctx, id); err == nil {
+				unsupported = true
+			}
+			continue
+		}
+		v, err := labelable.Rename(ctx, id, label)
+		if errors.Is(err, ErrConnNotFound) || errors.Is(err, ErrConnForbidden) {
+			continue
+		}
+		return v, err
+	}
+	if unsupported {
+		return ConnectionView{}, ports.ErrCapabilityNotSupported
+	}
+	return ConnectionView{}, ErrConnNotFound
 }
 
 func (s *ConnectionManagementService) QR(ctx context.Context, id uuid.UUID) (ports.QRImage, error) {

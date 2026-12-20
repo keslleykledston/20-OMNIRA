@@ -25,6 +25,7 @@ import {
 import { UnofficialProviderCallout } from '../features/channels/components/InfoCallout'
 import { CredentialsConnectDialog } from '../features/channels/components/CredentialsConnectDialog'
 import { AddChannelDialog } from '../features/channels/components/AddChannelDialog'
+import { RenameChannelDialog } from '../features/channels/components/RenameChannelDialog'
 import { connectionsKey, useLiveConnection } from '../features/channels/data/useChannelSession'
 
 export default function ChannelsPage() {
@@ -39,6 +40,7 @@ export default function ChannelsPage() {
   const [credConnection, setCredConnection] = useState<ChannelConnection | null>(null)
   const [pendingStop, setPendingStop] = useState<ChannelConnection | null>(null)
   const [pendingRemove, setPendingRemove] = useState<ChannelConnection | null>(null)
+  const [renaming, setRenaming] = useState<ChannelConnection | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
   const providers = useQuery({
@@ -88,6 +90,20 @@ export default function ChannelsPage() {
     onError: (e) => {
       setPendingRemove(null)
       setActionError(integrationErrorMessage(e, 'Não foi possível remover o canal.'))
+    },
+  })
+
+  const rename = useMutation({
+    mutationFn: ({ id, label }: { id: string; label: string }) => api.rename(id, label),
+    onSuccess: () => {
+      setRenaming(null)
+      // the list and every card's live read carry the label
+      void queryClient.invalidateQueries({ queryKey: ['channel-connections'] })
+      void queryClient.invalidateQueries({ queryKey: ['channel-connection'] })
+    },
+    onError: (e) => {
+      setRenaming(null)
+      setActionError(integrationErrorMessage(e, 'Não foi possível renomear o canal.'))
     },
   })
 
@@ -167,6 +183,7 @@ export default function ChannelsPage() {
                 onStart={(id) => start.mutate(id)}
                 onRequestStop={setPendingStop}
                 onRequestRemove={setPendingRemove}
+                onRequestRename={setRenaming}
                 onOpenCredentials={(c, p) => {
                   setCredConnection(c)
                   setCredProvider(p)
@@ -210,6 +227,13 @@ export default function ChannelsPage() {
         onCancel={() => setPendingStop(null)}
       />
 
+      <RenameChannelDialog
+        connection={renaming}
+        isPending={rename.isPending}
+        onSave={(label) => renaming && rename.mutate({ id: renaming.id, label })}
+        onClose={() => setRenaming(null)}
+      />
+
       <ConfirmDialog
         open={!!pendingRemove}
         title="Remover canal"
@@ -240,6 +264,7 @@ function LiveChannelConnectionCard({
   onStart,
   onRequestStop,
   onRequestRemove,
+  onRequestRename,
   onOpenCredentials,
   testPending,
   startPending,
@@ -250,6 +275,7 @@ function LiveChannelConnectionCard({
   onStart: (id: string) => void
   onRequestStop: (c: ChannelConnection) => void
   onRequestRemove: (c: ChannelConnection) => void
+  onRequestRename: (c: ChannelConnection) => void
   onOpenCredentials: (c: ChannelConnection, p: ProviderDescriptor) => void
   testPending: boolean
   startPending: boolean
@@ -279,6 +305,7 @@ function LiveChannelConnectionCard({
       destructive: true,
       disabled: !isLive && state !== 'qr_required' && state !== 'connecting',
     },
+    { label: 'Renomear', onSelect: () => onRequestRename(live) },
     { label: 'Remover canal', onSelect: () => onRequestRemove(live), destructive: true },
   ]
 

@@ -150,3 +150,17 @@ func TestConnectionManagementHonoursPerCompanySwitches(t *testing.T) {
 		t.Fatalf("each family must be asked about its own switch: %s", got)
 	}
 }
+
+func TestCleanLabel(t *testing.T) {
+	for in, want := range map[string]string{"": "", "  Suporte   K3G \n": "Suporte K3G", "Vendas\t2": "Vendas 2", strings.Repeat("é", 60): strings.Repeat("é", 60)} {
+		got, err := application.CleanLabel(in)
+		if err != nil || got != want {
+			t.Errorf("CleanLabel(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{strings.Repeat("x", 61), "a\x00b", "a\x1bb"} {
+		if _, err := application.CleanLabel(in); !errors.Is(err, application.ErrInvalidLabel) {
+			t.Errorf("CleanLabel(%q) accepted", in)
+		}
+	}
+}

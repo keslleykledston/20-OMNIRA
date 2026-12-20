@@ -51,7 +51,11 @@ export function ChannelConnectionCard({ connection, provider, actions, onOpenDet
   const state = toConnectionState(connection)
   const kind = connection.provider_kind
   const account = formatAccount(connection.external_account_id)
-  const name = provider?.name ?? connection.provider
+  const providerName = provider?.name ?? connection.provider
+  // the company's own name comes first; the provider's stays visible next to it
+  const name = connection.label || providerName
+  // only a WhatsApp line has a number: a CRM/ERP connection shows the server it talks to
+  const isLine = !provider || provider.channel === 'whatsapp'
   const [expanded, setExpanded] = useState(() => rememberedExpanded(connection.id))
 
   const toggleExpanded = () => {
@@ -98,12 +102,22 @@ export function ChannelConnectionCard({ connection, provider, actions, onOpenDet
           </button>
         </div>
 
-        <p className="mt-0.5 text-body-sm text-text-secondary">{connectionSummary(provider)}</p>
+        <p className="mt-0.5 text-body-sm text-text-secondary">
+          {connection.label ? `${providerName} · ` : ''}
+          {connectionSummary(provider)}
+        </p>
+
+        {connection.notice === 'number_mismatch' && (
+          <p role="alert" className="mt-2 rounded-card bg-status-warning-soft px-3 py-2 text-body-sm text-text-primary">
+            Outro número foi pareado neste canal e a sessão foi parada. Este canal pertence ao número {account ?? 'original'}: reconecte
+            com ele, ou adicione um novo canal para o outro número e remova este.
+          </p>
+        )}
 
         {expanded && (
           <dl className="mt-3 space-y-1 text-body-sm">
             <div className="flex gap-2">
-              <dt className="text-text-secondary">Número:</dt>
+              <dt className="text-text-secondary">{isLine ? 'Número:' : 'Servidor:'}</dt>
               <dd className="truncate text-text-primary">{account ?? 'não configurado'}</dd>
             </div>
             <div className="flex gap-2">

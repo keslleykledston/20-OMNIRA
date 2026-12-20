@@ -50,6 +50,10 @@ export interface ChannelConnection {
   capabilities: string[];
   risk_acknowledged_at?: string;
   created_at: string;
+  /** The company's own name for this connection (ADR-0063); absent = none. */
+  label?: string;
+  /** Why the connection is down, when the server knows: another WhatsApp number was paired on it. */
+  notice?: 'number_mismatch';
   /** Non-secret values to show the operator (callback URL, verify token, number facts). */
   displays?: Record<string, string>;
 }
@@ -88,6 +92,7 @@ export function createIntegrationsAPI(channelsBase: () => string) {
     start: (id: string) => call<ChannelConnection>(() => axios.post(`${connectionsBase()}/${id}/session/start`, undefined, { headers: authHeaders() })),
     test: (id: string) => call<ChannelConnection>(() => axios.post(`${connectionsBase()}/${id}/test`, undefined, { headers: authHeaders() })),
     stop: (id: string) => call<ChannelConnection>(() => axios.post(`${connectionsBase()}/${id}/session/stop`, undefined, { headers: authHeaders() })),
+    rename: (id: string, label: string) => call<ChannelConnection>(() => axios.patch(`${connectionsBase()}/${id}`, { label }, { headers: authHeaders() })),
     /** Takes the connection out of use for good (ADR-0063): the session is deleted and the history is kept. Answers 204. */
     remove: (id: string) => call<void>(() => axios.delete(`${connectionsBase()}/${id}`, { headers: authHeaders() })),
     qr: (id: string) => call<QRImage>(() => axios.get(`${connectionsBase()}/${id}/qr`, { headers: authHeaders() })),
@@ -107,8 +112,10 @@ export function integrationErrorMessage(err: any, fallback = 'Não foi possível
     case 409:
       if (err?.config?.method === 'post' && /connections$/.test(err?.config?.url ?? '')) return 'Esse número já está conectado.';
       if (err?.config?.method === 'delete') return 'Este tipo de integração ainda não pode ser removido por aqui.';
+      if (err?.config?.method === 'patch') return 'Este tipo de integração ainda não pode ser renomeado.';
       return 'O QR ainda não está disponível. Aguarde um momento e tente novamente.';
     case 422:
+      if (err?.config?.method === 'patch') return 'Nome inválido: use texto simples de até 60 caracteres.';
       return 'Confira os dados e aceite o aviso de risco para continuar.';
     case 502:
       return 'O gateway do WhatsApp não respondeu. Tente novamente; se persistir, contate o suporte.';

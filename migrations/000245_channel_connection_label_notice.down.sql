@@ -1,0 +1,1 @@
+ALTER TABLE channel_connections DROP COLUMN IF EXISTS notice, DROP COLUMN IF EXISTS label;

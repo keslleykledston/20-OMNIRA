@@ -235,12 +235,12 @@ func (r *PostgresChannelConnectionRepository) Store(ctx context.Context, c *doma
 		INSERT INTO channel_connections
 		(id, tenant_id, channel, provider, provider_kind, external_account_id,
 		 external_number_id, provider_session_ref, status, capabilities, secret_ref,
-		 risk_acknowledged_at, risk_acknowledged_by, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+		 risk_acknowledged_at, risk_acknowledged_by, created_at, updated_at, label, notice)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
 		ON CONFLICT (id) DO UPDATE SET updated_at = EXCLUDED.updated_at`,
 		c.ID, c.TenantID, string(c.Channel), c.Provider, string(c.ProviderKind),
 		c.ExternalAccountID, c.ExternalNumberID, c.ProviderSessionRef, string(c.Status), caps,
-		nullableUUID(c.SecretRef), c.RiskAcknowledgedAt, c.RiskAcknowledgedBy, c.CreatedAt, c.UpdatedAt)
+		nullableUUID(c.SecretRef), c.RiskAcknowledgedAt, c.RiskAcknowledgedBy, c.CreatedAt, c.UpdatedAt, c.Label, c.Notice)
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "23505" {
 		return ports.ErrDuplicateConnection
@@ -283,10 +283,10 @@ func (r *PostgresChannelConnectionRepository) Update(ctx context.Context, c *dom
 	result, err := db.QuerierFromContext(ctx, r.pool).Exec(ctx, `
 		UPDATE channel_connections
 		SET status = $2, capabilities = $3, secret_ref = $4, provider_session_ref = $5,
-		    risk_acknowledged_at = $6, risk_acknowledged_by = $7, external_account_id = $8, updated_at = now()
+		    risk_acknowledged_at = $6, risk_acknowledged_by = $7, external_account_id = $8, label = $9, notice = $10, updated_at = now()
 		WHERE id = $1`,
 		c.ID, string(c.Status), caps, nullableUUID(c.SecretRef), c.ProviderSessionRef,
-		c.RiskAcknowledgedAt, c.RiskAcknowledgedBy, c.ExternalAccountID)
+		c.RiskAcknowledgedAt, c.RiskAcknowledgedBy, c.ExternalAccountID, c.Label, c.Notice)
 	if err != nil {
 		return fmt.Errorf("channel: update connection: %w", err)
 	}
@@ -309,7 +309,7 @@ func (r *PostgresChannelConnectionRepository) UpdateStatusIfUnchanged(ctx contex
 
 const connectionSelect = `SELECT id, tenant_id, channel, provider, provider_kind,
  external_account_id, external_number_id, provider_session_ref, status, capabilities,
- secret_ref, risk_acknowledged_at, risk_acknowledged_by, created_at, updated_at FROM channel_connections`
+ secret_ref, risk_acknowledged_at, risk_acknowledged_by, created_at, updated_at, label, notice FROM channel_connections`
 
 func (r *PostgresChannelConnectionRepository) find(ctx context.Context, suffix string, args ...any) (*domain.ChannelConnection, error) {
 	row := db.QuerierFromContext(ctx, r.pool).QueryRow(ctx, connectionSelect+" "+suffix, args...)
@@ -329,7 +329,7 @@ func scanConnection(row rowScanner) (*domain.ChannelConnection, error) {
 	var secretRef *uuid.UUID
 	if err := row.Scan(&c.ID, &c.TenantID, &channel, &c.Provider, &kind, &c.ExternalAccountID,
 		&c.ExternalNumberID, &c.ProviderSessionRef, &status, &caps, &secretRef, &c.RiskAcknowledgedAt,
-		&c.RiskAcknowledgedBy, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		&c.RiskAcknowledgedBy, &c.CreatedAt, &c.UpdatedAt, &c.Label, &c.Notice); err != nil {
 		return nil, err
 	}
 	c.Channel, c.ProviderKind, c.Status = domain.Channel(channel), domain.ProviderKind(kind), domain.ConnectionStatus(status)

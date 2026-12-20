@@ -99,6 +99,9 @@ func (h *DirectoryHandler) List(w http.ResponseWriter, r *http.Request) {
 		if c.ProviderKind == domain.ProviderKindOfficial {
 			name = "WhatsApp oficial"
 		}
+		if c.Label != "" {
+			name = c.Label // the company's own name for this line (ADR-0063)
+		}
 		label := name
 		if number != "" {
 			label = name + " · " + number

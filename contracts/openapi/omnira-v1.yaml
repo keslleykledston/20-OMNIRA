@@ -3219,6 +3219,36 @@ paths:
         '404': { $ref: '#/components/responses/Text404' }
         '409': { description: This provider's connections cannot be removed, content: { text/plain: { schema: { type: string } } } }
         '502': { $ref: '#/components/responses/Text502' }
+    patch:
+      operationId: renameHubManagedChannelConnection
+      tags: [Hub]
+      summary: Set or clear the company's own name for a connection
+      description: >-
+        ADR-0063. The label is plain text for the team (never shown to customers, never an identifier): trimmed, inner whitespace
+        collapsed, no control characters, at most 60 characters. An empty string clears it. Requires `channel.manage`. A provider
+        whose connections have no label (CRM/ERP, Meta Cloud) answers 409.
+      parameters:
+        - { name: hub_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { $ref: '#/components/parameters/ConnectionId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label]
+              additionalProperties: false
+              properties:
+                label: { type: string, maxLength: 60 }
+      responses:
+        '200': { $ref: '#/components/responses/Connection' }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: This provider's connections have no label, content: { text/plain: { schema: { type: string } } } }
+        '422': { description: Invalid label, content: { text/plain: { schema: { type: string } } } }
   /hubs/{hub_id}/instances/{tenant_id}/channels/connections/{connection_id}/test:
     post:
       operationId: testHubManagedChannelConnection
@@ -6392,6 +6422,35 @@ paths:
         '404': { $ref: '#/components/responses/Text404' }
         '409': { description: This provider's connections cannot be removed, content: { text/plain: { schema: { type: string } } } }
         '502': { $ref: '#/components/responses/Text502' }
+    patch:
+      operationId: renameChannelConnection
+      tags: [Channels]
+      summary: Set or clear the company's own name for a connection
+      description: >-
+        ADR-0063. The label is plain text for the team (never shown to customers, never an identifier): trimmed, inner whitespace
+        collapsed, no control characters, at most 60 characters. An empty string clears it. Requires `channel.manage`. A provider
+        whose connections have no label (CRM/ERP, Meta Cloud) answers 409.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConnectionId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label]
+              additionalProperties: false
+              properties:
+                label: { type: string, maxLength: 60 }
+      responses:
+        '200': { $ref: '#/components/responses/Connection' }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: This provider's connections have no label, content: { text/plain: { schema: { type: string } } } }
+        '422': { description: Invalid label, content: { text/plain: { schema: { type: string } } } }
   /tenants/{tenant_id}/channels/connections/{connection_id}/test:
     post:
       operationId: testChannelConnection
@@ -9006,6 +9065,8 @@ components:
         capabilities: { type: array, items: { type: string } }
         risk_acknowledged_at: { type: string, format: date-time }
         created_at: { type: string, format: date-time }
+        label: { type: string, maxLength: 60, description: "The company's own name for the connection (ADR-0063). Omitted when none" }
+        notice: { type: string, enum: [number_mismatch], description: 'Why the connection is down, when the server knows: another WhatsApp number was paired on it and the session was stopped (ADR-0063). Omitted otherwise' }
     QRImage:
       type: object
       required: [mimetype, data]

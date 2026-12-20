@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/omnira/omnira/internal/channels/domain"
@@ -27,6 +29,7 @@ var (
 	ErrRiskNotAcknowledged = errors.New("channel: unofficial provider risk must be acknowledged")
 	ErrPublicURLMissing    = errors.New("channel: public webhook base URL is not configured")
 	ErrQRUnavailable       = errors.New("channel: no QR code available in the current session state")
+	ErrInvalidLabel        = errors.New("channel: invalid label")
 )
 
 // ConnectionView is the only shape ever returned to clients: no secret
@@ -41,6 +44,9 @@ type ConnectionView struct {
 	Capabilities       []domain.Capability
 	RiskAcknowledgedAt *time.Time
 	CreatedAt          time.Time
+	// Label is the company's own name for the connection; Notice is "" or domain.NoticeNumberMismatch (ADR-0063).
+	Label  string
+	Notice string
 	// CheckedAt (PILOT.4C) — when the provider was actually asked for its live
 	// session status. Only refresh() sets this: List/Create never call the
 	// provider, so their views carry a zero value (omitted from JSON).
@@ -98,7 +104,8 @@ func (s *WahaConnectionService) load(ctx context.Context, tc *tenancydomain.Tena
 
 func view(c *domain.ChannelConnection, session ports.SessionStatus) ConnectionView {
 	return ConnectionView{ID: c.ID, Provider: c.Provider, ProviderKind: c.ProviderKind, Status: c.Status, SessionStatus: session,
-		ExternalAccountID: c.ExternalAccountID, Capabilities: c.Capabilities, RiskAcknowledgedAt: c.RiskAcknowledgedAt, CreatedAt: c.CreatedAt}
+		ExternalAccountID: c.ExternalAccountID, Capabilities: c.Capabilities, RiskAcknowledgedAt: c.RiskAcknowledgedAt, CreatedAt: c.CreatedAt,
+		Label: c.Label, Notice: c.Notice}
 }
 
 // Create registers a pending WAHA connection. The unofficial-provider risk
@@ -201,9 +208,18 @@ func (s *WahaConnectionService) refresh(ctx context.Context, conn *domain.Channe
 		next = domain.ConnectionStatusFailed
 	}
 	changed := next != conn.Status
-	if status == ports.SessionWorking && conn.ExternalAccountID == "" {
-		if acct, err := s.sessions.Account(ctx, *conn); err == nil && acct != "" {
+	if status == ports.SessionWorking {
+		// The number a connection is first paired with is its identity (ADR-0063): conversations and groups hang from it. The provider
+		// is asked who is paired; when it cannot say (error, or an id that is not a phone) nothing is concluded.
+		acct, err := s.sessions.Account(ctx, *conn)
+		switch {
+		case err != nil || acct == "":
+		case conn.ExternalAccountID == "":
 			conn.ExternalAccountID, changed = acct, true
+		case !sameNumber(acct, conn.ExternalAccountID):
+			return s.stopForNumberMismatch(ctx, conn, checkedAt)
+		case conn.Notice != "":
+			conn.Notice, changed = "", true // the right number is back
 		}
 	}
 	if changed {
@@ -215,6 +231,82 @@ func (s *WahaConnectionService) refresh(ctx context.Context, conn *domain.Channe
 	v := view(conn, status)
 	v.CheckedAt = checkedAt
 	return v, nil
+}
+
+// stopForNumberMismatch: another number was paired on this connection. The session is stopped (not deleted: if the provider merely
+// reported the same account differently, starting it again needs no new pairing) and the reason is kept on the row, so the screen can
+// say why the channel is down for as long as it is.
+func (s *WahaConnectionService) stopForNumberMismatch(ctx context.Context, conn *domain.ChannelConnection, checkedAt time.Time) (ConnectionView, error) {
+	if err := s.sessions.Stop(ctx, *conn); err != nil {
+		return ConnectionView{}, err
+	}
+	conn.Status, conn.Notice = domain.ConnectionStatusDisconnected, domain.NoticeNumberMismatch
+	if err := s.conns.Update(ctx, conn); err != nil {
+		return ConnectionView{}, err
+	}
+	// no number in the audit trail: the fact is enough, and a phone number is personal data
+	if err := s.audit.Record(ctx, "channel.number_mismatch", "channel_connection", conn.ID, map[string]any{"provider": conn.Provider}); err != nil {
+		return ConnectionView{}, err
+	}
+	v := view(conn, ports.SessionStopped)
+	v.CheckedAt = checkedAt
+	return v, nil
+}
+
+// sameNumber compares two account identifiers by their digits only.
+func sameNumber(a, b string) bool {
+	digits := func(s string) string {
+		var out strings.Builder
+		for _, r := range s {
+			if r >= '0' && r <= '9' {
+				out.WriteRune(r)
+			}
+		}
+		return out.String()
+	}
+	return digits(a) == digits(b)
+}
+
+// Rename sets the company's own name for the connection (ADR-0063). Empty clears it. The label is plain text for people: trimmed,
+// inner whitespace collapsed, no control characters, at most domain.MaxLabelLength characters.
+func (s *WahaConnectionService) Rename(ctx context.Context, id uuid.UUID, label string) (ConnectionView, error) {
+	tc, err := s.authorize(ctx)
+	if err != nil {
+		return ConnectionView{}, err
+	}
+	conn, err := s.load(ctx, tc, id)
+	if err != nil {
+		return ConnectionView{}, err
+	}
+	clean, err := CleanLabel(label)
+	if err != nil {
+		return ConnectionView{}, err
+	}
+	if clean == conn.Label {
+		return view(conn, ""), nil
+	}
+	conn.Label = clean
+	if err := s.conns.Update(ctx, conn); err != nil {
+		return ConnectionView{}, err
+	}
+	if err := s.audit.Record(ctx, "channel.connection_renamed", "channel_connection", conn.ID, map[string]any{"provider": conn.Provider}); err != nil {
+		return ConnectionView{}, err
+	}
+	return view(conn, ""), nil
+}
+
+// CleanLabel normalizes a label or refuses it (ErrInvalidLabel).
+func CleanLabel(label string) (string, error) {
+	for _, r := range label {
+		if unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r' {
+			return "", ErrInvalidLabel
+		}
+	}
+	clean := strings.Join(strings.Fields(label), " ")
+	if utf8.RuneCountInString(clean) > domain.MaxLabelLength {
+		return "", ErrInvalidLabel
+	}
+	return clean, nil
 }
 
 // StartSession is idempotent: it creates the provider session (with this
@@ -234,6 +326,14 @@ func (s *WahaConnectionService) StartSession(ctx context.Context, id uuid.UUID) 
 	status, err := s.sessions.Status(ctx, *conn)
 	if err != nil {
 		return ConnectionView{}, err
+	}
+	if conn.Notice == domain.NoticeNumberMismatch && status != ports.SessionMissing {
+		// The stored session belongs to the WRONG number: starting it would only be stopped again. The operator asked to connect
+		// again, so that session is discarded and a new pairing (QR) begins.
+		if err := s.sessions.Delete(ctx, *conn); err != nil {
+			return ConnectionView{}, err
+		}
+		status = ports.SessionMissing
 	}
 	if status == ports.SessionMissing {
 		if s.publicURL == "" {

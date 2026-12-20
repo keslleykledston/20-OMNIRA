@@ -60,6 +60,9 @@ type connectionJSON struct {
 	Capabilities       []string  `json:"capabilities"`
 	RiskAcknowledgedAt *string   `json:"risk_acknowledged_at,omitempty"`
 	CreatedAt          string    `json:"created_at"`
+	// Label: the company's own name for the connection. Notice: "number_mismatch" when another number was paired on it (ADR-0063).
+	Label  string `json:"label,omitempty"`
+	Notice string `json:"notice,omitempty"`
 	// CheckedAt (PILOT.4C) — when the provider was actually asked for this
 	// live session status; omitted for views that never called the provider
 	// (List/Create). Operators use this to tell a fresh read from a stale one.
@@ -83,6 +86,7 @@ func toJSON(v application.ConnectionView) connectionJSON {
 		out.CheckedAt = v.CheckedAt.UTC().Format(time.RFC3339)
 	}
 	out.Displays = v.Displays
+	out.Label, out.Notice = v.Label, v.Notice
 	return out
 }
 
@@ -257,6 +261,24 @@ func (h *ManagementHandler) QR(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"mimetype": qr.MIMEType, "data": qr.Data})
 }
 
+// Rename sets (or, with an empty string, clears) the company's own name for the connection.
+func (h *ManagementHandler) Rename(w http.ResponseWriter, r *http.Request) {
+	id, ok := connectionID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Label *string `json:"label"`
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
+	if err != nil || json.Unmarshal(body, &req) != nil || req.Label == nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	v, err := h.svc.Rename(r.Context(), id, *req.Label)
+	h.respond(w, http.StatusOK, v, err)
+}
+
 // Remove answers 204 with no body: the connection is out of use (and removing it again is the same answer).
 func (h *ManagementHandler) Remove(w http.ResponseWriter, r *http.Request) {
 	id, ok := connectionID(w, r)
@@ -315,6 +337,8 @@ func failConnection(w http.ResponseWriter, err error) {
 		http.Error(w, "the connection changed while it was being tested: test it again", http.StatusConflict)
 	case errors.Is(err, application.ErrRiskNotAcknowledged):
 		http.Error(w, "risk_acknowledged must be true for unofficial providers", http.StatusUnprocessableEntity)
+	case errors.Is(err, application.ErrInvalidLabel):
+		http.Error(w, "invalid label: plain text of at most 60 characters", http.StatusUnprocessableEntity)
 	case errors.Is(err, application.ErrMetaNumberTaken):
 		http.Error(w, "that WhatsApp number is already connected", http.StatusConflict)
 	case errors.Is(err, application.ErrCredentialRejected):
