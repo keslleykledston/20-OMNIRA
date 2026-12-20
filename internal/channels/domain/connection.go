@@ -68,6 +68,13 @@ const (
 	ConnectionStatusConnected  = ConnectionStatusActive
 )
 
+// NoticeNumberMismatch (ADR-0063): a WhatsApp number other than the one this connection was first paired with was paired on it. The
+// session was stopped; the connection stays out of use until the right number is paired again or the connection is removed.
+const NoticeNumberMismatch = "number_mismatch"
+
+// MaxLabelLength bounds the company's own name for a connection (the column's CHECK is the second barrier).
+const MaxLabelLength = 60
+
 // Capability — operação que um provider pode declarar suporte. Nem todo
 // provider suporta toda capability (ex.: um provider unofficial baseado em
 // sessão pode não suportar templates aprovados pela Meta).
@@ -112,8 +119,12 @@ type ChannelConnection struct {
 	SecretRef          string // UUID de internal/channels/ports.CredentialStore — NUNCA o segredo em si (ver ADR-0009)
 	RiskAcknowledgedAt *time.Time
 	RiskAcknowledgedBy *uuid.UUID
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	// Label is the company's own name for this connection ("Suporte", "Comercial"); empty = none. Never an identifier.
+	Label string
+	// Notice is "" or NoticeNumberMismatch.
+	Notice    string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // HasCapability — verifica se esta conexão declara suporte a uma capability.

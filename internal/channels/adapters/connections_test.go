@@ -31,6 +31,7 @@ type fakeSessions struct {
 	err     error
 	calls   []string
 	baseURL string
+	account string // the number the provider says is paired; "" = the default below
 }
 
 func (f *fakeSessions) rec(c string) { f.calls = append(f.calls, c) }
@@ -65,7 +66,17 @@ func (f *fakeSessions) QR(context.Context, domain.ChannelConnection) (ports.QRIm
 	return ports.QRImage{MIMEType: "image/png", Data: "QRDATA"}, nil
 }
 func (f *fakeSessions) Account(context.Context, domain.ChannelConnection) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.account != "" {
+		return f.account, nil
+	}
 	return "5511988887777", nil
+}
+func (f *fakeSessions) pair(account string) {
+	f.mu.Lock()
+	f.account, f.status = account, ports.SessionWorking
+	f.mu.Unlock()
 }
 func (f *fakeSessions) Delete(context.Context, domain.ChannelConnection) error {
 	f.mu.Lock()
@@ -194,6 +205,7 @@ func newConnEnv(t *testing.T, publicURL string) *connEnv {
 	e.mux.Handle("POST "+generic+"/{connection_id}/session/stop", mw(http.HandlerFunc(mh.StopSession)))
 	e.mux.Handle("GET "+generic+"/{connection_id}/qr", mw(http.HandlerFunc(mh.QR)))
 	e.mux.Handle("DELETE "+generic+"/{connection_id}", mw(http.HandlerFunc(mh.Remove)))
+	e.mux.Handle("PATCH "+generic+"/{connection_id}", mw(http.HandlerFunc(mh.Rename)))
 	return e
 }
 
@@ -540,4 +552,133 @@ func TestRemoveConnection(t *testing.T) {
 	}
 	// tenant B is as it was
 	code(t, e.doAt(e.adminB, "GET", rootB+"/"+idB, ""), 200, "tenant B connection")
+}
+
+// ADR-0063: the company names its own connections. Same permission and the same tenant wall as every other management operation.
+func TestRenameConnection(t *testing.T) {
+	e := newConnEnv(t, "https://omnira.example.com")
+	root := "/api/v1/tenants/" + e.tenantA.String() + "/channels/connections"
+	rootB := "/api/v1/tenants/" + e.tenantB.String() + "/channels/connections"
+	id := e.doAt(e.adminA, "POST", root, `{"provider":"waha","risk_acknowledged":true}`).m["id"].(string)
+	idB := e.doAt(e.adminB, "POST", rootB, `{"provider":"waha","risk_acknowledged":true}`).m["id"].(string)
+	label := func(conn string) (s string) {
+		t.Helper()
+		if err := e.seed.QueryRow(context.Background(), `SELECT label FROM channel_connections WHERE id=$1`, conn).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	renamed := e.doAt(e.adminA, "PATCH", root+"/"+id, `{"label":"  Suporte   K3G \n"}`)
+	code(t, renamed, 200, "rename")
+	if renamed.m["label"] != "Suporte K3G" || label(id) != "Suporte K3G" {
+		t.Fatalf("label not normalized: response=%s stored=%q", renamed.body, label(id))
+	}
+	for _, r := range []cres{e.doAt(e.adminA, "GET", root+"/"+id, ""), e.doAt(e.adminA, "GET", root, "")} {
+		if !strings.Contains(r.body, `"label":"Suporte K3G"`) {
+			t.Fatalf("label missing from a read: %s", r.body)
+		}
+	}
+	if n := e.count(`SELECT count(*) FROM audit_events WHERE tenant_id=$1 AND action='channel.connection_renamed' AND resource_id=$2 AND actor_id=$3`, e.tenantA, id, e.adminA); n != 1 {
+		t.Fatalf("audit of the rename: %d", n)
+	}
+
+	// refused inputs change nothing
+	for name, body := range map[string]string{
+		"too long":          `{"label":"` + strings.Repeat("x", 61) + `"}`,
+		"control character": `{"label":"a\u0000b"}`,
+	} {
+		code(t, e.doAt(e.adminA, "PATCH", root+"/"+id, body), 422, name)
+	}
+	for name, body := range map[string]string{"no label field": `{}`, "not json": `label`, "label is not a string": `{"label":7}`} {
+		code(t, e.doAt(e.adminA, "PATCH", root+"/"+id, body), 400, name)
+	}
+	// who may not, and the other company
+	code(t, e.doAt(e.supervisorA, "PATCH", root+"/"+id, `{"label":"x"}`), 403, "supervisor")
+	code(t, e.doAt(e.agentA, "PATCH", root+"/"+id, `{"label":"x"}`), 403, "agent")
+	code(t, e.doAt(e.revoked, "PATCH", root+"/"+id, `{"label":"x"}`), 404, "revoked membership")
+	code(t, e.doAt(e.adminB, "PATCH", root+"/"+id, `{"label":"x"}`), 404, "admin of another company on A's path")
+	missing := e.doAt(e.adminA, "PATCH", root+"/"+uuid.NewString(), `{"label":"x"}`)
+	foreign := e.doAt(e.adminA, "PATCH", root+"/"+idB, `{"label":"x"}`)
+	if foreign.code != 404 || foreign.body != missing.body {
+		t.Fatalf("cross-tenant oracle: foreign=%d %q missing=%d %q", foreign.code, foreign.body, missing.code, missing.body)
+	}
+	if label(id) != "Suporte K3G" || label(idB) != "" {
+		t.Fatalf("a refused rename changed a label: A=%q B=%q", label(id), label(idB))
+	}
+
+	code(t, e.doAt(e.adminA, "PATCH", root+"/"+id, `{"label":""}`), 200, "clear")
+	if label(id) != "" {
+		t.Fatalf("label not cleared: %q", label(id))
+	}
+	// a removed connection is not renamed
+	code(t, e.doAt(e.adminA, "DELETE", root+"/"+id, ""), 204, "remove")
+	code(t, e.doAt(e.adminA, "PATCH", root+"/"+id, `{"label":"x"}`), 404, "rename after removal")
+}
+
+// ADR-0063: the number a connection is first paired with is its identity. Pairing another one stops the session and says why; connecting
+// again discards the wrong pairing and asks for a new QR; the right number clears the notice.
+func TestNumberMismatchStopsTheSession(t *testing.T) {
+	e := newConnEnv(t, "https://omnira.example.com")
+	root := "/api/v1/tenants/" + e.tenantA.String() + "/channels/connections"
+	id := e.doAt(e.adminA, "POST", root, `{"provider":"waha","risk_acknowledged":true}`).m["id"].(string)
+	code(t, e.doAt(e.adminA, "POST", root+"/"+id+"/session/start", ""), 200, "start")
+	row := func() (status, account, notice string) {
+		t.Helper()
+		if err := e.seed.QueryRow(context.Background(), `SELECT status, external_account_id, notice FROM channel_connections WHERE id=$1`, id).Scan(&status, &account, &notice); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	e.fake.pair("5592911110000")
+	first := e.doAt(e.adminA, "GET", root+"/"+id, "")
+	code(t, first, 200, "first pairing")
+	if s, a, n := row(); s != "active" || a != "5592911110000" || n != "" {
+		t.Fatalf("first pairing: status=%s account=%s notice=%q", s, a, n)
+	}
+	// the same account reported in another shape is the same number
+	e.fake.pair("+55 92 91111-0000")
+	code(t, e.doAt(e.adminA, "GET", root+"/"+id, ""), 200, "same number, other shape")
+	if s, _, n := row(); s != "active" || n != "" {
+		t.Fatalf("same number judged different: status=%s notice=%q", s, n)
+	}
+
+	stops := strings.Count(e.fake.called(), "stop")
+	e.fake.pair("5592922220000")
+	wrong := e.doAt(e.adminA, "GET", root+"/"+id, "")
+	code(t, wrong, 200, "another number")
+	if wrong.m["notice"] != "number_mismatch" || wrong.m["status"] != "disconnected" {
+		t.Fatalf("mismatch not reported: %s", wrong.body)
+	}
+	if s, a, n := row(); s != "disconnected" || a != "5592911110000" || n != "number_mismatch" {
+		t.Fatalf("after mismatch: status=%s account=%s notice=%q (the first number must stay)", s, a, n)
+	}
+	if strings.Count(e.fake.called(), "stop") != stops+1 {
+		t.Fatalf("session not stopped: %s", e.fake.called())
+	}
+	if n := e.count(`SELECT count(*) FROM audit_events WHERE tenant_id=$1 AND action='channel.number_mismatch' AND resource_id=$2`, e.tenantA, id); n != 1 {
+		t.Fatalf("audit of the mismatch: %d", n)
+	}
+	if n := e.count(`SELECT count(*) FROM audit_events WHERE resource_id=$1 AND metadata::text LIKE '%5592%'`, id); n != 0 {
+		t.Fatalf("a phone number reached the audit trail (%d rows)", n)
+	}
+	// the reason stays while the channel is down
+	again := e.doAt(e.adminA, "GET", root+"/"+id, "")
+	if again.m["notice"] != "number_mismatch" {
+		t.Fatalf("notice lost on the next read: %s", again.body)
+	}
+
+	// connecting again: the wrong pairing is discarded and a new one begins
+	before := e.fake.called()
+	code(t, e.doAt(e.adminA, "POST", root+"/"+id+"/session/start", ""), 200, "connect again")
+	if got := strings.TrimPrefix(e.fake.called(), before); got != ",delete,create,start" {
+		t.Fatalf("connect again did %q, want delete, create, start", got)
+	}
+	// the right number: back in use, notice cleared
+	e.fake.pair("5592911110000")
+	code(t, e.doAt(e.adminA, "GET", root+"/"+id, ""), 200, "right number")
+	if s, _, n := row(); s != "active" || n != "" {
+		t.Fatalf("right number: status=%s notice=%q", s, n)
+	}
 }

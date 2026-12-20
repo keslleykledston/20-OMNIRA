@@ -90,6 +90,15 @@ func (c *SessionController) Account(ctx context.Context, conn domain.ChannelConn
 	}
 	id := me.ID
 	if i := strings.IndexByte(id, '@'); i >= 0 {
+		// Only a phone JID identifies the number. A privacy id ("...@lid") is not a phone and must never be compared with one
+		// (ADR-0063: a false "different number" would stop a healthy line), so it reads as "not known".
+		if server := id[i+1:]; server != "c.us" && server != "s.whatsapp.net" {
+			return "", nil
+		}
+		id = id[:i]
+	}
+	// "<phone>:<device>" — the linked-device index is not part of the number
+	if i := strings.IndexByte(id, ':'); i >= 0 {
 		id = id[:i]
 	}
 	return id, nil

@@ -155,3 +155,22 @@ func TestSessionControllerDelete(t *testing.T) {
 		})
 	}
 }
+
+// ADR-0063: only a phone JID identifies the paired number; the device index is not part of it and a privacy id is not a number at all.
+func TestSessionControllerAccount(t *testing.T) {
+	for id, want := range map[string]string{
+		"559291110000@c.us":              "559291110000",
+		"559291110000:12@s.whatsapp.net": "559291110000",
+		"559291110000":                   "559291110000",
+		"123456789012345@lid":            "",
+		"559291110000@newsletter":        "",
+	} {
+		ctrl := newStatusServer(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"id":"` + id + `","pushName":"x"}`))
+		})
+		got, err := ctrl.Account(context.Background(), wahaConnection())
+		if err != nil || got != want {
+			t.Errorf("Account(%q) = %q, %v; want %q", id, got, err, want)
+		}
+	}
+}
