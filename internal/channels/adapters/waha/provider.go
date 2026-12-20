@@ -106,6 +106,22 @@ func (p *WahaProvider) RestartSession(ctx context.Context, conn domain.ChannelCo
 	return p.action(ctx, conn, p.client.RestartSession)
 }
 
+func (p *WahaProvider) LogoutSession(ctx context.Context, conn domain.ChannelConnection) error {
+	name, err := p.SessionRef(conn)
+	if err != nil {
+		return err
+	}
+	return p.client.LogoutSession(ctx, name)
+}
+
+func (p *WahaProvider) DeleteSession(ctx context.Context, conn domain.ChannelConnection) error {
+	name, err := p.SessionRef(conn)
+	if err != nil {
+		return err
+	}
+	return p.client.DeleteSession(ctx, name)
+}
+
 func (p *WahaProvider) GetSession(ctx context.Context, conn domain.ChannelConnection) (Session, error) {
 	name, err := p.SessionRef(conn)
 	if err != nil {

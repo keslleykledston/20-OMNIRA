@@ -39,6 +39,9 @@ type SessionController interface {
 	QR(ctx context.Context, conn domain.ChannelConnection) (QRImage, error)
 	// Account returns the paired account identifier (digits), if any.
 	Account(ctx context.Context, conn domain.ChannelConnection) (string, error)
+	// Delete unlinks the paired device (when there is one) and removes the provider session with its stored state. A session the
+	// provider does not know is not an error: the outcome asked for already holds.
+	Delete(ctx context.Context, conn domain.ChannelConnection) error
 }
 
 // PermissionChecker resolves the actor's role permissions in the TenantContext tenant.

@@ -3198,6 +3198,27 @@ paths:
         '403': { $ref: '#/components/responses/Text403' }
         '404': { $ref: '#/components/responses/Text404' }
         '502': { $ref: '#/components/responses/Text502' }
+    delete:
+      operationId: removeHubManagedChannelConnection
+      tags: [Hub]
+      summary: Remove a connection (takes it out of use for good)
+      description: >-
+        ADR-0063. The connection of a managed instance, for a person the contract delegates channel management to. The provider session is deleted (a paired device is unlinked) and the connection becomes `revoked`:
+        it is no longer listed, read, started or used to send. Conversations and messages that point at it are kept.
+        Removing an already removed connection answers 204 again. Requires `channel.manage`. A provider whose connections
+        cannot be removed yet (CRM/ERP, Meta Cloud) answers 409. If the provider cannot be reached nothing changes (502).
+      parameters:
+        - { name: hub_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { $ref: '#/components/parameters/ConnectionId' }
+      responses:
+        '204': { description: Removed. No body. }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: This provider's connections cannot be removed, content: { text/plain: { schema: { type: string } } } }
+        '502': { $ref: '#/components/responses/Text502' }
   /hubs/{hub_id}/instances/{tenant_id}/channels/connections/{connection_id}/test:
     post:
       operationId: testHubManagedChannelConnection
@@ -6350,6 +6371,26 @@ paths:
         '401': { $ref: '#/components/responses/Text401' }
         '403': { $ref: '#/components/responses/Text403' }
         '404': { $ref: '#/components/responses/Text404' }
+        '502': { $ref: '#/components/responses/Text502' }
+    delete:
+      operationId: removeChannelConnection
+      tags: [Channels]
+      summary: Remove a connection (takes it out of use for good)
+      description: >-
+        ADR-0063. The connection of the signed-in company. The provider session is deleted (a paired device is unlinked) and the connection becomes `revoked`:
+        it is no longer listed, read, started or used to send. Conversations and messages that point at it are kept.
+        Removing an already removed connection answers 204 again. Requires `channel.manage`. A provider whose connections
+        cannot be removed yet (CRM/ERP, Meta Cloud) answers 409. If the provider cannot be reached nothing changes (502).
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConnectionId' }
+      responses:
+        '204': { description: Removed. No body. }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: This provider's connections cannot be removed, content: { text/plain: { schema: { type: string } } } }
         '502': { $ref: '#/components/responses/Text502' }
   /tenants/{tenant_id}/channels/connections/{connection_id}/test:
     post:

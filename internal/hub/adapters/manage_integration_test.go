@@ -50,6 +50,7 @@ func (fakeSessions) Stop(context.Context, domain.ChannelConnection) error       
 func (fakeSessions) QR(context.Context, domain.ChannelConnection) (ports.QRImage, error) {
 	return ports.QRImage{}, nil
 }
+func (fakeSessions) Delete(context.Context, domain.ChannelConnection) error { return nil }
 func (fakeSessions) Account(context.Context, domain.ChannelConnection) (string, error) {
 	return "", nil
 }

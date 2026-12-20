@@ -58,6 +58,23 @@ func (c *SessionController) Stop(ctx context.Context, conn domain.ChannelConnect
 	return err
 }
 
+// Delete unlinks the device of a paired session and removes the session. An unknown session is already the outcome asked for.
+func (c *SessionController) Delete(ctx context.Context, conn domain.ChannelConnection) error {
+	status, err := c.Status(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if status == ports.SessionMissing {
+		return nil
+	}
+	if status == ports.SessionWorking {
+		// Only a paired session has a device to unlink. Best effort: a device already unlinked on the phone must not keep the
+		// session from being removed, and DeleteSession below logs out again on the provider's side.
+		_ = c.provider.LogoutSession(ctx, conn)
+	}
+	return c.provider.DeleteSession(ctx, conn)
+}
+
 func (c *SessionController) QR(ctx context.Context, conn domain.ChannelConnection) (ports.QRImage, error) {
 	qr, err := c.provider.GetQRCode(ctx, conn)
 	if err != nil {

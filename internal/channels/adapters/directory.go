@@ -91,6 +91,9 @@ func (h *DirectoryHandler) List(w http.ResponseWriter, r *http.Request) {
 		if c.Channel != domain.ChannelWhatsApp || !c.HasCapability(domain.CapabilityText) {
 			continue // CRM/ERP connections are not conversation lines
 		}
+		if c.Status == domain.ConnectionStatusRevoked {
+			continue // removed by the company (ADR-0063): history keeps pointing at it, but it is no longer a line to pick
+		}
 		number := h.lineNumber(r.Context(), c)
 		name := "WhatsApp"
 		if c.ProviderKind == domain.ProviderKindOfficial {
