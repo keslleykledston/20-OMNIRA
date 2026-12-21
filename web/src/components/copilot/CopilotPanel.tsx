@@ -290,7 +290,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
       if (key === currentContext.current) setTicketDetail(fresh)
     } catch (err) { if (key === currentContext.current) setTicketActionState(crmError(err)) }
   }
-  function useProposalDraft(proposal: CopilotProposal) {
+  function applyProposalDraft(proposal: CopilotProposal) {
     if (proposal.kind !== 'reply_draft') return
     const text = String(proposal.payload.text ?? proposal.payload.reply ?? proposal.summary ?? '')
     if (getComposerDraft(draftKey).trim()) { setDraftProposal(proposal.id); setDraftText(text); setConfirmReplace(true); return }
@@ -423,7 +423,7 @@ export default function CopilotPanel({ conversationId, onOpenConversation, onSen
               {typeof proposal.payload.text === 'string' && <label className="block text-xs text-text-secondary">Texto<textarea value={proposalEdit.text} onChange={(event) => setProposalEdit((value) => ({ ...value, text: event.target.value }))} rows={3} className="mt-1 w-full rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-sm text-text-primary" /></label>}
             </div>}
             <div className="mt-3 flex flex-wrap gap-2">
-              {proposal.kind === 'reply_draft' && <button type="button" onClick={() => useProposalDraft(proposal)} className="rounded-control bg-surface px-2 py-1.5 text-xs">Copiar para o compositor</button>}
+              {proposal.kind === 'reply_draft' && <button type="button" onClick={() => applyProposalDraft(proposal)} className="rounded-control bg-surface px-2 py-1.5 text-xs">Copiar para o compositor</button>}
               {proposal.state === 'proposed' && <>{editingProposal === proposal.id ? <><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'edit')} className="rounded-control bg-accent-primary px-2 py-1.5 text-xs text-white">Salvar edição</button><button type="button" onClick={() => setEditingProposal(null)} className="rounded-control px-2 py-1.5 text-xs text-text-secondary">Cancelar edição</button></> : <button type="button" onClick={() => { const payload = proposal.payload; setProposalEdit({ subject: typeof payload.subject === 'string' ? payload.subject : '', description: typeof payload.description === 'string' ? payload.description : '', text: typeof payload.text === 'string' ? payload.text : '' }); setEditingProposal(proposal.id) }} className="rounded-control bg-surface px-2 py-1.5 text-xs">Editar</button>}<button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'confirm')} className="rounded-control bg-accent-primary px-2 py-1.5 text-xs text-white">Confirmar</button><button type="button" disabled={busyProposal === proposal.id} onClick={() => void proposalAction(proposal, 'cancel')} className="rounded-control px-2 py-1.5 text-xs text-text-secondary">Cancelar</button></>}
             </div>
           </section>)}
