@@ -65,8 +65,9 @@ type OutboundJob struct {
 	Provider string
 	// ReplyToProviderMessageID is the quoted message's provider id, when the person quoted one ("" otherwise).
 	ReplyToProviderMessageID string
-	// AttendanceName and AttendanceHeader (E1.3) are the copy the message was stored with: who attended and the company's line. Text stays
-	// the text the person typed; the header is assembled here, at delivery, and only for a line connected by QR code (WAHA).
+	// AttendanceName and AttendanceHeader (E1.3) are the copy the message was stored with: who attended and the company's line (stored, no longer sent:
+	// the customer already sees the contact under the name they saved). Text stays the text the person typed; the header (the name in bold and a
+	// blank line) is assembled here, at delivery, and only for a line connected by QR code (WAHA).
 	AttendanceName   string
 	AttendanceHeader string
 }
@@ -77,7 +78,7 @@ func (out *OutboundJob) channelText() string {
 	if out.AttendanceName == "" || out.Provider != domain.ProviderWAHA || out.Template != nil || out.Interactive != nil || strings.TrimSpace(out.Text) == "" {
 		return out.Text
 	}
-	return domain.WithAttendanceHeader(out.AttendanceHeader, out.AttendanceName, out.Text)
+	return domain.WithAttendanceHeader(out.AttendanceName, out.Text)
 }
 
 // MediaJob is the record of the file to deliver; the bytes are read from the outbound file store and must match Size and SHA256.

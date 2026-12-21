@@ -25,15 +25,16 @@ func TestCleanAttendanceName(t *testing.T) {
 }
 
 func TestWithAttendanceHeader(t *testing.T) {
-	cases := []struct{ header, name, text, want string }{
-		{"NOC K3G Solutions", "Keslley Santos", "já estamos verificando", "NOC K3G Solutions\n_Keslley Santos_\njá estamos verificando"},
-		{"", "Keslley Santos", "oi\ntudo bem?", "_Keslley Santos_\noi\ntudo bem?"},
-		{"NOC K3G Solutions", "", "sem nome não há cabeçalho", "sem nome não há cabeçalho"},
-		{"NOC *K3G*\nSolutions", "_Keslley_", "x", "NOC K3G Solutions\n_Keslley_\nx"},
+	cases := []struct{ name, text, want string }{
+		{"Keslley Santos", "já estamos verificando", "*Keslley Santos*\n\njá estamos verificando"},
+		{"Keslley Santos", "oi\ntudo bem?", "*Keslley Santos*\n\noi\ntudo bem?"},
+		{"", "sem nome não há cabeçalho", "sem nome não há cabeçalho"},
+		{"_*~`", "nome só de símbolos não deixa cabeçalho", "nome só de símbolos não deixa cabeçalho"},
+		{"_Keslley_ *Santos*", "x", "*Keslley Santos*\n\nx"},
 	}
 	for _, c := range cases {
-		if got := WithAttendanceHeader(c.header, c.name, c.text); got != c.want {
-			t.Errorf("WithAttendanceHeader(%q,%q,%q) = %q, want %q", c.header, c.name, c.text, got, c.want)
+		if got := WithAttendanceHeader(c.name, c.text); got != c.want {
+			t.Errorf("WithAttendanceHeader(%q,%q) = %q, want %q", c.name, c.text, got, c.want)
 		}
 	}
 }

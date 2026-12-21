@@ -28,3 +28,15 @@ No piloto, vários técnicos respondem pelo mesmo número de WhatsApp, em grupos
 ## Fora do escopo
 
 Assinatura por setor, cabeçalho em mensagens da IA, omitir o cabeçalho em mensagens seguidas, canal Meta.
+
+## Revisão em 2026-12-21 (pedido do dono, depois do primeiro uso no piloto)
+
+O formato de duas linhas em itálico parecia parte do texto. Passou a ser **o nome do técnico em negrito, uma linha em branco e o texto**
+(`*Keslley Santos*`, linha vazia, texto). **A linha da empresa deixou de sair**: o cliente já vê o contato com o nome que ele salvou.
+
+- `WithAttendanceHeader(name, text)` não recebe mais a linha da empresa. Sem nome utilizável, a mensagem sai sem cabeçalho, como antes.
+- A coluna `messages.attendance_header` e a tabela `attendance_header_settings.header` continuam gravadas e aceitas pela API (sem migration, sem
+  mudar contrato); só não são mais enviadas. A tela de Configurações deixou de mostrar o campo da linha da empresa.
+- Fonte "estilo bash" (letras Unicode monoespaçadas) **não** foi adotada: cobre só A–Z e a–z (nomes com acento misturam fontes), não recebe negrito
+  do WhatsApp e atrapalha busca e leitores de tela.
+- Mensagens já enviadas não mudam.

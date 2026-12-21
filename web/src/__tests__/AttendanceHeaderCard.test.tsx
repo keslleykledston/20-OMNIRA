@@ -38,10 +38,10 @@ describe('attendance header helpers', () => {
   it('cleans a line as the server does', () => {
     expect(cleanAttendanceLine(' *Kes_lley*\n ~Santos~ `NOC` ')).toBe('Keslley Santos NOC')
   })
-  it('previews the header, the name alone, or nothing without a name', () => {
-    expect(previewAttendanceHeader('NOC K3G Solutions', 'Keslley Santos', 'oi')).toBe('NOC K3G Solutions\n_Keslley Santos_\noi')
-    expect(previewAttendanceHeader('', 'Keslley Santos', 'oi')).toBe('_Keslley Santos_\noi')
-    expect(previewAttendanceHeader('NOC K3G Solutions', '', 'oi')).toBe('oi')
+  it('previews the name in bold over a blank line, or nothing without a name', () => {
+    expect(previewAttendanceHeader('Keslley Santos', 'oi')).toBe('*Keslley Santos*\n\noi')
+    expect(previewAttendanceHeader(' *Keslley* ', 'oi')).toBe('*Keslley*\n\noi')
+    expect(previewAttendanceHeader('', 'oi')).toBe('oi')
   })
 })
 
@@ -50,7 +50,7 @@ describe('AttendanceHeaderCard', () => {
     server(BASE)
     renderAt(<AttendanceHeaderCard />)
     await screen.findByLabelText('Seu nome de atendimento')
-    expect(preview()).toBe('NOC K3G Solutions\n_Keslley Kledston Santos_\nBom dia, já estamos verificando.')
+    expect(preview()).toBe('*Keslley Kledston Santos*\n\nBom dia, já estamos verificando.')
   })
 
   it('saves the person’s own name, cleaned', async () => {
@@ -58,7 +58,7 @@ describe('AttendanceHeaderCard', () => {
     renderAt(<AttendanceHeaderCard />)
     const field = await screen.findByLabelText('Seu nome de atendimento')
     await userEvent.type(field, '*Keslley* Santos')
-    expect(preview()).toBe('NOC K3G Solutions\n_Keslley Santos_\nBom dia, já estamos verificando.')
+    expect(preview()).toBe('*Keslley Santos*\n\nBom dia, já estamos verificando.')
     await userEvent.click(screen.getByRole('button', { name: 'Salvar meu nome' }))
     await waitFor(() => expect(axios.put).toHaveBeenCalledWith(expect.stringMatching(/\/attendance-header\/my-name$/), { name: 'Keslley Santos' }, expect.anything()))
     expect(await screen.findByText('Nome de atendimento salvo.')).toBeInTheDocument()
@@ -72,23 +72,23 @@ describe('AttendanceHeaderCard', () => {
     expect(screen.getByRole('button', { name: 'Salvar meu nome' })).toBeDisabled()
   })
 
-  it('lets an administrator switch the header off and change the company line', async () => {
+  it('lets an administrator switch the header off, keeping the stored company line untouched', async () => {
     server(BASE)
     renderAt(<AttendanceHeaderCard />)
     const toggle = await screen.findByRole('checkbox', { name: 'Enviar o cabeçalho nas mensagens desta empresa' })
     await userEvent.click(toggle)
     expect(preview()).toBe('Bom dia, já estamos verificando.')
-    await userEvent.click(screen.getByRole('button', { name: 'Salvar cabeçalho da empresa' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Salvar' }))
     await waitFor(() => expect(axios.put).toHaveBeenCalledWith(expect.stringMatching(/\/attendance-header$/), { enabled: false, header: 'NOC K3G Solutions' }, expect.anything()))
     expect(await screen.findByText('Cabeçalho desligado.')).toBeInTheDocument()
   })
 
-  it('keeps the company fields read-only for who cannot manage', async () => {
+  it('keeps the company switch read-only for who cannot manage', async () => {
     server({ ...BASE, can_manage: false })
     renderAt(<AttendanceHeaderCard />)
-    expect(await screen.findByLabelText('Cabeçalho da empresa (primeira linha)')).toBeDisabled()
-    expect(screen.getByRole('checkbox')).toBeDisabled()
-    expect(screen.queryByRole('button', { name: 'Salvar cabeçalho da empresa' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('checkbox')).toBeDisabled()
+    expect(screen.queryByLabelText('Cabeçalho da empresa (primeira linha)')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Salvar' })).not.toBeInTheDocument()
     expect(screen.getByLabelText('Seu nome de atendimento')).toBeEnabled()
   })
 

@@ -145,7 +145,7 @@ func TestAPersonsMessageLeavesUnderTheAttendanceHeader(t *testing.T) {
 		t.Fatalf("the answer shows the typed text, got %q", r.m["body"])
 	}
 	msg := r.m["id"].(string)
-	if got, n := f.delivered(t, msg); n != 1 || got != "NOC K3G Solutions\n_Keslley Santos_\njá estamos verificando" {
+	if got, n := f.delivered(t, msg); n != 1 || got != "*Keslley Santos*\n\njá estamos verificando" {
 		t.Fatalf("WAHA got %d call(s): %q", n, got)
 	}
 	if body, name, header := f.stored(t, msg); body != "já estamos verificando" || name != "Keslley Santos" || header != "NOC K3G Solutions" {
@@ -155,7 +155,7 @@ func TestAPersonsMessageLeavesUnderTheAttendanceHeader(t *testing.T) {
 	// private conversation (agent1 never set a name: the full name of the registration, cleaned)
 	p := f.sendReq(f.agent1, f.tenantA, f.convA, "e13-private-0001", `{"text":"bom dia\ncomo posso ajudar?"}`)
 	code(t, p, 202, "to a contact")
-	if got, _ := f.delivered(t, p.m["id"].(string)); got != "NOC K3G Solutions\n_Ana Paula Souza_\nbom dia\ncomo posso ajudar?" {
+	if got, _ := f.delivered(t, p.m["id"].(string)); got != "*Ana Paula Souza*\n\nbom dia\ncomo posso ajudar?" {
 		t.Fatalf("WAHA got %q", got)
 	}
 	if body, name, _ := f.stored(t, p.m["id"].(string)); body != "bom dia\ncomo posso ajudar?" || name != "Ana Paula Souza" {
@@ -167,7 +167,7 @@ func TestAPersonsMessageLeavesUnderTheAttendanceHeader(t *testing.T) {
 	code(t, up, 201, "upload")
 	withCaption := f.sendReq(f.supervisor, f.tenantA, f.conv, "e13-media-0001", `{"attachment_id":"`+up.m["id"].(string)+`","text":"print do erro"}`)
 	code(t, withCaption, 202, "a file with a caption")
-	if got, n := f.delivered(t, withCaption.m["id"].(string)); n != 1 || got != "NOC K3G Solutions\n_Keslley Santos_\nprint do erro" {
+	if got, n := f.delivered(t, withCaption.m["id"].(string)); n != 1 || got != "*Keslley Santos*\n\nprint do erro" {
 		t.Fatalf("caption: %d %q", n, got)
 	}
 	if body, name, _ := f.stored(t, withCaption.m["id"].(string)); body != "print do erro" || name != "Keslley Santos" {
@@ -293,7 +293,7 @@ func TestNamesAreCleanedAndEmptyValuesFallBack(t *testing.T) {
 		t.Fatalf("stored name %q", set.m["my_name"])
 	}
 	// the company's line is empty: only the line of the name
-	if got := sent("e13-clean-0001"); got != "_Keslley Santos NOC_\nok" {
+	if got := sent("e13-clean-0001"); got != "*Keslley Santos NOC*\n\nok" {
 		t.Fatalf("WAHA got %q", got)
 	}
 	// an empty name removes it: the full name of the registration
@@ -302,7 +302,7 @@ func TestNamesAreCleanedAndEmptyValuesFallBack(t *testing.T) {
 	if cleared.m["my_name"] != "" || cleared.m["my_default_name"] != "Keslley Kledston Santos" {
 		t.Fatalf("after clearing: %v", cleared.m)
 	}
-	if got := sent("e13-clean-0002"); got != "_Keslley Kledston Santos_\nok" {
+	if got := sent("e13-clean-0002"); got != "*Keslley Kledston Santos*\n\nok" {
 		t.Fatalf("WAHA got %q", got)
 	}
 	// the company's line is cleaned too
@@ -311,7 +311,7 @@ func TestNamesAreCleanedAndEmptyValuesFallBack(t *testing.T) {
 	if set.m["header"] != "NOC K3G Solutions" {
 		t.Fatalf("stored header %q", set.m["header"])
 	}
-	if got := sent("e13-clean-0003"); got != "NOC K3G Solutions\n_Keslley Kledston Santos_\nok" {
+	if got := sent("e13-clean-0003"); got != "*Keslley Kledston Santos*\n\nok" {
 		t.Fatalf("WAHA got %q", got)
 	}
 	// limits: 40 for the name, 60 for the company's line (refused, never cut silently)
@@ -351,7 +351,7 @@ func TestAnIdempotentReplayKeepsTheNameOfTheFirstSend(t *testing.T) {
 	if _, name, header := f.stored(t, msg); name != "Keslley Santos" || header != "NOC K3G Solutions" {
 		t.Fatalf("the replay changed the copy: name=%q header=%q", name, header)
 	}
-	if got, n := f.delivered(t, msg); n != 1 || got != "NOC K3G Solutions\n_Keslley Santos_\nem análise" {
+	if got, n := f.delivered(t, msg); n != 1 || got != "*Keslley Santos*\n\nem análise" {
 		t.Fatalf("WAHA got %d call(s): %q", n, got)
 	}
 	// the job delivered again (a redelivery of the queue): nothing is sent a second time
@@ -361,7 +361,7 @@ func TestAnIdempotentReplayKeepsTheNameOfTheFirstSend(t *testing.T) {
 	// a NEW request uses the registration as it is now
 	next := f.sendReq(f.supervisor, f.tenantA, f.conv, "e13-replay-0002", `{"text":"resolvido"}`)
 	code(t, next, 202, "a new request")
-	if got, _ := f.delivered(t, next.m["id"].(string)); got != "Outra Linha\n_Outro Nome_\nresolvido" {
+	if got, _ := f.delivered(t, next.m["id"].(string)); got != "*Outro Nome*\n\nresolvido" {
 		t.Fatalf("WAHA got %q", got)
 	}
 }
@@ -457,7 +457,7 @@ func TestAttendanceHeaderIsIsolatedBetweenCompanies(t *testing.T) {
 	}
 	r := f.sendReq(f.supervisor, f.tenantA, f.conv, "e13-rls-0001", `{"text":"segue"}`)
 	code(t, r, 202, "A sends")
-	if got, _ := f.delivered(t, r.m["id"].(string)); got != "NOC K3G Solutions\n_Keslley Santos_\nsegue" {
+	if got, _ := f.delivered(t, r.m["id"].(string)); got != "*Keslley Santos*\n\nsegue" {
 		t.Fatalf("WAHA got %q", got)
 	}
 }

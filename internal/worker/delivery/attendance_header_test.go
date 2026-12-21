@@ -17,7 +17,7 @@ func TestTheAttendanceHeaderIsAssembledAtDelivery(t *testing.T) {
 	if err := h.Handle(context.Background(), raw, 1); err != nil {
 		t.Fatal(err)
 	}
-	if sender.got.Text != "NOC K3G Solutions\n_Keslley Santos_\noi" || store.job.Text != "oi" {
+	if sender.got.Text != "*Keslley Santos*\n\noi" || store.job.Text != "oi" {
 		t.Fatalf("provider got %q, job text %q", sender.got.Text, store.job.Text)
 	}
 }
@@ -58,7 +58,7 @@ func TestAFileTakesTheHeaderInItsCaptionOnly(t *testing.T) {
 	if err := h.Handle(context.Background(), raw, 1); err != nil {
 		t.Fatal(err)
 	}
-	if sender.mediaGot == nil || sender.mediaGot.Caption != "_Keslley Santos_\nsegue o boleto" {
+	if sender.mediaGot == nil || sender.mediaGot.Caption != "*Keslley Santos*\n\nsegue o boleto" {
 		t.Fatalf("caption: %+v", sender.mediaGot)
 	}
 
