@@ -117,6 +117,9 @@ const (
 	ActionSectorUpdated            AuditAction = "sector.updated"
 	ActionQuickReplyCreated        AuditAction = "quick_reply.created"
 	ActionQuickReplyUpdated        AuditAction = "quick_reply.updated"
+	// E1.3: the company's attendance header (switch and line) and a person's attendance name. Metadata never carries a message.
+	ActionAttendanceHeaderUpdated  AuditAction = "attendance_header.updated"
+	ActionAttendanceNameUpdated    AuditAction = "attendance_name.updated"
 	ActionCalendarCreated          AuditAction = "calendar.created"
 	ActionCalendarUpdated          AuditAction = "calendar.updated"
 	ActionCalendarDeleted          AuditAction = "calendar.deleted"

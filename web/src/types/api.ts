@@ -76,6 +76,8 @@ export interface MessageItem {
   failure_reason?: string;
   // Who sent an outbound message (absent for inbound): a person, an external app, automation, or the phone itself.
   sender_kind?: 'agent' | 'external_app' | 'automation' | 'device';
+  // E1.3: the attendance name a person's message left with (absent when it left without a header). `body` is always the typed text.
+  sent_as_name?: string;
   // ADR-0062 G2: in a group conversation, who wrote each inbound message (never set for a 1:1 conversation).
   author_participant_id?: string;
   author_name?: string;

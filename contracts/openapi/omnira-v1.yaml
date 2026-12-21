@@ -1664,6 +1664,88 @@ paths:
         '401': { $ref: '#/components/responses/Text401' }
         '403': { $ref: '#/components/responses/Text403' }
         '404': { $ref: '#/components/responses/Text404' }
+  /tenants/{tenant_id}/attendance-header:
+    get:
+      operationId: getAttendanceHeader
+      tags: [Inbox]
+      summary: The company's attendance header and the caller's attendance name
+      description: |
+        E1.3 (docs/product/PILOT-K3G-E1-CABECALHO-DE-ATENDIMENTO.md). A text a person types in the composer of a conversation on a WhatsApp line
+        connected by QR code (WAHA) leaves as: the company's line (optional), the person's attendance name in WhatsApp italics, then the text. The
+        message is stored with the typed text and a copy of the name; the header exists only in what the channel receives. Any member of the company
+        reads this; a Hub session answers `403`.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+      responses:
+        '200':
+          description: "OK"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AttendanceHeader' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+    put:
+      operationId: putAttendanceHeader
+      tags: [Inbox]
+      summary: Turn the company's attendance header on or off and set its line
+      description: |
+        Requires `tenant.manage` (never delegable). `header` is cleaned before it is stored (one line, without `*`, `_`, `~` or a backtick) and refused
+        with `422` when longer than 60 characters; empty = only the line of the name is sent. Audited (`attendance_header.updated`) in the same
+        transaction.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled, header]
+              properties:
+                enabled: { type: boolean }
+                header: { type: string, maxLength: 60 }
+      responses:
+        '200':
+          description: "OK"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AttendanceHeader' }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '422': { description: "enabled or header missing, or header longer than 60 characters", content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/attendance-header/my-name:
+    put:
+      operationId: putMyAttendanceName
+      tags: [Inbox]
+      summary: Set the caller's own attendance name in this company
+      description: |
+        The name is cleaned before it is stored (one line, without `*`, `_`, `~` or a backtick) and refused with `422` when longer than 40 characters.
+        An empty name removes it: the full name of the registration is used again. Audited (`attendance_name.updated`).
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 40 }
+      responses:
+        '200':
+          description: "OK"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AttendanceHeader' }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '422': { description: "name missing or longer than 40 characters", content: { text/plain: { schema: { type: string } } } }
   /tenants/{tenant_id}/quick-replies/{quick_reply_id}:
     patch:
       operationId: updateQuickReply
@@ -7239,6 +7321,15 @@ components:
                   reason: { type: string }
                   match: { type: string, enum: [name], description: The only evidence was the generated file name (an inference, never a proof) }
                   candidate_id: { type: string, description: The CRM attachment id of the probable match }
+    AttendanceHeader:
+      type: object
+      required: [enabled, header, my_name, my_default_name, can_manage]
+      properties:
+        enabled: { type: boolean, description: The company's switch (off until an administrator turns it on) }
+        header: { type: string, maxLength: 60, description: The company's line, sent above the name; empty = none }
+        my_name: { type: string, maxLength: 40, description: The caller's attendance name in this company; empty = not set }
+        my_default_name: { type: string, description: The name used while my_name is empty (the full name of the registration, cleaned) }
+        can_manage: { type: boolean, description: Whether the caller may change enabled and header }
     QuickReply:
       type: object
       required: [id, shortcut, title, body, queue_id, active, updated_at]

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/omnira/omnira/internal/channels/domain"
@@ -64,6 +65,19 @@ type OutboundJob struct {
 	Provider string
 	// ReplyToProviderMessageID is the quoted message's provider id, when the person quoted one ("" otherwise).
 	ReplyToProviderMessageID string
+	// AttendanceName and AttendanceHeader (E1.3) are the copy the message was stored with: who attended and the company's line. Text stays
+	// the text the person typed; the header is assembled here, at delivery, and only for a line connected by QR code (WAHA).
+	AttendanceName   string
+	AttendanceHeader string
+}
+
+// channelText is what the channel receives for a person's text or caption: the typed text under its attendance header, when the message
+// was stored with one. A template, a menu and a file without a caption never take a header, and neither does any provider but WAHA.
+func (out *OutboundJob) channelText() string {
+	if out.AttendanceName == "" || out.Provider != domain.ProviderWAHA || out.Template != nil || out.Interactive != nil || strings.TrimSpace(out.Text) == "" {
+		return out.Text
+	}
+	return domain.WithAttendanceHeader(out.AttendanceHeader, out.AttendanceName, out.Text)
 }
 
 // MediaJob is the record of the file to deliver; the bytes are read from the outbound file store and must match Size and SHA256.
@@ -332,7 +346,7 @@ func (h *Handler) Handle(ctx context.Context, raw []byte, attempt int) error {
 		} else {
 			sendPlain := func() (*domain.SendResult, error) {
 				return h.sender.SendText(scoped, out.ConnectionID, domain.OutboundTextMessage{
-					ToE164: out.ToE164, ProviderChatID: out.ProviderChatID, Text: out.Text, IdempotencyKey: reservedID,
+					ToE164: out.ToE164, ProviderChatID: out.ProviderChatID, Text: out.channelText(), IdempotencyKey: reservedID,
 					ReplyToProviderMessageID: out.ReplyToProviderMessageID,
 				})
 			}
@@ -404,7 +418,7 @@ func (h *Handler) sendMedia(ctx context.Context, out *OutboundJob, correlationID
 	}
 	return h.sender.SendMedia(ctx, out.ConnectionID, domain.OutboundMediaMessage{
 		ToE164: out.ToE164, ProviderChatID: out.ProviderChatID, Kind: domain.MediaKind(out.Media.Kind),
-		Mime: out.Media.Mime, FileName: out.Media.FileName, Data: data, Caption: out.Text, IdempotencyKey: correlationID,
+		Mime: out.Media.Mime, FileName: out.Media.FileName, Data: data, Caption: out.channelText(), IdempotencyKey: correlationID,
 		ReplyToProviderMessageID: out.ReplyToProviderMessageID,
 	})
 }

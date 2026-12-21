@@ -156,9 +156,10 @@ func (s *PostgresOutboundStore) InsertQueued(ctx context.Context, sender uuid.UU
 		), ins AS (
 		  INSERT INTO messages
 		    (id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, status,
-		     idempotency_key, request_hash, sent_by_user_id, reply_to_message_id)
+		     idempotency_key, request_hash, sent_by_user_id, reply_to_message_id, attendance_name, attendance_header)
 		  SELECT $1, t.tenant_id, t.id, t.channel_connection_id, 'outbound', 'text', $5, 'queued', $6, $7, $8,
-		         (SELECT r.id FROM messages r WHERE r.tenant_id = t.tenant_id AND r.conversation_id = t.id AND r.id = $13::uuid)
+		         (SELECT r.id FROM messages r WHERE r.tenant_id = t.tenant_id AND r.conversation_id = t.id AND r.id = $13::uuid),
+		         NULLIF($14::text, ''), CASE WHEN $14::text <> '' THEN NULLIF($15::text, '') END -- E1.3: the copy the delivery assembles the header from
 		  FROM target t
 		  ON CONFLICT (tenant_id, sent_by_user_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
 		  RETURNING id, created_at
@@ -173,7 +174,7 @@ func (s *PostgresOutboundStore) InsertQueued(ctx context.Context, sender uuid.UU
 		)
 		SELECT id, created_at FROM ins`,
 		msg.ID, tenantID, in.ConversationID, in.ConnectionID, body, key, hash, sender, uuid.New(), uuid.New(), requireAssignee,
-		in.Group && in.AllowGroup, in.ReplyToMessageID).
+		in.Group && in.AllowGroup, in.ReplyToMessageID, in.AttendanceName, in.AttendanceHeader).
 		Scan(&msg.ID, &msg.CreatedAt)
 	if err == nil {
 		return msg, false, nil
@@ -195,6 +196,27 @@ func (s *PostgresOutboundStore) InsertQueued(ctx context.Context, sender uuid.UU
 		return nil, false, fmt.Errorf("messages: load idempotent message: %w", err)
 	}
 	return existing, true, nil
+}
+
+// LoadAttendanceIdentity (E1.3) reads, under the caller's RLS, what the attendance header of this person's message is made of. No row in
+// attendance_header_settings means the company never turned the header on.
+func (s *PostgresOutboundStore) LoadAttendanceIdentity(ctx context.Context, userID uuid.UUID) (ports.AttendanceIdentity, error) {
+	var id ports.AttendanceIdentity
+	tenantID, err := tenantOf(ctx)
+	if err != nil {
+		return id, err
+	}
+	err = platformdb.QuerierFromContext(ctx, s.pool).QueryRow(ctx, `
+		SELECT COALESCE(hs.enabled, false), COALESCE(hs.header, ''), COALESCE(an.name, ''), COALESCE(u.display_name, '')
+		FROM (SELECT $1::uuid AS tenant_id, $2::uuid AS user_id) k
+		LEFT JOIN attendance_header_settings hs ON hs.tenant_id = k.tenant_id
+		LEFT JOIN attendance_names an ON an.tenant_id = k.tenant_id AND an.user_id = k.user_id
+		LEFT JOIN users u ON u.id = k.user_id`, tenantID, userID).
+		Scan(&id.Enabled, &id.Header, &id.Name, &id.FullName)
+	if err != nil {
+		return id, fmt.Errorf("messages: load attendance identity: %w", err)
+	}
+	return id, nil
 }
 
 // ContactName is the display name of the conversation's contact, read under the tenant's RLS. It is empty for a

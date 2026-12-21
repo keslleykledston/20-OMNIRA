@@ -133,9 +133,10 @@ func (s *PostgresOutboundStore) InsertQueuedMedia(ctx context.Context, sender uu
 		), ins AS (
 		  INSERT INTO messages
 		    (id, tenant_id, conversation_id, channel_connection_id, direction, message_type, body, mime_type, size_bytes, status,
-		     idempotency_key, request_hash, sent_by_user_id, reply_to_message_id)
+		     idempotency_key, request_hash, sent_by_user_id, reply_to_message_id, attendance_name, attendance_header)
 		  SELECT $1, t.tenant_id, t.id, t.channel_connection_id, 'outbound', $13, $5, $14, $15, 'queued', $6, $7, $8,
-		         (SELECT r.id FROM messages r WHERE r.tenant_id = t.tenant_id AND r.conversation_id = t.id AND r.id = $17::uuid)
+		         (SELECT r.id FROM messages r WHERE r.tenant_id = t.tenant_id AND r.conversation_id = t.id AND r.id = $17::uuid),
+		         NULLIF($18::text, ''), CASE WHEN $18::text <> '' THEN NULLIF($19::text, '') END -- E1.3: the header goes in the caption at delivery
 		  FROM target t WHERE EXISTS (SELECT 1 FROM claim)
 		  ON CONFLICT (tenant_id, sent_by_user_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
 		  RETURNING id, created_at
@@ -154,7 +155,7 @@ func (s *PostgresOutboundStore) InsertQueuedMedia(ctx context.Context, sender uu
 		)
 		SELECT id, created_at FROM ins`,
 		msg.ID, tenantID, in.ConversationID, in.ConnectionID, caption, key, hash, sender, uuid.New(), uuid.New(), requireAssignee,
-		att.ID, att.Kind, att.Mime, att.SizeBytes, in.Group && in.AllowGroup, in.ReplyToMessageID).
+		att.ID, att.Kind, att.Mime, att.SizeBytes, in.Group && in.AllowGroup, in.ReplyToMessageID, in.AttendanceName, in.AttendanceHeader).
 		Scan(&msg.ID, &msg.CreatedAt)
 	if err == nil {
 		return msg, false, nil
