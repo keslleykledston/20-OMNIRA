@@ -253,6 +253,12 @@ func (s *Sender) send(ctx context.Context, conversationID uuid.UUID, text, idemp
 	if err := s.withReply(ctx, sc, opts); err != nil {
 		return SendResult{}, err
 	}
+	if composer {
+		// E1.3: only what a person typed carries the attendance header; the notices their action triggers (Send) never do
+		if err := s.withAttendanceHeader(ctx, tc.ActorID, sc); err != nil {
+			return SendResult{}, err
+		}
+	}
 	sum := sha256.Sum256([]byte(replyHash(conversationID.String()+"\n"+text, opts)))
 	hash := hex.EncodeToString(sum[:])
 	// A non-manager must still be the assignee at insert time (re-checked atomically by the store).

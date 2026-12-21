@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/omnira/omnira/internal/entitlements"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -261,6 +262,12 @@ func (s *Sender) ComposeMedia(ctx context.Context, store ports.AttachmentStore, 
 	}
 	if err := s.withReply(ctx, sc, opts); err != nil {
 		return SendResult{}, err
+	}
+	if strings.TrimSpace(caption) != "" {
+		// E1.3: the header goes in the caption; a file without a caption leaves without one
+		if err := s.withAttendanceHeader(ctx, tc.ActorID, sc); err != nil {
+			return SendResult{}, err
+		}
 	}
 	att, err := store.LoadAttachment(ctx, attachmentID)
 	if err != nil {

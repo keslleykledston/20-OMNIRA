@@ -165,6 +165,9 @@ type MessageItem struct {
 	AuthorName          string     `json:"author_name,omitempty"`
 	AuthorPhone         string     `json:"author_phone,omitempty"`
 	ReplyToMessageID    *uuid.UUID `json:"reply_to_message_id,omitempty"`
+	// SentAsName (E1.3) is the attendance name a person's message left with (the copy stored at the send), so the timeline names the
+	// author while Body stays the text that was typed, without the header the channel received. Absent when it left without a header.
+	SentAsName string `json:"sent_as_name,omitempty"`
 }
 
 // ListConversations pages the tenant's conversations by LAST ACTIVITY (last message, else
@@ -489,7 +492,8 @@ func (h *InboxAPIHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		            WHEN m.idempotency_key IS NOT NULL THEN 'automation'
 		            ELSE 'device' END,
 		       `+channeladapters.GroupAuthorColumns+`,
-		       CASE WHEN m.in_group_conversation THEN m.reply_to_message_id END
+		       CASE WHEN m.in_group_conversation THEN m.reply_to_message_id END,
+		       COALESCE(m.attendance_name, '')
 		FROM messages m
 		`+channeladapters.GroupAuthorJoins+`
 		LEFT JOIN message_media mm ON mm.tenant_id=m.tenant_id AND mm.message_id=m.id
@@ -577,7 +581,7 @@ func scanMessageItem(row rowScanner) (MessageItem, error) {
 	var created time.Time
 	var mediaRef interface{} // discard media_ref from DB row; never expose to public DTO
 	err := row.Scan(&item.ID, &item.ConversationID, &item.ChannelConnectionID, &direction, &item.MessageType, &item.Body, &mediaRef, &item.MimeType, &item.SizeBytes, &status, &created, &item.MediaStatus, &item.MediaText, &item.MediaTextStatus, &item.MediaTextSuspicious, &item.FailureReason, &item.SenderKind,
-		&item.AuthorParticipantID, &item.AuthorName, &item.AuthorPhone, &item.ReplyToMessageID)
+		&item.AuthorParticipantID, &item.AuthorName, &item.AuthorPhone, &item.ReplyToMessageID, &item.SentAsName)
 	item.Direction, item.Status, item.CreatedAt = direction, status, created.UTC().Format(time.RFC3339Nano)
 	return item, err
 }

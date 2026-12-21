@@ -73,7 +73,8 @@ func (s *PostgresOutboundStore) LockOutbound(ctx context.Context, messageID uuid
 		       m.reserved_provider_message_id, m.provider_message_id, (cc.status = 'active'),
 		       ts.template_name, ts.language, ts.params, isn.body, isn.list_label, isn.options,
 		       om.id, om.kind, om.mime, om.file_name, om.sha256, om.size_bytes,
-		       (c.wa_group_id IS NOT NULL), wg.provider_group_id, cc.provider, NULLIF(rq.provider_message_id, '')
+		       (c.wa_group_id IS NOT NULL), wg.provider_group_id, cc.provider, NULLIF(rq.provider_message_id, ''),
+		       COALESCE(m.attendance_name, ''), COALESCE(m.attendance_header, '')
 		FROM messages m
 		JOIN conversations c ON c.tenant_id = m.tenant_id AND c.id = m.conversation_id
 		LEFT JOIN contacts ct ON ct.tenant_id = c.tenant_id AND ct.id = c.contact_id
@@ -90,7 +91,7 @@ func (s *PostgresOutboundStore) LockOutbound(ctx context.Context, messageID uuid
 		Scan(&connection, &phone, &job.ProviderChatID, &job.Text, &job.Status, &job.ReservedProviderMessageID, &job.ProviderMessageID, &active,
 			&tplName, &tplLang, &tplParams, &itxBody, &itxLabel, &itxOptions,
 			&mediaID, &mediaKind, &mediaMime, &mediaName, &mediaSHA, &mediaSize,
-			&job.Group, &groupChat, &provider, &replyTo)
+			&job.Group, &groupChat, &provider, &replyTo, &job.AttendanceName, &job.AttendanceHeader)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
