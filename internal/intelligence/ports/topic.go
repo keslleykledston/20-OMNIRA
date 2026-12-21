@@ -51,6 +51,8 @@ type ConversationInfo struct {
 	Exists     bool
 	ContactID  uuid.UUID
 	AssignedTo *uuid.UUID
+	// Group: a WhatsApp group's conversation (ADR-0062). It has no contact (ContactID is the zero id); its demands are the protocol's occurrences.
+	Group bool
 }
 
 // TopicRepository persists topics and their links. Every method runs inside the caller's tenant session (RLS) and takes

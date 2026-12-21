@@ -45,7 +45,7 @@ const ref = (over: Partial<TopicAccountRef> = {}): TopicAccountRef => ({ account
 describe('AccountSection — the company of a subject', () => {
   it('says so when there is no company yet', async () => {
     await open()
-    expect(await screen.findByText('Nenhuma empresa definida para este assunto.')).toBeInTheDocument()
+    expect(await screen.findByText('Nenhuma empresa definida para este tema.')).toBeInTheDocument()
   })
 
   it('a contact with several companies is ASKED, never guessed, and the click records the choice', async () => {
@@ -60,7 +60,7 @@ describe('AccountSection — the company of a subject', () => {
     vi.mocked(axios.post).mockResolvedValue({ data: { status: 'resolved', primary: ref({ account_id: 'a2', name: 'XPTO Redes' }), related: [], candidates: [] } })
     const user = userEvent.setup()
     await open()
-    const group = await screen.findByRole('group', { name: 'Escolher a empresa do assunto' })
+    const group = await screen.findByRole('group', { name: 'Escolher a empresa do tema' })
     expect(within(group).getByText(/pertence a 2 empresas/)).toBeInTheDocument()
     expect(screen.queryByText('principal')).not.toBeInTheDocument() // nothing is pre-selected, not even the contact's own primary
     await user.click(within(group).getByRole('button', { name: 'XPTO Redes' }))
@@ -68,7 +68,7 @@ describe('AccountSection — the company of a subject', () => {
     expect(String(vi.mocked(axios.post).mock.calls[0][0])).toMatch(new RegExp(`/topics/${T1}/accounts$`))
     expect(vi.mocked(axios.post).mock.calls[0][1]).toEqual({ account_id: 'a2', relation: 'primary' })
     expect(await screen.findByText('XPTO Redes')).toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: 'Escolher a empresa do assunto' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Escolher a empresa do tema' })).not.toBeInTheDocument()
   })
 
   it('shows a derived company with where it came from and lets a person confirm (persist) it', async () => {
@@ -95,7 +95,7 @@ describe('AccountSection — the company of a subject', () => {
     await user.click(screen.getByRole('button', { name: 'Remover ACME Telecom' }))
     await waitFor(() => expect(axios.delete).toHaveBeenCalled())
     expect(String(vi.mocked(axios.delete).mock.calls[0][0])).toMatch(new RegExp(`/topics/${T1}/accounts/a1$`))
-    expect(await screen.findByText('Nenhuma empresa definida para este assunto.')).toBeInTheDocument()
+    expect(await screen.findByText('Nenhuma empresa definida para este tema.')).toBeInTheDocument()
   })
 
   it('without topic.manage a person only sees the state; nothing can be changed', async () => {
@@ -106,7 +106,7 @@ describe('AccountSection — the company of a subject', () => {
       candidates: [{ account_id: 'a1', name: 'ACME Telecom', relationship_type: 'employee', contact_primary: true }, { account_id: 'a2', name: 'XPTO Redes', relationship_type: 'owner', contact_primary: false }],
     }
     await open()
-    const group = await screen.findByRole('group', { name: 'Escolher a empresa do assunto' })
+    const group = await screen.findByRole('group', { name: 'Escolher a empresa do tema' })
     expect(within(group).getByRole('button', { name: 'ACME Telecom' })).toBeDisabled()
     expect(within(group).getByText('Quem atende a conversa escolhe a empresa.')).toBeInTheDocument()
   })
@@ -114,8 +114,8 @@ describe('AccountSection — the company of a subject', () => {
   it('does not exist without account.read, or when switched off or forbidden', async () => {
     access = ['topic.read', 'topic.manage']
     await open()
-    await screen.findByText(/Detalhes do assunto|Resumo|Chamados do assunto/, undefined, { timeout: 2000 }).catch(() => undefined)
-    expect(screen.queryByLabelText('Empresa do assunto')).not.toBeInTheDocument()
+    await screen.findByText(/Detalhes do tema|Resumo|Chamados do tema/, undefined, { timeout: 2000 }).catch(() => undefined)
+    expect(screen.queryByLabelText('Empresa do tema')).not.toBeInTheDocument()
     expect(vi.mocked(axios.get).mock.calls.some(([u]) => String(u).endsWith('/account-context'))).toBe(false)
   })
 
@@ -130,6 +130,6 @@ describe('AccountSection — the company of a subject', () => {
     await open()
     await user.click(await screen.findByRole('button', { name: 'ACME Telecom' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Você não tem permissão para esta ação.')
-    expect(screen.getByRole('group', { name: 'Escolher a empresa do assunto' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Escolher a empresa do tema' })).toBeInTheDocument()
   })
 })

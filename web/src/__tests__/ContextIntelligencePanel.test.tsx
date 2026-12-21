@@ -64,7 +64,7 @@ describe('ContextIntelligencePanel — CONTEXT.2C read model beside the conversa
     expect(screen.getByText('Pendências identificadas (1)')).toBeInTheDocument()
     expect(screen.getByText('Sugestões (1)')).toBeInTheDocument()
     expect(screen.getByText('Entrega')).toBeInTheDocument()
-    // each fact appears twice: once in its flat pending/suggestions list, once under "Por assunto"
+    // each fact appears twice: once in its flat pending/suggestions list, once under "Por tema"
     expect(screen.getAllByText('saber previsão de entrega').length).toBeGreaterThan(0)
     expect(screen.getAllByText('oferecer rastreio').length).toBeGreaterThan(0)
   })

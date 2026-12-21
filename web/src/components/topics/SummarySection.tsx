@@ -32,10 +32,10 @@ export function SummarySection({ topicId, canManage }: { topicId: string; canMan
   const busy = generate.isPending || confirm.isPending || correct.isPending
 
   return (
-    <section aria-label="Resumo do assunto" className="space-y-2">
-      <SectionTitle>Resumo do assunto</SectionTitle>
+    <section aria-label="Resumo do tema" className="space-y-2">
+      <SectionTitle>Resumo do tema</SectionTitle>
       {list.isLoading && <p className="text-xs text-text-tertiary">Carregando…</p>}
-      {!list.isLoading && !current && <p className="text-xs text-text-secondary">Ainda não há resumo deste assunto.</p>}
+      {!list.isLoading && !current && <p className="text-xs text-text-secondary">Ainda não há resumo deste tema.</p>}
       {current && !editing && (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -44,7 +44,7 @@ export function SummarySection({ topicId, canManage }: { topicId: string; canMan
           </div>
           <p className="text-sm text-text-primary whitespace-pre-wrap break-words">{current.summary_text}</p>
           {current.status === 'ai_inferred' && (
-            <p className="text-xs text-text-tertiary">Gerado automaticamente a partir das mensagens deste assunto. Confira antes de confiar.</p>
+            <p className="text-xs text-text-tertiary">Gerado automaticamente a partir das mensagens deste tema. Confira antes de confiar.</p>
           )}
         </div>
       )}

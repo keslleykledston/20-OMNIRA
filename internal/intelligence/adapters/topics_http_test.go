@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -303,5 +304,24 @@ func TestTopicHTTPCrossTenantAttackAnswersNotFound(t *testing.T) {
 	}
 	if e.count(`SELECT count(*) FROM topic_threads WHERE tenant_id=$1 AND title='x'`, b.id) != 0 {
 		t.Fatal("the attack must not have changed B")
+	}
+}
+
+// A WhatsApp group's conversation has no contact (ADR-0062): its demands are the protocol's occurrences, so a theme is refused there with a
+// reason, and nothing is written. Before, the insert broke on the contact's foreign key and the person got a bare 404.
+func TestTopicHTTPCreateIsRefusedOnAGroupConversation(t *testing.T) {
+	e := newEnv(t)
+	a := e.tenant()
+	h := e.handler()
+	admin := e.member(a.id, "tenant_admin")
+	conv := e.groupConversation(a.id, e.group(a.id))
+
+	rec := e.call(a.id, admin, http.MethodPost, `{"title":"Peer BGP"}`, p("conversation_id", conv.String()), h.CreateConversationTopic)
+	if rec.Code != http.StatusConflict || !strings.HasPrefix(rec.Body.String(), "group_conversation") {
+		t.Fatalf("create on a group conversation = %d %s", rec.Code, rec.Body.String())
+	}
+	var n int
+	if err := e.seed.QueryRow(context.Background(), `SELECT count(*) FROM topic_threads WHERE tenant_id=$1`, a.id).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("themes written for the group's company = %d (%v)", n, err)
 	}
 }

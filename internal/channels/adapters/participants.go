@@ -3,6 +3,7 @@ package adapters
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
@@ -96,4 +97,61 @@ func MaskPhone(p string) string {
 		}
 	}
 	return "+" + digits[:2] + " ••••• " + digits[len(digits)-4:]
+}
+
+// mentionPattern matches a WhatsApp @mention as it arrives in a group message's own body text ("@<digits>",
+// the raw id the provider renders a mention with — a phone number or, just as often, the digits of an opaque
+// @lid). Never a telephone lookup: only ever matched against known channel_participants of THIS group's
+// connection (participantMentionNames below), never guessed or dialed.
+var mentionPattern = regexp.MustCompile(`@([0-9]{5,20})`)
+
+// MentionNames builds the digits-of-the-raw-id -> resolved-name lookup ResolveMentions needs, for
+// every participant ever seen on the group's own connection (never cross-connection, never cross-tenant).
+// "Team alias wins" (cp.alias, then a linked contact's alias, then
+// the provider's own display_name) — never the raw id itself, which is never served anywhere in this area.
+func MentionNames(ctx context.Context, q platformdb.Querier, tenantID, connectionID uuid.UUID) (map[string]string, error) {
+	rows, err := q.Query(ctx, `
+		SELECT cp.external_participant_id, COALESCE(NULLIF(cp.alias, ''), NULLIF(ct.alias, ''), cp.display_name)
+		FROM channel_participants cp
+		LEFT JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
+		WHERE cp.tenant_id = $1 AND cp.channel_connection_id = $2`, tenantID, connectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var externalID, name string
+		if err := rows.Scan(&externalID, &name); err != nil {
+			return nil, err
+		}
+		if digits := leadingDigits(externalID); digits != "" && name != "" {
+			out[digits] = name
+		}
+	}
+	return out, rows.Err()
+}
+
+func leadingDigits(s string) string {
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	return s[:i]
+}
+
+// ResolveMentions replaces "@<digits>" with "@<Nome>" for every digits sequence that matches a known
+// participant of this group's own connection; anything else (an unknown id, a price, an order number) is
+// left exactly as written — this only ever ADDS a readable name next to what the sender typed, never removes
+// or guesses.
+func ResolveMentions(body string, names map[string]string) string {
+	if len(names) == 0 || !strings.Contains(body, "@") {
+		return body
+	}
+	return mentionPattern.ReplaceAllStringFunc(body, func(m string) string {
+		if name, ok := names[mentionPattern.FindStringSubmatch(m)[1]]; ok {
+			return "@" + name
+		}
+		return m
+	})
 }

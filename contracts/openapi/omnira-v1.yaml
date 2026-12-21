@@ -4490,6 +4490,7 @@ paths:
         '401': { $ref: '#/components/responses/Text401' }
         '403': { $ref: '#/components/responses/Text403' }
         '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: "`group_conversation`: the conversation is a WhatsApp group's (ADR-0062); its demands are the protocol's occurrences" }
         '422': { description: 'Invalid title, privacy policy or too many message ids' }
   /tenants/{tenant_id}/topics/{topic_id}:
     get:

@@ -101,7 +101,7 @@ export default function ContextIntelligencePanel({ conversationId }: { conversat
 
       {v.needs_customer_account_selection && (
         <p className="mb-3 rounded-control border border-status-warning bg-status-warning-soft px-2 py-1.5 text-xs text-text-primary">
-          Este contato pertence a mais de uma empresa — a conta correta ainda não foi escolhida para este assunto.
+          Este contato pertence a mais de uma empresa — a conta correta ainda não foi escolhida para este tema.
         </p>
       )}
 
@@ -129,7 +129,7 @@ export default function ContextIntelligencePanel({ conversationId }: { conversat
 
       {hasContent && v.topics.length > 0 && (
         <div>
-          <p className="mb-1.5 text-xs font-medium text-text-secondary">Por assunto</p>
+          <p className="mb-1.5 text-xs font-medium text-text-secondary">Por tema</p>
           <ul className="space-y-2">
             {v.topics.map((t) => (
               <li key={t.topic_id}>

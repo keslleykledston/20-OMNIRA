@@ -49,7 +49,7 @@ export default function TopicsPanel({ conversationId }: { conversationId: string
       setSelected(t.id)
       refreshAll()
     },
-    onError: (e) => setError(describeError(e, 'Não foi possível criar o assunto.')),
+    onError: (e) => setError(describeError(e, 'Não foi possível criar o tema.')),
   })
   const resolve = useMutation({
     mutationFn: (v: { id: string; choice: { topic_id: string } | { new_topic_title: string } }) => topicsAPI.resolveAmbiguity(v.id, v.choice),
@@ -63,7 +63,7 @@ export default function TopicsPanel({ conversationId }: { conversationId: string
   const setStatus = useMutation({
     mutationFn: (v: { id: string; status: 'open' | 'resolved' }) => topicsAPI.setStatus(v.id, v.status),
     onSuccess: refreshAll,
-    onError: (e) => setError(describeError(e, 'Não foi possível alterar o assunto.')),
+    onError: (e) => setError(describeError(e, 'Não foi possível alterar o tema.')),
   })
 
   // Topics switched off (or not visible to this user): the panel does not exist, the conversation works as before.
@@ -75,28 +75,28 @@ export default function TopicsPanel({ conversationId }: { conversationId: string
   const current = list.find((t) => t.id === selected) ?? null
 
   return (
-    <div className="p-4 border-b border-border-subtle" aria-label="Assuntos da conversa">
-      <h4 className="text-xs font-semibold text-text-tertiary mb-3 uppercase">Assuntos</h4>
+    <div className="p-4 border-b border-border-subtle" aria-label="Temas da conversa">
+      <h4 className="text-xs font-semibold text-text-tertiary mb-3 uppercase">Temas</h4>
 
       {waiting.length > 0 && (
         <div role="region" aria-label="Aguardando decisão" className="mb-3 space-y-2 rounded-control border border-status-warning p-2">
-          <SectionTitle>Mensagens sem assunto definido ({waiting.length})</SectionTitle>
+          <SectionTitle>Mensagens sem tema definido ({waiting.length})</SectionTitle>
           {waiting.slice(0, 3).map((a) => (
             <div key={a.id} className="space-y-1.5">
-              <p className="text-xs text-text-secondary">Em qual assunto esta mensagem entra?</p>
+              <p className="text-xs text-text-secondary">Em qual tema esta mensagem entra?</p>
               <div className="flex flex-wrap gap-1.5">
                 {a.candidates.map((c) => (
                   <SmallButton key={c.topic_id} disabled={!canManage || resolve.isPending} onClick={() => resolve.mutate({ id: a.id, choice: { topic_id: c.topic_id } })}>
-                    {c.title || list.find((t) => t.id === c.topic_id)?.title || 'Assunto'}
+                    {c.title || list.find((t) => t.id === c.topic_id)?.title || 'Tema'}
                   </SmallButton>
                 ))}
                 {canManage && (
                   <SmallButton
                     tone="primary"
                     disabled={resolve.isPending}
-                    onClick={() => resolve.mutate({ id: a.id, choice: { new_topic_title: newTitle.trim() || 'Novo assunto' } })}
+                    onClick={() => resolve.mutate({ id: a.id, choice: { new_topic_title: newTitle.trim() || 'Novo tema' } })}
                   >
-                    Novo assunto
+                    Novo tema
                   </SmallButton>
                 )}
               </div>
@@ -106,9 +106,9 @@ export default function TopicsPanel({ conversationId }: { conversationId: string
         </div>
       )}
 
-      {list.length === 0 && waiting.length === 0 && <p className="text-xs text-text-secondary mb-2">Nenhum assunto ainda. Crie um para organizar esta conversa.</p>}
+      {list.length === 0 && waiting.length === 0 && <p className="text-xs text-text-secondary mb-2">Nenhum tema ainda. Crie um para organizar esta conversa.</p>}
 
-      <ul className="space-y-1.5" aria-label="Lista de assuntos">
+      <ul className="space-y-1.5" aria-label="Lista de temas">
         {list.map((t) => (
           <li key={t.id}>
             <button
@@ -143,9 +143,9 @@ export default function TopicsPanel({ conversationId }: { conversationId: string
           }}
         >
           <input
-            aria-label="Título do novo assunto"
+            aria-label="Título do novo tema"
             className="min-w-0 flex-1 rounded-control border border-border-subtle bg-surface px-2 py-1.5 text-xs text-text-primary"
-            placeholder="Novo assunto (ex.: Pedido 837)"
+            placeholder="Novo tema (ex.: Pedido 837)"
             maxLength={200}
             value={newTitle}
             onChange={(e) => setNewTitle(e.target.value)}
@@ -162,7 +162,7 @@ export default function TopicsPanel({ conversationId }: { conversationId: string
       )}
 
       {current && (
-        <div className="mt-4 space-y-4 border-t border-border-subtle pt-3" aria-label={`Detalhes do assunto ${current.title}`}>
+        <div className="mt-4 space-y-4 border-t border-border-subtle pt-3" aria-label={`Detalhes do tema ${current.title}`}>
           <div className="flex items-start justify-between gap-2">
             <h5 className="text-sm font-semibold text-text-primary break-words">{current.title}</h5>
             {canManage && (

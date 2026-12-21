@@ -41,9 +41,9 @@ export function AccountSection({ topicId, canManage }: { topicId: string; canMan
   const busy = link.isPending || unlink.isPending
 
   return (
-    <section aria-label="Empresa do assunto">
-      <SectionTitle>Empresa do assunto</SectionTitle>
-      {data.status === 'none' && <p className="text-xs text-text-secondary">Nenhuma empresa definida para este assunto.</p>}
+    <section aria-label="Empresa do tema">
+      <SectionTitle>Empresa do tema</SectionTitle>
+      {data.status === 'none' && <p className="text-xs text-text-secondary">Nenhuma empresa definida para este tema.</p>}
 
       {data.primary && (
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -65,8 +65,8 @@ export function AccountSection({ topicId, canManage }: { topicId: string; canMan
       )}
 
       {data.status === 'needs_choice' && (
-        <div className="space-y-2 rounded-control border border-status-warning p-2" role="group" aria-label="Escolher a empresa do assunto">
-          <p className="text-xs text-text-secondary">Este contato pertence a {data.candidates.length} empresas. De qual é este assunto?</p>
+        <div className="space-y-2 rounded-control border border-status-warning p-2" role="group" aria-label="Escolher a empresa do tema">
+          <p className="text-xs text-text-secondary">Este contato pertence a {data.candidates.length} empresas. De qual é este tema?</p>
           <div className="flex flex-wrap gap-1.5">
             {data.candidates.map((c) => (
               <SmallButton key={c.account_id} disabled={!canManage || busy} onClick={() => link.mutate({ accountId: c.account_id, relation: 'primary' })}>

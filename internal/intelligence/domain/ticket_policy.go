@@ -47,30 +47,30 @@ func DecideTicket(in TicketPolicyInput) TicketAdvice {
 	none := func(reason string) TicketAdvice { return TicketAdvice{Action: TicketActionNone, Reason: reason} }
 	switch {
 	case !in.TopicOpen:
-		return none("O assunto não está aberto.")
+		return none("O tema não está aberto.")
 	case in.HasPrimaryTicket:
-		return none("O assunto já tem chamado principal.")
+		return none("O tema já tem chamado principal.")
 	case in.InGroupOnly || in.Conversations == 0:
-		return TicketAdvice{Action: TicketActionNeedsAgent, Reason: "O assunto vem de um grupo e não tem conversa individual: um atendente decide se abre chamado."}
+		return TicketAdvice{Action: TicketActionNeedsAgent, Reason: "O tema vem de um grupo e não tem conversa individual: um atendente decide se abre chamado."}
 	case in.Conversations > 1:
-		return TicketAdvice{Action: TicketActionNeedsAgent, Reason: "O assunto atravessa mais de uma conversa: um atendente escolhe o chamado."}
+		return TicketAdvice{Action: TicketActionNeedsAgent, Reason: "O tema atravessa mais de uma conversa: um atendente escolhe o chamado."}
 	case in.MessageCount == 0:
-		return none("O assunto ainda não tem mensagens.")
+		return none("O tema ainda não tem mensagens.")
 	}
 	if in.ActiveTicket == nil {
 		return TicketAdvice{Action: TicketActionCreate, Reason: "A conversa não tem chamado ativo.", Allowed: []TicketAction{TicketActionCreate}}
 	}
 	id := in.ActiveTicket.TicketID
 	if in.ActiveTicket.PrimaryTopicID == nil {
-		return TicketAdvice{Action: TicketActionAdoptActive, TicketID: &id, Reason: "O chamado ativo da conversa ainda não pertence a nenhum assunto.", Allowed: []TicketAction{TicketActionAdoptActive, TicketActionShareActive}}
+		return TicketAdvice{Action: TicketActionAdoptActive, TicketID: &id, Reason: "O chamado ativo da conversa ainda não pertence a nenhum tema.", Allowed: []TicketAction{TicketActionAdoptActive, TicketActionShareActive}}
 	}
 	if *in.ActiveTicket.PrimaryTopicID == in.TopicID {
-		return none("O assunto já tem chamado principal.")
+		return none("O tema já tem chamado principal.")
 	}
 	// The conversation's ticket belongs to another subject. A new subject may need its own process: opening a ticket for
 	// it is allowed on a person's choice (never automatically), as is relating the topic to the existing ticket.
 	return TicketAdvice{Action: TicketActionNeedsAgent, TicketID: &id,
-		Reason:  "O chamado ativo da conversa já pertence a outro assunto. Abra um chamado para este assunto ou relacione-o ao existente.",
+		Reason:  "O chamado ativo da conversa já pertence a outro tema. Abra um chamado para este tema ou relacione-o ao existente.",
 		Allowed: []TicketAction{TicketActionCreate, TicketActionShareActive}}
 }
 

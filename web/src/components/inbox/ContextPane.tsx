@@ -449,9 +449,12 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
         </CollapsibleSection>
       )}
 
-      <CollapsibleSection id="topics" title="Assuntos" icon="conversations">
-        <TopicsPanel conversationId={conversationId} />
-      </CollapsibleSection>
+      {/* a theme hangs on a contact: a group's demands are the protocol's occurrences (ADR-0062) and a staff conversation has none (ADR-0018) */}
+      {!!conversation && !group && !internal && (
+        <CollapsibleSection id="topics" title="Temas" icon="conversations">
+          <TopicsPanel conversationId={conversationId} />
+        </CollapsibleSection>
+      )}
 
       {/* ADR-0044: setor, fila, espera, SLA e histórico de roteamento */}
       {!internal && (

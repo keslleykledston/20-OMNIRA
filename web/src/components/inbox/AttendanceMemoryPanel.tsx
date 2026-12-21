@@ -72,7 +72,7 @@ export default function AttendanceMemoryPanel({ conversationId, canResolve = tru
                   <span className="text-text-tertiary">{when(a.created_at)}</span>
                 </div>
                 {a.summary && <p className="my-1 text-text-primary">{a.summary}{a.summary_truth === 'ai_inferred' && <span className="text-text-tertiary"> (rascunho da IA)</span>}</p>}
-                {a.tickets_kept > 0 && <p className="m-0 text-text-tertiary">{a.tickets_kept} chamado(s) seguem abertos (ERP ou assunto).</p>}
+                {a.tickets_kept > 0 && <p className="m-0 text-text-tertiary">{a.tickets_kept} chamado(s) seguem abertos (ERP ou tema).</p>}
               </li>
             ))}
           </ul>
