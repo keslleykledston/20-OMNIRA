@@ -49,6 +49,14 @@ type sendRequest struct {
 	AttachmentID *uuid.UUID `json:"attachment_id,omitempty"`
 	// ReplyToMessageID quotes a message of the same conversation (the provider shows the quote when it supports one).
 	ReplyToMessageID *uuid.UUID `json:"reply_to_message_id,omitempty"`
+	// Mentions are the people picked with "@" in a WhatsApp group's conversation: Text carries "@<name>" for each, and the server turns it
+	// into a real mention. Only text messages; ignored outside a group.
+	Mentions []mentionRequest `json:"mentions,omitempty"`
+}
+
+type mentionRequest struct {
+	ParticipantID uuid.UUID `json:"participant_id"`
+	Name          string    `json:"name"`
 }
 
 type sendResponse struct {
@@ -82,7 +90,11 @@ func (h *SendHandler) Send(w http.ResponseWriter, r *http.Request) {
 			application.ComposeOptions{ReplyTo: req.ReplyToMessageID})
 	} else {
 		// the composer: the only sender that may reach a WhatsApp group's conversation (ADR-0062 G2b)
-		res, err = h.svc.Compose(r.Context(), conversationID, req.Text, r.Header.Get("Idempotency-Key"), application.ComposeOptions{ReplyTo: req.ReplyToMessageID})
+		opts := application.ComposeOptions{ReplyTo: req.ReplyToMessageID}
+		for _, m := range req.Mentions {
+			opts.Mentions = append(opts.Mentions, application.Mention{ParticipantID: m.ParticipantID, Label: m.Name})
+		}
+		res, err = h.svc.Compose(r.Context(), conversationID, req.Text, r.Header.Get("Idempotency-Key"), opts)
 	}
 	if err != nil {
 		fail(w, err)
@@ -161,6 +173,8 @@ func fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, application.ErrGroupSendUnsupported):
 		// a stable code first: the composer shows its own sentence for it
 		http.Error(w, "group_send_unsupported: this channel cannot send to WhatsApp groups (only the WhatsApp line connected by QR code can)", http.StatusUnprocessableEntity)
+	case errors.Is(err, application.ErrInvalidMention):
+		http.Error(w, "mention_invalid: a mentioned person is not a participant of this group", http.StatusUnprocessableEntity)
 	case errors.Is(err, application.ErrInvalidReply):
 		http.Error(w, "the quoted message is not in this conversation", http.StatusUnprocessableEntity)
 	case errors.Is(err, application.ErrTemplateUnsupported), errors.Is(err, application.ErrTemplateNotAllowed), errors.Is(err, application.ErrTemplateParams):

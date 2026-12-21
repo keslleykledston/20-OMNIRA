@@ -448,6 +448,38 @@ func (h *InboxAPIHandler) GetConversation(w http.ResponseWriter, r *http.Request
 	writeJSON(w, item)
 }
 
+// MentionCandidates: GET /tenants/{tenant_id}/inbox/conversations/{conversation_id}/mention-candidates — who the composer can mention with
+// "@" in a WhatsApp group's conversation: the people who wrote in that group, by the name the team sees. Never a phone or a provider id. Empty
+// for a conversation that is not a group's, or one the caller cannot read (row-level rules).
+func (h *InboxAPIHandler) MentionCandidates(w http.ResponseWriter, r *http.Request) {
+	tenantID, err := requestTenant(r)
+	if err != nil {
+		http.Error(w, "tenant context not found", http.StatusInternalServerError)
+		return
+	}
+	conversationID, err := uuid.Parse(r.PathValue("conversation_id"))
+	if err != nil {
+		http.Error(w, "invalid conversation_id", http.StatusBadRequest)
+		return
+	}
+	type candidate struct {
+		ID   uuid.UUID `json:"id"`
+		Name string    `json:"name"`
+	}
+	items := []candidate{}
+	if h.groupConversations {
+		targets, err := channeladapters.GroupMentionTargets(r.Context(), platformdb.QuerierFromContext(r.Context(), h.pool), tenantID, conversationID)
+		if err != nil {
+			http.Error(w, "failed to list mention candidates", http.StatusInternalServerError)
+			return
+		}
+		for _, t := range targets {
+			items = append(items, candidate{ID: t.ID, Name: t.Name})
+		}
+	}
+	writeJSON(w, map[string]any{"items": items})
+}
+
 func (h *InboxAPIHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 	tenantID, err := requestTenant(r)
 	if err != nil {
@@ -508,7 +540,7 @@ func (h *InboxAPIHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		            WHEN m.idempotency_key IS NOT NULL THEN 'automation'
 		            ELSE 'device' END,
 		       `+channeladapters.GroupAuthorColumns+`,
-		       CASE WHEN m.in_group_conversation THEN m.reply_to_message_id END,
+		       m.reply_to_message_id,
 		       COALESCE(m.attendance_name, '')
 		FROM messages m
 		`+channeladapters.GroupAuthorJoins+`
@@ -534,9 +566,8 @@ func (h *InboxAPIHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		if delegated && last.AuthorPhone != "" { // a Hub agent sees the author of a group message, not their number (ADR-0062)
 			last.AuthorPhone = channeladapters.MaskPhone(last.AuthorPhone)
 		}
-		if last.Direction == "inbound" {
-			last.Body = channeladapters.ResolveMentions(last.Body, mentions)
-		}
+		// both ways: a mention the team sent is stored as the provider writes it too
+		last.Body = channeladapters.ResolveMentions(last.Body, mentions)
 		items = append(items, last)
 	}
 	hasMore := rows.Next()

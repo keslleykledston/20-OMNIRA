@@ -75,6 +75,8 @@ type sendTextRequest struct {
 	// ReplyTo quotes a message: WAHA's "reply_to", the quoted message's full serialized id ("<fromMe>_<chatId>_<id>[_<participant>]"), the
 	// form OMNIRA stores as provider_message_id. Omitted when the operator is not replying.
 	ReplyTo string `json:"reply_to,omitempty"`
+	// Mentions are the accounts mentioned in a group message: WAHA's "mentions", each the full id of an account whose "@<digits>" is in Text.
+	Mentions []string `json:"mentions,omitempty"`
 }
 
 type sendTextResponse struct {
@@ -205,8 +207,8 @@ func (c *Client) GetMe(ctx context.Context, name string) (*Account, error) {
 // message id (from NewMessageID) that must be forwarded verbatim — the
 // caller, never this client, decides that value and is responsible for its
 // durability across retries.
-func (c *Client) SendText(ctx context.Context, name, chatID, text, messageID, replyTo string) (string, error) {
-	body, err := json.Marshal(sendTextRequest{Session: name, ChatID: chatID, Text: text, ID: messageID, ReplyTo: replyTo})
+func (c *Client) SendText(ctx context.Context, name, chatID, text, messageID, replyTo string, mentions []string) (string, error) {
+	body, err := json.Marshal(sendTextRequest{Session: name, ChatID: chatID, Text: text, ID: messageID, ReplyTo: replyTo, Mentions: mentions})
 	if err != nil {
 		return "", ErrConfiguration
 	}

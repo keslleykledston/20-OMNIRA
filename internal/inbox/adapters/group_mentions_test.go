@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -112,5 +113,42 @@ func TestGroupConversationMessagesShowMentionsByName(t *testing.T) {
 	var stored string
 	if err := seed.QueryRow(ctx, `SELECT body FROM messages WHERE tenant_id=$1 AND conversation_id=$2`, a.tenant, a.conv).Scan(&stored); err != nil || stored != text {
 		t.Fatalf("stored body = %q (%v)", stored, err)
+	}
+
+	// who the composer can mention: the people who wrote in that group, by the name the team sees; never an id, never another company's
+	candidates := func(c company, user, conv uuid.UUID) (int, []string, string) {
+		rec := clCall(t, app, c.tenant, user, http.MethodGet, "", map[string]string{"conversation_id": conv.String()}, h.MentionCandidates)
+		var page struct {
+			Items []struct {
+				ID   uuid.UUID `json:"id"`
+				Name string    `json:"name"`
+			} `json:"items"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &page)
+		out := make([]string, 0, len(page.Items))
+		for _, it := range page.Items {
+			out = append(out, it.ID.String()+"="+it.Name)
+		}
+		return rec.Code, out, rec.Body.String()
+	}
+	code, names, raw := candidates(a, a.user, a.conv)
+	if code != http.StatusOK || len(names) != 1 || names[0] != author.String()+"=Felipe" {
+		t.Fatalf("mention candidates = %d %q, want only who wrote in the group", code, names)
+	}
+	if strings.Contains(raw, "2052000") || strings.Contains(raw, "@lid") {
+		t.Fatalf("mention candidates carry a provider id: %s", raw)
+	}
+	if _, names, _ := candidates(a, a.user, private); len(names) != 0 {
+		t.Fatalf("a private conversation has mention candidates: %q", names)
+	}
+	if _, names, _ := candidates(b, b.user, a.conv); len(names) != 0 {
+		t.Fatalf("another company listed the group's people: %q", names)
+	}
+
+	// a mention the team sent is stored as the provider writes it and shown by name too
+	exec(`INSERT INTO messages (tenant_id, conversation_id, channel_connection_id, direction, body, provider_message_id, status, sent_by_user_id, created_at)
+		VALUES ($1,$2,$3,'outbound','@205200000000001 pode ver?','gm-3','sent',$4, now() + interval '1 second')`, a.tenant, a.conv, a.conn, a.user)
+	if _, got := bodies(a, a.user, a.conv); len(got) != 2 || got[0] != "@Felipe pode ver?" {
+		t.Fatalf("sent mention = %q, want it by name", got)
 	}
 }

@@ -82,6 +82,8 @@ export interface MessageItem {
   author_participant_id?: string;
   author_name?: string;
   author_phone?: string;
+  // The message this one answers (quotes), when it is in the same conversation.
+  reply_to_message_id?: string;
   media_urls?: string[]; // DEPRECATED: use /api/v1/tenants/{id}/messages/{id}/media instead
 }
 

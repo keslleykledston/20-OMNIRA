@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	channeladapters "github.com/omnira/omnira/internal/channels/adapters"
 	"github.com/omnira/omnira/internal/messages/ports"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
@@ -88,6 +89,30 @@ func (s *PostgresOutboundStore) MessageInConversation(ctx context.Context, conve
 		return false, fmt.Errorf("messages: check quoted message: %w", err)
 	}
 	return ok, nil
+}
+
+// GroupMentionDigits: of the given participants, the ones who can be mentioned in this group's conversation, with the digits a mention of
+// each is written with (ports.MentionTargets).
+func (s *PostgresOutboundStore) GroupMentionDigits(ctx context.Context, conversationID uuid.UUID, participantIDs []uuid.UUID) (map[uuid.UUID]string, error) {
+	tenantID, err := tenantOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	targets, err := channeladapters.GroupMentionTargets(ctx, platformdb.QuerierFromContext(ctx, s.pool), tenantID, conversationID)
+	if err != nil {
+		return nil, fmt.Errorf("messages: load mention targets: %w", err)
+	}
+	wanted := make(map[uuid.UUID]bool, len(participantIDs))
+	for _, id := range participantIDs {
+		wanted[id] = true
+	}
+	out := map[uuid.UUID]string{}
+	for _, t := range targets {
+		if wanted[t.ID] {
+			out[t.ID] = t.Digits()
+		}
+	}
+	return out, nil
 }
 
 // LoadTemplate reads a template only if it belongs to that connection: a template id from another line or tenant is nil.

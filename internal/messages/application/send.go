@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -49,6 +50,20 @@ var (
 	ErrGroupSendUnsupported = errors.New("messages: this channel cannot send to WhatsApp groups")
 	// ErrInvalidReply: the quoted message is not a message of this conversation.
 	ErrInvalidReply = errors.New("messages: the quoted message is not in this conversation")
+	// ErrInvalidMention: a mentioned person is not someone who wrote in this group (or there are too many mentions).
+	ErrInvalidMention = errors.New("messages: a mentioned person is not a participant of this group")
+)
+
+// Mention is one "@" the person picked in the composer: who, and the name that stands for them in the typed text ("@<Label>").
+type Mention struct {
+	ParticipantID uuid.UUID
+	Label         string
+}
+
+// maxMentions bounds the mentions of one message; maxMentionLabel, the name of one.
+const (
+	maxMentions     = 20
+	maxMentionLabel = 200
 )
 
 // ComposeOptions is what only a person's composer may ask for (ADR-0062 G2b). A composer send is also the only kind that may reach a
@@ -56,6 +71,8 @@ var (
 type ComposeOptions struct {
 	// ReplyTo quotes a message of the same conversation (nil: no quote).
 	ReplyTo *uuid.UUID
+	// Mentions are the people picked with "@" (a WhatsApp group's conversation only; ignored anywhere else).
+	Mentions []Mention
 }
 
 var keyPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{8,128}$`)
@@ -209,6 +226,46 @@ func (s *Sender) withReply(ctx context.Context, sc *ports.SendContext, opts Comp
 	return nil
 }
 
+// withMentions turns each picked "@<Label>" of the typed text into the form the provider reads as a mention ("@<digits of the person's id>"),
+// which is also how a mention arrives in a group message, so both are shown by name the same way. Only someone who wrote in this group can
+// be mentioned (checked under the caller's RLS); the worker derives the send's mentions from the stored body, nothing else is recorded.
+// A label that is no longer in the text is skipped: the person erased that mention.
+func (s *Sender) withMentions(ctx context.Context, sc *ports.SendContext, text string, opts ComposeOptions) (string, error) {
+	if len(opts.Mentions) == 0 || !sc.Group {
+		return text, nil
+	}
+	targets, ok := s.store.(ports.MentionTargets)
+	if !ok || len(opts.Mentions) > maxMentions {
+		return "", ErrInvalidMention
+	}
+	ids := make([]uuid.UUID, 0, len(opts.Mentions))
+	for _, m := range opts.Mentions {
+		if m.ParticipantID == uuid.Nil || strings.TrimSpace(m.Label) == "" || utf8.RuneCountInString(m.Label) > maxMentionLabel {
+			return "", ErrInvalidMention
+		}
+		ids = append(ids, m.ParticipantID)
+	}
+	digits, err := targets.GroupMentionDigits(ctx, sc.ConversationID, ids)
+	if err != nil {
+		return "", err
+	}
+	// the longest label first: "@Ana Paula" is never taken for a mention of "@Ana"
+	ordered := append([]Mention(nil), opts.Mentions...)
+	sort.SliceStable(ordered, func(i, j int) bool { return len(ordered[i].Label) > len(ordered[j].Label) })
+	for _, m := range ordered {
+		d, known := digits[m.ParticipantID]
+		if !known {
+			return "", ErrInvalidMention
+		}
+		// one occurrence per pick, so two people with the same name are each mentioned once
+		text = strings.Replace(text, "@"+m.Label, "@"+d, 1)
+	}
+	if utf8.RuneCountInString(text) > MaxTextRunes {
+		return "", ErrInvalidText
+	}
+	return text, nil
+}
+
 // replyHash extends a request hash with the quote, when there is one (a request without a quote hashes exactly as before).
 func replyHash(base string, opts ComposeOptions) string {
 	if opts.ReplyTo == nil {
@@ -251,6 +308,9 @@ func (s *Sender) send(ctx context.Context, conversationID uuid.UUID, text, idemp
 		return SendResult{}, ErrWindowClosed
 	}
 	if err := s.withReply(ctx, sc, opts); err != nil {
+		return SendResult{}, err
+	}
+	if text, err = s.withMentions(ctx, sc, text, opts); err != nil {
 		return SendResult{}, err
 	}
 	if composer {

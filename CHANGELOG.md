@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added (Responder citando em conversa privada e mencionar com "@" no grupo — piloto K3G; sem migration, não implantado)
+- **"Responder" em conversa privada.** A ação que já existia no grupo (citar a mensagem respondida) aparece também na conversa privada de uma linha do WhatsApp por QR code. Linha da Cloud API continua sem a ação: ela envia sem a citação. A mensagem respondida aparece acima da resposta ("Em resposta a …"), em grupo e em conversa privada; `reply_to_message_id` passa a vir na listagem de mensagens também para conversa privada.
+- **Menção com "@" no grupo.** Digitar `@` no composer de uma conversa de grupo abre a lista de quem já escreveu naquele grupo, pelo nome que a equipe vê (apelido, senão o nome da pessoa no WhatsApp). `POST .../messages` aceita `mentions: [{participant_id, name}]`; o servidor troca cada `@Nome` pela forma do provedor (`@<dígitos do id>`), a mesma em que uma menção chega, e o worker envia `mentions` ao WAHA a partir do corpo gravado (nada novo na fila). Só texto: legenda de arquivo vai como digitada. Quem nunca escreveu no grupo ou é de outra empresa: 422 `mention_invalid`.
+- `GET .../inbox/conversations/{id}/mention-candidates` (novo): id e nome, nunca telefone nem id do provedor.
+- Menção enviada pela equipe aparece pelo nome em Conversas, como a recebida.
+- Limite conhecido: o OMNIRA não guarda a lista de membros do grupo, então só dá para mencionar quem já escreveu nele. Não verificado contra o WhatsApp real (só WAHA falso atrás do adaptador real).
+- Testes em Postgres real: `TestAPersonMentionsSomeoneWhoWroteInTheGroup` (empresa A/B nos dois sentidos, participante que nunca escreveu, id desconhecido), `TestGroupConversationMessagesShowMentionsByName` (candidatos por empresa; sem id do provedor na resposta); unidade `TestMentionedIDs`; painel `Mentions.test.tsx`, `ChatPane.test.tsx`.
+
 ### Changed (Cabeçalho de atendimento: nome em negrito, sem a linha da empresa — piloto K3G E1.3, ADR-0064)
 - O WhatsApp recebe `*Nome do técnico*`, uma linha em branco e o texto. A linha da empresa não sai mais (o cliente já vê o contato pelo nome que salvou). Sem migration; a linha continua gravada e aceita pela API, e o campo saiu da tela de Configurações.
 

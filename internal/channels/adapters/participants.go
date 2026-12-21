@@ -155,3 +155,74 @@ func ResolveMentions(body string, names map[string]string) string {
 		return m
 	})
 }
+
+// MentionTarget is a person who can be mentioned ("@") in a message the team sends to a WhatsApp group: someone who already wrote in that
+// group. ExternalID is the provider's own id and never leaves the server; the composer only ever sees ID and Name.
+type MentionTarget struct {
+	ID         uuid.UUID
+	ExternalID string
+	Name       string
+}
+
+// Digits is what a mention of this person looks like inside a message body ("@<digits>"), the form the provider itself uses.
+func (t MentionTarget) Digits() string { return leadingDigits(t.ExternalID) }
+
+// mentionableID: an id the provider accepts in a send's "mentions" (a WhatsApp account id, by number or opaque).
+var mentionableID = regexp.MustCompile(`^[0-9]{5,20}@(lid|c\.us|s\.whatsapp\.net)$`)
+
+// MaxMentions bounds the mentions of one message.
+const MaxMentions = 20
+
+// GroupMentionTargets lists who can be mentioned in a group's conversation: the participants of the group's own line who wrote in that
+// group (in any attendance of it, or while it was only being read), named as the team sees them (same rule as MentionNames). Empty for a
+// conversation that is not a group's. Read under the caller's row-level rules.
+func GroupMentionTargets(ctx context.Context, q platformdb.Querier, tenantID, conversationID uuid.UUID) ([]MentionTarget, error) {
+	rows, err := q.Query(ctx, `
+		SELECT cp.id, cp.external_participant_id, COALESCE(NULLIF(cp.alias, ''), NULLIF(ct.alias, ''), cp.display_name)
+		FROM conversations c
+		JOIN channel_participants cp ON cp.tenant_id = c.tenant_id AND cp.channel_connection_id = c.channel_connection_id
+		LEFT JOIN contacts ct ON ct.tenant_id = cp.tenant_id AND ct.id = cp.contact_id
+		WHERE c.tenant_id = $1 AND c.id = $2 AND c.wa_group_id IS NOT NULL
+		  AND (EXISTS (SELECT 1 FROM messages m
+		               JOIN conversations gc ON gc.tenant_id = m.tenant_id AND gc.id = m.conversation_id
+		               WHERE m.tenant_id = cp.tenant_id AND m.sender_channel_participant_id = cp.id AND gc.wa_group_id = c.wa_group_id)
+		    OR EXISTS (SELECT 1 FROM wa_group_messages gm
+		               WHERE gm.tenant_id = cp.tenant_id AND gm.group_id = c.wa_group_id AND gm.sender_channel_participant_id = cp.id))
+		ORDER BY 3, 1`, tenantID, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []MentionTarget{}
+	for rows.Next() {
+		var t MentionTarget
+		if err := rows.Scan(&t.ID, &t.ExternalID, &t.Name); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(t.Name) != "" && mentionableID.MatchString(t.ExternalID) {
+			out = append(out, t)
+		}
+	}
+	return out, rows.Err()
+}
+
+// MentionedIDs is the "mentions" a send carries: the provider id of every target whose "@<digits>" is written in the body, each once, in
+// the order they appear, at most MaxMentions. A sequence of digits that is no target's is left as plain text.
+func MentionedIDs(body string, targets []MentionTarget) []string {
+	if len(targets) == 0 || !strings.Contains(body, "@") {
+		return nil
+	}
+	byDigits := make(map[string]string, len(targets))
+	for _, t := range targets {
+		byDigits[t.Digits()] = t.ExternalID
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range mentionPattern.FindAllStringSubmatch(body, -1) {
+		if id, ok := byDigits[m[1]]; ok && !seen[id] && len(out) < MaxMentions {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}

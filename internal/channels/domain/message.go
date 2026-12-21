@@ -121,6 +121,9 @@ type OutboundTextMessage struct {
 	// ReplyToProviderMessageID é o id (no provedor, como foi gravado) da mensagem citada, quando o operador responde a uma mensagem.
 	// Vazio: sem citação. Um provedor que não sabe citar envia a mensagem sem citação.
 	ReplyToProviderMessageID string
+	// Mentions são os ids (no provedor) das pessoas mencionadas no texto com "@<dígitos>", numa mensagem para um grupo. Vazio: sem menção.
+	// Um provedor que não sabe mencionar envia o texto como está.
+	Mentions []string
 }
 
 // GroupSendSupported diz se o provedor envia mensagem a um grupo de WhatsApp (ADR-0062 G2b). Só o WAHA: a WhatsApp Cloud API (Meta) não

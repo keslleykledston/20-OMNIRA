@@ -484,3 +484,16 @@ absolutos variam até 10× entre execuções; vale a ordem de grandeza. Método 
 
 - **Mudanças visíveis.** Pessoa sem `group.read` não vê, pelo contexto de tópicos, mensagem de grupo em atendimento (RLS da 000213). Custo da
   view (UNION com ordenação por data) não medido.
+
+## Menção com "@" e citação em conversa privada (2026-12-21, sem migration)
+
+- **Menção.** Uma pessoa pode mencionar, no texto que envia ao grupo, quem já escreveu naquele grupo (em qualquer atendimento dele ou
+  enquanto era só lido). O composer recebe id e nome (`GET .../mention-candidates`), nunca o id do provedor. O envio traz
+  `mentions: [{participant_id, name}]`; o servidor confere cada participante sob a RLS de quem envia e troca `@Nome` por `@<dígitos>`,
+  a forma em que o provedor escreve uma menção e em que ela já chega. O corpo gravado é a única fonte: o worker deriva dele os ids que
+  manda em `mentions` ao WAHA, e a leitura mostra a menção pelo nome (mesma regra da recebida). Nenhuma coluna nova, nada na fila.
+- **Fora do escopo.** Mencionar quem nunca escreveu (o OMNIRA não guarda a lista de membros), menção em legenda de arquivo, menção em
+  conversa privada, menção pelo Hub delegado e pela API externa.
+- **Citação em conversa privada.** `reply_to_message_id` já era aceito em qualquer conversa; a ação "Responder" passa a ser oferecida
+  também na conversa privada de linha WAHA. A Cloud API envia sem a citação, então lá a ação não aparece.
+- **Não verificado:** entrega real da menção no WhatsApp (GOWS, ids `@lid`). Coberto só com WAHA falso atrás do adaptador real.
