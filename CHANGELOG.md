@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed (Cabeçalho de atendimento: nome em negrito, sem a linha da empresa — piloto K3G E1.3, ADR-0064)
+- O WhatsApp recebe `*Nome do técnico*`, uma linha em branco e o texto. A linha da empresa não sai mais (o cliente já vê o contato pelo nome que salvou). Sem migration; a linha continua gravada e aceita pela API, e o campo saiu da tela de Configurações.
+
 ### Changed / Fixed (Temas e menções em conversa de grupo — piloto K3G)
 - **"Assuntos" passa a se chamar "Temas"** (painel de detalhes, copiloto, inteligência de contexto e os motivos da política de chamado por tema). É só o nome: continua texto livre, sem migration, sem mudança de API (`/topics`). O campo "Assunto do chamado" não muda.
 - **Conversa de grupo não tem "Temas".** O painel some em conversa de grupo (e em conversa interna, que já não aceitava): no grupo cada demanda é uma ocorrência do protocolo (ADR-0062). `POST .../inbox/conversations/{id}/topics` em conversa de grupo responde `409 group_conversation`; antes o insert quebrava na chave do contato e a pessoa via um 404 ("Não foi possível criar o assunto").

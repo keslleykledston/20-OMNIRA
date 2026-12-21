@@ -24,12 +24,11 @@ export function cleanAttendanceLine(raw: string): string {
     .trim()
 }
 
-/** Como a mensagem chega ao cliente. Sem nome não há cabeçalho. */
-export function previewAttendanceHeader(header: string, name: string, text: string): string {
+/** Como a mensagem chega ao cliente: o nome em negrito, uma linha em branco e o texto. Sem nome não há cabeçalho; a linha da empresa não sai mais. */
+export function previewAttendanceHeader(name: string, text: string): string {
   const n = cleanAttendanceLine(name)
   if (!n) return text
-  const h = cleanAttendanceLine(header)
-  return `${h ? `${h}\n` : ''}_${n}_\n${text}`
+  return `*${n}*\n\n${text}`
 }
 
 async function call<T>(fn: () => Promise<{ data: T }>): Promise<T> {
@@ -51,7 +50,7 @@ export const attendanceHeaderAPI = {
 export function attendanceHeaderErrorMessage(err: unknown): string {
   const status = (err as { response?: { status?: number } })?.response?.status
   if (status === 403) return 'Você não tem permissão para alterar isto.'
-  if (status === 422) return 'Confira os limites: nome até 40 caracteres e cabeçalho da empresa até 60.'
+  if (status === 422) return 'Confira o limite: o nome tem até 40 caracteres.'
   return 'Não foi possível salvar. Tente novamente.'
 }
 
