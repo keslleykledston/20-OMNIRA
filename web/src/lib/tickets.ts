@@ -397,12 +397,14 @@ export async function updateConversationTicketStatus(params: {
   idempotencyKey: string;
   /** A Hub agent working the instance from the unified inbox: the company and the Hub the request acts for. */
   target?: DelegatedTarget;
+  /** The occurrence whose ticket is meant (a group has one per occurrence); without it, the conversation's own ticket. */
+  serviceCaseId?: string;
 }): Promise<UpdateExternalTicketStatusResult> {
-  const { conversationId, targetStatus, idempotencyKey, target } = params;
+  const { conversationId, targetStatus, idempotencyKey, target, serviceCaseId } = params;
   try {
     const res = await axios.post(
       `${tenantBase(target)}/conversations/${conversationId}/ticket/status`,
-      { target_status: targetStatus },
+      { target_status: targetStatus, ...(serviceCaseId && { service_case_id: serviceCaseId }) },
       { headers: { ...scopedHeaders(target), 'Idempotency-Key': idempotencyKey, 'Content-Type': 'application/json' } },
     );
     return { kind: 'ok', data: res.data };
@@ -446,6 +448,8 @@ export async function updateConversationTicketStatus(params: {
 export interface ProviderStatusOption {
   code: string;
   label: string;
+  /** The status that closes the ticket. */
+  closes?: boolean;
 }
 
 export const PROVIDER_STATUS_OPTIONS: Record<string, ProviderStatusOption[]> = {
@@ -455,7 +459,7 @@ export const PROVIDER_STATUS_OPTIONS: Record<string, ProviderStatusOption[]> = {
     { code: '3', label: 'Planejado' },
     { code: '4', label: 'Pendente' },
     { code: '5', label: 'Resolvido' },
-    { code: '6', label: 'Encerrado' },
+    { code: '6', label: 'Encerrado', closes: true },
   ],
 };
 
@@ -495,12 +499,14 @@ export async function addConversationTicketNote(params: {
   isPrivate: boolean;
   idempotencyKey: string;
   target?: DelegatedTarget;
+  /** The occurrence whose ticket is meant (a group has one per occurrence); without it, the conversation's own ticket. */
+  serviceCaseId?: string;
 }): Promise<AddTicketNoteResult> {
-  const { conversationId, content, isPrivate, idempotencyKey, target } = params;
+  const { conversationId, content, isPrivate, idempotencyKey, target, serviceCaseId } = params;
   try {
     const res = await axios.post(
       `${tenantBase(target)}/conversations/${conversationId}/ticket/note`,
-      { content, private: isPrivate },
+      { content, private: isPrivate, ...(serviceCaseId && { service_case_id: serviceCaseId }) },
       { headers: { ...scopedHeaders(target), 'Idempotency-Key': idempotencyKey, 'Content-Type': 'application/json' } },
     );
     return { kind: 'ok', data: res.data };
@@ -547,9 +553,12 @@ export interface CRMContextCompany {
 export interface CRMContextTicket {
   local_ticket_id: string;
   service_case_id?: string | null;
+  /** OMNIRA's own status of the ticket: only an active one takes notes and status changes. */
+  status?: string;
   subject: string;
   provider?: string | null;
   external_ticket_id?: string | null;
+  external_status?: string | null;
   external_status_label?: string | null;
 }
 

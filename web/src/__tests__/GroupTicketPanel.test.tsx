@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, screen, waitFor } from '@testing-library/react'
+import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import axios from 'axios'
 import ContextPane from '../components/inbox/ContextPane'
@@ -36,7 +36,7 @@ function serve(o: { conversation?: object; ctx?: object; cases?: object[]; sessi
 const ticketPosts = () => vi.mocked(axios.post).mock.calls.filter((c) => (c[0] as string).endsWith(`/conversations/${CONV}/ticket`)) as [string, Record<string, string>, { headers: Record<string, string> }][]
 const show = () => renderAt(<ContextPane conversationId={CONV} />)
 async function fill(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(await screen.findByRole('button', { name: 'Abrir chamado: OC-1000' }))
+  await user.click(await screen.findByRole('button', { name: 'Abrir chamado: OC-1000' }, { timeout: 5000 })) // the first render of the file is slow
   await user.type(screen.getByLabelText('Descrição do chamado'), 'Sem sinal desde cedo')
 }
 
@@ -173,5 +173,110 @@ describe('GroupTicketPanel', () => {
     show()
     expect(await screen.findByText('Outros chamados do grupo')).toBeInTheDocument()
     expect(screen.getByText('29000')).toBeInTheDocument()
+  })
+
+  describe('on the ticket of an occurrence', () => {
+    const PERMS = ['service.read', 'service.create', 'group.read', 'ticket.create', 'ticket.read', 'ticket.update']
+    const other = { ...ticket, local_ticket_id: 'lt-2', service_case_id: 'k-2', external_ticket_id: '30124', external_status: '1', external_status_label: 'Novo' }
+    const two = { ctx: context({ local_tickets: [ticket, other] }), cases: [CASE, { ...CASE, id: 'k-2', case_number: 'OC-1001', title: 'Boleto' }], perms: PERMS }
+    const posts = (suffix: string) => vi.mocked(axios.post).mock.calls.filter((c) => (c[0] as string).endsWith(suffix)) as [string, Record<string, unknown>, { headers: Record<string, string> }][]
+    const actions = async (id: string) => within(await screen.findByRole('group', { name: `Ações do chamado ${id}` }))
+    const closed = { status: 200, data: { local_ticket_id: 'lt-2', provider: 'k3g', external_ticket_id: '30124', external_status: '6', external_status_label: 'Encerrado', sync_status: 'synced', last_synced_at: '', replayed: false, reconciled: false } }
+
+    it('closes the ticket of that occurrence only, after confirming, with one request', async () => {
+      serve(two)
+      vi.mocked(axios.post).mockImplementation(async () => {
+        serve({ ...two, ctx: context({ local_tickets: [ticket, { ...other, external_status: '6', external_status_label: 'Encerrado' }] }) })
+        return closed
+      })
+      const user = userEvent.setup()
+      show()
+      await user.click((await actions('30124')).getByRole('button', { name: 'Encerrar chamado' }))
+      expect(posts('/ticket/status')).toHaveLength(0)
+      await user.dblClick(screen.getByRole('button', { name: 'Encerrar no CRM' }))
+      expect(await (await actions('30124')).findByText('Situação do chamado: Encerrado.')).toBeInTheDocument()
+      expect(posts('/ticket/status')).toHaveLength(1)
+      expect(posts('/ticket/status')[0][1]).toEqual({ target_status: '6', service_case_id: 'k-2' })
+      expect((await actions('30124')).queryByRole('button', { name: 'Encerrar chamado' })).toBeNull()
+      expect((await actions('30123')).getByRole('button', { name: 'Encerrar chamado' })).toBeInTheDocument()
+    })
+
+    it('a lost answer survives a reload and checking repeats the very same change', async () => {
+      serve(two)
+      vi.mocked(axios.post).mockRejectedValueOnce(new Error('Network Error')).mockResolvedValue(closed)
+      const user = userEvent.setup()
+      show()
+      const box = await actions('30124')
+      await user.click(box.getByRole('button', { name: 'Alterar situação' }))
+      await user.selectOptions(box.getByLabelText('Nova situação'), '4')
+      await user.click(box.getByRole('button', { name: 'Alterar' }))
+      await user.click(screen.getByRole('button', { name: 'Confirmar alteração' }))
+      expect(await box.findByText('Mudança de situação não confirmada')).toBeInTheDocument()
+      expect(box.queryByRole('button', { name: 'Encerrar chamado' })).toBeNull()
+      cleanup()
+      show()
+      await user.click(await (await actions('30124')).findByRole('button', { name: 'Verificar alteração' }))
+      await waitFor(() => expect(posts('/ticket/status')).toHaveLength(2))
+      const [first, second] = posts('/ticket/status')
+      expect(second[1]).toEqual(first[1])
+      expect(first[1]).toEqual({ target_status: '4', service_case_id: 'k-2' })
+      expect(second[2].headers['Idempotency-Key']).toBe(first[2].headers['Idempotency-Key'])
+    })
+
+    it('a refusal says why and allows a new change', async () => {
+      serve(two)
+      vi.mocked(axios.post).mockRejectedValue({ response: { status: 403, data: 'forbidden' } })
+      const user = userEvent.setup()
+      show()
+      const box = await actions('30124')
+      await user.click(box.getByRole('button', { name: 'Encerrar chamado' }))
+      await user.click(screen.getByRole('button', { name: 'Encerrar no CRM' }))
+      expect(await box.findByText(/Só quem está com a conversa/)).toBeInTheDocument()
+      expect(box.getByRole('button', { name: 'Encerrar chamado' })).toBeInTheDocument()
+    })
+
+    it('a note names the occurrence', async () => {
+      serve(two)
+      vi.mocked(axios.post).mockResolvedValue({ status: 200, data: { outcome: 'sent', attempt_id: 'a-1', local_ticket_id: 'lt-2', provider: 'k3g', external_ticket_id: '30124', followup_id: 'f-1', private: true, content_chars: 5, replayed: false } })
+      const user = userEvent.setup()
+      show()
+      const box = await actions('30124')
+      await user.click(box.getByRole('button', { name: 'Adicionar nota ao chamado' }))
+      await user.type(box.getByRole('textbox'), 'Cliente ligou')
+      await user.click(box.getByRole('button', { name: 'Enviar' }))
+      await waitFor(() => expect(posts('/ticket/note')).toHaveLength(1))
+      expect(posts('/ticket/note')[0][1]).toEqual({ content: 'Cliente ligou', private: true, service_case_id: 'k-2' })
+    })
+
+    it.each([
+      ['without ticket.update', { ...two, perms: PERMS.filter((p) => p !== 'ticket.update') }],
+      ['when nobody holds the conversation', { ...two, conversation: { ...GROUP, assigned_to_user_id: undefined } }],
+      ['for a ticket closed in OMNIRA', { ...two, ctx: context({ local_tickets: [{ ...ticket, status: 'closed' }, { ...other, status: 'closed' }] }) }],
+    ])('%s: the tickets are shown and nothing can be done on them', async (_name, opts) => {
+      serve(opts)
+      show()
+      expect(await screen.findByText('30124')).toBeInTheDocument()
+      expect(screen.queryByRole('group', { name: /Ações do chamado/ })).toBeNull()
+    })
+
+    it('lists the open tickets of the client only when asked, and says when the CRM does not answer', async () => {
+      serve(two)
+      const base = vi.mocked(axios.get).getMockImplementation()!
+      let state = 'crm_unavailable'
+      const item = { external_id: '29000', number: '29000', title: 'Troca de roteador', status_label: 'Pendente', assignee: 'Ana', linked: false, active: true }
+      vi.mocked(axios.get).mockImplementation(async (url: string, cfg) =>
+        url.endsWith('/crm/tickets') ? { data: state === 'ok' ? { state, items: [item], has_more: false, page: 1 } : { state, items: [] } } : base(url, cfg))
+      const lists = () => vi.mocked(axios.get).mock.calls.filter((c) => (c[0] as string).endsWith('/crm/tickets'))
+      const user = userEvent.setup()
+      show()
+      const button = await screen.findByRole('button', { name: 'Chamados abertos do cliente' })
+      expect(lists()).toHaveLength(0)
+      await user.click(button)
+      expect(await screen.findByText(/Não foi possível consultar os chamados/)).toBeInTheDocument()
+      state = 'ok'
+      await user.click(screen.getByRole('button', { name: 'Tentar de novo' }))
+      expect(await screen.findByText(/Troca de roteador/)).toBeInTheDocument()
+      expect(lists()[0][1]).toMatchObject({ params: { company_id: 'co-1', scope: 'active' } })
+    })
   })
 })

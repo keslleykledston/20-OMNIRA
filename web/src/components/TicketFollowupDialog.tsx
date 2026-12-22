@@ -80,9 +80,11 @@ export interface TicketFollowupDialogProps {
   externalTicketId?: string;
   target?: DelegatedTarget;
   customerName?: string;
+  /** The occurrence whose ticket this is (a group has one ticket per occurrence); without it, the conversation's own ticket. */
+  serviceCaseId?: string;
 }
 
-export function TicketFollowupDialog({ open, onClose, conversationId, externalTicketId, target, customerName }: TicketFollowupDialogProps) {
+export function TicketFollowupDialog({ open, onClose, conversationId, externalTicketId, target, customerName, serviceCaseId }: TicketFollowupDialogProps) {
   const [messages, setMessages] = useState<MessageItem[] | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [hasMore, setHasMore] = useState(false);
@@ -192,6 +194,7 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
       attachmentIds: files,
       idempotencyKey: keyRef.current,
       target,
+      serviceCaseId,
     });
     inFlightRef.current = false;
     answeredRef.current = true;
@@ -230,7 +233,7 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
   const retry = async (ids: string[]) => {
     if (!resp || busy || ids.length === 0) return;
     setBusy(true);
-    applyState(await retryConversationFollowupFiles({ conversationId, attemptId: resp.attempt_id, fileIds: ids, target }));
+    applyState(await retryConversationFollowupFiles({ conversationId, attemptId: resp.attempt_id, fileIds: ids, target, serviceCaseId }));
     setBusy(false);
   };
   // "Conferir no CRM": the server READS the ticket's timeline first and settles what it can prove (nothing is sent). What it cannot prove stays as it was and
@@ -238,7 +241,7 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
   const checkByRead = async () => {
     if (!resp || busy) return;
     setBusy(true);
-    const r = await checkConversationFollowupInCRM({ conversationId, attemptId: resp.attempt_id, target });
+    const r = await checkConversationFollowupInCRM({ conversationId, attemptId: resp.attempt_id, target, serviceCaseId });
     if (r.kind === 'ok') {
       setReadInfo(r.data.read ?? null);
       setResp(r.data);
@@ -329,7 +332,7 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
         {phase === 'compose' && (
           <>
             <p className="rounded-control border border-border-subtle bg-surface-subtle px-3 py-2 text-text-secondary">
-              Chamado vinculado a esta conversa: <strong>{externalTicketId ?? 'sem número'}</strong>
+              Chamado vinculado a esta {serviceCaseId ? 'ocorrência' : 'conversa'}: <strong>{externalTicketId ?? 'sem número'}</strong>
             </p>
 
             {loadError && (
@@ -434,11 +437,11 @@ export function TicketFollowupDialog({ open, onClose, conversationId, externalTi
               <legend className="mb-1 font-bold uppercase text-text-tertiary">Visibilidade no CRM</legend>
               <div className="flex flex-wrap items-center gap-4">
                 <label className="flex items-center gap-1">
-                  <input type="radio" name={`followup-visibility-${conversationId}`} checked={isPrivate} onChange={() => { touch(); setIsPrivate(true); }} />
+                  <input type="radio" name={`followup-visibility-${serviceCaseId ?? conversationId}`} checked={isPrivate} onChange={() => { touch(); setIsPrivate(true); }} />
                   Interna (só a equipe)
                 </label>
                 <label className="flex items-center gap-1">
-                  <input type="radio" name={`followup-visibility-${conversationId}`} checked={!isPrivate} onChange={() => { touch(); setIsPrivate(false); }} />
+                  <input type="radio" name={`followup-visibility-${serviceCaseId ?? conversationId}`} checked={!isPrivate} onChange={() => { touch(); setIsPrivate(false); }} />
                   Pública
                 </label>
               </div>
