@@ -10,11 +10,13 @@ vi.mock('axios')
 
 const KEY = 'AIzaSyTESTKEY0123456789abcdefghijklmn'
 const CONSENT = 'Ao ativar, as imagens e os PDFs escaneados serão enviados ao Google Gemini.'
+const AUDIO_CONSENT = 'Ao ativar, os áudios passam a ser enviados à API do Google Gemini.'
 
 function state(over: Partial<AIIntegration> = {}): AIIntegration {
   return {
     provider: 'gemini', enabled: false, model: 'gemini-2.5-flash', monthly_budget_usd: 10, key_configured: false,
-    consent_text: CONSENT, consent_version: 'v1', consent_current: false, group_media_enabled: false, ...over,
+    consent_text: CONSENT, consent_version: 'v1', consent_current: false, group_media_enabled: false,
+    audio_enabled: false, audio_consent_text: AUDIO_CONSENT, audio_consent_version: 'a1', audio_consent_current: false, ...over,
   }
 }
 
@@ -36,9 +38,11 @@ function server(opts: { permissions: string[]; ai?: AIIntegration }) {
       ...(typeof body.monthly_budget_usd === 'number' ? { monthly_budget_usd: body.monthly_budget_usd } : {}),
       ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
       ...(typeof body.group_media_enabled === 'boolean' ? { group_media_enabled: body.group_media_enabled } : {}),
+      ...(typeof body.audio_enabled === 'boolean' ? { audio_enabled: body.audio_enabled } : {}),
+      ...(body.accept_audio_external_ai ? { audio_consent_current: true, audio_consent_at: '2026-12-22T12:00:00Z', audio_consent_by: 'adm@x.com' } : {}),
       ...(body.accept_external_ai ? { consent_current: true, consent_at: '2026-10-04T12:01:00Z', consent_by: 'adm@x.com' } : {}),
     }
-    if (body.enabled === false) current = { ...current, group_media_enabled: false } // same cascade the server enforces
+    if (body.enabled === false) current = { ...current, group_media_enabled: false, audio_enabled: false } // same cascade the server enforces
     return { data: current }
   })
 }
@@ -162,7 +166,7 @@ describe('AIIntegrationCard', () => {
     renderAt(<SettingsPage />)
     const toggle = await screen.findByRole('checkbox', { name: /Também ler e interpretar imagens recebidas em grupos/ })
     expect(toggle).toBeDisabled()
-    expect(screen.getByText('Ative a integração acima primeiro.')).toBeInTheDocument()
+    expect(screen.getAllByText('Ative a integração acima primeiro.')).toHaveLength(2)
   })
 
   it('liga e desliga a interpretação de imagens de grupo com a integração já ativa', async () => {
@@ -191,5 +195,26 @@ describe('AIIntegrationCard', () => {
     await user.click(screen.getByRole('button', { name: 'Desativar' }))
     await screen.findByText('Integração desativada.')
     expect(screen.getByRole('checkbox', { name: /Também ler e interpretar imagens recebidas em grupos/ })).not.toBeChecked()
+  })
+
+  it('a transcrição de áudio só liga com o termo próprio aceito, e desliga com um clique', async () => {
+    const user = userEvent.setup()
+    server({ permissions: ADMIN, ai: state({ key_configured: true, enabled: true, consent_current: true }) })
+    renderAt(<SettingsPage />)
+    expect(await screen.findByText(AUDIO_CONSENT)).toBeInTheDocument()
+    const enable = screen.getByRole('button', { name: 'Ativar transcrição de áudio' })
+    expect(enable).toBeDisabled() // the term accepted for images is not enough
+    await user.click(screen.getByRole('checkbox', { name: /termo de envio de áudios/ }))
+    await user.click(enable)
+    await waitFor(() => expect(vi.mocked(axios.put)).toHaveBeenCalledWith(expect.anything(), { audio_enabled: true, accept_audio_external_ai: true }, expect.anything()))
+    expect(await screen.findByText(/Termo de áudio aceito por adm@x.com/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Desativar transcrição de áudio' }))
+    await waitFor(() => expect(vi.mocked(axios.put)).toHaveBeenLastCalledWith(expect.anything(), { audio_enabled: false }, expect.anything()))
+  })
+
+  it('a transcrição de áudio fica bloqueada sem a integração ativa', async () => {
+    server({ permissions: ADMIN, ai: state({ key_configured: true, audio_consent_current: true }) })
+    renderAt(<SettingsPage />)
+    expect(await screen.findByRole('button', { name: 'Ativar transcrição de áudio' })).toBeDisabled()
   })
 })

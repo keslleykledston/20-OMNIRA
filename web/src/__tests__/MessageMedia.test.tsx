@@ -89,6 +89,8 @@ describe('MessageMedia — transcript of an audio', () => {
     expect(screen.getByRole('status').textContent).toMatch(/Transcrevendo/)
     rerender(<MessageMedia message={audio({ media_text_status: 'empty' })} tenantId={T} />)
     expect(screen.getByText(/Sem fala identificada/)).toBeInTheDocument()
+    rerender(<MessageMedia message={audio({ media_text_status: 'skipped' })} tenantId={T} />)
+    expect(screen.getByText(/não foi transcrito/)).toBeInTheDocument()
     rerender(<MessageMedia message={audio({ media_text_status: 'failed' })} tenantId={T} />)
     expect(screen.getByText(/Não foi possível transcrever/)).toBeInTheDocument()
   })
