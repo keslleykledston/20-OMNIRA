@@ -685,27 +685,27 @@ func TestReadUsesTheFollowupDoorAndNeverReadsBeforeIt(t *testing.T) {
 	cases := map[string]func(h *followupHarness, attempt uuid.UUID) (ctx context.Context, cmd ReconcileByReadCommand, want error){
 		"no ticket.update": func(h *followupHarness, a uuid.UUID) (context.Context, ReconcileByReadCommand, error) {
 			h.perms.granted[PermissionTicketUpdate] = false
-			return withTenantContext(h.tenant, h.actor), ReconcileByReadCommand{h.tenant, h.convID, h.actor, a}, ErrForbidden
+			return withTenantContext(h.tenant, h.actor), ReconcileByReadCommand{TenantID: h.tenant, ConversationID: h.convID, ActorUserID: h.actor, AttemptID: a}, ErrForbidden
 		},
 		"not the holder": func(h *followupHarness, a uuid.UUID) (context.Context, ReconcileByReadCommand, error) {
 			other := uuid.New()
 			h.conv.assignedTo = &other
-			return withTenantContext(h.tenant, h.actor), ReconcileByReadCommand{h.tenant, h.convID, h.actor, a}, ErrNotAssignedToYou
+			return withTenantContext(h.tenant, h.actor), ReconcileByReadCommand{TenantID: h.tenant, ConversationID: h.convID, ActorUserID: h.actor, AttemptID: a}, ErrNotAssignedToYou
 		},
 		"tenant B (another tenant's context)": func(h *followupHarness, a uuid.UUID) (context.Context, ReconcileByReadCommand, error) {
 			b := uuid.New()
-			return withTenantContext(b, h.actor), ReconcileByReadCommand{h.tenant, h.convID, h.actor, a}, ErrForbidden
+			return withTenantContext(b, h.actor), ReconcileByReadCommand{TenantID: h.tenant, ConversationID: h.convID, ActorUserID: h.actor, AttemptID: a}, ErrForbidden
 		},
 		"another conversation's attempt": func(h *followupHarness, a uuid.UUID) (context.Context, ReconcileByReadCommand, error) {
-			return withTenantContext(h.tenant, h.actor), ReconcileByReadCommand{h.tenant, uuid.New(), h.actor, a}, ErrAttemptNotFound
+			return withTenantContext(h.tenant, h.actor), ReconcileByReadCommand{TenantID: h.tenant, ConversationID: uuid.New(), ActorUserID: h.actor, AttemptID: a}, ErrAttemptNotFound
 		},
 		"unknown attempt": func(h *followupHarness, a uuid.UUID) (context.Context, ReconcileByReadCommand, error) {
-			return withTenantContext(h.tenant, h.actor), ReconcileByReadCommand{h.tenant, h.convID, h.actor, uuid.New()}, ErrAttemptNotFound
+			return withTenantContext(h.tenant, h.actor), ReconcileByReadCommand{TenantID: h.tenant, ConversationID: h.convID, ActorUserID: h.actor, AttemptID: uuid.New()}, ErrAttemptNotFound
 		},
 		"the ticket of the attempt is not the conversation's any more": func(h *followupHarness, a uuid.UUID) (context.Context, ReconcileByReadCommand, error) {
 			e := "99999"
 			h.local.candidate.ExternalTicketID = &e
-			return withTenantContext(h.tenant, h.actor), ReconcileByReadCommand{h.tenant, h.convID, h.actor, a}, ErrAttemptOtherTicket
+			return withTenantContext(h.tenant, h.actor), ReconcileByReadCommand{TenantID: h.tenant, ConversationID: h.convID, ActorUserID: h.actor, AttemptID: a}, ErrAttemptOtherTicket
 		},
 	}
 	for name, mk := range cases {

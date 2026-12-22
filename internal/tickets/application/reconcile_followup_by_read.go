@@ -98,6 +98,8 @@ type ReconcileByReadCommand struct {
 	ConversationID uuid.UUID
 	ActorUserID    uuid.UUID
 	AttemptID      uuid.UUID
+	// ServiceCaseID (optional): the demand whose ticket is meant (a group has one per demand); nil = the conversation's active ticket.
+	ServiceCaseID *uuid.UUID
 }
 
 // ReconcileFollowupByRead reads the CRM ticket's timeline and settles what it can prove. See the comment of the file. The same door as every follow-up action
@@ -127,7 +129,7 @@ func (s *AddExternalTicketFollowupService) prepareRead(ctx context.Context, cmd 
 	if err := s.authorizeActor(ctx, cmd.TenantID, cmd.ConversationID, cmd.ActorUserID); err != nil {
 		return nil, err
 	}
-	t, err := s.resolveTarget(ctx, cmd.TenantID, cmd.ConversationID)
+	t, err := s.resolveTarget(ctx, cmd.TenantID, cmd.ConversationID, cmd.ServiceCaseID)
 	if err != nil {
 		return nil, err
 	}

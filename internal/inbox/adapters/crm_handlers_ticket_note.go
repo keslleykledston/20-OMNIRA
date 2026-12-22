@@ -39,6 +39,8 @@ const noteBodyLimit = 64 << 10
 type addTicketNoteRequest struct {
 	Content string `json:"content"`
 	Private *bool  `json:"private"`
+	// ServiceCaseID (optional): the demand whose ticket is meant; without it, the conversation's active ticket.
+	ServiceCaseID *uuid.UUID `json:"service_case_id"`
 }
 
 type addTicketNoteResponse struct {
@@ -118,7 +120,7 @@ func (h *CRMHandlers) AddTicketNote(w http.ResponseWriter, r *http.Request) {
 	}
 
 	noteCmd := ticketsapplication.AddExternalTicketNoteCommand{
-		TenantID: tid, ConversationID: cid, ActorUserID: tc.ActorID, Content: req.Content, Private: *req.Private, IdempotencyKey: key,
+		TenantID: tid, ConversationID: cid, ActorUserID: tc.ActorID, Content: req.Content, Private: *req.Private, IdempotencyKey: key, ServiceCaseID: req.ServiceCaseID,
 	}
 	var res *ticketsapplication.NoteResult
 	if short, ok := h.addTicketNoteService.(externalTicketNoterShort); ok && h.dbPool != nil {
@@ -185,6 +187,8 @@ func failAddTicketNote(w http.ResponseWriter, err error) {
 		noteFail(w, http.StatusForbidden, "FORBIDDEN", "forbidden")
 	case errors.Is(err, ticketsapplication.ErrConversationNotFound), errors.Is(err, ticketsapplication.ErrNoActiveTicket):
 		noteFail(w, http.StatusNotFound, "NO_ACTIVE_TICKET", "no active ticket for this conversation")
+	case errors.Is(err, ticketsports.ErrCaseNotInConversation):
+		noteFail(w, http.StatusNotFound, "CASE_NOT_IN_CONVERSATION", "the demand does not belong to this conversation")
 	case errors.Is(err, ticketsapplication.ErrUnassigned):
 		noteFail(w, http.StatusConflict, "UNASSIGNED", "conversation must be assigned before a note can be sent")
 	case errors.Is(err, ticketsapplication.ErrTicketNotLinked):

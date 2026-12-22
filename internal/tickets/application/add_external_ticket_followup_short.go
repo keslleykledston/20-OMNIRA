@@ -34,11 +34,11 @@ const pendingFileStaleAfter = 10 * time.Minute
 const fileUploadCallTimeout = 4 * time.Minute
 
 // revalidate is phase C: the door and the ticket again, in a new session. ticketID is the local ticket the attempt was made on.
-func (s *AddExternalTicketFollowupService) revalidate(ctx context.Context, tenantID, conversationID, actorID, ticketID uuid.UUID) error {
+func (s *AddExternalTicketFollowupService) revalidate(ctx context.Context, tenantID, conversationID, actorID, ticketID uuid.UUID, serviceCaseID *uuid.UUID) error {
 	if err := s.authorizeActor(ctx, tenantID, conversationID, actorID); err != nil {
 		return err
 	}
-	t, err := s.resolveTarget(ctx, tenantID, conversationID)
+	t, err := s.resolveTarget(ctx, tenantID, conversationID, serviceCaseID)
 	if err != nil {
 		return err
 	}
@@ -80,7 +80,7 @@ func (s *AddExternalTicketFollowupService) AddExternalTicketFollowupShort(ctx co
 
 	var res *FollowupResult
 	if err := act(ctx, func(c context.Context) error {
-		if err := s.revalidate(c, cmd.TenantID, cmd.ConversationID, cmd.ActorUserID, fc.target.ticket.ID); err != nil {
+		if err := s.revalidate(c, cmd.TenantID, cmd.ConversationID, cmd.ActorUserID, fc.target.ticket.ID, cmd.ServiceCaseID); err != nil {
 			return err
 		}
 		if sent.attempt == nil {
@@ -295,7 +295,7 @@ func (s *AddExternalTicketFollowupService) RetryFollowupFilesShort(ctx context.C
 
 	var res *FollowupResult
 	if err := act(ctx, func(c context.Context) error {
-		if err := s.revalidate(c, cmd.TenantID, cmd.ConversationID, cmd.ActorUserID, rc.target.ticket.ID); err != nil {
+		if err := s.revalidate(c, cmd.TenantID, cmd.ConversationID, cmd.ActorUserID, rc.target.ticket.ID, cmd.ServiceCaseID); err != nil {
 			return err
 		}
 		var err error

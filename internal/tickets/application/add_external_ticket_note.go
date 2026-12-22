@@ -55,6 +55,8 @@ type AddExternalTicketNoteCommand struct {
 	Content        string
 	Private        bool
 	IdempotencyKey string
+	// ServiceCaseID (optional): the demand whose ticket is meant (a group has one per demand); nil = the conversation's active ticket.
+	ServiceCaseID *uuid.UUID
 }
 
 type NoteResult struct {
@@ -172,7 +174,7 @@ func (s *AddExternalTicketNoteService) authorize(ctx context.Context, cmd AddExt
 		return nil, "", fmt.Errorf("%w: %v", ErrNoteInvalid, err)
 	}
 
-	ticket, err := s.localTickets.FindActiveByConversation(ctx, cmd.ConversationID)
+	ticket, err := activeTicket(ctx, s.localTickets, cmd.ConversationID, cmd.ServiceCaseID)
 	if err != nil {
 		return nil, "", err
 	}

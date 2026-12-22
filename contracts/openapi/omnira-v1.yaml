@@ -648,6 +648,53 @@ paths:
         '409': { description: 'TICKET_RECONCILIATION_REQUIRED or TICKET_ALREADY_LINKED; or the conversation is unassigned', content: { application/json: { schema: { type: object } } } }
         '422': { description: 'TICKET_DEFINITIVE_FAILURE, COMPANY_NOT_LINKED_TO_GROUP, or the key was used with another body', content: { application/json: { schema: { type: object } } } }
         '503': { description: No CRM/ERP configured for the tenant, content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/conversations/{conversation_id}/ticket/status:
+    post:
+      operationId: updateExternalTicketStatus
+      tags: [Tickets]
+      summary: Change the status of the CRM ticket the conversation, or one of its demands, is linked to
+      description: |
+        The ticket is the conversation's own linked ticket, or the ticket of the demand named in `service_case_id`; the caller never names a ticket.
+        `ticket.update` (a Hub delegate needs it in the grant, and the company's switch on), the assignee of the conversation or `conversation.manage`.
+        One attempt is recorded before the request leaves; repeating the same Idempotency-Key checks or replays that attempt. Closing the ticket in the CRM
+        closes neither the demand nor the attendance in OMNIRA.
+      parameters:
+        - { name: tenant_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: conversation_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target_status]
+              properties:
+                target_status: { type: string, description: 'Status code of the provider (K3G: 1 to 6; 6 closes the ticket)' }
+                service_case_id: { type: string, format: uuid, description: 'The demand whose ticket is meant (a group has one ticket per demand). Without it, the active ticket of the conversation' }
+      responses:
+        '200':
+          description: Changed and confirmed, or the replay of the same key (Idempotent-Replayed true), or confirmed by reading the ticket
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  local_ticket_id: { type: string, format: uuid }
+                  provider: { type: string }
+                  external_ticket_id: { type: string }
+                  external_status: { type: string }
+                  external_status_label: { type: string }
+                  sync_status: { type: string }
+                  last_synced_at: { type: string, format: date-time }
+                  replayed: { type: boolean }
+                  reconciled: { type: boolean }
+        '400': { description: 'Missing Idempotency-Key or target_status, or an invalid body', content: { text/plain: { schema: { type: string } } } }
+        '403': { description: 'No ticket.update, the conversation is another agent''s, or the Hub switch is off', content: { text/plain: { schema: { type: string } } } }
+        '404': { description: 'Conversation not found, no active ticket, or the demand is not of this conversation', content: { text/plain: { schema: { type: string } } } }
+        '409': { description: 'The result is not known yet (repeat the same key to check), the ticket is not linked, or the conversation is unassigned', content: { text/plain: { schema: { type: string } } } }
+        '422': { description: 'The CRM refused the change, or the key was used for another change', content: { text/plain: { schema: { type: string } } } }
+        '503': { description: No CRM/ERP configured for the tenant, content: { text/plain: { schema: { type: string } } } }
   /tenants/{tenant_id}/conversations/{conversation_id}/ticket/note:
     post:
       operationId: addExternalTicketNote
@@ -655,7 +702,7 @@ paths:
       summary: Add a note to the CRM ticket the conversation is linked to (K3G-CRM-INTEGRATION.md; docs/ops/K3G-CRM-HOMOLOGATION.md)
       description: |
         Writes a follow-up on the CRM ticket's timeline (CRM contract `POST /api/support/tickets/{id}/timeline`, FIXTURE until homologated). The ticket is
-        the conversation's own linked ticket, never named by the caller. Same door as the status change: `ticket.update` (a Hub delegate needs it in the
+        the conversation's own linked ticket, or the ticket of the demand named in `service_case_id`; the caller never names a ticket. Same door as the status change: `ticket.update` (a Hub delegate needs it in the
         grant), the assignee of the conversation or `conversation.manage`. The CRM documents NO idempotency, so one attempt is recorded before the request
         leaves and exactly one request is made, never repeated: a timeout, a transport error after sending, a 5xx/429, an unreadable 2xx or a redirect is
         `NOTE_OUTCOME_UNCERTAIN` (409): the person checks the ticket in the CRM before sending again, with a NEW Idempotency-Key. The same key replays the
@@ -677,6 +724,7 @@ paths:
               properties:
                 content: { type: string, minLength: 1, maxLength: 8000 }
                 private: { type: boolean, description: 'true: internal (only the team); false: public' }
+                service_case_id: { type: string, format: uuid, description: 'The demand whose ticket is meant (a group has one ticket per demand). Without it, the active ticket of the conversation' }
       responses:
         '200':
           description: Sent and confirmed by the CRM (`outcome` sent), or the replay of the same key (`replay_sent`, Idempotent-Replayed true)
@@ -696,7 +744,7 @@ paths:
                   replayed: { type: boolean }
         '400': { description: 'Missing Idempotency-Key, `private` missing, unknown field, or NOTE_INVALID (empty, too long, control characters)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '403': { description: 'No ticket.update, or the conversation is another agent''s', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
-        '404': { description: Conversation not found or no active ticket, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '404': { description: 'Conversation not found, no active ticket, or CASE_NOT_IN_CONVERSATION', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '409': { description: 'NOTE_OUTCOME_UNCERTAIN (check the CRM before sending again), NOTE_IN_PROGRESS, NOTE_DUPLICATE, TICKET_NOT_LINKED, UNASSIGNED, RECONCILIATION_REQUIRED, NOTE_NOT_SUPPORTED', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '422': { description: 'NOTE_REJECTED (the CRM refused it; nothing written) or IDEMPOTENCY_KEY_REUSED (the key was used for another note)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '503': { description: No CRM/ERP configured for the tenant, content: { text/plain: { schema: { type: string } } } }
@@ -708,7 +756,7 @@ paths:
       description: |
         Two steps at the CRM, FIXTURE until homologated: `POST /api/support/tickets/{id}/timeline` creates the follow-up ONCE; then the files go in
         `POST /api/support/tickets/{id}/attachments` (multipart, `followupId` first) in batches of at most 10. NOTHING is sent to WhatsApp. The ticket is the
-        conversation's own linked ticket, never named by the caller. Same door as the note: `ticket.update` (a Hub delegate needs it in the grant, and
+        conversation's own linked ticket, or the ticket of the demand named in `service_case_id`; the caller never names a ticket. Same door as the note: `ticket.update` (a Hub delegate needs it in the grant, and
         `media.read` for the files), the assignee of the conversation or `conversation.manage`. `attachment_ids` are ids of MESSAGES of this conversation
         that carry a file (at most 10); only clean files of an allowed type are sent, read through the media pipeline (never a URL). `message_ids` are the
         messages the text was built from (checked, counted, audited); the text is the person's reviewed text and is never stored or audited.
@@ -731,6 +779,7 @@ paths:
               properties:
                 content: { type: string, minLength: 1, maxLength: 8000 }
                 private: { type: boolean, description: 'true: internal (only the team); false: public' }
+                service_case_id: { type: string, format: uuid, description: 'The demand whose ticket is meant (a group has one ticket per demand). Without it, the active ticket of the conversation' }
                 message_ids: { type: array, maxItems: 100, items: { type: string, format: uuid } }
                 attachment_ids: { type: array, maxItems: 10, items: { type: string, format: uuid }, description: Ids of messages of this conversation that carry a file }
                 idempotency_key: { type: string }
@@ -738,7 +787,7 @@ paths:
         '200': { description: 'The follow-up is on the ticket (`sent`) or the replay of the same key (`replay_sent`); read the own state of each file', content: { application/json: { schema: { $ref: '#/components/schemas/FollowupState' } } } }
         '400': { description: 'Missing key or `private`, unknown field, NOTE_INVALID, TOO_MANY_ATTACHMENTS (more than 10), INVALID_REQUEST (for example the same file twice)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '403': { description: 'No ticket.update, or the conversation is another agent''s', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
-        '404': { description: 'NO_ACTIVE_TICKET, or SELECTION_NOT_FOUND (a message or file is not of this conversation and company)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '404': { description: 'NO_ACTIVE_TICKET, CASE_NOT_IN_CONVERSATION, or SELECTION_NOT_FOUND (a message or file is not of this conversation and company)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '409': { description: 'NOTE_OUTCOME_UNCERTAIN (body = FollowupState: the follow-up may be in the CRM; files were not sent), NOTE_IN_PROGRESS, NOTE_DUPLICATE, TICKET_NOT_LINKED, UNASSIGNED, RECONCILIATION_REQUIRED, ATTACHMENTS_NOT_SUPPORTED', content: { application/json: { schema: { $ref: '#/components/schemas/FollowupState' } } } }
         '422': { description: 'NOTE_REJECTED (the CRM refused the follow-up; body = FollowupState), ATTACHMENT_REFUSED (a selected file cannot be sent: `message_id` and `reason` no_file, being_checked, blocked, unavailable, type_not_allowed, too_large; nothing was recorded or sent) or IDEMPOTENCY_KEY_REUSED', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '503': { description: No CRM/ERP configured for the tenant, content: { text/plain: { schema: { type: string } } } }
@@ -780,10 +829,11 @@ paths:
               required: [file_ids]
               properties:
                 file_ids: { type: array, minItems: 1, maxItems: 10, items: { type: string, format: uuid } }
+                service_case_id: { type: string, format: uuid, description: 'The demand whose ticket is meant (a group has one ticket per demand). Without it, the active ticket of the conversation' }
       responses:
         '200': { description: The state after the attempt, content: { application/json: { schema: { $ref: '#/components/schemas/FollowupState' } } } }
         '403': { description: Missing key or not the assignee, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
-        '404': { description: ATTEMPT_NOT_FOUND, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '404': { description: 'ATTEMPT_NOT_FOUND or CASE_NOT_IN_CONVERSATION', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '409': { description: 'FILE_NOT_RETRYABLE, FOLLOWUP_NOT_CONFIRMED, ATTEMPT_OTHER_TICKET', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '422': { description: 'ATTACHMENT_REFUSED (the file is no longer clean, changed, or not allowed)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
   /tenants/{tenant_id}/conversations/{conversation_id}/ticket/followup/{attempt_id}/reconcile:
@@ -835,6 +885,7 @@ paths:
               properties:
                 scope: { type: string, enum: [followup, files] }
                 decision: { type: string, enum: [auto, exists, missing, candidate] }
+                service_case_id: { type: string, format: uuid, description: 'Only for auto: the demand whose ticket the follow-up belongs to' }
                 file_ids: { type: array, maxItems: 10, items: { type: string, format: uuid } }
                 candidate_id: { type: string, maxLength: 128, description: 'The CRM follow-up id shown as the probable match (scope followup)' }
                 file_candidates:
@@ -845,7 +896,7 @@ paths:
       responses:
         '200': { description: 'The state after the decision or the reading (with `read` for auto)', content: { application/json: { schema: { $ref: '#/components/schemas/FollowupState' } } } }
         '403': { description: Missing key or not the assignee, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
-        '404': { description: ATTEMPT_NOT_FOUND, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '404': { description: 'ATTEMPT_NOT_FOUND or CASE_NOT_IN_CONVERSATION', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '409': { description: 'NOTHING_TO_RESOLVE (nothing is waiting for a decision, or it was already decided) or CANDIDATE_NOT_CURRENT (decision candidate: the id is not the candidate of the last reading, or it was decided, or another attempt holds it)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
   /tenants/{tenant_id}/conversations/{conversation_id}/crm/context:
     get:

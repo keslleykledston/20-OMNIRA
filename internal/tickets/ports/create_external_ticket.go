@@ -153,6 +153,14 @@ type CaseTicketStore interface {
 	EnsureCaseTicket(ctx context.Context, conversationID, caseID uuid.UUID, subject string) (*ticketsdomain.Ticket, error)
 }
 
+// CaseTicketFinder (optional on a LocalTicketStore) finds the ticket ONE demand of a conversation already has. It never creates one: the writes on a ticket
+// (note, follow-up, status) name the demand when the conversation has several, as in a group, where "the conversation's active ticket" is any of them.
+type CaseTicketFinder interface {
+	// FindActiveByCase returns the case's non-closed/non-resolved local ticket, or nil. ErrCaseNotInConversation when the case is not linked to a session of
+	// the conversation, or its ticket is another conversation's.
+	FindActiveByCase(ctx context.Context, conversationID, caseID uuid.UUID) (*ticketsdomain.Ticket, error)
+}
+
 // ConversationCompanyScope (optional) says which provider companies a conversation is TIED to on the tenant's connection. Today only a group
 // conversation is tied (wa_groups.account_id and its additional accounts, through account_external_links of that connection): a person in the
 // group is never the source of the company. groupHasAccount is true when the group has an OMNIRA company at all, even one with no link to this
