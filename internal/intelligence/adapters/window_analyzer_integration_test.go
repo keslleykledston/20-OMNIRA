@@ -529,3 +529,36 @@ func TestWindowAnalyzerWithNoModelConfiguredDegradesWithoutError(t *testing.T) {
 		t.Fatalf("analyses = %d, want 0", n)
 	}
 }
+
+// ADR-0016 (emenda de 2026-12-22): with no local engine, the window still waits for the audio of a tenant whose transcription is external,
+// and only for that tenant.
+func TestPendingAudioCountsWhenTheTenantTranscribesItExternally(t *testing.T) {
+	e := newEnv(t)
+	a, b := e.tenant(), e.tenant()
+	repo := NewPostgresContextAnalysisRepository(e.app)
+	noLocal := ports.MediaPipelines{TranscriptionEnabled: false, VisionEnabled: true}
+	e.exec(`INSERT INTO tenant_ai_integrations(tenant_id,provider,enabled,secret_ciphertext,consent_version,consent_at,audio_enabled,audio_consent_version,audio_consent_at)
+	        VALUES($1,'gemini',true,'k','v1',now(),true,'v1',now())`, a.id)
+	for name, c := range map[string]struct {
+		tenant, conversation uuid.UUID
+		status               string
+		want                 bool
+	}{
+		"external, being scanned":    {a.id, a.conversation, "pending", true},
+		"external, not transcribed":  {a.id, a.conversation, "clean", true},
+		"no external, being scanned": {b.id, b.conversation, "pending", false},
+		"no external, clean":         {b.id, b.conversation, "clean", false},
+	} {
+		m := e.message(c.tenant, c.conversation, "")
+		e.exec(`INSERT INTO message_media (id,tenant_id,message_id,status,kind,mime) VALUES ($1,$2,$3,'pending','audio','audio/ogg')`, uuid.New(), c.tenant, m)
+		if c.status == "clean" {
+			e.exec(`UPDATE message_media SET status='clean' WHERE message_id=$1`, m)
+		}
+		got, err := sys(e, c.tenant, func(ctx context.Context) (bool, error) {
+			return repo.HasPendingMediaAnalysis(ctx, c.tenant, []uuid.UUID{m}, noLocal)
+		})
+		if err != nil || got != c.want {
+			t.Errorf("%s: pending = %v %v, want %v", name, got, err, c.want)
+		}
+	}
+}

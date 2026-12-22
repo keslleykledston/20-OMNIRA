@@ -500,7 +500,20 @@ func main() {
 			log.Fatalf("media processor error: %v", err)
 		}
 		go mediaProc.Run(workerCtx, 2*time.Second)
-		// Audio transcription (ADR-0016 M2): local engine only, the audio never leaves this machine.
+		// Audio transcription with the TENANT'S OWN Gemini key (ADR-0016, emenda de 2026-12-22): only the audio of tenants that accepted
+		// that term is ever claimed here; everybody else's stays with the local engine below.
+		if gemini, gerr := mediaadapters.NewGemini(""); gerr != nil {
+			log.Fatalf("gemini config error: %v", gerr)
+		} else {
+			repo := mediaadapters.NewPostgresRepository(dbPool)
+			external, eerr := mediaapp.NewExternalTranscriptionProcessor(repo, repo, store, mediaadapters.NewTenantAIResolver(dbPool, mediaCipher), gemini, aiusageadapters.NewPostgresLedger(dbPool), mediaCounters)
+			if eerr != nil {
+				log.Fatalf("external transcription processor error: %v", eerr)
+			}
+			go external.Run(workerCtx, 3*time.Second)
+			log.Printf("External audio transcription started (only tenants that accepted it)\n")
+		}
+		// Audio transcription (ADR-0016 M2) of everybody else: local engine only, the audio never leaves this machine.
 		if cfg.WhisperURL != "" {
 			engine, err := mediaadapters.NewWhisper(cfg.WhisperURL, "whisper-large-v3-turbo-q5_0")
 			if err != nil {
@@ -513,7 +526,7 @@ func main() {
 			go transcriber.Run(workerCtx, 3*time.Second)
 			log.Printf("Audio transcription started (local engine at %s)\n", cfg.WhisperURL)
 		} else {
-			log.Printf("Audio transcription disabled (OMNIRA_WHISPER_URL empty)\n")
+			log.Printf("Local audio transcription disabled (OMNIRA_WHISPER_URL empty)\n")
 		}
 		// Image / PDF reading with the TENANT'S OWN Gemini key (ADR-0017 Wave 9/10): off unless the flag is on, and even
 		// then only tenants that opted in are ever touched. It cannot start without the usage ledger and the budget.
