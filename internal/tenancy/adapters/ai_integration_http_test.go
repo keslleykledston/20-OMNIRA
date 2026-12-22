@@ -366,3 +366,90 @@ func aiGroupMediaEnabled(t *testing.T, seed *pgxpool.Pool, tenant uuid.UUID) (v 
 	}
 	return v
 }
+
+// ADR-0016 (emenda de 2026-12-22): sending audio out is its own decision with its own accepted term. The term accepted for images says
+// audio is NOT sent, so it must never be enough.
+func TestAIAudioNeedsItsOwnConsentAndFallsWithTheIntegration(t *testing.T) {
+	seed, app := teamSeedPool(t), teamAppPool(t)
+	h := aiHandler(t, app)
+	a, b := seedTeamTenant(t, seed), seedTeamTenant(t, seed)
+	admin := seedTeamMember(t, seed, a.tenantID, "tenant_admin", "active")
+	adminB := seedTeamMember(t, seed, b.tenantID, "tenant_admin", "active")
+	put := func(tenant, actor uuid.UUID, body string) *httptest.ResponseRecorder {
+		return callAI(t, app, h.Put, tenant, actor, http.MethodPut, body)
+	}
+	audio := func(tenant uuid.UUID) (on bool, version *string) {
+		if err := seed.QueryRow(context.Background(), `SELECT audio_enabled, audio_consent_version FROM tenant_ai_integrations WHERE tenant_id=$1`, tenant).Scan(&on, &version); err != nil {
+			t.Fatal(err)
+		}
+		return on, version
+	}
+
+	if rec := put(a.tenantID, admin, `{"audio_enabled":true,"accept_audio_external_ai":true}`); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("audio before the integration = %d, want 422", rec.Code)
+	}
+	if got := aiBody(t, put(a.tenantID, admin, `{"api_key":"`+testKey+`","enabled":true,"accept_external_ai":true}`)); !got.Enabled || got.AudioEnabled || got.AudioConsentCurrent || got.AudioConsentText == "" {
+		t.Fatalf("the integration alone must not turn audio on: %+v", got)
+	}
+	for _, body := range []string{`{"audio_enabled":true}`, `{"audio_enabled":true,"accept_external_ai":true}`, `{"audio_enabled":true,"accept_audio_external_ai":false}`} {
+		if rec := put(a.tenantID, admin, body); rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("%s = %d, want 422", body, rec.Code)
+		}
+	}
+
+	// Another organization's administrator, a plain agent and a revoked administrator can neither read nor write it.
+	for name, actor := range map[string]uuid.UUID{"admin of B": adminB, "agent": seedTeamMember(t, seed, a.tenantID, "tenant_agent", "active"), "revoked admin": seedTeamMember(t, seed, a.tenantID, "tenant_admin", "revoked")} {
+		if rec := put(a.tenantID, actor, `{"audio_enabled":true,"accept_audio_external_ai":true}`); rec.Code != http.StatusForbidden {
+			t.Errorf("%s write = %d, want 403", name, rec.Code)
+		}
+		if rec := callAI(t, app, h.Get, a.tenantID, actor, http.MethodGet, ""); rec.Code != http.StatusForbidden {
+			t.Errorf("%s read = %d, want 403", name, rec.Code)
+		}
+	}
+	if on, _ := audio(a.tenantID); on {
+		t.Fatal("a refused request turned audio on")
+	}
+
+	rec := put(a.tenantID, admin, `{"audio_enabled":true,"accept_audio_external_ai":true,"group_media_enabled":true}`)
+	if got := aiBody(t, rec); rec.Code != 200 || !got.AudioEnabled || !got.AudioConsentCurrent || got.AudioConsentAt == nil || got.AudioConsentBy == nil {
+		t.Fatalf("enable audio = %d %+v", rec.Code, got)
+	}
+	if on, v := audio(a.tenantID); !on || v == nil || *v != AIAudioConsentVersion {
+		t.Fatalf("database: %v %v", on, v)
+	}
+	var meta string
+	if err := seed.QueryRow(context.Background(), `SELECT metadata::text FROM audit_events WHERE tenant_id=$1 AND metadata->>'audio_consent_version' = $2`, a.tenantID, AIAudioConsentVersion).Scan(&meta); err != nil {
+		t.Fatalf("the acceptance must be audited: %v", err)
+	}
+	// B is untouched
+	if got := aiBody(t, callAI(t, app, h.Get, b.tenantID, adminB, http.MethodGet, "")); got.AudioEnabled || got.AudioConsentCurrent {
+		t.Fatalf("tenant B = %+v", got)
+	}
+
+	// Off with the integration; the term stays accepted, but audio does not come back on its own.
+	if got := aiBody(t, put(a.tenantID, admin, `{"enabled":false}`)); got.AudioEnabled || !got.AudioConsentCurrent {
+		t.Fatalf("integration off = %+v", got)
+	}
+	if got := aiBody(t, put(a.tenantID, admin, `{"enabled":true}`)); got.AudioEnabled {
+		t.Fatal("audio came back on its own")
+	}
+
+	// Removing the key switches both dependants off (with group media on this used to violate the CHECK and answer 500).
+	if got := aiBody(t, put(a.tenantID, admin, `{"audio_enabled":true,"group_media_enabled":true}`)); !got.AudioEnabled || !got.GroupMediaEnabled {
+		t.Fatalf("setup: %+v", got)
+	}
+	rec = callAI(t, app, h.DeleteKey, a.tenantID, admin, http.MethodDelete, "")
+	if got := aiBody(t, rec); rec.Code != 200 || got.Enabled || got.AudioEnabled || got.GroupMediaEnabled || got.KeyConfigured {
+		t.Fatalf("remove key = %d %+v", rec.Code, got)
+	}
+
+	// The database refuses audio without the integration or without a recorded consent, whoever writes.
+	for _, q := range []string{
+		`UPDATE tenant_ai_integrations SET audio_enabled=true WHERE tenant_id=$1`,
+		`UPDATE tenant_ai_integrations SET enabled=true, secret_ciphertext='x', audio_enabled=true, audio_consent_at=NULL WHERE tenant_id=$1`,
+	} {
+		if _, err := seed.Exec(context.Background(), q, a.tenantID); err == nil {
+			t.Errorf("the CHECK accepted: %s", q)
+		}
+	}
+}
