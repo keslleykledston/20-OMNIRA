@@ -35,12 +35,14 @@ let channelData: Record<string, unknown> | undefined;
 let events: Record<string, unknown>[] = [];
 let timelineDown = false;
 let convExtra: Record<string, unknown> = {};
+let mentionCandidates: { id: string; name: string }[] = [];
 function serve() {
   vi.mocked(axios.get).mockImplementation(async (url: string, config?: any) => {
     if (channelData && (url as string).endsWith(`/inbox/conversations/${CONV}/channel`)) return { data: channelData };
     if ((url as string).endsWith(`/inbox/conversations/${CONV}`)) {
       return { data: { id: CONV, contact_name: 'Maria', contact_phone: '+5511999990000', status: 'active', assigned_to_user_id: assignedTo, ...convExtra } };
     }
+    if ((url as string).endsWith(`/inbox/conversations/${CONV}/mention-candidates`)) return { data: { items: mentionCandidates } };
     if ((url as string).endsWith('/messages')) {
       const newestFirst = [...thread].sort((a, b) => b.created_at.localeCompare(a.created_at));
       const offset = Number(config?.params?.cursor || 0);
@@ -64,6 +66,7 @@ beforeEach(() => {
   pageSize = 100;
   assignedTo = 'u-1';
   channelData = undefined;
+  mentionCandidates = [];
   events = [];
   timelineDown = false;
   convExtra = {};
@@ -433,12 +436,62 @@ describe('ChatPane — answering a WhatsApp group (ADR-0062 G2b)', () => {
     expect(await screen.findByText(/Esta linha não envia mensagens a grupos/)).toBeInTheDocument();
   });
 
-  it('a private conversation keeps "Responder ao contato" and no reply action', async () => {
+  it('a private conversation on the QR-code line offers the reply action too, and sends the quote', async () => {
+    const user = userEvent.setup();
     channelData = { ...waha, group: false, group_send_supported: false };
+    thread = [msg('a', 10)];
+    serve();
+    vi.mocked(axios.post).mockResolvedValue({ data: {} });
+    renderAt(<ChatPane conversationId={CONV} />);
+    expect(await screen.findByText(/Responder ao contato/)).toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: /Responder a esta mensagem/ }));
+    expect(screen.getByText(/Respondendo a/)).toBeInTheDocument();
+    const box = screen.getByPlaceholderText('Escreva uma resposta...');
+    await user.clear(box); // a draft of this conversation left by another test
+    await user.type(box, 'recebido{Enter}');
+    await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(axios.post).mock.calls[0][1]).toEqual({ text: 'recebido', reply_to_message_id: 'a' });
+  });
+
+  it('a private conversation on the Cloud API line has no reply action (that line sends without the quote)', async () => {
+    channelData = { ...waha, provider: 'meta_cloud', window_required: true, group: false, group_send_supported: false };
     thread = [msg('a', 10)];
     serve();
     renderAt(<ChatPane conversationId={CONV} />);
     expect(await screen.findByText(/Responder ao contato/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Responder a esta mensagem/ })).not.toBeInTheDocument();
+  });
+
+  it('shows which message an answer quotes', async () => {
+    convExtra = group;
+    channelData = waha;
+    thread = [msg('q', 10, { author_name: 'Rafael', body: 'o link caiu' }), msg('r', 9, { direction: 'outbound', body: 'já estamos verificando', reply_to_message_id: 'q' })];
+    serve();
+    renderAt(<ChatPane conversationId={CONV} />);
+    await screen.findByText('já estamos verificando');
+    expect(screen.getByText(/Em resposta a Rafael/)).toBeInTheDocument();
+  });
+
+  it('mentions someone picked with "@" by sending who it is along with the text', async () => {
+    const user = userEvent.setup();
+    convExtra = group;
+    channelData = waha;
+    thread = [msg('q', 10, { author_name: 'Rafael', body: 'o link caiu' })];
+    mentionCandidates = [{ id: 'p-1', name: 'Rafael Souza' }, { id: 'p-2', name: 'Bia' }];
+    serve();
+    vi.mocked(axios.post).mockResolvedValue({ data: {} });
+    renderAt(<ChatPane conversationId={CONV} />);
+    const box = await screen.findByPlaceholderText('Escreva uma resposta...');
+    await user.clear(box);
+    await user.type(box, 'Bom dia @raf');
+    const option = await screen.findByRole('option', { name: /Rafael Souza/ });
+    expect(screen.queryByRole('option', { name: /Bia/ })).not.toBeInTheDocument();
+    await user.keyboard('{Enter}');
+    expect(option).not.toBeInTheDocument();
+    expect((box as HTMLTextAreaElement).value).toBe('Bom dia @Rafael Souza ');
+    expect(axios.post).not.toHaveBeenCalled();
+    await user.type(box, 'pode ver?{Enter}');
+    await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(axios.post).mock.calls[0][1]).toEqual({ text: 'Bom dia @Rafael Souza pode ver?', mentions: [{ participant_id: 'p-1', name: 'Rafael Souza' }] });
   });
 });

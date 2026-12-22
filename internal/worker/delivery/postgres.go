@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	channeladapters "github.com/omnira/omnira/internal/channels/adapters"
 	"github.com/omnira/omnira/internal/channels/domain"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
@@ -115,6 +116,19 @@ func (s *PostgresOutboundStore) LockOutbound(ctx context.Context, messageID uuid
 	}
 	if replyTo != nil {
 		job.ReplyToProviderMessageID = *replyTo
+	}
+	if job.Group && mediaID == nil && strings.Contains(job.Text, "@") {
+		// a person's "@" in a group: who the "@<digits>" of the body stand for, among the people who wrote in that group
+		var conversationID uuid.UUID
+		q := platformdb.QuerierFromContext(ctx, s.pool)
+		if err := q.QueryRow(ctx, `SELECT conversation_id FROM messages WHERE tenant_id = $1 AND id = $2`, tenantID, messageID).Scan(&conversationID); err != nil {
+			return nil, fmt.Errorf("channel delivery: load conversation of message: %w", err)
+		}
+		targets, err := channeladapters.GroupMentionTargets(ctx, q, tenantID, conversationID)
+		if err != nil {
+			return nil, fmt.Errorf("channel delivery: load mention targets: %w", err)
+		}
+		job.Mentions = channeladapters.MentionedIDs(job.Text, targets)
 	}
 	job.ConnectionActive = active != nil && *active
 	// The company must still be active, and stay so until this transaction ends (share lock on its row).

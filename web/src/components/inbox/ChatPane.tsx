@@ -30,6 +30,7 @@ import ExternalHoldPanel, { HOLDER_LABEL, isHeldExternally } from './ExternalHol
 import { senderLabel, sameSpeaker } from '../../lib/senderLabel';
 import { collapseAdjacentEvents, knownEvents, mergeTimeline, type TimelineEvent } from '../../lib/timelineEvents';
 import TimelineEventLine from './TimelineEventLine';
+import type { MentionCandidate } from '../../lib/mentions';
 
 interface ChatPaneProps {
   conversationId: string;
@@ -50,7 +51,7 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
   // timeout re-sends the same key, so the backend (required header, 8-128 chars
   // of [A-Za-z0-9._:-] per contracts/openapi/omnira-v1.yaml) never queues a
   // duplicate for the same attempt.
-  const pendingSend = useRef<{ text: string; attachmentId?: string; replyTo?: string; key: string } | null>(null);
+  const pendingSend = useRef<{ text: string; attachmentId?: string; replyTo?: string; mentions?: string; key: string } | null>(null);
   // ADR-0062 G2b: the message a person is answering in a group (quoted at the provider); cleared after a send or on cancel
   const [replyTo, setReplyTo] = useState<MessageItem | null>(null);
 
@@ -233,7 +234,24 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
   const canAnswerGroup = isGroup && !!cs && !!cs.group_send_supported && cs.can_send_text && conversation?.status !== 'closed' &&
     (mine || (!!conversation?.assigned_to_user_id && can('conversation.manage')));
 
-  const handleSendMessage = async (text: string, attachmentId?: string): Promise<boolean> => {
+  // a 1:1 conversation: the same action, where the line can quote (the WhatsApp line connected by QR code; the Cloud API sends without the quote)
+  const canAnswerDirect = !isGroup && conversation?.conversation_kind !== 'internal' && !!cs && cs.can_send_text && !cs.window_required &&
+    conversation?.status !== 'closed' && !heldByCRM && (mine || (!!conversation?.assigned_to_user_id && can('conversation.manage')));
+  const canReply = canAnswerGroup || canAnswerDirect;
+  // who can be mentioned with "@": the people who wrote in this group. An extra: without it the "@" is just a character.
+  const { data: mentionCandidates } = useQuery({
+    queryKey: ['inbox-mention-candidates', tenantId, conversationId],
+    queryFn: async () => {
+      const res = await axios.get(`${API_BASE}/tenants/${tenantId}/inbox/conversations/${conversationId}/mention-candidates`, { headers: authHeaders() });
+      const items = (res.data as { items?: unknown }).items;
+      return (Array.isArray(items) ? items : []).filter((it): it is MentionCandidate => !!it && typeof it.id === 'string' && typeof it.name === 'string' && it.name !== '');
+    },
+    enabled: !!tenantId && !!conversationId && canAnswerGroup,
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const handleSendMessage = async (text: string, attachmentId?: string, mentions?: MentionCandidate[]): Promise<boolean> => {
     // a file may go without a caption; plain text still needs text
     if (!text.trim() && !attachmentId) return false;
 
@@ -243,15 +261,17 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
     // Reuse the key on a retry of the exact same text; a different text is a
     // new attempt and gets its own key.
     const quoted = replyTo?.id;
-    if (pendingSend.current?.text !== text || pendingSend.current?.attachmentId !== attachmentId || pendingSend.current?.replyTo !== quoted) {
-      pendingSend.current = { text, attachmentId, replyTo: quoted, key: crypto.randomUUID() };
+    const mentioned = (mentions ?? []).map((m) => ({ participant_id: m.id, name: m.name }));
+    const mentionKey = mentioned.map((m) => m.participant_id).join(',');
+    if (pendingSend.current?.text !== text || pendingSend.current?.attachmentId !== attachmentId || pendingSend.current?.replyTo !== quoted || pendingSend.current?.mentions !== mentionKey) {
+      pendingSend.current = { text, attachmentId, replyTo: quoted, mentions: mentionKey, key: crypto.randomUUID() };
     }
     const idempotencyKey = pendingSend.current.key;
 
     try {
       await axios.post(
         `${API_BASE}/tenants/${tenantId}/inbox/conversations/${conversationId}/messages`,
-        { text, ...(attachmentId ? { attachment_id: attachmentId } : {}), ...(quoted ? { reply_to_message_id: quoted } : {}) },
+        { text, ...(attachmentId ? { attachment_id: attachmentId } : {}), ...(quoted ? { reply_to_message_id: quoted } : {}), ...(mentioned.length ? { mentions: mentioned } : {}) },
         { headers: { ...authHeaders(), 'Idempotency-Key': idempotencyKey } }
       );
       pendingSend.current = null;
@@ -413,8 +433,27 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
                 return (
                   <div id={`message-${msg.id}`} key={msg.id} tabIndex={-1} className={clsx(turn && 'mt-1', 'rounded-control focus:outline-none')} onClick={() => onNavigateToMessage?.(msg.id)}>
                     {dayRule}
+                    {msg.reply_to_message_id && (() => {
+                      // the quoted message, when it is among the loaded ones (an older one is just "uma mensagem anterior")
+                      const quotedMsg = messages.find((m) => m.id === msg.reply_to_message_id);
+                      return (
+                        <div className={clsx('flex', msg.direction === 'outbound' ? 'justify-end' : 'justify-start')}>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              document.getElementById(`message-${msg.reply_to_message_id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                            }}
+                            className="mb-0.5 max-w-[70%] truncate rounded-control border-l-2 border-accent-primary bg-surface-muted px-2 py-1 text-left text-[11px] text-text-secondary hover:text-text-primary"
+                          >
+                            <span className="font-medium">Em resposta a {quotedMsg ? senderLabel(quotedMsg, conversation?.contact_name, isGroup) || 'mensagem' : 'uma mensagem anterior'}</span>
+                            {quotedMsg && <span>{`: ${quotedMsg.body || 'Anexo'}`}</span>}
+                          </button>
+                        </div>
+                      );
+                    })()}
                     <MessageBubble message={msg} sender={firstOfRun ? senderLabel(msg, conversation?.contact_name, conversation?.conversation_kind === 'group') : undefined} />
-                    {canAnswerGroup && msg.status !== 'queued' && (
+                    {canReply && msg.status !== 'queued' && (
                       <div className={clsx('flex', msg.direction === 'outbound' ? 'justify-end' : 'justify-start')}>
                         <button
                           type="button"
@@ -541,6 +580,7 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
           disabled={sending || windowClosed || channelDown || (isGroup && !cs)}
           placeholder="Escreva uma resposta..."
           quickReplies={quickReplies}
+          mentionCandidates={canAnswerGroup ? mentionCandidates : undefined}
           quickReplyVars={{ nome_cliente: isGroup ? undefined : conversation?.contact_name, nome_agente: currentUserName() }}
         />
       </div>
@@ -581,6 +621,7 @@ function describeSendError(err: any): string {
   }
   if (status === 403) return 'Você não pode responder — esta conversa não está atribuída a você.';
   if (status === 422 && body.startsWith('group_send_unsupported')) return 'Esta linha não envia mensagens a grupos: só a linha do WhatsApp conectada por QR code envia.';
+  if (status === 422 && body.startsWith('mention_invalid')) return 'Só dá para mencionar quem já escreveu neste grupo. Apague a menção e escolha de novo na lista do "@".';
   if (status === 422 && body.includes('quoted message')) return 'A mensagem respondida não está nesta conversa.';
   if (status === 422) return body || 'Mensagem inválida.';
   return body || 'Erro ao enviar mensagem.';

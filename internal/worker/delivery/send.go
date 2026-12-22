@@ -65,6 +65,8 @@ type OutboundJob struct {
 	Provider string
 	// ReplyToProviderMessageID is the quoted message's provider id, when the person quoted one ("" otherwise).
 	ReplyToProviderMessageID string
+	// Mentions are the provider ids of the people mentioned in the text ("@<digits>") of a message to a WhatsApp group (nil otherwise).
+	Mentions []string
 	// AttendanceName and AttendanceHeader (E1.3) are the copy the message was stored with: who attended and the company's line (stored, no longer sent:
 	// the customer already sees the contact under the name they saved). Text stays the text the person typed; the header (the name in bold and a
 	// blank line) is assembled here, at delivery, and only for a line connected by QR code (WAHA).
@@ -348,7 +350,7 @@ func (h *Handler) Handle(ctx context.Context, raw []byte, attempt int) error {
 			sendPlain := func() (*domain.SendResult, error) {
 				return h.sender.SendText(scoped, out.ConnectionID, domain.OutboundTextMessage{
 					ToE164: out.ToE164, ProviderChatID: out.ProviderChatID, Text: out.channelText(), IdempotencyKey: reservedID,
-					ReplyToProviderMessageID: out.ReplyToProviderMessageID,
+					ReplyToProviderMessageID: out.ReplyToProviderMessageID, Mentions: out.Mentions,
 				})
 			}
 			if out.Interactive != nil {

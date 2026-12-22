@@ -219,7 +219,7 @@ func (p *WahaProvider) SendText(ctx context.Context, conn domain.ChannelConnecti
 	if err != nil {
 		return nil, err
 	}
-	providerID, err := p.client.SendText(ctx, name, chatID, msg.Text, msg.IdempotencyKey, replyTarget(msg.ReplyToProviderMessageID))
+	providerID, err := p.client.SendText(ctx, name, chatID, msg.Text, msg.IdempotencyKey, replyTarget(msg.ReplyToProviderMessageID), mentionTargets(chatID, msg.Mentions))
 	p.operations.Add(ctx, 1, metric.WithAttributes(attribute.String("provider", domain.ProviderWAHA), attribute.String("provider_type", string(domain.ProviderKindUnofficial)), attribute.String("operation", "send_text"), attribute.String("status", statusForError(err))))
 	if err != nil {
 		p.errors.Add(ctx, 1, metric.WithAttributes(attribute.String("provider", domain.ProviderWAHA), attribute.String("provider_type", string(domain.ProviderKindUnofficial)), attribute.String("operation", "send_text"), attribute.String("status", statusForError(err))))
@@ -510,6 +510,26 @@ func replyTarget(providerMessageID string) string {
 		return ""
 	}
 	return id
+}
+
+// mentionIDPattern: a WhatsApp account id as WAHA takes it in "mentions" (by number or opaque).
+var mentionIDPattern = regexp.MustCompile(`^[0-9]{5,20}@(lid|c\.us|s\.whatsapp\.net)$`)
+
+// mentionTargets is the "mentions" WAHA receives: only for a group, only well-formed ids, each once. Anything else is dropped and the text
+// goes as written.
+func mentionTargets(chatID string, ids []string) []string {
+	if !domain.IsGroupChatID(chatID) {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if mentionIDPattern.MatchString(id) && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // ListGroups lists the groups of the connection's WhatsApp account (for the administrator to choose

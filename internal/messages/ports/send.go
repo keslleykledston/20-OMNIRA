@@ -82,6 +82,13 @@ type ReplyTargets interface {
 	MessageInConversation(ctx context.Context, conversationID, messageID uuid.UUID) (bool, error)
 }
 
+// MentionTargets is implemented by a store that knows who can be mentioned in a group's conversation (under the caller's RLS): for each of
+// the given participants that wrote in that group, the digits a mention of them is written with ("@<digits>"). A participant that is not
+// one of the group's is simply absent from the answer.
+type MentionTargets interface {
+	GroupMentionDigits(ctx context.Context, conversationID uuid.UUID, participantIDs []uuid.UUID) (map[uuid.UUID]string, error)
+}
+
 // AttendanceIdentity is what the attendance header (E1.3) of a person's message is made of, read under the caller's RLS: the company's
 // switch and line, the name the person attends under in this company and the full name of their registration.
 type AttendanceIdentity struct {

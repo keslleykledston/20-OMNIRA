@@ -4,6 +4,7 @@ import { Icon } from '../primitives';
 import { ATTACHMENT_ACCEPT, UploadedAttachment, formatBytes } from '../../lib/attachments';
 import { onSessionEnd } from '../../lib/session';
 import { applyVariables, filterQuickReplies, slashQuery, type QuickReply, type QuickReplyVars } from '../../lib/quickReplies';
+import { filterMentions, mentionQuery, mentionsInText, type MentionCandidate } from '../../lib/mentions';
 import UnsavedChangesGuard from '../UnsavedChangesGuard';
 
 // Drafts live in memory per conversation: switching to another attendance must never carry the text over (it could go to the
@@ -12,9 +13,12 @@ const drafts = new Map<string, string>();
 // The file chosen for a conversation survives switching away and back, like the text (it is already uploaded and valid for 24 h).
 const attachmentDrafts = new Map<string, UploadedAttachment>();
 // what was typed for a conversation is the person's work: it does not stay in memory for whoever signs in next in this tab
+// Who was picked with "@" for a conversation's draft (the text only carries the name).
+const mentionDrafts = new Map<string, MentionCandidate[]>();
 onSessionEnd(() => {
   drafts.clear();
   attachmentDrafts.clear();
+  mentionDrafts.clear();
 });
 
 /** Read or replace the existing per-conversation composer draft (used by Copilot's "use as draft" action). */
@@ -31,7 +35,8 @@ interface MessageComposerProps {
   // Returns whether the send actually succeeded — the composer only clears the
   // draft on a confirmed success, never optimistically (a 409 "must be
   // assigned first" must not silently drop what the operator typed).
-  onSend: (text: string, attachmentId?: string) => Promise<boolean> | boolean;
+  // `mentions`: the people picked with "@" that are still in the text (text messages only).
+  onSend: (text: string, attachmentId?: string, mentions?: MentionCandidate[]) => Promise<boolean> | boolean;
   /** Present only when the server and the line can send files (ADR-0024): shows the paperclip. Rejects with the server's error. */
   onAttach?: (file: File) => Promise<UploadedAttachment>;
   /** Called when the operator takes an uploaded file out before sending. */
@@ -47,6 +52,8 @@ interface MessageComposerProps {
   quickReplies?: QuickReply[];
   /** Valores já carregados para {nome_cliente} e {nome_agente}; o que faltar fica como está. */
   quickReplyVars?: QuickReplyVars;
+  /** Pessoas oferecidas ao digitar "@" (conversa de grupo). Ausente ou vazio: o "@" é só um caractere. */
+  mentionCandidates?: MentionCandidate[];
 }
 
 export default function MessageComposer({
@@ -61,6 +68,7 @@ export default function MessageComposer({
   labelRight,
   quickReplies,
   quickReplyVars,
+  mentionCandidates,
 }: MessageComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [text, setTextState] = useState(() => drafts.get(draftKey) ?? '');
@@ -71,6 +79,9 @@ export default function MessageComposer({
   // "/atalho" sendo digitado na posição do cursor; Esc fecha a lista até começar outro "/"
   const [slash, setSlash] = useState<{ query: string; start: number } | null>(null);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  // "@nome" sendo digitado na posição do cursor, do mesmo jeito
+  const [at, setAt] = useState<{ query: string; start: number } | null>(null);
+  const [atDismissedAt, setAtDismissedAt] = useState<number | null>(null);
   const [highlight, setHighlight] = useState(0);
   const pendingCaret = useRef<number | null>(null);
   const listId = useId();
@@ -93,6 +104,8 @@ export default function MessageComposer({
     setAttachError(null);
     setSlash(null);
     setDismissedAt(null);
+    setAt(null);
+    setAtDismissedAt(null);
   }, [draftKey]);
 
   useEffect(() => {
@@ -110,14 +123,24 @@ export default function MessageComposer({
 
   const matches = quickReplies && slash ? filterQuickReplies(quickReplies, slash.query) : [];
   const menuOpen = !disabled && !!slash && dismissedAt !== slash.start && matches.length > 0;
-  const active = Math.min(highlight, Math.max(matches.length - 1, 0));
+  const people = mentionCandidates?.length && at ? filterMentions(mentionCandidates, at.query) : [];
+  const mentionOpen = !disabled && !menuOpen && !!at && atDismissedAt !== at.start && people.length > 0;
+  const optionCount = menuOpen ? matches.length : people.length;
+  const active = Math.min(highlight, Math.max(optionCount - 1, 0));
 
   const track = (value: string, caret: number | null) => {
-    if (!quickReplies) return;
-    const next = caret === null ? null : slashQuery(value, caret);
-    setSlash(next);
-    if (!next || next.start !== slash?.start || next.query !== slash?.query) setHighlight(0);
-    if (!next) setDismissedAt(null);
+    if (quickReplies) {
+      const next = caret === null ? null : slashQuery(value, caret);
+      setSlash(next);
+      if (!next || next.start !== slash?.start || next.query !== slash?.query) setHighlight(0);
+      if (!next) setDismissedAt(null);
+    }
+    if (mentionCandidates?.length) {
+      const next = caret === null ? null : mentionQuery(value, caret);
+      setAt(next);
+      if (next && (next.start !== at?.start || next.query !== at?.query)) setHighlight(0);
+      if (!next) setAtDismissedAt(null);
+    }
   };
 
   // put the cursor right after the inserted text once React has rendered it
@@ -140,6 +163,20 @@ export default function MessageComposer({
     pendingCaret.current = slash.start + body.length;
     setSlash(null);
     setDismissedAt(null);
+    setText(value);
+  };
+
+  const insertMention = (person: MentionCandidate) => {
+    if (!at) return;
+    const el = textareaRef.current;
+    const caret = el?.selectionStart ?? at.start + 1 + at.query.length;
+    const inserted = `@${person.name} `;
+    const value = text.slice(0, at.start) + inserted + text.slice(caret);
+    pendingCaret.current = at.start + inserted.length;
+    const key = keyRef.current;
+    mentionDrafts.set(key, [...(mentionDrafts.get(key) ?? []).filter((p) => p.id !== person.id), person]);
+    setAt(null);
+    setAtDismissedAt(null);
     setText(value);
   };
 
@@ -172,6 +209,25 @@ export default function MessageComposer({
         return;
       }
     }
+    if (mentionOpen) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const step = e.key === 'ArrowDown' ? 1 : -1;
+        setHighlight((active + step + people.length) % people.length);
+        return;
+      }
+      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+        e.preventDefault();
+        insertMention(people[active]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setAtDismissedAt(at!.start);
+        return;
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !disabled) {
       e.preventDefault();
       handleSend();
@@ -181,11 +237,14 @@ export default function MessageComposer({
   const handleSend = async () => {
     if ((text.trim() || attachment) && !disabled && !uploading) {
       const sentFrom = keyRef.current;
-      const sent = await onSend(text, attachment?.id);
+      // a file's caption goes as typed: a mention is a text message's
+      const mentions = attachment ? [] : mentionsInText(text, mentionDrafts.get(sentFrom) ?? []);
+      const sent = await (mentions.length ? onSend(text, attachment?.id, mentions) : onSend(text, attachment?.id));
       // clear the draft of the conversation it was sent from, even if the person already switched away
       if (sent) {
         drafts.delete(sentFrom);
         attachmentDrafts.delete(sentFrom);
+        mentionDrafts.delete(sentFrom);
         if (keyRef.current === sentFrom) {
           setTextState('');
           setAttachmentState(null);
@@ -283,6 +342,33 @@ export default function MessageComposer({
             ))}
           </ul>
         )}
+        {mentionOpen && (
+          <ul
+            id={listId}
+            role="listbox"
+            aria-label="Mencionar alguém do grupo"
+            className="absolute bottom-full left-0 right-0 z-20 mb-1 max-h-64 overflow-y-auto rounded-lg border border-border-subtle bg-surface py-1 shadow-md"
+          >
+            {people.map((p, i) => (
+              <li
+                key={p.id}
+                id={`${listId}-${i}`}
+                role="option"
+                aria-selected={i === active}
+                // mousedown, not click: the textarea keeps the focus and the cursor
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  insertMention(p);
+                }}
+                onMouseEnter={() => setHighlight(i)}
+                className={clsx('cursor-pointer truncate px-3 py-1.5 text-sm text-text-primary', i === active ? 'bg-accent-primary-soft' : 'hover:bg-surface-hover')}
+              >
+                <span className="text-accent-primary">@</span>
+                {p.name}
+              </li>
+            ))}
+          </ul>
+        )}
         {onAttach && (
           <>
             <input
@@ -316,13 +402,16 @@ export default function MessageComposer({
             track(e.target.value, e.target.selectionStart);
           }}
           onSelect={(e) => track(e.currentTarget.value, e.currentTarget.selectionStart)}
-          onBlur={() => setSlash(null)}
+          onBlur={() => {
+            setSlash(null);
+            setAt(null);
+          }}
           onKeyDown={handleKeyDown}
           disabled={disabled}
           // native textbox role kept (aria-autocomplete/activedescendant are valid on it): the list is announced without changing what the field is
-          aria-autocomplete={quickReplies ? 'list' : undefined}
-          aria-controls={menuOpen ? listId : undefined}
-          aria-activedescendant={menuOpen ? `${listId}-${active}` : undefined}
+          aria-autocomplete={quickReplies || mentionCandidates?.length ? 'list' : undefined}
+          aria-controls={menuOpen || mentionOpen ? listId : undefined}
+          aria-activedescendant={menuOpen || mentionOpen ? `${listId}-${active}` : undefined}
           placeholder={attachment ? 'Legenda (opcional)...' : placeholder}
           className={clsx(
             'flex-1 resize-none bg-transparent px-1 py-1.5 text-sm text-text-primary placeholder:text-text-tertiary',

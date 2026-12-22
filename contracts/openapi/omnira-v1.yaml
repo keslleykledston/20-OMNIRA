@@ -4446,6 +4446,39 @@ paths:
         '401': { $ref: '#/components/responses/Text401' }
         '403': { $ref: '#/components/responses/Text403' }
         '404': { $ref: '#/components/responses/Text404' }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/mention-candidates:
+    get:
+      operationId: listMentionCandidates
+      tags: [Inbox]
+      summary: Who can be mentioned with "@" in a WhatsApp group's conversation
+      description: |
+        A member of the company only (not delegable to a Hub operator). The people who wrote in the conversation's WhatsApp group (in any
+        attendance of it, or while it was only read), by the name the team sees: the alias, else the name the person uses on WhatsApp. Never
+        a phone or a provider id. Empty for a conversation that is not a group's, or one the caller cannot read (row-level rules). The ids go
+        back in `mentions[].participant_id` of POST .../messages.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+      responses:
+        '200':
+          description: The people who can be mentioned
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name]
+                      properties:
+                        id: { type: string, format: uuid }
+                        name: { type: string }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
   /tenants/{tenant_id}/inbox/conversations/{conversation_id}/topics:
     get:
       operationId: listConversationTopics
@@ -5828,7 +5861,7 @@ paths:
         '403': { description: "Missing permission or conversation assigned to another agent", content: { text/plain: { schema: { type: string } } } }
         '404': { $ref: '#/components/responses/Text404' }
         '409': { description: "Conversation is unassigned, or has no active text channel", content: { text/plain: { schema: { type: string } } } }
-        '422': { description: "Blank/too long text (max 4096 characters), a caption over 1024 characters, an attachment that is not available (expired, already sent or not yours), key reused with a different request, a reply_to_message_id that is not a message of this conversation, or `group_send_unsupported` (a WhatsApp group on a line that cannot send to groups, ADR-0062 G2b)", content: { text/plain: { schema: { type: string } } } }
+        '422': { description: "Blank/too long text (max 4096 characters), a caption over 1024 characters, an attachment that is not available (expired, already sent or not yours), key reused with a different request, a reply_to_message_id that is not a message of this conversation, `mention_invalid` (a mentioned participant who did not write in this group, or more than 20 mentions), or `group_send_unsupported` (a WhatsApp group on a line that cannot send to groups, ADR-0062 G2b)", content: { text/plain: { schema: { type: string } } } }
         '501': { description: "attachment_id sent while outbound media is not enabled", content: { text/plain: { schema: { type: string } } } }
   /tenants/{tenant_id}/inbox/conversations/{conversation_id}/attachments:
     post:
@@ -8997,7 +9030,7 @@ components:
         author_participant_id: { type: string, format: uuid, description: 'Messages of a group conversation only (ADR-0062 G2): the channel participant who wrote it in the group' }
         author_name: { type: string, description: 'Group messages only: the bound contact''s name, else the name the author declared on WhatsApp (untrusted label)' }
         author_phone: { type: string, description: 'Group messages only: E.164 of the bound contact, else the number of the author''s WhatsApp address when it carries one; absent for an opaque address (@lid)' }
-        reply_to_message_id: { type: string, format: uuid, description: 'Group messages only: the quoted message, when it is in the same conversation' }
+        reply_to_message_id: { type: string, format: uuid, description: 'The quoted message, when it is in the same conversation' }
     MessagePage:
       type: object
       required: [items, has_more, count, limit]
@@ -9021,6 +9054,19 @@ components:
           type: string
           format: uuid
           description: Quotes a message of the same conversation (part of the idempotent request). WAHA receives it as reply_to (the quoted message's provider id); a provider without quotes sends the message without one.
+        mentions:
+          type: array
+          maxItems: 20
+          description: |
+            The people picked with "@" in a WhatsApp group's conversation (text messages only; ignored outside a group and with `attachment_id`).
+            `text` carries "@<name>" for each; the server stores and sends it as the provider writes a mention and WAHA receives `mentions`.
+            Only someone listed by GET .../mention-candidates is accepted (422 `mention_invalid` otherwise).
+          items:
+            type: object
+            required: [participant_id, name]
+            properties:
+              participant_id: { type: string, format: uuid }
+              name: { type: string, maxLength: 200 }
     QueuedMessage:
       type: object
       required: [id, conversation_id, direction, body, status, created_at]
