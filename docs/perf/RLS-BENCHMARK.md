@@ -245,3 +245,19 @@ grupo 41 ms; −group.read lista 166 ms. Rodadas diferentes de p50 abaixo de ~10
 - Gates: `internal/groups/adapters`, `internal/servicectx/adapters`, `internal/inbox/adapters`, `internal/attendance/adapters` ok;
   `internal/hub/adapters`: `TestMyOperationsWaitingPerOperation` falha COM e SEM a 000224 (pré-existente, não tocado);
   `TestHubEvents_ABurstIsOneSignal...` falhou uma vez no pacote inteiro sob carga ~30 e passou 3× isolado com a 000224 (instável sob carga).
+
+## Observador de IA dos grupos — migration 000248 (2026-12-22)
+
+O observador (ADR-0055) roda `Claim` como sistema a cada 5 s sobre todo o histórico de grupos. As políticas de leitura de `wa_groups`,
+`wa_group_messages`, `wa_group_message_suggestions` e `wa_group_message_analysis` chamavam `has_active_membership()`, `current_user_id()` e
+`is_system_admin()` por linha. A 000248 aplica o padrão da 000114/000224 (parte que não depende da linha em InitPlan, termo de sistema primeiro).
+
+`TestObserverClaimDoesNotPayThePolicyPerMessage`, 8 000 mensagens, papel de aplicação, contexto em `enforce`, host carregado (load ~14):
+
+| Medida | antes | depois |
+|---|---:|---:|
+| Chamadas de função de política por passada | 48 018 | 9 |
+| Tempo de uma passada (1 amostra) | 2 180 ms | 373 ms |
+
+O que sobra cresce com o histórico: a passada ainda relê todas as mensagens dos grupos observados. Gatilho para mexer nisso: a passada voltar a
+custar mais de ~1 s.
