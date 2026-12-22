@@ -642,8 +642,8 @@ paths:
       responses:
         '201': { description: Created in the CRM, content: { application/json: { schema: { type: object } } } }
         '200': { description: Replay of the same intent (Idempotent-Replayed true), content: { application/json: { schema: { type: object } } } }
-        '400': { description: Invalid command, key or company, content: { text/plain: { schema: { type: string } } } }
-        '403': { description: No ticket.create, or the conversation is another agent's, content: { text/plain: { schema: { type: string } } } }
+        '400': { description: 'Invalid command, key or company', content: { text/plain: { schema: { type: string } } } }
+        '403': { description: 'No ticket.create, or the conversation is another agent''s', content: { text/plain: { schema: { type: string } } } }
         '404': { description: 'Conversation/local ticket not found, or CASE_NOT_IN_CONVERSATION', content: { application/json: { schema: { type: object } } } }
         '409': { description: 'TICKET_RECONCILIATION_REQUIRED or TICKET_ALREADY_LINKED; or the conversation is unassigned', content: { application/json: { schema: { type: object } } } }
         '422': { description: 'TICKET_DEFINITIVE_FAILURE, COMPANY_NOT_LINKED_TO_GROUP, or the key was used with another body', content: { application/json: { schema: { type: object } } } }
@@ -695,7 +695,7 @@ paths:
                   content_chars: { type: integer }
                   replayed: { type: boolean }
         '400': { description: 'Missing Idempotency-Key, `private` missing, unknown field, or NOTE_INVALID (empty, too long, control characters)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
-        '403': { description: No ticket.update, or the conversation is another agent's, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '403': { description: 'No ticket.update, or the conversation is another agent''s', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '404': { description: Conversation not found or no active ticket, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '409': { description: 'NOTE_OUTCOME_UNCERTAIN (check the CRM before sending again), NOTE_IN_PROGRESS, NOTE_DUPLICATE, TICKET_NOT_LINKED, UNASSIGNED, RECONCILIATION_REQUIRED, NOTE_NOT_SUPPORTED', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '422': { description: 'NOTE_REJECTED (the CRM refused it; nothing written) or IDEMPOTENCY_KEY_REUSED (the key was used for another note)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
@@ -737,7 +737,7 @@ paths:
       responses:
         '200': { description: 'The follow-up is on the ticket (`sent`) or the replay of the same key (`replay_sent`); read the own state of each file', content: { application/json: { schema: { $ref: '#/components/schemas/FollowupState' } } } }
         '400': { description: 'Missing key or `private`, unknown field, NOTE_INVALID, TOO_MANY_ATTACHMENTS (more than 10), INVALID_REQUEST (for example the same file twice)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
-        '403': { description: No ticket.update, or the conversation is another agent's, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '403': { description: 'No ticket.update, or the conversation is another agent''s', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '404': { description: 'NO_ACTIVE_TICKET, or SELECTION_NOT_FOUND (a message or file is not of this conversation and company)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '409': { description: 'NOTE_OUTCOME_UNCERTAIN (body = FollowupState: the follow-up may be in the CRM; files were not sent), NOTE_IN_PROGRESS, NOTE_DUPLICATE, TICKET_NOT_LINKED, UNASSIGNED, RECONCILIATION_REQUIRED, ATTACHMENTS_NOT_SUPPORTED', content: { application/json: { schema: { $ref: '#/components/schemas/FollowupState' } } } }
         '422': { description: 'NOTE_REJECTED (the CRM refused the follow-up; body = FollowupState), ATTACHMENT_REFUSED (a selected file cannot be sent: `message_id` and `reason` no_file, being_checked, blocked, unavailable, type_not_allowed, too_large; nothing was recorded or sent) or IDEMPOTENCY_KEY_REUSED', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
@@ -7281,7 +7281,7 @@ components:
     NoteProblem:
       type: object
       properties:
-        error: { type: string, description: Never carries the note, the CRM's own words or a credential }
+        error: { type: string, description: 'Never carries the note, the CRM''s own words or a credential' }
         code: { type: string }
         attempt_id: { type: string, format: uuid }
         failure_code: { type: string }
@@ -7355,16 +7355,16 @@ components:
                   id: { type: string, format: uuid }
                   result: { type: string, enum: [proven, probable_match, not_found, ambiguous, unreadable] }
                   reason: { type: string }
-                  match: { type: string, enum: [name], description: The only evidence was the generated file name (an inference, never a proof) }
+                  match: { type: string, enum: [name], description: 'The only evidence was the generated file name (an inference, never a proof)' }
                   candidate_id: { type: string, description: The CRM attachment id of the probable match }
     AttendanceHeader:
       type: object
       required: [enabled, header, my_name, my_default_name, can_manage]
       properties:
         enabled: { type: boolean, description: The company's switch (off until an administrator turns it on) }
-        header: { type: string, maxLength: 60, description: The company's line, sent above the name; empty = none }
+        header: { type: string, maxLength: 60, description: 'The company''s line, sent above the name; empty = none' }
         my_name: { type: string, maxLength: 40, description: The caller's attendance name in this company; empty = not set }
-        my_default_name: { type: string, description: The name used while my_name is empty (the full name of the registration, cleaned) }
+        my_default_name: { type: string, description: 'The name used while my_name is empty (the full name of the registration, cleaned)' }
         can_manage: { type: boolean, description: Whether the caller may change enabled and header }
     QuickReply:
       type: object

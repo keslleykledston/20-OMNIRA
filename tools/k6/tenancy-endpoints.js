@@ -9,8 +9,8 @@ const listMembershipsDuration = new Trend('list_memberships_duration');
 const listMembershipsStatus = new Rate('list_memberships_status');
 const errorRate = new Rate('errors');
 
-// Mock JWT token (replace with real token for integration tests)
-const MOCK_JWT = 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1NTBlODQwMC1lMjliLTQxZDQtYTcxNi00NDY2NTU0NDAwMDAiLCJpYXQiOjE2MjYxODk2OTcsImV4cCI6OTk5OTk5OTk5OX0.test';
+// Set K6_JWT to a real token; without it the API answers 401, which the checks accept
+const JWT = __ENV.K6_JWT || 'mock-token';
 
 export const options = {
   stages: [
@@ -28,7 +28,7 @@ export const options = {
 export default function () {
   const BASE_URL = __ENV.BASE_URL || 'http://localhost:8080';
   const headers = {
-    'Authorization': `Bearer ${MOCK_JWT}`,
+    'Authorization': `Bearer ${JWT}`,
     'Content-Type': 'application/json',
   };
 
