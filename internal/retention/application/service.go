@@ -97,18 +97,21 @@ type View struct {
 
 // MediaSweep is the effective media window and where it comes from (domain.EffectiveMedia, the single rule shared with the simulation).
 type MediaSweep struct {
-	Source        string `json:"source"`              // legacy_60d | policy
-	EffectiveDays int    `json:"effective_days"`      // the window the sweeps apply to this organization
-	Why           string `json:"why"`                 // server_switch_off | no_explicit_media_days | explicit_policy
-	LegacyDays    int    `json:"legacy_days"`         // the fixed window used when the policy does not apply
-	FromPolicyKey bool   `json:"from_policy_enabled"` // OMNIRA_RETENTION_MEDIA_FROM_POLICY: this server lets the sweeps read the policy
-	Explicit      bool   `json:"policy_explicit"`     // the organization saved media_days on purpose
-	PolicyDays    int    `json:"policy_media_days"`   // the saved (or displayed default) media_days; applies only when source = policy
+	Source        string `json:"source"`                   // legacy_60d | policy
+	EffectiveDays int    `json:"effective_days"`           // the window the sweeps apply to this organization
+	AudioDays     int    `json:"audio_days"`               // an audio file that was transcribed
+	AudioNoText   int    `json:"audio_untranscribed_days"` // an audio file without a finished transcript
+	Why           string `json:"why"`                      // server_switch_off | no_explicit_media_days | explicit_policy
+	LegacyDays    int    `json:"legacy_days"`              // the fixed window used when the policy does not apply
+	FromPolicyKey bool   `json:"from_policy_enabled"`      // OMNIRA_RETENTION_MEDIA_FROM_POLICY: this server lets the sweeps read the policy
+	Explicit      bool   `json:"policy_explicit"`          // the organization saved media_days on purpose
+	PolicyDays    int    `json:"policy_media_days"`        // the saved (or displayed default) media_days; applies only when source = policy
 }
 
 func (s *Service) mediaSweep(p domain.Policy) MediaSweep {
 	days, source, why := domain.EffectiveMedia(s.mediaFromPolicy, p, s.legacyMediaDays)
-	return MediaSweep{Source: source, EffectiveDays: days, Why: why, LegacyDays: s.legacyMediaDays, FromPolicyKey: s.mediaFromPolicy, Explicit: p.MediaDaysExplicit, PolicyDays: p.MediaDays}
+	audio, noText := domain.EffectiveAudio(days, source)
+	return MediaSweep{Source: source, EffectiveDays: days, AudioDays: audio, AudioNoText: noText, Why: why, LegacyDays: s.legacyMediaDays, FromPolicyKey: s.mediaFromPolicy, Explicit: p.MediaDaysExplicit, PolicyDays: p.MediaDays}
 }
 
 const Notice = "Valores iniciais de produto, sujeitos à aprovação da política de privacidade e dos contratos aplicáveis. Esta configuração não declara conformidade com a LGPD."
@@ -191,6 +194,7 @@ func (s *Service) Simulate(ctx context.Context, tenant, actor uuid.UUID) (Run, e
 	cuts := p.Cutoffs(now)
 	// The media line counts what the SWEEP would erase, so it uses the window the sweep really applies (one rule, domain.EffectiveMedia), not the displayed policy value.
 	sweep := s.mediaSweep(p)
+	cuts.MediaOwn = sweep.Source == domain.MediaSourcePolicy
 	cuts.Media = now.Add(-time.Duration(sweep.EffectiveDays) * 24 * time.Hour)
 	rep, err := s.store.Report(ctx, tenant, cuts)
 	if err != nil {

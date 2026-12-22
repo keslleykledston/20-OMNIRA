@@ -69,7 +69,7 @@ func (s *Store) UpsertPolicy(ctx context.Context, tenant, actor uuid.UUID, p dom
 
 func (s *Store) Report(ctx context.Context, tenant uuid.UUID, c domain.Cutoffs) (json.RawMessage, error) {
 	var raw []byte
-	err := s.q(ctx).QueryRow(ctx, `SELECT retention_report($1,$2,$3,$4,$5,$6,$7)`, tenant, c.Messages, c.Media, c.Copilot, c.Summaries, c.Analysis, c.Audit).Scan(&raw)
+	err := s.q(ctx).QueryRow(ctx, `SELECT retention_report($1,$2,$3,$4,$5,$6,$7,$8)`, tenant, c.Messages, c.Media, c.Copilot, c.Summaries, c.Analysis, c.Audit, c.MediaOwn).Scan(&raw)
 	return raw, mapErr(err)
 }
 
