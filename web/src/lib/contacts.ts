@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { fold } from './commandPalette';
 import { API_BASE } from './config';
 import { authHeaders, getTenantId, handleUnauthorized, isUnauthorized } from './session';
 import { scopedHeaders, tenantBase, type DelegatedTarget } from './acting';
@@ -106,6 +107,18 @@ export interface DirectoryCompany {
   id: string;
   name: string;
   cnpj?: string;
+}
+
+// Finds a company by the name the operator knows: every typed word must appear in it, in any order, without regard to case, accents or punctuation
+// ("Áquila" finds "AQUILA TELECOM"). A CNPJ matches with or without its punctuation.
+export function companyMatches(company: DirectoryCompany, query: string): boolean {
+  const words = (s: string) => fold(s).split(/[^a-z0-9]+/).filter(Boolean);
+  const typed = words(query);
+  if (typed.length === 0) return true;
+  const name = words(company.name).join(' ');
+  if (typed.every((w) => name.includes(w))) return true;
+  const digits = /[a-z]/i.test(query) ? '' : query.replace(/\D/g, '');
+  return digits !== '' && (company.cnpj ?? '').replace(/\D/g, '').includes(digits);
 }
 
 export interface CustomerAccount {
