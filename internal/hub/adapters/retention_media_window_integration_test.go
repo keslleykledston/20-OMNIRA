@@ -89,6 +89,13 @@ func TestRetentionMediaWindowIsExplicitOneRuleForScreenSimulationAndSweep(t *tes
 		t.Fatal("the simulation must use the sweep's 60 days: a 100-day file is past retention")
 	}
 
+	// ---- the simulation applies the audio window too: 100 days is past retention for an image, not for an audio ----
+	w.exec(`UPDATE message_media SET kind='audio' WHERE message_id=$1`, msg)
+	if s := sweepOf(m); s["audio_days"] != float64(120) || s["audio_untranscribed_days"] != float64(180) || pastRetention(keyOn) != 0 {
+		t.Fatalf("audio window: %v", s)
+	}
+	w.exec(`UPDATE message_media SET kind='image' WHERE message_id=$1`, msg)
+
 	// ---- saving ANOTHER field creates the row with the displayed default media_days=180: it must NOT become the window ----
 	m = mustPut(keyOn, `{"copilot_private_days":60}`)
 	if policyOf(m)["media_days"] != float64(180) || policyOf(m)["media_days_explicit"] != false {
@@ -160,10 +167,22 @@ func TestRetentionMediaWindowIsExplicitOneRuleForScreenSimulationAndSweep(t *tes
 			if state.row {
 				p.MediaDays, p.MediaDaysExplicit = state.days, state.explicit
 			}
-			days, _, _ := domain.EffectiveMedia(keyIsOn, p, domain.LegacyMediaDays)
+			days, source, _ := domain.EffectiveMedia(keyIsOn, p, domain.LegacyMediaDays)
 			want := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
 			if d := cutoff.Sub(want); d > 2*time.Minute || d < -2*time.Minute {
 				t.Fatalf("%s, key=%v: the sweep's SQL cutoff (%s) differs from the Go rule's %d days (%s)", state.name, keyIsOn, cutoff, days, want)
+			}
+			withText, withoutText := domain.EffectiveAudio(days, source)
+			for _, f := range []struct {
+				kind, status string
+				transcribed  bool
+				days         int
+			}{{"audio", "clean", true, withText}, {"audio", "clean", false, withoutText}, {"audio", "quarantined", false, days}, {"image", "clean", false, days}} {
+				w.must(w.owner.QueryRow(w.ctx, `SELECT retention_media_file_cutoff($1, $2, $3, $4, $5, $6)`, w.tenant["A"], legacy, keyIsOn, f.kind, f.status, f.transcribed).Scan(&cutoff))
+				want := time.Now().Add(-time.Duration(f.days) * 24 * time.Hour)
+				if d := cutoff.Sub(want); d > 2*time.Minute || d < -2*time.Minute {
+					t.Fatalf("%s, key=%v, %+v: the sweep's SQL cutoff is %s, the Go rule says %s", state.name, keyIsOn, f, cutoff, want)
+				}
 			}
 		}
 	}

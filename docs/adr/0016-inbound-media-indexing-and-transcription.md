@@ -195,6 +195,18 @@ O dono pediu um modelo externo e confirmou que a chave é de conta paga. A alter
 - **Fora dos limites:** acima de 18 MiB ou AMR não é enviado (`skipped`). Se o orçamento acabar, o áudio fica sem transcrição; não volta ao local.
 - **Sem variável de ambiente nova:** roda junto do pipeline de mídia, e a proteção é o aceite por organização. Quem não aceitou continua no motor local.
 
+## Emenda de 2026-12-22 (2): áudio fica mais tempo, e não é apagado cedo sem transcrição
+**Muda a decisão 4 do dono só para áudio** (autorizado por ele em 2026-12-22). Imagens, vídeos e documentos seguem em 60 dias.
+
+- **120 dias** para áudio liberado pelo antivírus, quando a organização não tem prazo próprio de mídia. O Decreto 13.135/2026 (SAC de serviços regulados)
+  fala em no mínimo 90 dias; se ele alcança cada organização é avaliação jurídica dela.
+- **Mais 60 dias (180) sem transcrição concluída**: pendente, falha, vazia ou inexistente. Depois disso o arquivo sai mesmo assim, para que uma
+  falha não vire guarda sem prazo. Áudio de grupo e áudio enviado pela equipe não têm transcrição, então ficam 180 dias.
+- **Prazo próprio salvo pela organização prevalece** (com a chave do servidor ligada), mais os 60 dias quando não há transcrição.
+- **Uma regra só**: `retention_media_file_cutoff` (migration 000250) nas três varreduras e na simulação; `domain.EffectiveAudio` na tela. Retenção legal
+  prevalece sempre. O que já foi apagado não volta.
+- **Fora desta emenda**: o prazo da própria transcrição, que continua só em relatório.
+
 ## Questões em aberto
 - Texto exibido ao **cliente final** sobre o tratamento (LGPD) fica a cargo de cada organização; o termo aceito no sistema cobre a relação com o provedor.
 

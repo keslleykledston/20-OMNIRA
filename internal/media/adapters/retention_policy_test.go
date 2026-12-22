@@ -226,3 +226,101 @@ func TestOutboundSweepFollowsPolicyAndHonoursHolds(t *testing.T) {
 		t.Fatal("a legal hold must protect sent outbound files with the switch off too")
 	}
 }
+
+// ADR-0016 (amendment of 2026-12-22): an audio is kept 120 days, and 60 more while its words exist nowhere else; the other files keep their window.
+func TestAudioWithoutATranscriptOutlivesTheOneThatHasIt(t *testing.T) {
+	e := newMEnv(t)
+	a, convA := e.tenant()
+	b, convB := e.tenant()
+	mk := func(tenant, conv uuid.UUID, kind, transcript string, days int) uuid.UUID {
+		m := e.message(tenant, conv, "inbound", "http://localhost:3000/api/files/s/"+uuid.NewString())
+		e.ageMedia(m, days)
+		e.exec(`UPDATE message_media SET kind=$2 WHERE message_id=$1`, m, kind)
+		e.exec(`DELETE FROM message_media_analysis WHERE message_id=$1`, m)
+		if transcript != "" {
+			body := ""
+			if transcript == "done" {
+				body = "bom dia"
+			}
+			e.exec(`INSERT INTO message_media_analysis(tenant_id,message_id,kind,status,body) VALUES($1,$2,'transcript',$3,$4)`, tenant, m, transcript, body)
+		}
+		return m
+	}
+	type file struct {
+		name string
+		id   uuid.UUID
+		gone bool
+	}
+	filesA := []file{
+		{"image 100d", mk(a, convA, "image", "", 100), true},
+		{"transcribed 100d", mk(a, convA, "audio", "done", 100), false},
+		{"transcribed 130d", mk(a, convA, "audio", "done", 130), true},
+		{"failed 130d", mk(a, convA, "audio", "failed", 130), false},
+		{"pending 130d", mk(a, convA, "audio", "pending", 130), false},
+		{"empty 130d", mk(a, convA, "audio", "empty", 130), false},
+		{"no transcript row 130d", mk(a, convA, "audio", "", 130), false},
+		{"failed 200d", mk(a, convA, "audio", "failed", 200), true},
+	}
+	e.setPolicy(b, 30) // B chose 30 days: its own period rules, plus the 60 days of an audio without a transcript
+	filesB := []file{
+		{"B transcribed 45d", mk(b, convB, "audio", "done", 45), true},
+		{"B failed 45d", mk(b, convB, "audio", "failed", 45), false},
+		{"B failed 100d", mk(b, convB, "audio", "failed", 100), true},
+	}
+	repo := NewPostgresRepository(e.app).WithRetentionPolicy(true)
+	gotA, gotB := e.expired(repo, a), e.expired(repo, b)
+	for _, f := range filesA {
+		if gotA[f.id] != f.gone {
+			t.Errorf("%s: eligible=%v, want %v", f.name, gotA[f.id], f.gone)
+		}
+	}
+	for _, f := range filesB {
+		if gotB[f.id] != f.gone {
+			t.Errorf("%s: eligible=%v, want %v", f.name, gotB[f.id], f.gone)
+		}
+	}
+
+	// The erase re-checks the same rule: a transcript that is gone by then (listed as done, requeued since) keeps the file.
+	cutoff := time.Now().Add(-60 * 24 * time.Hour)
+	cands, err := repo.ExpiredFiles(e.ctx, cutoff, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filesA[2].id
+	e.exec(`UPDATE message_media_analysis SET status='pending', body='' WHERE message_id=$1`, target)
+	for _, w := range cands {
+		if w.MessageID != target {
+			continue
+		}
+		purged, err := repo.PurgeFile(e.ctx, w, cutoff, func() error { t.Error("the file must not be removed"); return nil })
+		if err != nil || purged {
+			t.Fatalf("purged=%v err=%v", purged, err)
+		}
+	}
+}
+
+func TestSentAudioIsKeptLongerThanSentDocuments(t *testing.T) {
+	e := newMEnv(t)
+	tenant, conv := e.tenant()
+	user := e.member(tenant)
+	files, err := NewOutboundFiles(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(kind, mime string, ageDays int) uuid.UUID {
+		msg, id := uuid.New(), uuid.New()
+		e.exec(`INSERT INTO messages(id,tenant_id,conversation_id,direction,message_type,body,status) VALUES($1,$2,$3,'outbound',$4,'','sent')`, msg, tenant, conv, kind)
+		e.exec(`INSERT INTO message_outbound_media(id,tenant_id,conversation_id,uploaded_by,kind,mime,size_bytes,sha256,message_id,created_at)
+		        VALUES($1,$2,$3,$4,$5,$6,3,repeat('0',64),$7, now() - make_interval(days => $8))`, id, tenant, conv, user, kind, mime, msg, ageDays)
+		return id
+	}
+	doc, audio, oldAudio := mk("document", "application/pdf", 100), mk("audio", "audio/ogg", 130), mk("audio", "audio/ogg", 200)
+	if _, _, err := NewOutboundSweeper(e.app, files, 60*24*time.Hour).Once(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[uuid.UUID]int{doc: 1, audio: 0, oldAudio: 1} {
+		if got := e.count(`SELECT count(*) FROM message_outbound_media WHERE id=$1 AND file_purged_at IS NOT NULL`, id); got != want {
+			t.Errorf("doc=%s audio=%s old=%s: %s purged=%d, want %d", doc, audio, oldAudio, id, got, want)
+		}
+	}
+}

@@ -154,6 +154,7 @@ func (r *PostgresRepository) WithRetentionPolicy(on bool) *PostgresRepository {
 	return r
 }
 
+// ExpiredFiles: see ports.Repository. An audio is kept longer than the other files, and longer still while it has no transcript (migration 250).
 func (r *PostgresRepository) ExpiredFiles(ctx context.Context, olderThan time.Time, limit int) ([]ports.Work, error) {
 	var out []ports.Work
 	err := r.system(ctx, func(ctx context.Context, db platformdb.Querier) error {
@@ -161,7 +162,7 @@ func (r *PostgresRepository) ExpiredFiles(ctx context.Context, olderThan time.Ti
 			SELECT mm.id, mm.tenant_id, mm.message_id, mm.status FROM message_media mm
 			LEFT JOIN messages m ON m.tenant_id = mm.tenant_id AND m.id = mm.message_id
 			WHERE mm.file_purged_at IS NULL AND mm.status IN ('clean','quarantined','failed')
-			  AND mm.created_at < retention_media_cutoff(mm.tenant_id, $1, $3)
+			  AND mm.created_at < retention_media_file_cutoff(mm.tenant_id, $1, $3, mm.kind, mm.status, retention_message_transcribed(mm.tenant_id, mm.message_id, mm.kind))
 			  AND NOT retention_media_held(mm.tenant_id, m.conversation_id)
 			ORDER BY mm.created_at LIMIT $2`, olderThan, limit, r.useRetentionPolicy)
 		if err != nil {
@@ -201,7 +202,7 @@ func (r *PostgresRepository) PurgeFile(ctx context.Context, w ports.Work, olderT
 			SELECT mm.id FROM message_media mm
 			LEFT JOIN messages m ON m.tenant_id = mm.tenant_id AND m.id = mm.message_id
 			WHERE mm.tenant_id = $1 AND mm.id = $2 AND mm.file_purged_at IS NULL AND mm.status IN ('clean','quarantined','failed')
-			  AND mm.created_at < retention_media_cutoff(mm.tenant_id, $3, $4)
+			  AND mm.created_at < retention_media_file_cutoff(mm.tenant_id, $3, $4, mm.kind, mm.status, retention_message_transcribed(mm.tenant_id, mm.message_id, mm.kind))
 			  AND NOT retention_media_held(mm.tenant_id, m.conversation_id)
 			FOR UPDATE OF mm`, w.TenantID, w.ID, olderThan, r.useRetentionPolicy).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {

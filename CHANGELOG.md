@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed (Retenção de áudio: 120 dias, e não apagar cedo sem transcrição — ADR-0016, migration 000250, não implantado)
+- **Áudio fica 120 dias** (eram 60) e, **sem transcrição concluída, 180**. Vale para conversa privada, grupo e áudio enviado pela equipe. Imagens, vídeos e documentos seguem em 60 dias; prazo próprio da organização e retenção legal prevalecem.
+- A tela "Retenção de dados" mostra o prazo do áudio, e a simulação conta pela mesma regra da varredura.
+- Testes em Postgres real: `TestAudioWithoutATranscriptOutlivesTheOneThatHasIt` (empresas A/B), `TestGroupAudioIsKeptLongerThanTheOtherFiles`, `TestSentAudioIsKeptLongerThanSentDocuments`.
+
 ### Added (Configuração de grupos: categoria e cliente do CRM por grupo — piloto K3G, ADR-0015 addendum 4, migration 000247, não implantado)
 - **Tela "Configuração de grupos"** (`/groups/settings`, botão novo em Grupos; só `group.manage`): cada grupo guardado da empresa numa linha, com a categoria e o cliente do CRM. Filtros por linha, categoria e "só sem cliente vinculado"; por padrão só as linhas conectadas (os grupos de uma linha desconectada aparecem marcados quando se pede "Todas as linhas").
 - **Cinco categorias**: cliente direto, cliente indireto, fornecedor, interno, outros. Não é um campo novo: é uma leitura da classificação que o grupo já tinha (`purpose`), que ganha o valor `client_indirect` (grupo com o cliente de um cliente). "Cliente · Gestão/Atendimento" contam como cliente direto, "Interno · Gestão/Equipe" como interno, "Parceiro" como outros; a tela não desfaz a escolha mais fina feita em outro lugar.

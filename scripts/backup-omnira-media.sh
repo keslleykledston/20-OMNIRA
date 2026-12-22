@@ -9,6 +9,7 @@
 #   2. Google Drive   $BACKUP_CLOUD_REMOTE:omnira_media     (rclone crypt, client-side encrypted; same config and
 #                                                            library as the database dumps)
 # Retention on both: MEDIA_BACKUP_RETENTION_DAYS (default 90 = the 60-day file retention plus 30 days of margin).
+# Audio is kept 120 to 180 days (migration 250): before turning the prune on, set it to 210 or more, or the copy of an audio goes before the original.
 # Per-tenant retention: MEDIA_BACKUP_RETENTION_DAYS is GLOBAL (every tenant shares this one backup). A tenant that keeps its media longer (K3G: 180 days => 210 here) must not drag the
 # others along (their 60-day promise would become 210 days in the backup), so MEDIA_BACKUP_RETENTION_DAYS_BY_TENANT="<tenant-uuid>:210,<tenant-uuid>:150" overrides the age for those tenants only.
 # PRUNE IS OFF BY DEFAULT (CP.09, owner decision): MEDIA_BACKUP_PRUNE=on is required for any removal from a backup copy. The serialization below closes the creation-vs-prune race except for one

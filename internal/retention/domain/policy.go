@@ -51,6 +51,7 @@ func (p Policy) Validate() error {
 // Cutoffs are the instants before which a record is past its retention.
 type Cutoffs struct {
 	Messages, Media, Copilot, Summaries, Analysis, Audit time.Time
+	MediaOwn                                             bool // Media is the organization's own saved period (see EffectiveAudio)
 }
 
 func (p Policy) Cutoffs(now time.Time) Cutoffs {
@@ -122,6 +123,22 @@ func EffectiveMedia(fromPolicy bool, p Policy, legacyDays int) (days int, source
 // LegacyMediaDays is the fixed window the media file sweeps used before they could read this policy.
 const LegacyMediaDays = 60
 
+const (
+	// AudioMinDays: how long a cleared audio is kept when the organization has no media period of its own (ADR-0016, amendment of 2026-12-22).
+	AudioMinDays = 120
+	// AudioUntranscribedExtraDays: an audio without a finished transcript is the only record of what was said, so it waits this much longer, then goes anyway.
+	AudioUntranscribedExtraDays = 60
+)
+
+// EffectiveAudio is the window of an audio file with and without a transcript, given what EffectiveMedia answered. The SQL function
+// retention_audio_window (migration 250) is the same rule for the sweeps, and a Postgres test keeps the two equal.
+func EffectiveAudio(mediaDays int, source string) (transcribed, untranscribed int) {
+	if source != MediaSourcePolicy {
+		mediaDays = max(mediaDays, AudioMinDays)
+	}
+	return mediaDays, mediaDays + AudioUntranscribedExtraDays
+}
+
 // MediaFilesCategory describes the media files honestly: a sweep that erases them automatically already exists, so this is neither "report only" nor an
 // administrator's erasure. The note says which window that sweep really uses for THIS organization (see EffectiveMedia).
 func MediaFilesCategory(fromPolicy bool, legacyDays int, p Policy) Category {
@@ -135,5 +152,7 @@ func MediaFilesCategory(fromPolicy bool, legacyDays int, p Policy) Category {
 	default:
 		note = fmt.Sprintf("Uma varredura automática de arquivos de mídia já existe e apaga os arquivos (o texto extraído permanece). Hoje ela usa a janela fixa de %d dias do servidor e AINDA NÃO segue o prazo da política (o servidor não ligou OMNIRA_RETENTION_MEDIA_FROM_POLICY). Retenção legal protege os arquivos nos dois casos.", days)
 	}
+	transcribed, untranscribed := EffectiveAudio(days, source)
+	note += fmt.Sprintf(" Áudios ficam %d dias, ou %d enquanto não houver transcrição.", transcribed, untranscribed)
 	return Category{"media_files", "media", "Mídias originais", ModeAutomaticSweep, note}
 }

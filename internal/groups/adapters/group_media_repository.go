@@ -158,6 +158,7 @@ func (r *GroupMediaRepository) WithRetentionPolicy(on bool) *GroupMediaRepositor
 	return r
 }
 
+// ExpiredFiles: see ports.Repository. Group audios are not transcribed today, so each one gets the longer window of an audio without a transcript (migration 250).
 func (r *GroupMediaRepository) ExpiredFiles(ctx context.Context, olderThan time.Time, limit int) ([]mediaports.Work, error) {
 	var out []mediaports.Work
 	err := r.system(ctx, func(ctx context.Context, db platformdb.Querier) error {
@@ -165,7 +166,7 @@ func (r *GroupMediaRepository) ExpiredFiles(ctx context.Context, olderThan time.
 			SELECT wm.id, wm.tenant_id, wm.group_message_id, wm.status FROM wa_group_message_media wm
 			LEFT JOIN wa_group_messages gm ON gm.tenant_id = wm.tenant_id AND gm.id = wm.group_message_id
 			WHERE wm.file_purged_at IS NULL AND wm.status IN ('clean','quarantined','failed')
-			  AND wm.created_at < retention_media_cutoff(wm.tenant_id, $1, $3)
+			  AND wm.created_at < retention_media_file_cutoff(wm.tenant_id, $1, $3, wm.kind, wm.status, false)
 			  AND NOT retention_group_media_held(wm.tenant_id, gm.group_id)
 			ORDER BY wm.created_at LIMIT $2`, olderThan, limit, r.useRetentionPolicy)
 		if err != nil {
@@ -205,7 +206,7 @@ func (r *GroupMediaRepository) PurgeFile(ctx context.Context, w mediaports.Work,
 			SELECT wm.id FROM wa_group_message_media wm
 			LEFT JOIN wa_group_messages gm ON gm.tenant_id = wm.tenant_id AND gm.id = wm.group_message_id
 			WHERE wm.tenant_id = $1 AND wm.id = $2 AND wm.file_purged_at IS NULL AND wm.status IN ('clean','quarantined','failed')
-			  AND wm.created_at < retention_media_cutoff(wm.tenant_id, $3, $4)
+			  AND wm.created_at < retention_media_file_cutoff(wm.tenant_id, $3, $4, wm.kind, wm.status, false)
 			  AND NOT retention_group_media_held(wm.tenant_id, gm.group_id)
 			FOR UPDATE OF wm`, w.TenantID, w.ID, olderThan, r.useRetentionPolicy).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {

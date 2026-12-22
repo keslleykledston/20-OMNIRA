@@ -153,7 +153,7 @@ func TestRetentionDefinersAreCallableOnlyByTheRuntimeRole(t *testing.T) {
 	}
 	defer owner.Close()
 	for _, fn := range []string{
-		"retention_report(uuid, timestamptz, timestamptz, timestamptz, timestamptz, timestamptz, timestamptz)",
+		"retention_report(uuid, timestamptz, timestamptz, timestamptz, timestamptz, timestamptz, timestamptz, boolean)",
 		"retention_copilot_purge(uuid, timestamptz, integer)",
 	} {
 		var public, app, definer bool
@@ -166,7 +166,8 @@ func TestRetentionDefinersAreCallableOnlyByTheRuntimeRole(t *testing.T) {
 			t.Errorf("%s: public=%v omnira_app=%v definer=%v (want false/true/true)", fn, public, app, definer)
 		}
 	}
-	for _, fn := range []string{"retention_media_cutoff(uuid, timestamptz, boolean)", "retention_media_held(uuid, uuid)", "retention_group_media_held(uuid, uuid)"} {
+	for _, fn := range []string{"retention_media_cutoff(uuid, timestamptz, boolean)", "retention_media_held(uuid, uuid)", "retention_message_transcribed(uuid, uuid, text)",
+		"retention_audio_window(timestamptz, boolean, text, text, boolean)", "retention_media_file_cutoff(uuid, timestamptz, boolean, text, text, boolean)", "retention_group_media_held(uuid, uuid)"} {
 		var definer bool
 		if err := owner.QueryRow(ctx, `SELECT prosecdef FROM pg_proc WHERE oid = $1::regprocedure`, fn).Scan(&definer); err != nil {
 			t.Fatalf("%s: %v", fn, err)
