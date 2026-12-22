@@ -7,6 +7,7 @@ import { API_BASE } from '../../lib/config';
 import { authHeaders, getTenantId, handleUnauthorized, isUnauthorized } from '../../lib/session';
 import { Button, DropdownMenu, Icon } from '../primitives';
 import { TicketPanel } from '../TicketPanel';
+import GroupTicketPanel from '../GroupTicketPanel';
 import { TechnicianSelectModal } from '../TechnicianSelectModal';
 import ConversationSummary from './ConversationSummary';
 import TopicsPanel from '../topics/TopicsPanel';
@@ -147,7 +148,7 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
   };
 
   // Fetch conversation (which contains contact info)
-  const { data: conversation } = useQuery({
+  const { data: conversation, isLoading: conversationLoading } = useQuery({
     queryKey: ['inbox-context', tenantId, conversationId],
     queryFn: async () => {
       try {
@@ -465,12 +466,23 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
 
       {/* Chamado + atividade CRM */}
       <CollapsibleSection id="ticket" title="Chamado" icon="tickets" defaultOpen>
-        <TicketPanel
-          conversationId={conversationId}
-          crmContactId={conversation?.crm_contact_id}
-          conversationUnassigned={Boolean(conversation) && !conversation?.assigned_to_user_id}
-          contactCompanyNames={contactCompanyNames}
-        />
+        {/* a group has no ticket of its own: each occurrence of the attendance opens its own (ADR-0062) */}
+        {group ? (
+          <GroupTicketPanel
+            key={conversationId}
+            conversationId={conversationId}
+            groupAccountId={conversation?.group_account_id}
+            unassigned={!conversation?.assigned_to_user_id}
+            can={can}
+          />
+        ) : !conversationLoading && ( // which panel is known only when the conversation is
+          <TicketPanel
+            conversationId={conversationId}
+            crmContactId={conversation?.crm_contact_id}
+            conversationUnassigned={Boolean(conversation) && !conversation?.assigned_to_user_id}
+            contactCompanyNames={contactCompanyNames}
+          />
+        )}
       </CollapsibleSection>
       </div>
 

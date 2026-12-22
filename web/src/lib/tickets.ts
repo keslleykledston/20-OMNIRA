@@ -129,6 +129,9 @@ export interface ExternalTicketCreateRequest {
   selected_customer_external_id: string;
   subject: string;
   description: string;
+  // The occurrence (service case) this ticket is for: one ticket per occurrence. Required in practice for a WhatsApp group's conversation,
+  // which has no ticket of its own (ADR-0062).
+  service_case_id?: string;
 }
 
 export interface ExternalTicketCreateResponse {
@@ -165,10 +168,11 @@ export type ExternalTicketCreateResult =
   | { kind: 'already_linked'; problem: ExternalTicketProblem }
   | { kind: 'definitive_failure'; problem: ExternalTicketProblem }
   | { kind: 'unavailable' }
-  | { kind: 'conflict' }
-  | { kind: 'invalid'; message: string }
+  // code: the server's stable reason, when it sends one (COMPANY_NOT_LINKED_TO_GROUP, TICKET_DEFINITIVE_FAILURE, TICKET_IN_PROGRESS, CASE_NOT_IN_CONVERSATION)
+  | { kind: 'conflict'; code?: string }
+  | { kind: 'invalid'; message: string; code?: string }
   | { kind: 'forbidden' }
-  | { kind: 'not_found' }
+  | { kind: 'not_found'; code?: string }
   | { kind: 'network_error' };
 
 export async function createExternalTicket(
@@ -197,7 +201,7 @@ export async function createExternalTicket(
       case 403:
         return { kind: 'forbidden' };
       case 404:
-        return { kind: 'not_found' };
+        return { kind: 'not_found', code: body?.code };
       case 409:
         if (body && typeof body === 'object' && body.code === 'TICKET_DEFINITIVE_FAILURE') {
           return { kind: 'definitive_failure', problem: body as ExternalTicketProblem };
@@ -212,9 +216,9 @@ export async function createExternalTicket(
           // retryable error.
           return { kind: 'already_linked', problem: body as ExternalTicketProblem };
         }
-        return { kind: 'invalid', message: typeof body === 'string' ? body : 'Conflito de estado da conversa.' };
+        return { kind: 'invalid', message: typeof body === 'string' ? body : 'Conflito de estado da conversa.', code: body?.code };
       case 422:
-        return { kind: 'conflict' };
+        return { kind: 'conflict', code: body?.code };
       case 503:
         return { kind: 'unavailable' };
       default:
@@ -529,3 +533,32 @@ export async function addConversationTicketNote(params: {
     }
   }
 }
+
+// What the conversation knows of the CRM (GET .../crm/context): the companies tied to it by OMNIRA's own links and its tickets, one per occurrence.
+// crm_available=false: the CRM did not answer; local_tickets still comes.
+export interface CRMContextCompany {
+  external_id: string;
+  primary: boolean;
+  name?: string;
+  cnpj?: string;
+  in_directory: boolean;
+}
+
+export interface CRMContextTicket {
+  local_ticket_id: string;
+  service_case_id?: string | null;
+  subject: string;
+  provider?: string | null;
+  external_ticket_id?: string | null;
+  external_status_label?: string | null;
+}
+
+export interface ConversationCRMContext {
+  crm_configured: boolean;
+  crm_available: boolean;
+  candidates: CRMContextCompany[];
+  local_tickets: CRMContextTicket[];
+}
+
+export const readCRMContext = (conversationId: string) =>
+  call<ConversationCRMContext>(() => axios.get(`${tenantBase()}/conversations/${conversationId}/crm/context`, { headers: authHeaders() }));

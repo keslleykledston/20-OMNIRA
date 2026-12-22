@@ -94,6 +94,10 @@ conexão**, da empresa do grupo ou das adicionais (`ports.ConversationCompanySco
 (`422 COMPANY_NOT_LINKED_TO_GROUP`, fail-closed). Grupo sem empresa e conversa privada: comportamento anterior (empresa escolhida e validada no
 diretório). O telefone de participante nunca entra na decisão. Um delegado do Hub não lê as empresas adicionais (RLS): o conjunto só encolhe.
 
+**Tela.** Em conversa de grupo, a seção "Chamado" (`web/src/components/GroupTicketPanel.tsx`) lista as ocorrências do atendimento e abre um chamado
+por ocorrência, sempre com `service_case_id`; as empresas oferecidas são os `candidates` de `crm/context`. Atualizar, mudar situação e nota
+(`/ticket/refresh`, `/ticket/status`, `/ticket/note`) atuam no chamado ativo da conversa e não escolhem ocorrência: por isso não são oferecidos em grupo.
+
 ### 4.3 Contexto
 `GET …/conversations/{c}/crm/context` (`ticket.read` ou `ticket.create`; delegável): `identification` = `identified | ambiguous | not_linked`
 (vínculos do OMNIRA; uma empresa primária vence), `company` (do diretório), `open_tickets` (status 1–4, uma consulta por status, **sempre** com
