@@ -1025,11 +1025,14 @@ paths:
         Each carries a preview of its last message. Groups are a separate area from conversations: no assignee, queue,
         waiting time or ticket (ADR-0015). `account_id` narrows to one client's groups (`none` finds the ones nobody
         has linked to a client yet). `connection_id` narrows to one WhatsApp instance, for a tenant running more
-        than one at once — their groups are never merged into a single pool.
+        than one at once — their groups are never merged into a single pool. `reading_state=all` (the groups
+        settings area) also lists the groups nobody decided about yet and the ones an administrator turned off; it
+        requires `group.manage` (`403` otherwise).
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
         - { name: account_id, in: query, schema: { type: string, description: 'A customer_accounts id, or the literal "none"' } }
         - { name: connection_id, in: query, schema: { type: string, format: uuid } }
+        - { name: reading_state, in: query, schema: { type: string, enum: [all], description: 'Omitted: only enabled groups. `all`: every stored group; needs `group.manage`.' } }
       responses:
         '200':
           description: The enabled groups
@@ -8560,6 +8563,7 @@ components:
               name: { type: string }
         connection_id: { type: string, format: uuid, description: 'Which WhatsApp instance (channel connection) this group belongs to; a tenant may run more than one.' }
         connection_account: { type: string, description: 'That connection''s own account/number, for display (may be empty).' }
+        connection_status: { type: string, description: 'That connection''s own status (`active`, `failed`, ...): tells the groups of a line that is no longer connected apart. Empty when the connection is gone.' }
         ai_observer_enabled: { type: boolean, description: 'Per-group opt-in for the AI observer (ADR-0055, migration 000180): suggests a classification per message for a human to review, never acts, never sends anything. Can only be true while `enabled` is also true.' }
         is_alert_channel: { type: boolean, description: 'ADR-0058: at most one group per tenant may be this. The ONE exception to "nothing is sent to a group" — a real WhatsApp message is sent here when a conversation''s SLA breaches. Can only be true while `enabled` is also true, never while the group is linked to a customer account (account_id), and never unless `purpose` is `internal_management` or `internal_team`.' }
         last_message_at: { type: string, format: date-time, nullable: true }
@@ -8570,9 +8574,9 @@ components:
       type: string
       description: |
         Manual, closed-list work-purpose tag an administrator picks per group (migration 000178; `partner`/`supplier`
-        added by migration 000190). Distinct from the automatic, participant-derived classification: never guessed,
+        added by migration 000190, `client_indirect` by migration 000247: the group held with a client of a client). Distinct from the automatic, participant-derived classification: never guessed,
         always an explicit choice. Defaults to `other` until someone tags the group.
-      enum: [client_management, client_support, internal_management, internal_team, partner, supplier, other]
+      enum: [client_management, client_support, client_indirect, internal_management, internal_team, partner, supplier, other]
     GroupList:
       type: object
       required: [items, count]

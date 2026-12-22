@@ -70,11 +70,12 @@ const (
 )
 
 // groupPurposes is the closed list an administrator picks from (migration 000178, 'partner'/'supplier'
-// added by migration 000190). Never guessed from participants — that is conversation_kind's job;
+// added by migration 000190, 'client_indirect' by migration 000247). Never guessed from participants — that is conversation_kind's job;
 // purpose is always an explicit choice.
 var groupPurposes = map[string]bool{
 	"client_management":   true,
 	"client_support":      true,
+	"client_indirect":     true,
 	"internal_management": true,
 	"internal_team":       true,
 	"partner":             true,
@@ -202,10 +203,13 @@ type groupItem struct {
 	AdditionalAccounts []accountRef `json:"additional_accounts"`
 	ConnectionID       uuid.UUID    `json:"connection_id"`
 	ConnectionAccount  string       `json:"connection_account"`
-	AIObserverEnabled  bool         `json:"ai_observer_enabled"`
-	IsAlertChannel     bool         `json:"is_alert_channel"`
-	LastMessageAt      *time.Time   `json:"last_message_at"`
-	LastMessage        *lastMessage `json:"last_message"`
+	// ConnectionStatus is the line's own status (active, failed, ...): the settings area tells the groups of a
+	// line that is no longer connected apart from the ones of the line in use. Empty when the line is gone.
+	ConnectionStatus  string       `json:"connection_status"`
+	AIObserverEnabled bool         `json:"ai_observer_enabled"`
+	IsAlertChannel    bool         `json:"is_alert_channel"`
+	LastMessageAt     *time.Time   `json:"last_message_at"`
+	LastMessage       *lastMessage `json:"last_message"`
 	// ADR-0062: whether attendances can be opened for groups here (OMNIRA_GROUP_CONVERSATIONS_ENABLED) and the group's open
 	// conversation, if any (read under the same RLS: a caller without group.read never gets here anyway).
 	AttendanceAvailable bool       `json:"attendance_available"`
@@ -560,7 +564,7 @@ func directoryError(w http.ResponseWriter, err error) {
 }
 
 const groupSelect = `
-	SELECT g.id, g.name, g.enabled, g.reading_state, g.purpose, g.account_id, ca.name, g.channel_connection_id, cc.external_account_id,
+	SELECT g.id, g.name, g.enabled, g.reading_state, g.purpose, g.account_id, ca.name, g.channel_connection_id, cc.external_account_id, COALESCE(cc.status, ''),
 	       g.ai_observer_enabled, g.is_alert_channel, g.last_message_at, lm.author_name, lm.from_me, lm.message_type, left(lm.body, 160), oc.id
 	FROM wa_groups g
 	LEFT JOIN customer_accounts ca ON ca.tenant_id = g.tenant_id AND ca.id = g.account_id
@@ -580,7 +584,7 @@ func (h *Handler) scanGroup(row pgx.Row) (groupItem, error) {
 	var it groupItem
 	var author, mtype, preview *string
 	var fromMe *bool
-	if err := row.Scan(&it.ID, &it.Name, &it.Enabled, &it.ReadingState, &it.Purpose, &it.AccountID, &it.AccountName, &it.ConnectionID, &it.ConnectionAccount,
+	if err := row.Scan(&it.ID, &it.Name, &it.Enabled, &it.ReadingState, &it.Purpose, &it.AccountID, &it.AccountName, &it.ConnectionID, &it.ConnectionAccount, &it.ConnectionStatus,
 		&it.AIObserverEnabled, &it.IsAlertChannel, &it.LastMessageAt, &author, &fromMe, &mtype, &preview, &it.OpenConversationID); err != nil {
 		return it, err
 	}
@@ -644,7 +648,8 @@ func additionalAccountsForMany(ctx context.Context, q platformdb.Querier, tenant
 // List returns the groups an administrator enabled, most recently active first. account_id=<uuid> narrows
 // to one client's groups; account_id=none finds the ones nobody has linked to a client yet. connection_id
 // narrows to one WhatsApp instance, for a tenant running more than one at once — their groups are never
-// merged into a single pool.
+// merged into a single pool. reading_state=all also lists the groups nobody decided about yet and the ones
+// an administrator turned off: the settings area classifies them, so it is only for who manages groups.
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	tc, ok := h.session(w, r, permRead)
 	if !ok {
@@ -652,6 +657,23 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	args := []any{tc.TenantID}
 	where := "g.tenant_id = $1 AND g.enabled"
+	switch r.URL.Query().Get("reading_state") {
+	case "":
+	case "all":
+		canManage, err := h.hasPermission(r.Context(), tc, permManage)
+		if err != nil {
+			http.Error(w, "failed to list groups", http.StatusInternalServerError)
+			return
+		}
+		if !canManage {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		where = "g.tenant_id = $1"
+	default:
+		http.Error(w, "invalid reading_state", http.StatusBadRequest)
+		return
+	}
 	if v := r.URL.Query().Get("account_id"); v != "" {
 		if v == "none" {
 			where += " AND g.account_id IS NULL"
