@@ -17,7 +17,7 @@ function view(over: Partial<RetentionView> = {}, policy: Partial<RetentionPolicy
 }
 
 const SWEEP_DEFAULT: RetentionMediaSweep = {
-  source: 'legacy_60d', effective_days: 60, why: 'no_explicit_media_days', legacy_days: 60, from_policy_enabled: true, policy_explicit: false, policy_media_days: 180,
+  source: 'legacy_60d', effective_days: 60, audio_days: 120, audio_untranscribed_days: 180, why: 'no_explicit_media_days', legacy_days: 60, from_policy_enabled: true, policy_explicit: false, policy_media_days: 180,
 }
 
 const REPORT = {
@@ -106,6 +106,7 @@ describe('RetentionCard', () => {
     const block = await screen.findByTestId('retention-media-sweep')
     expect(block).toHaveTextContent('60 dias')
     expect(block).toHaveTextContent('padrão de 60 dias')
+    expect(block).toHaveTextContent('Áudios ficam 120 dias, ou 180 enquanto não houver transcrição.')
     expect(block).toHaveTextContent('não definiu um prazo próprio de mídia')
     expect(block).toHaveTextContent('A varredura segue a política da organização neste servidor: sim')
     expect(block).toHaveTextContent('Retenção legal sempre prevalece')

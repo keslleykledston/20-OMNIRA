@@ -29,6 +29,8 @@ export interface RetentionCategory {
 export interface RetentionMediaSweep {
   source: 'legacy_60d' | 'policy' // the server's default window, or the organization's own saved period
   effective_days: number
+  audio_days?: number // audio files; absent on an older server
+  audio_untranscribed_days?: number // audio files without a finished transcript
   why: 'server_switch_off' | 'no_explicit_media_days' | 'explicit_policy'
   legacy_days: number
   from_policy_enabled: boolean // this server lets the sweeps read the organization's policy
