@@ -13,7 +13,7 @@ interface ModalProps {
   onClose: () => void
   children?: ReactNode
   footer?: ReactNode
-  size?: 'sm' | 'md'
+  size?: 'sm' | 'md' | 'xl'
 }
 
 export function Modal({ open, title, description, onClose, children, footer, size = 'md' }: ModalProps) {
@@ -87,7 +87,7 @@ export function Modal({ open, title, description, onClose, children, footer, siz
           // never taller than the screen: header and footer stay put and only the body scrolls, so a long list can
           // never push the confirm/close buttons out of reach
           'flex max-h-[calc(100dvh-2rem)] w-full flex-col overflow-hidden rounded-sheet bg-surface shadow-lg',
-          size === 'sm' ? 'max-w-md' : 'max-w-lg',
+          size === 'sm' ? 'max-w-md' : size === 'xl' ? 'max-w-5xl' : 'max-w-lg',
         )}
       >
         <header className="flex flex-shrink-0 items-start justify-between gap-4 border-b border-border-subtle px-6 py-5">

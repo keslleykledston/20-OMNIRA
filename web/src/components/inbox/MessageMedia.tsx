@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import clsx from 'clsx';
 import { MessageItem } from '../../types/api';
 import { Icon } from '../primitives';
+import MediaViewer from '../MediaViewer';
 import { messageMediaUrl } from '../../lib/acting';
 import { copilotPanelFlag } from '../../lib/copilot';
 import { requestCopilotFocus } from '../../lib/copilotFocus';
@@ -15,13 +16,14 @@ interface MessageMediaProps {
 /**
  * Renders a message's attachment according to where it is in the security pipeline (ADR-0016):
  * - only a file the antivirus cleared is ever requested from the server;
- * - raster images show inline, audio and video get a native player, documents are downloads;
+ * - raster images show inline and open large on a click, audio and video get a native player, documents open in the viewer or download;
  * - anything else says plainly why there is nothing to open (checking, blocked, no longer available).
  *
  * The provider URL never reaches the browser; the file comes only through the authenticated endpoint.
  */
 export default function MessageMedia({ message, tenantId }: MessageMediaProps) {
   const [error, setError] = useState(false);
+  const [viewing, setViewing] = useState(false);
 
   if (!message.mime_type) return null;
 
@@ -34,16 +36,14 @@ export default function MessageMedia({ message, tenantId }: MessageMediaProps) {
   if (error) return <MediaNotice status="source_gone" gap={gap} />;
 
   const kind = kindOf(message.mime_type);
+  const imageTitle = message.direction === 'outbound' ? 'Imagem enviada' : 'Imagem recebida';
+  const filename = safeName(`arquivo_${message.id.slice(0, 8)}${extensionFor(message.mime_type)}`);
   return (
     <div className={clsx('max-w-xs', gap)}>
       {kind === 'image' && (
-        <img
-          src={url}
-          alt={message.direction === 'outbound' ? 'Imagem enviada' : 'Imagem recebida'}
-          className="h-auto max-w-full rounded"
-          loading="lazy"
-          onError={() => setError(true)}
-        />
+        <button type="button" title="Ampliar" onClick={() => setViewing(true)} className="block max-w-full cursor-zoom-in rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary">
+          <img src={url} alt={imageTitle} className="h-auto max-w-full rounded" loading="lazy" onError={() => setError(true)} />
+        </button>
       )}
       {kind === 'audio' && (
         <audio controls preload="metadata" src={url} className="w-full min-w-[14rem]" onError={() => setError(true)}>
@@ -54,11 +54,21 @@ export default function MessageMedia({ message, tenantId }: MessageMediaProps) {
         <video controls preload="metadata" src={url} className="max-w-full rounded" onError={() => setError(true)} />
       )}
       {kind === 'file' && (
-        <MediaDownload
+        <MediaFile
           href={url}
-          filename={safeName(`arquivo_${message.id.slice(0, 8)}${extensionFor(message.mime_type)}`)}
+          filename={filename}
           mimeType={message.mime_type}
           sizeBytes={message.size_bytes}
+          onOpen={() => setViewing(true)}
+        />
+      )}
+      {viewing && (kind === 'image' || kind === 'file') && (
+        <MediaViewer
+          url={url}
+          kind={kind === 'image' ? 'image' : 'document'}
+          title={kind === 'image' ? imageTitle : filename}
+          filename={filename}
+          onClose={() => setViewing(false)}
         />
       )}
       <DerivedText message={message} />
@@ -151,22 +161,20 @@ function MediaNotice({ status, gap }: { status: string; gap: string }) {
   );
 }
 
-function MediaDownload({ href, filename, mimeType, sizeBytes }: { href: string; filename: string; mimeType: string; sizeBytes?: number }) {
+function MediaFile({ href, filename, mimeType, sizeBytes, onOpen }: { href: string; filename: string; mimeType: string; sizeBytes?: number; onOpen: () => void }) {
   return (
-    <a
-      href={href}
-      download={filename}
-      className="block rounded border border-surface-muted bg-surface-subtle p-2 text-xs no-underline hover:bg-surface-hover"
-    >
-      <div className="flex items-center gap-2">
+    <div className="flex items-stretch rounded border border-surface-muted bg-surface-subtle text-xs">
+      <button type="button" onClick={onOpen} title="Abrir" className="flex min-w-0 flex-1 items-center gap-2 rounded p-2 text-left hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary">
         <span className="text-lg" aria-hidden="true">📎</span>
-        <div className="min-w-0 flex-1">
-          <div className="truncate font-medium text-text-primary">{filename}</div>
-          <div className="text-text-secondary">{typeName(mimeType)} · {sizeBytes ? formatSize(sizeBytes) : 'tamanho desconhecido'}</div>
-        </div>
-        <span className="text-lg" aria-hidden="true">↓</span>
-      </div>
-    </a>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium text-text-primary">{filename}</span>
+          <span className="block text-text-secondary">{typeName(mimeType)} · {sizeBytes ? formatSize(sizeBytes) : 'tamanho desconhecido'}</span>
+        </span>
+      </button>
+      <a href={href} download={filename} aria-label={`Baixar ${filename}`} title="Baixar" className="flex items-center rounded px-3 text-lg text-text-primary no-underline hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary">
+        <span aria-hidden="true">↓</span>
+      </a>
+    </div>
   );
 }
 

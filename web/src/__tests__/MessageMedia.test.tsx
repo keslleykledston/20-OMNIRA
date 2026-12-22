@@ -31,14 +31,15 @@ describe('MessageMedia', () => {
     expect(img.getAttribute('src')).toBe(`/api/v1/tenants/${T}/messages/11111111-aaaa-4aaa-8aaa-000000000001/media`);
   });
 
-  it('gives audio a native player and documents a download link', () => {
+  it('gives audio a native player and documents a download link beside the button that opens them', () => {
     const { container, rerender } = render(<MessageMedia message={msg({ mime_type: 'audio/ogg' })} tenantId={T} />);
     expect(container.querySelector('audio[controls]')).not.toBeNull();
     rerender(<MessageMedia message={msg({ mime_type: 'application/pdf', size_bytes: 2048 })} tenantId={T} />);
     const link = screen.getByRole('link');
     expect(link.getAttribute('href')).toContain('/media');
-    expect(link.textContent).toContain('PDF');
-    expect(link.textContent).toContain('2 KB');
+    const open = screen.getByRole('button', { name: /arquivo_/ });
+    expect(open.textContent).toContain('PDF');
+    expect(open.textContent).toContain('2 KB');
   });
 
   const blocked: Array<[MediaStatus, RegExp, 'alert' | 'status']> = [
