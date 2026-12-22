@@ -29,6 +29,12 @@ type VisionAnalyzer interface {
 	Analyze(ctx context.Context, apiKey, model string, in VisionInput) (Analysis, Usage, error)
 }
 
+// AudioTranscriber turns speech into text with an external model. ErrNoSpeech means the audio holds none; ErrNothingReadable means
+// the provider returned no answer at all (for example it blocked the content). The text it returns is untrusted data.
+type AudioTranscriber interface {
+	TranscribeAudio(ctx context.Context, apiKey, model string, audio []byte, mime string) (Analysis, Usage, error)
+}
+
 var (
 	// ErrProviderTransient: timeout, rate limit, 5xx. Worth retrying later.
 	ErrProviderTransient = errors.New("vision: provider temporarily unavailable")
@@ -44,6 +50,8 @@ type TenantAI struct {
 	APIKey    string
 	Model     string
 	BudgetUSD float64
+	// AudioEnabled: the tenant also accepted, separately, that audio is sent. Never implied by the integration being on.
+	AudioEnabled bool
 }
 
 // TenantAIResolver returns nil when the tenant has not opted in (or the key cannot be read): nothing leaves the server.
@@ -63,5 +71,13 @@ type VisionRepository interface {
 	// tenants that have opted in. It never creates one for a tenant that has not.
 	EnqueueVision(ctx context.Context, newerThan time.Time, limit int) (int, error)
 	// SkipAnalysis records that the job will not run, with the reason (for example the budget).
+	SkipAnalysis(ctx context.Context, w AnalysisWork, reason string) error
+}
+
+// ExternalTranscriptRepository is the part of the analysis storage the external transcription step adds.
+type ExternalTranscriptRepository interface {
+	// ClaimExternalTranscripts leases due transcript jobs of tenants that accepted sending audio out. ClaimAnalysis never returns
+	// those jobs, so each audio has exactly one engine.
+	ClaimExternalTranscripts(ctx context.Context, limit int, lease time.Duration) ([]AnalysisWork, error)
 	SkipAnalysis(ctx context.Context, w AnalysisWork, reason string) error
 }

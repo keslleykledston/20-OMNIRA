@@ -35,13 +35,13 @@ func NewTenantAIResolver(pool *pgxpool.Pool, cipher SecretOpener) *TenantAIResol
 func (r *TenantAIResolver) Resolve(ctx context.Context, tenantID uuid.UUID) (*ports.TenantAI, error) {
 	var out *ports.TenantAI
 	err := platformdb.WithTenantSession(ctx, r.pool, uuid.Nil, true, func(sctx context.Context) error {
-		var enabled bool
+		var enabled, audio bool
 		var model string
 		var budget float64
 		var secret []byte
 		err := platformdb.QuerierFromContext(sctx, r.pool).QueryRow(sctx, `
-			SELECT enabled, model, monthly_budget_usd::float8, secret_ciphertext FROM tenant_ai_integrations WHERE tenant_id=$1 AND provider='gemini'`, tenantID).
-			Scan(&enabled, &model, &budget, &secret)
+			SELECT enabled, audio_enabled, model, monthly_budget_usd::float8, secret_ciphertext FROM tenant_ai_integrations WHERE tenant_id=$1 AND provider='gemini'`, tenantID).
+			Scan(&enabled, &audio, &model, &budget, &secret)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -56,7 +56,7 @@ func (r *TenantAIResolver) Resolve(ctx context.Context, tenantID uuid.UUID) (*po
 			log.Printf("vision: the stored key of tenant %s cannot be read; treating the integration as off", tenantID)
 			return nil
 		}
-		out = &ports.TenantAI{APIKey: string(key), Model: model, BudgetUSD: budget}
+		out = &ports.TenantAI{APIKey: string(key), Model: model, BudgetUSD: budget, AudioEnabled: audio}
 		return nil
 	})
 	return out, err

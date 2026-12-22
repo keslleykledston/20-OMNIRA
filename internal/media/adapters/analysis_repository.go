@@ -10,8 +10,19 @@ import (
 
 var _ ports.AnalysisRepository = (*PostgresRepository)(nil)
 
-// ClaimAnalysis leases due jobs whose input file is cleared and still on disk.
+// ClaimAnalysis leases due jobs whose input file is cleared and still on disk. A transcript that belongs to the external engine
+// (external_transcription_applies, migration 000249) is never returned here: ClaimExternalTranscripts takes it.
 func (r *PostgresRepository) ClaimAnalysis(ctx context.Context, kind string, limit int, lease time.Duration) ([]ports.AnalysisWork, error) {
+	return r.claim(ctx, kind, false, limit, lease)
+}
+
+var _ ports.ExternalTranscriptRepository = (*PostgresRepository)(nil)
+
+func (r *PostgresRepository) ClaimExternalTranscripts(ctx context.Context, limit int, lease time.Duration) ([]ports.AnalysisWork, error) {
+	return r.claim(ctx, "transcript", true, limit, lease)
+}
+
+func (r *PostgresRepository) claim(ctx context.Context, kind string, external bool, limit int, lease time.Duration) ([]ports.AnalysisWork, error) {
 	if limit <= 0 {
 		limit = 1
 	}
@@ -22,20 +33,22 @@ func (r *PostgresRepository) ClaimAnalysis(ctx context.Context, kind string, lim
 			  SELECT a.id FROM message_media_analysis a
 			  JOIN tenants t ON t.id = a.tenant_id AND t.status = 'active'
 			  WHERE a.status = 'pending' AND a.kind = $1 AND a.next_attempt_at <= now()
+			    AND (a.kind <> 'transcript' OR external_transcription_applies(a.tenant_id, a.message_id) = $4)
 			  ORDER BY a.next_attempt_at, a.created_at
 			  LIMIT $2
 			  FOR UPDATE OF a SKIP LOCKED
 			  FOR SHARE OF t SKIP LOCKED
 			), claimed AS (
 			  UPDATE message_media_analysis a
-			  SET attempts = a.attempts + 1, next_attempt_at = now() + make_interval(secs => $3::float8), updated_at = now()
+			  SET attempts = a.attempts + 1, next_attempt_at = now() + make_interval(secs => $3::float8), updated_at = now(),
+			      engine = CASE WHEN a.kind <> 'transcript' THEN a.engine WHEN $4 THEN 'gemini' ELSE 'whisper-local' END
 			  FROM due WHERE a.id = due.id
 			  RETURNING a.id, a.tenant_id, a.message_id, a.kind, a.attempts
 			)
 			SELECT c.id, c.tenant_id, c.message_id, mm.id, c.kind, c.attempts, mm.mime
 			FROM claimed c
 			JOIN message_media mm ON mm.tenant_id = c.tenant_id AND mm.message_id = c.message_id`,
-			kind, limit, lease.Seconds())
+			kind, limit, lease.Seconds(), external)
 		if err != nil {
 			return err
 		}

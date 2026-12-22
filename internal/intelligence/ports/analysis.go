@@ -20,7 +20,8 @@ type WindowMessageRow struct {
 }
 
 // MediaPipelines says which of ADR-0016's two derived-text pipelines are actually running right now: transcription
-// (audio, internal/media/application.TranscriptionProcessor, needs OMNIRA_WHISPER_URL) and vision (image/PDF,
+// (audio, internal/media/application.TranscriptionProcessor, needs OMNIRA_WHISPER_URL; a tenant that sends its audio to its
+// own Gemini key does not depend on it, and storage checks that per tenant) and vision (image/PDF,
 // VisionProcessor, needs OMNIRA_MULTIMODAL_ANALYSIS_ENABLED — and even then, a tenant must separately opt in via
 // tenant_ai_integrations before EnqueueVision ever looks at its files). Note the Go zero value is {false, false}
 // (neither live) — callers that have no real flag to pass use AllMediaPipelinesLive instead, the assumption every

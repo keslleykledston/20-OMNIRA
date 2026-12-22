@@ -1,6 +1,7 @@
 # Transcrição local de áudio (ADR-0016, M2)
 
-O áudio dos clientes **nunca sai do servidor**. A transcrição roda em um serviço do host, na GPU, isolado do resto.
+Neste caminho o áudio dos clientes **não sai do servidor**. A exceção é a organização que aceitou o termo de áudio do Gemini
+(emenda de 2026-12-22 do ADR-0016): o áudio dela vai para o Google e não passa por aqui. A transcrição local roda em um serviço do host, na GPU, isolado do resto.
 
 ## Peças
 | Peça | Onde |

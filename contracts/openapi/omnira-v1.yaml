@@ -4297,6 +4297,7 @@ paths:
         Partial update. Switching `enabled` on requires a stored key and the current consent
         (`accept_external_ai: true` the first time or after the text version changes). Sending `api_key`
         replaces the stored key (encrypted at rest, AES-256-GCM). Audited without the key.
+        `audio_enabled` has its own term (`accept_audio_external_ai: true`) and falls with `enabled`.
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
       requestBody:
@@ -4318,7 +4319,7 @@ paths:
     delete:
       operationId: deleteAIIntegrationKey
       tags: [Tenants]
-      summary: Remove the stored API key (also switches the integration off)
+      summary: Remove the stored API key (also switches the integration, group media and audio off)
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
       responses:
@@ -8846,7 +8847,7 @@ components:
         limit: { type: integer }
     AIIntegration:
       type: object
-      required: [provider, enabled, model, monthly_budget_usd, key_configured, consent_text, consent_version, consent_current, group_media_enabled]
+      required: [provider, enabled, model, monthly_budget_usd, key_configured, consent_text, consent_version, consent_current, group_media_enabled, audio_enabled, audio_consent_text, audio_consent_version, audio_consent_current]
       properties:
         provider: { type: string, enum: [gemini] }
         enabled: { type: boolean }
@@ -8862,6 +8863,12 @@ components:
         consent_by: { type: string }
         last_test: { $ref: '#/components/schemas/AIIntegrationTest' }
         group_media_enabled: { type: boolean, description: 'ADR-0015 addendum 2: also read WhatsApp GROUP images/PDFs with this same key/budget/consent. Its own explicit decision — never implied by `enabled` alone, and always false again the moment `enabled` turns false.' }
+        audio_enabled: { type: boolean, description: 'ADR-0016 (2026-12-22): received audio is transcribed by this provider, with the same key and budget, instead of on the server. Its own decision and its own accepted term; always false again the moment `enabled` turns false or the key is removed. Audio of group conversations also needs `group_media_enabled`.' }
+        audio_consent_text: { type: string }
+        audio_consent_version: { type: string }
+        audio_consent_current: { type: boolean, description: The tenant accepted the current version of the audio term }
+        audio_consent_at: { type: string, format: date-time }
+        audio_consent_by: { type: string }
     AIIntegrationUpdate:
       type: object
       additionalProperties: false
@@ -8872,6 +8879,8 @@ components:
         api_key: { type: string, writeOnly: true, minLength: 20, maxLength: 200, pattern: '^[A-Za-z0-9_.-]{20,200}$' }
         accept_external_ai: { type: boolean }
         group_media_enabled: { type: boolean, description: 'Requires the resulting `enabled` to be true (in this same request or already set) — 422 otherwise.' }
+        audio_enabled: { type: boolean, description: 'Requires the resulting `enabled` to be true and the current audio term accepted (now or before) — 422 otherwise.' }
+        accept_audio_external_ai: { type: boolean, description: Accepts the audio term; needed the first time and after its version changes }
     AIIntegrationTest:
       type: object
       required: [at, ok, message]
@@ -9027,7 +9036,7 @@ components:
           description: |
             Text derived from the attachment, today the audio transcript made locally (ADR-0016). Untrusted data:
             show it as plain text, never as markup or links. It stays on the message after the file is removed.
-        media_text_status: { type: string, enum: [pending, done, empty, failed] }
+        media_text_status: { type: string, enum: [pending, done, empty, failed, skipped] }
         media_text_suspicious:
           type: boolean
           description: The text looks like it is giving instructions to an AI model.

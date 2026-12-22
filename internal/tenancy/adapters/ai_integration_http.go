@@ -212,6 +212,15 @@ const (
 		"extraído. Segundo os termos do Gemini API para serviços pagos, o Google não usa esses dados para melhorar seus " +
 		"produtos. Áudios continuam sendo transcritos no próprio servidor e não são enviados. A organização é " +
 		"responsável por informar seus clientes sobre esse tratamento (LGPD)."
+	// AIAudioConsentVersion identifies the audio term below, accepted separately: the text above promises that audio is not sent, so
+	// nobody who accepted only that one ever has audio sent.
+	AIAudioConsentVersion = "2026-12-gemini-audio-v1"
+	AIAudioConsentText    = "Ao ativar, os áudios recebidos nas conversas desta organização deixam de ser transcritos no próprio servidor e " +
+		"passam a ser enviados à API do Google Gemini, usando a conta paga e a chave informada por você, para gerar a transcrição. Para os " +
+		"áudios, este termo substitui a frase do termo anterior que diz que eles não são enviados. Se a opção de interpretar imagens " +
+		"de grupos do WhatsApp estiver ligada, os áudios dos grupos habilitados também são enviados. A voz é dado pessoal; segundo os termos do Gemini API para " +
+		"serviços pagos, o Google não usa esses dados para melhorar seus produtos. A organização é responsável por informar seus clientes " +
+		"sobre esse tratamento (LGPD)."
 )
 
 var (
@@ -250,6 +259,15 @@ type aiState struct {
 	// GroupMediaEnabled (ADR-0015 addendum 2): the SAME key/budget/consent above, but its OWN explicit
 	// decision to also read group images — never implied by Enabled alone.
 	GroupMediaEnabled bool
+	// AudioEnabled (ADR-0016, emenda de 2026-12-22): the same key and budget, but its own decision AND its own accepted term.
+	AudioEnabled        bool
+	AudioConsentVersion *string
+	AudioConsentAt      *time.Time
+	AudioConsentByEmail *string
+}
+
+func (s aiState) audioConsentCurrent() bool {
+	return s.AudioConsentVersion != nil && *s.AudioConsentVersion == AIAudioConsentVersion && s.AudioConsentAt != nil
 }
 
 type aiResponse struct {
@@ -267,6 +285,13 @@ type aiResponse struct {
 	ConsentBy         *string       `json:"consent_by,omitempty"`
 	LastTest          *aiTestResult `json:"last_test,omitempty"`
 	GroupMediaEnabled bool          `json:"group_media_enabled"`
+
+	AudioEnabled        bool    `json:"audio_enabled"`
+	AudioConsentText    string  `json:"audio_consent_text"`
+	AudioConsentVersion string  `json:"audio_consent_version"`
+	AudioConsentCurrent bool    `json:"audio_consent_current"`
+	AudioConsentAt      *string `json:"audio_consent_at,omitempty"`
+	AudioConsentBy      *string `json:"audio_consent_by,omitempty"`
 }
 
 type aiTestResult struct {
@@ -301,6 +326,8 @@ func (h *AIIntegrationHandler) toResponse(s aiState) aiResponse {
 		ConsentCurrent: s.ConsentVersion != nil && *s.ConsentVersion == AIConsentVersion && s.ConsentAt != nil,
 		ConsentAt:      rfc(s.ConsentAt), ConsentBy: s.ConsentByEmail,
 		GroupMediaEnabled: s.GroupMediaEnabled,
+		AudioEnabled:      s.AudioEnabled, AudioConsentText: AIAudioConsentText, AudioConsentVersion: AIAudioConsentVersion,
+		AudioConsentCurrent: s.audioConsentCurrent(), AudioConsentAt: rfc(s.AudioConsentAt), AudioConsentBy: s.AudioConsentByEmail,
 	}
 	if s.LastTestAt != nil {
 		out.LastTest = &aiTestResult{At: *rfc(s.LastTestAt), OK: s.LastTestOK != nil && *s.LastTestOK, Message: s.LastTestMessage}
@@ -319,13 +346,16 @@ func (h *AIIntegrationHandler) load(ctx context.Context, q platformdb.Querier, t
 	var s aiState
 	err := q.QueryRow(ctx, `
 		SELECT t.enabled, t.model, t.monthly_budget_usd::float8, t.secret_ciphertext IS NOT NULL, t.secret_set_at, ku.email,
-		       t.consent_version, t.consent_at, cu.email, t.last_test_at, t.last_test_ok, t.last_test_message, t.group_media_enabled
+		       t.consent_version, t.consent_at, cu.email, t.last_test_at, t.last_test_ok, t.last_test_message, t.group_media_enabled,
+		       t.audio_enabled, t.audio_consent_version, t.audio_consent_at, au.email
 		FROM tenant_ai_integrations t
 		LEFT JOIN users ku ON ku.id = t.secret_set_by
 		LEFT JOIN users cu ON cu.id = t.consent_by
+		LEFT JOIN users au ON au.id = t.audio_consent_by
 		WHERE t.tenant_id = $1 AND t.provider = $2`+suffix, tenant, aiProvider).
 		Scan(&s.Enabled, &s.Model, &s.BudgetUSD, &s.KeySet, &s.KeySetAt, &s.KeySetByEmail,
-			&s.ConsentVersion, &s.ConsentAt, &s.ConsentByEmail, &s.LastTestAt, &s.LastTestOK, &s.LastTestMessage, &s.GroupMediaEnabled)
+			&s.ConsentVersion, &s.ConsentAt, &s.ConsentByEmail, &s.LastTestAt, &s.LastTestOK, &s.LastTestMessage, &s.GroupMediaEnabled,
+			&s.AudioEnabled, &s.AudioConsentVersion, &s.AudioConsentAt, &s.AudioConsentByEmail)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return defaultAIState(), false, nil
 	}
@@ -359,6 +389,9 @@ type aiPutRequest struct {
 	APIKey            *string  `json:"api_key"`
 	AcceptExternalAI  *bool    `json:"accept_external_ai"`
 	GroupMediaEnabled *bool    `json:"group_media_enabled"`
+	AudioEnabled      *bool    `json:"audio_enabled"`
+
+	AcceptAudioExternalAI *bool `json:"accept_audio_external_ai"`
 }
 
 // Put applies a partial update. Every invariant is checked before anything is written, in one transaction.
@@ -429,11 +462,26 @@ func (h *AIIntegrationHandler) Put(w http.ResponseWriter, r *http.Request) {
 		}
 		next.GroupMediaEnabled = *req.GroupMediaEnabled
 	}
+	audioConsentRecorded := false
+	if req.AudioEnabled != nil {
+		if *req.AudioEnabled && !next.Enabled {
+			http.Error(w, "ative a integração de IA antes de ligar a transcrição de áudio", http.StatusUnprocessableEntity)
+			return
+		}
+		if *req.AudioEnabled && !prev.audioConsentCurrent() {
+			if req.AcceptAudioExternalAI == nil || !*req.AcceptAudioExternalAI {
+				http.Error(w, "é preciso aceitar o termo de envio de áudios ao provedor externo para ativar", http.StatusUnprocessableEntity)
+				return
+			}
+			audioConsentRecorded = true
+		}
+		next.AudioEnabled = *req.AudioEnabled
+	}
 	// ADR-0015 addendum 2: the group toggle rides on the SAME key/budget/consent above — turning the base
 	// integration off always turns it off too (never left stranded true with nothing underneath it), even
-	// when this request did not mention it at all.
+	// when this request did not mention it at all. The audio toggle falls the same way.
 	if !next.Enabled {
-		next.GroupMediaEnabled = false
+		next.GroupMediaEnabled, next.AudioEnabled = false, false
 	}
 
 	now := h.now().UTC()
@@ -449,10 +497,15 @@ func (h *AIIntegrationHandler) Put(w http.ResponseWriter, r *http.Request) {
 			  consent_at        = CASE WHEN $10 THEN $8::timestamptz ELSE consent_at END,
 			  consent_by        = CASE WHEN $10 THEN $9::uuid ELSE consent_by END,
 			  group_media_enabled = $12,
+			  audio_enabled         = $13,
+			  audio_consent_version = CASE WHEN $14 THEN $15::text ELSE audio_consent_version END,
+			  audio_consent_at      = CASE WHEN $14 THEN $8::timestamptz ELSE audio_consent_at END,
+			  audio_consent_by      = CASE WHEN $14 THEN $9::uuid ELSE audio_consent_by END,
 			  updated_at = $8::timestamptz
 			WHERE tenant_id = $1 AND provider = $2`,
 			tc.TenantID, aiProvider, next.Enabled, next.Model, next.BudgetUSD,
-			keyChanged, newCipher, now, uid, consentRecorded, AIConsentVersion, next.GroupMediaEnabled)
+			keyChanged, newCipher, now, uid, consentRecorded, AIConsentVersion, next.GroupMediaEnabled,
+			next.AudioEnabled, audioConsentRecorded, AIAudioConsentVersion)
 	} else {
 		// A brand-new row: values are written as they are (the CHECK sees the final row).
 		var secretAt *time.Time
@@ -466,18 +519,27 @@ func (h *AIIntegrationHandler) Put(w http.ResponseWriter, r *http.Request) {
 			v := AIConsentVersion
 			consentVersion, consentAt, consentBy = &v, &now, &uid
 		}
+		var audioVersion *string
+		var audioAt *time.Time
+		var audioBy *uuid.UUID
+		if audioConsentRecorded {
+			v := AIAudioConsentVersion
+			audioVersion, audioAt, audioBy = &v, &now, &uid
+		}
 		_, err = q.Exec(ctx, `
 			INSERT INTO tenant_ai_integrations (tenant_id, provider, enabled, model, monthly_budget_usd,
-			       secret_ciphertext, secret_set_at, secret_set_by, consent_version, consent_at, consent_by, updated_at, group_media_enabled)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+			       secret_ciphertext, secret_set_at, secret_set_by, consent_version, consent_at, consent_by, updated_at, group_media_enabled,
+			       audio_enabled, audio_consent_version, audio_consent_at, audio_consent_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
 			tc.TenantID, aiProvider, next.Enabled, next.Model, next.BudgetUSD,
-			newCipher, secretAt, secretBy, consentVersion, consentAt, consentBy, now, next.GroupMediaEnabled)
+			newCipher, secretAt, secretBy, consentVersion, consentAt, consentBy, now, next.GroupMediaEnabled,
+			next.AudioEnabled, audioVersion, audioAt, audioBy)
 	}
 	if err != nil {
 		http.Error(w, "failed to save the integration", http.StatusInternalServerError)
 		return
 	}
-	h.record(r, tc, prev, next, keyChanged, consentRecorded, exists)
+	h.record(r, tc, prev, next, keyChanged, consentRecorded, audioConsentRecorded)
 	saved, _, err := h.load(ctx, q, tc.TenantID, false)
 	if err != nil {
 		http.Error(w, "failed to read the integration", http.StatusInternalServerError)
@@ -515,14 +577,15 @@ func (h *AIIntegrationHandler) DeleteKey(w http.ResponseWriter, r *http.Request)
 	if _, err := q.Exec(ctx, `
 		UPDATE tenant_ai_integrations
 		SET secret_ciphertext = NULL, secret_set_at = NULL, secret_set_by = NULL, enabled = false,
+		    group_media_enabled = false, audio_enabled = false,
 		    last_test_at = NULL, last_test_ok = NULL, last_test_message = '', updated_at = now()
 		WHERE tenant_id = $1 AND provider = $2`, tc.TenantID, aiProvider); err != nil {
 		http.Error(w, "failed to remove the key", http.StatusInternalServerError)
 		return
 	}
 	next := prev
-	next.KeySet, next.Enabled = false, false
-	h.record(r, tc, prev, next, true, false, true)
+	next.KeySet, next.Enabled, next.GroupMediaEnabled, next.AudioEnabled = false, false, false, false
+	h.record(r, tc, prev, next, true, false, false)
 	saved, _, _ := h.load(ctx, q, tc.TenantID, false)
 	writeAIJSON(w, http.StatusOK, h.toResponse(saved))
 }
@@ -647,7 +710,7 @@ func (h *AIIntegrationHandler) probe(ctx context.Context, key, model string) (ok
 	return true, false, "chave válida, mas o modelo informado não está disponível para ela"
 }
 
-func (h *AIIntegrationHandler) record(r *http.Request, tc *tenancydomain.TenantContext, prev, next aiState, keyChanged, consent, existed bool) {
+func (h *AIIntegrationHandler) record(r *http.Request, tc *tenancydomain.TenantContext, prev, next aiState, keyChanged, consent, audioConsent bool) {
 	if h.audit == nil {
 		return
 	}
@@ -668,6 +731,11 @@ func (h *AIIntegrationHandler) record(r *http.Request, tc *tenancydomain.TenantC
 	ev.SetMetadata("consent_recorded", consent)
 	ev.SetMetadata("group_media_enabled_from", prev.GroupMediaEnabled)
 	ev.SetMetadata("group_media_enabled_to", next.GroupMediaEnabled)
+	ev.SetMetadata("audio_enabled_from", prev.AudioEnabled)
+	ev.SetMetadata("audio_enabled_to", next.AudioEnabled)
+	if audioConsent {
+		ev.SetMetadata("audio_consent_version", AIAudioConsentVersion)
+	}
 	if consent {
 		ev.SetMetadata("consent_version", AIConsentVersion)
 	}

@@ -15,7 +15,7 @@ import { getTenantId } from '../../lib/session'
 const when = (iso?: string) => (iso ? new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '')
 
 // External AI (Gemini) for images and scanned PDFs. Off by default; an administrator supplies the key, accepts the
-// data-sharing term and switches it on. Audio is always transcribed on this server and never uses this.
+// data-sharing term and switches it on. Audio only uses it after its own term is accepted, further down.
 // Shown only to administrators (the API requires tenant.manage for every call).
 export default function AIIntegrationCard() {
   const tenantId = getTenantId()
@@ -31,6 +31,7 @@ export default function AIIntegrationCard() {
   const [model, setModel] = useState<string | null>(null)
   const [budget, setBudget] = useState<string | null>(null)
   const [accept, setAccept] = useState(false)
+  const [acceptAudio, setAcceptAudio] = useState(false)
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
   const [test, setTest] = useState<AITest | null>(null)
 
@@ -41,6 +42,7 @@ export default function AIIntegrationCard() {
     setShowKey(false)
     setModel(null)
     setBudget(null)
+    setAcceptAudio(false)
     setMessage({ kind: 'ok', text })
   }
   const fail = (err: unknown) => setMessage({ kind: 'error', text: aiErrorMessage(err) })
@@ -96,7 +98,7 @@ export default function AIIntegrationCard() {
       <CardBody>
         <p className="mb-5 text-sm text-text-secondary">
           Permite ler imagens e PDFs escaneados recebidos nas conversas (descrição e texto extraído). Fica desligada por
-          padrão. Os áudios são transcritos no próprio servidor e nunca usam esta integração.
+          padrão. Os áudios só são enviados se você ligar a transcrição de áudio, mais abaixo.
         </p>
 
         <div className="flex flex-col gap-6">
@@ -178,7 +180,7 @@ export default function AIIntegrationCard() {
               }}
               className="grid grid-cols-1 gap-4 sm:grid-cols-2"
             >
-              <Input id="ai-model" label="Modelo" value={shownModel} disabled={busy} onChange={(e) => setModel(e.target.value)} helperText="Ex.: gemini-2.5-flash" />
+              <Input id="ai-model" label="Modelo" value={shownModel} disabled={busy} onChange={(e) => setModel(e.target.value)} helperText="Ex.: gemini-3.5-flash-lite" />
               <Input
                 id="ai-budget"
                 label="Orçamento mensal (US$)"
@@ -266,9 +268,58 @@ export default function AIIntegrationCard() {
               />
               <span>
                 Também ler e interpretar imagens recebidas em grupos do WhatsApp, com a mesma chave e orçamento acima.
+                {data.audio_enabled && ' Inclui os áudios dos grupos, porque a transcrição de áudio está ligada.'}
                 {!data.enabled && <span className="block text-xs text-text-tertiary">Ative a integração acima primeiro.</span>}
               </span>
             </label>
+          </section>
+
+          <section aria-labelledby="ai-audio-title" className="flex flex-col gap-3">
+            <h3 id="ai-audio-title" className="text-sm font-semibold text-text-primary">Transcrição de áudio</h3>
+            <div className="rounded border border-border-subtle bg-surface-subtle p-3 text-sm text-text-secondary">{data.audio_consent_text}</div>
+            {data.audio_consent_current ? (
+              <p className="text-xs text-text-tertiary">
+                Termo de áudio aceito{data.audio_consent_by ? ` por ${data.audio_consent_by}` : ''}
+                {data.audio_consent_at ? ` em ${when(data.audio_consent_at)}` : ''}.
+              </p>
+            ) : data.enabled && (
+              <label className="flex items-start gap-2 text-sm text-text-primary">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={acceptAudio}
+                  disabled={busy}
+                  onChange={(e) => setAcceptAudio(e.target.checked)}
+                />
+                <span>Li e aceito o termo de envio de áudios em nome da organização.</span>
+              </label>
+            )}
+            <div className="flex flex-wrap items-center gap-3">
+              {data.audio_enabled ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => update.mutate({ audio_enabled: false }, { onSuccess: (n) => apply(n, 'Transcrição de áudio pelo Gemini desativada.') })}
+                >
+                  Desativar transcrição de áudio
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  disabled={busy || !data.enabled || (!data.audio_consent_current && !acceptAudio)}
+                  onClick={() =>
+                    update.mutate(
+                      { audio_enabled: true, ...(data.audio_consent_current ? {} : { accept_audio_external_ai: true }) },
+                      { onSuccess: (n) => apply(n, 'Transcrição de áudio pelo Gemini ativada.') },
+                    )
+                  }
+                >
+                  Ativar transcrição de áudio
+                </Button>
+              )}
+              {!data.enabled && <span className="text-xs text-text-tertiary">Ative a integração acima primeiro.</span>}
+            </div>
           </section>
 
           {message && (

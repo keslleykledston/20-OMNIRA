@@ -89,7 +89,7 @@ const COLLAPSE_AT = 280;
 const PENDING_SLOW_MS = 3 * 60_000;
 
 /**
- * Text derived from the attachment (today the local audio transcript). It is untrusted data: it is rendered as
+ * Text derived from the attachment (today the audio transcript). It is untrusted data: it is rendered as
  * plain text only (React escapes it; no markdown, no links) and labelled as automatic.
  */
 function DerivedText({ message }: { message: MessageItem }) {
@@ -97,7 +97,7 @@ function DerivedText({ message }: { message: MessageItem }) {
   const status = message.media_text_status;
   if (!status) return null;
 
-  const label = <div className="mb-0.5 text-[11px] font-medium uppercase tracking-wide text-text-tertiary">Transcrição automática · IA local</div>;
+  const label = <div className="mb-0.5 text-[11px] font-medium uppercase tracking-wide text-text-tertiary">Transcrição automática · IA</div>;
   if (status === 'pending') {
     // The service keeps retrying on its own (up to 30 min) when the speech engine is down: after a few minutes say so, instead of looking busy forever.
     const slow = Date.now() - new Date(message.created_at).getTime() > PENDING_SLOW_MS;
@@ -112,6 +112,9 @@ function DerivedText({ message }: { message: MessageItem }) {
   }
   if (status === 'failed') {
     return <div className="mt-1.5 text-xs text-text-secondary">Não foi possível transcrever este áudio.</div>;
+  }
+  if (status === 'skipped') {
+    return <div className="mt-1.5 text-xs text-text-secondary">Este áudio não foi transcrito. Ele continua disponível para ouvir.</div>;
   }
   const text = message.media_text ?? '';
   if (!text) return null;

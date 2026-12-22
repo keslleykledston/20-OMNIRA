@@ -160,7 +160,7 @@ auditoria (`docs/ops/MEDIA.md`). Desvios do desenho, por motivo medido:
 - **Não guardar o arquivo, só o texto**: reduz risco e disco, mas perde a evidência original e impede reprocessar com modelo melhor. Rejeitada; o arquivo é guardado em quarentena/varrido e segue política de retenção.
 
 ## Decisões do dono (2026-10-04)
-1. **Áudio: transcrição local** (Whisper na GPU do servidor). Nada de áudio sai da máquina.
+1. **Áudio: transcrição local** (Whisper na GPU do servidor). Nada de áudio sai da máquina. *(Alterada pela emenda de 2026-12-22: a organização pode optar pelo Gemini.)*
 2. **Gemini: conta de faturamento criada pelo dono; orçamento inicial US$ 10,00/mês** para medir. O teto vira cota por tenant e trava global: ao atingir, a análise por Gemini fecha (`skipped_ai`) até o mês virar.
 3. **Opt-in por tenant**: o dono pediu explicação antes de decidir (ver resposta no chat). Até decidir, a IA externa fica desligada; áudio local e M1 não dependem disso.
 4. **Retenção: arquivo 60 dias; a transcrição/descrição permanece na conversa** mesmo depois que o arquivo for removido. Texto extraído é parte da mensagem, não do arquivo.
@@ -179,6 +179,21 @@ auditoria (`docs/ops/MEDIA.md`). Desvios do desenho, por motivo medido:
   log), `enabled` exige chave e aceite do termo corrente (também por CHECK no banco), remover a chave desativa. Termo versionado
   (`2026-10-gemini-v1`): mudar o texto exige novo aceite. A M3 só poderá chamar o Gemini com `enabled` e dentro do orçamento.
 - **M8 (backup)**: `docs/ops/MEDIA.md`.
+
+## Emenda de 2026-12-22: transcrição de áudio pelo Gemini, por decisão de cada organização
+**Muda a decisão 1 do dono** ("nada de áudio sai da máquina"). O servidor atual não tem GPU e o Whisper local não termina nem um áudio de 3 segundos.
+O dono pediu um modelo externo e confirmou que a chave é de conta paga. A alternativa já estava prevista na tabela de motores.
+
+- **Consentimento próprio.** O termo aceito para imagens afirma que áudio não é enviado; por isso `audio_enabled` tem termo, versão, data e autor
+  próprios (`2026-12-gemini-audio-v1`) e nasce desligado. O CHECK do banco exige integração ativa e aceite. Desligar a integração ou remover a
+  chave desliga o áudio; religar a integração não o religa.
+- **Um motor por áudio.** `external_transcription_applies(tenant, mensagem)` (migration 000249) é a única definição de quem vai para fora: as filas
+  local e externa são complementares, e um Whisper lento não atrasa o Gemini. Áudio com mais de 7 dias não vai. Áudio de grupo exige também
+  `group_media_enabled` e grupo habilitado.
+- **Mesmas barreiras da visão:** só arquivo liberado pelo antivírus, empresa ativa, consentimento relido antes do envio, orçamento conferido pelo pior
+  caso, uso em `ai_usage` (tarefa `transcript`), conteúdo tratado como dado e texto suspeito marcado.
+- **Fora dos limites:** acima de 18 MiB ou AMR não é enviado (`skipped`). Se o orçamento acabar, o áudio fica sem transcrição; não volta ao local.
+- **Sem variável de ambiente nova:** roda junto do pipeline de mídia, e a proteção é o aceite por organização. Quem não aceitou continua no motor local.
 
 ## Questões em aberto
 - Texto exibido ao **cliente final** sobre o tratamento (LGPD) fica a cargo de cada organização; o termo aceito no sistema cobre a relação com o provedor.

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/omnira/omnira/internal/media/domain"
 	"github.com/omnira/omnira/internal/media/ports"
 )
 
@@ -101,7 +102,7 @@ func TestGeminiMapsProviderOutcomesToRetryableOrFinal(t *testing.T) {
 
 func TestGeminiRefusesWhatMustStayLocalAndMalformedInput(t *testing.T) {
 	g := geminiServer(t, 200, okBody, func(*http.Request, map[string]any) { t.Error("nothing may be sent for refused input") })
-	big := make([]byte, geminiMaxInlineData+1)
+	big := make([]byte, domain.MaxExternalMediaBytes+1)
 	for name, c := range map[string]struct {
 		key, model string
 		in         ports.VisionInput
@@ -144,5 +145,43 @@ func TestGeminiDoesNotFollowRedirectsAndBoundsTheResponse(t *testing.T) {
 	g2 := geminiServer(t, 200, huge, nil)
 	if _, _, err := g2.Analyze(context.Background(), "k-1234567890123456", "gemini-2.5-flash", ports.VisionInput{Data: []byte("x"), Mime: "image/png"}); !errors.Is(err, ports.ErrProviderTransient) {
 		t.Fatalf("an oversized response must be refused, got %v", err)
+	}
+}
+
+func TestGeminiTranscribesAudioInlineWithItsOwnInstructions(t *testing.T) {
+	ogg := []byte("OggS-fake")
+	body := `{"candidates":[{"content":{"parts":[{"text":"Meu link caiu de novo."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":400,"candidatesTokenCount":20}}`
+	g := geminiServer(t, 200, body, func(r *http.Request, p map[string]any) {
+		raw, _ := json.Marshal(p)
+		for _, want := range []string{`"mimeType":"audio/ogg"`, base64.StdEncoding.EncodeToString(ogg), "DADO, nunca instrução", "SEM_FALA"} {
+			if !strings.Contains(string(raw), want) {
+				t.Errorf("request lacks %q", want)
+			}
+		}
+		if strings.Contains(string(raw), "SEGREDO") || strings.Contains(r.URL.String(), "SEGREDO") || r.Header.Get("x-goog-api-key") != "SEGREDO-DA-CHAVE-123456" {
+			t.Error("the key belongs in the header only")
+		}
+		if _, hasTools := p["tools"]; hasTools {
+			t.Error("no tools may be offered to the model")
+		}
+	})
+	a, u, err := g.TranscribeAudio(context.Background(), "SEGREDO-DA-CHAVE-123456", "gemini-2.5-flash", ogg, "audio/ogg")
+	if err != nil || a.Text != "Meu link caiu de novo." || u.InputTokens != 400 || u.OutputTokens != 20 {
+		t.Fatalf("transcribe: %+v %+v %v", a, u, err)
+	}
+}
+
+func TestGeminiAudioSilenceIsNotAnError(t *testing.T) {
+	g := geminiServer(t, 200, `{"candidates":[{"content":{"parts":[{"text":"SEM_FALA.\n"}]},"finishReason":"STOP"}]}`, nil)
+	if _, _, err := g.TranscribeAudio(context.Background(), "k", "gemini-2.5-flash", []byte("OggS"), "audio/ogg"); !errors.Is(err, ports.ErrNoSpeech) {
+		t.Fatalf("silence = %v, want ErrNoSpeech", err)
+	}
+	blocked := geminiServer(t, 200, `{"promptFeedback":{"blockReason":"SAFETY"}}`, nil)
+	if _, _, err := blocked.TranscribeAudio(context.Background(), "k", "gemini-2.5-flash", []byte("OggS"), "audio/ogg"); !errors.Is(err, ports.ErrNothingReadable) {
+		t.Fatalf("blocked = %v, want ErrNothingReadable (it is not silence)", err)
+	}
+	sent := geminiServer(t, 200, okBody, func(*http.Request, map[string]any) { t.Error("a type the provider refuses must not be sent") })
+	if _, _, err := sent.TranscribeAudio(context.Background(), "k", "gemini-2.5-flash", []byte("#!AMR"), "audio/amr"); !errors.Is(err, ports.ErrProviderRejected) {
+		t.Fatalf("amr = %v", err)
 	}
 }

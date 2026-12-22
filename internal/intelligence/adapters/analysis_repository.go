@@ -82,7 +82,8 @@ func (r *PostgresContextAnalysisRepository) WindowMessages(ctx context.Context, 
 //     creates it;
 //   - but NEITHER of those is worth waiting for when the relevant pipeline will never actually run: vision
 //     needs OMNIRA_MULTIMODAL_ANALYSIS_ENABLED on AND the tenant opted in via tenant_ai_integrations, and
-//     EnqueueVision also skips an already-purged file; transcription needs OMNIRA_WHISPER_URL configured. Without
+//     EnqueueVision also skips an already-purged file; transcription needs OMNIRA_WHISPER_URL
+//     configured, or a tenant that accepted sending its audio to its own Gemini key (external_transcription_applies). Without
 //     checking `pipelines`, a tenant that never turned vision on would retry (and eventually dead-letter) every
 //     window containing an image, even one with perfectly good text alongside it;
 //   - NOR is it worth waiting for a file EnqueueVision's own `newerThan` cutoff already excludes: it only
@@ -101,12 +102,12 @@ func (r *PostgresContextAnalysisRepository) HasPendingMediaAnalysis(ctx context.
 	var pending bool
 	err := r.q(ctx).QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM message_media_analysis WHERE tenant_id=$1 AND message_id = ANY($2::uuid[]) AND status='pending'
-		               AND ((kind = 'transcript' AND $3) OR (kind IN ('description','document_text') AND $4)))
+		               AND ((kind = 'transcript' AND ($3 OR external_transcription_applies(tenant_id, message_id))) OR (kind IN ('description','document_text') AND $4)))
 		    OR EXISTS (
 		         SELECT 1 FROM message_media mm
 		         WHERE mm.tenant_id=$1 AND mm.message_id = ANY($2::uuid[]) AND mm.file_purged_at IS NULL
 		           AND (
-		             ($3 AND mm.kind = 'audio' AND mm.status IN ('pending', 'quarantined'))
+		             (mm.kind = 'audio' AND mm.status IN ('pending', 'quarantined') AND ($3 OR external_transcription_applies(mm.tenant_id, mm.message_id)))
 		             OR ($4 AND mm.mime IN ('image/jpeg', 'image/png', 'image/webp', 'application/pdf')
 		                 AND mm.status IN ('pending', 'quarantined', 'clean')
 		                 AND mm.created_at >= now() - make_interval(secs => $5::float8)

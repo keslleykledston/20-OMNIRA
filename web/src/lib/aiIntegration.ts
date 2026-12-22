@@ -28,6 +28,13 @@ export interface AIIntegration {
   // ADR-0015 addendum 2: also read WhatsApp GROUP images/PDFs with this same key/budget/consent. Its own
   // explicit decision — never implied by `enabled` alone, and always false again once `enabled` turns false.
   group_media_enabled: boolean
+  // ADR-0016 (2026-12-22): received audio goes to this provider instead of being transcribed on the server. Its own decision, its own term.
+  audio_enabled: boolean
+  audio_consent_text: string
+  audio_consent_version: string
+  audio_consent_current: boolean
+  audio_consent_at?: string
+  audio_consent_by?: string
 }
 
 export interface AIIntegrationUpdate {
@@ -37,6 +44,8 @@ export interface AIIntegrationUpdate {
   api_key?: string
   accept_external_ai?: boolean
   group_media_enabled?: boolean
+  audio_enabled?: boolean
+  accept_audio_external_ai?: boolean
 }
 
 const base = () => `${API_BASE}/tenants/${getTenantId()}/integrations/ai`
