@@ -96,6 +96,7 @@ export interface ServiceCase {
   status: CaseStatus
   priority: Priority
   origin_session_id: string | null
+  customer_id?: string | null
   opened_at: string
   version: number
 }
