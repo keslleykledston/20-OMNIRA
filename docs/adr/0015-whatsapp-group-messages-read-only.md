@@ -297,6 +297,32 @@ contextual no participante evita inventar uma hierarquia nova entre contas.
   edição (`ParticipantProfileModal.tsx`).
 
 
+## Addendum 4 — Configuração de grupos: categoria e cliente num só lugar (2026-12-22, migration 000247)
+
+**Contexto.** A classificação do grupo e o vínculo com o cliente do CRM só eram editáveis no cabeçalho de cada
+grupo, um por vez. Depois da reconexão da linha do piloto, os grupos foram guardados de novo sem classificação e
+sem cliente, e sem cliente não se abre chamado no CRM pelo grupo. O dono pediu uma área de configuração com cinco
+categorias (cliente direto, cliente indireto, fornecedor, interno, outros) e o cliente escolhido da lista de
+clientes ativos do CRM.
+
+**Decisão.**
+- As cinco categorias são uma leitura de `wa_groups.purpose`, não um segundo campo. Dois campos sobre a mesma
+  coisa poderiam se contradizer (categoria "interno" num grupo de finalidade "cliente"), e a regra do canal de
+  alerta (ADR-0058), o organizador do Hub (ADR-0059) e os relatórios já leem `purpose`.
+- `purpose` ganha um valor, `client_indirect`: o grupo mantido com o cliente de um cliente. Sem divisão
+  gestão/atendimento, como `partner` e `supplier`.
+- Mapa: `client_management`/`client_support` = cliente direto; `client_indirect` = cliente indireto; `supplier` =
+  fornecedor; `internal_management`/`internal_team` = interno; `partner`/`other` = outros. Ao escolher uma
+  categoria, a tela mantém a finalidade atual quando ela já é daquela categoria; senão grava a padrão
+  (`client_support`, `client_indirect`, `supplier`, `internal_team`, `other`).
+- A tela lista todo grupo guardado, lido ou não (`GET .../groups?reading_state=all`, só `group.manage`). Grupo de
+  linha desconectada fica fora da visão padrão e aparece marcado quando pedido.
+- O cliente é o mesmo vínculo de sempre (`wa_groups.account_id`, addendum 3 do ADR-0059 para o diretório do CRM).
+  Num grupo de cliente indireto, o cliente vinculado é o cliente direto por quem o grupo chega.
+
+**Não decidido aqui.** Herdar categoria e cliente quando uma linha é reconectada e os grupos são guardados de novo
+(hoje é preciso refazer na tela). Um grupo de cliente indireto não guarda quem é o cliente final.
+
 ## Correção de confiabilidade — 2026-12-07
 
 Para grupo habilitado, excesso do limite de armazenamento deixa de confirmar descarte:

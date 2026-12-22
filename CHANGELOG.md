@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added (Configuração de grupos: categoria e cliente do CRM por grupo — piloto K3G, ADR-0015 addendum 4, migration 000247, não implantado)
+- **Tela "Configuração de grupos"** (`/groups/settings`, botão novo em Grupos; só `group.manage`): cada grupo guardado da empresa numa linha, com a categoria e o cliente do CRM. Filtros por linha, categoria e "só sem cliente vinculado"; por padrão só as linhas conectadas (os grupos de uma linha desconectada aparecem marcados quando se pede "Todas as linhas").
+- **Cinco categorias**: cliente direto, cliente indireto, fornecedor, interno, outros. Não é um campo novo: é uma leitura da classificação que o grupo já tinha (`purpose`), que ganha o valor `client_indirect` (grupo com o cliente de um cliente). "Cliente · Gestão/Atendimento" contam como cliente direto, "Interno · Gestão/Equipe" como interno, "Parceiro" como outros; a tela não desfaz a escolha mais fina feita em outro lugar.
+- **Cliente do CRM**: o mesmo seletor que já existia no cabeçalho do grupo (empresas ativas do diretório do CRM mais as contas locais), agora ao lado da categoria. É esse vínculo que permite abrir chamado no CRM pelo grupo.
+- `GET /tenants/{id}/groups?reading_state=all` (novo parâmetro, `group.manage`; sem ele nada muda) e `connection_status` em cada grupo.
+- Escolher a categoria de um grupo que aguardava decisão liga a leitura dele, como classificar já fazia.
+- Testes em Postgres real: `TestGroupSettingsListShowsEveryGroupOnlyToWhoManagesGroups` (empresa A/B, agente, vínculo revogado), `TestGroupCanBeClassifiedAsIndirectClient`; painel `GroupSettingsPage.test.tsx`.
+
 ### Added (Responder citando em conversa privada e mencionar com "@" no grupo — piloto K3G; sem migration, não implantado)
 - **"Responder" em conversa privada.** A ação que já existia no grupo (citar a mensagem respondida) aparece também na conversa privada de uma linha do WhatsApp por QR code. Linha da Cloud API continua sem a ação: ela envia sem a citação. A mensagem respondida aparece acima da resposta ("Em resposta a …"), em grupo e em conversa privada; `reply_to_message_id` passa a vir na listagem de mensagens também para conversa privada.
 - **Menção com "@" no grupo.** Digitar `@` no composer de uma conversa de grupo abre a lista de quem já escreveu naquele grupo, pelo nome que a equipe vê (apelido, senão o nome da pessoa no WhatsApp). `POST .../messages` aceita `mentions: [{participant_id, name}]`; o servidor troca cada `@Nome` pela forma do provedor (`@<dígitos do id>`), a mesma em que uma menção chega, e o worker envia `mentions` ao WAHA a partir do corpo gravado (nada novo na fila). Só texto: legenda de arquivo vai como digitada. Quem nunca escreveu no grupo ou é de outra empresa: 422 `mention_invalid`.

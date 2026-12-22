@@ -22,6 +22,7 @@ import AuditLogPage from './pages/AuditLogPage'
 import ExternalAppsPage from './pages/ExternalAppsPage'
 import HttpDestinationsPage from './pages/HttpDestinationsPage'
 import GroupsPage from './pages/GroupsPage'
+import GroupSettingsPage from './pages/GroupSettingsPage'
 import CommunitiesPage from './pages/CommunitiesPage'
 import AttendanceSectorsPage from './pages/AttendanceSectorsPage'
 import AttendanceCalendarsPage from './pages/AttendanceCalendarsPage'
@@ -65,6 +66,7 @@ function AppRoutes() {
         <Route path="/acessos" element={<ToConsole />} />
         <Route path="/instancias/*" element={<ToConsole />} />
         <Route path="/groups" element={<GroupsPage />} />
+        <Route path="/groups/settings" element={<GroupSettingsPage />} />
         <Route path="/communities" element={<CommunitiesPage />} />
         <Route path="/flows" element={<FlowsPage />} />
         <Route path="/flows/:flowId" element={<FlowEditorPage />} />

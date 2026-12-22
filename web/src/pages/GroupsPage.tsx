@@ -89,6 +89,11 @@ export default function GroupsPage() {
                   <Icon name="settings" size={16} />
                 </IconButton>
               )}
+              {canManage && (
+                <IconButton size="sm" variant="secondary" onClick={() => navigate('/groups/settings')} title="Configuração de grupos" aria-label="Configuração de grupos">
+                  <Icon name="layers" size={16} />
+                </IconButton>
+              )}
             </div>
           </div>
           <div className="flex items-center gap-1 border-b border-border-subtle px-4 py-1.5" role="radiogroup" aria-label="Visão dos grupos">

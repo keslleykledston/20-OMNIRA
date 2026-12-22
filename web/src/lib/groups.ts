@@ -8,11 +8,12 @@ import type { CustomerAccount, DirectoryCompany, RelationshipType } from './cont
 export type GroupMessageType = 'text' | 'image' | 'video' | 'audio' | 'document' | 'sticker' | 'location' | 'other'
 
 // Manual, closed-list work-purpose tag an administrator picks per group (migration 000178;
-// 'partner'/'supplier' added by migration 000190). Never guessed from participants — that is a
+// 'partner'/'supplier' added by migration 000190, 'client_indirect' by migration 000247). Never guessed from participants — that is a
 // different, automatic classification the backend keeps to itself.
 export type GroupPurpose =
   | 'client_management'
   | 'client_support'
+  | 'client_indirect'
   | 'internal_management'
   | 'internal_team'
   | 'partner'
@@ -48,6 +49,8 @@ export interface Group {
   additional_accounts: AccountRef[]
   connection_id: string
   connection_account: string
+  // The line's own status (active, failed, ...); empty or absent when it is unknown.
+  connection_status?: string
   ai_observer_enabled: boolean
   // ADR-0058: at most one group per tenant may be true — the one exception to "nothing is sent to a group".
   // A real WhatsApp message goes here when a conversation's SLA breaches.
@@ -170,6 +173,9 @@ export const groupsAPI = {
     call<{ items: Group[] }>(() =>
       axios.get(base(), { headers: authHeaders(), params: { ...(accountId ? { account_id: accountId } : {}), ...(connectionId ? { connection_id: connectionId } : {}) } }),
     ).then((r) => r.items),
+  // The settings area: every stored group, read or not. Needs group.manage (403 otherwise).
+  listAll: () =>
+    call<{ items: Group[] }>(() => axios.get(base(), { headers: authHeaders(), params: { reading_state: 'all' } })).then((r) => r.items),
   accountsSummary: () =>
     call<{ items: AccountGroupsSummary[] }>(() => axios.get(`${base()}/accounts-summary`, { headers: authHeaders() })),
   available: (q: string, limit = 50, connectionId?: string) =>
@@ -278,6 +284,7 @@ export function groupErrorMessage(err: unknown): string {
       // ADR-0058: the server's plain-text body already says exactly which alert-channel rule was hit; the
       // generic fallback below is for the older 409 (no active WhatsApp connection to list groups).
       const body = typeof response.data === 'string' ? response.data : ''
+      if (body.includes('requires the group to be classified')) return 'Este grupo é o canal de alerta: ele precisa continuar como Interno.'
       if (body.includes('already the alert channel')) return 'Só pode haver um grupo canal de alerta por conta — desative o outro primeiro.'
       if (body.includes('cannot be set on a group linked') || body.includes('cannot be linked to a customer account'))
         return 'Um grupo de cliente não pode ser o canal de alerta (e vice-versa).'
