@@ -14,6 +14,14 @@ describe('outbound attachments in the composer (ADR-0024)', () => {
     expect(screen.queryByLabelText('Anexar arquivo')).toBeNull()
   })
 
+  it('lets the person pick any file: the refusal, with its reason, comes from the server', async () => {
+    const onAttach = vi.fn().mockRejectedValue({ response: { status: 422, data: 'file not accepted: type_not_allowed' } })
+    render(<MessageComposer draftKey="t:pick" onSend={vi.fn()} onAttach={onAttach} describeError={describeAttachmentError} />)
+    expect(screen.getByTestId('attachment-input')).not.toHaveAttribute('accept')
+    await userEvent.upload(screen.getByTestId('attachment-input'), new File(['x'], 'captura.heic', { type: 'image/heic' }))
+    expect(await screen.findByText(/Tipo de arquivo não permitido/)).toBeInTheDocument()
+  })
+
   it('uploads, shows the file, and sends it without any text', async () => {
     const onAttach = vi.fn().mockResolvedValue(uploaded)
     const onSend = vi.fn().mockResolvedValue(true)

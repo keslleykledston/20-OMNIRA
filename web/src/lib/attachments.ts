@@ -15,9 +15,6 @@ export interface UploadedAttachment {
 /** Same ceiling as the server (16 MiB): checked here only to answer without uploading a file that would be refused. */
 export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
 
-/** What the file picker offers. The server decides by CONTENT; this only narrows the picker. */
-export const ATTACHMENT_ACCEPT = 'image/jpeg,image/png,image/webp,audio/ogg,audio/mpeg,audio/mp4,audio/amr,video/mp4,application/pdf,text/plain'
-
 const base = (tenantId: string, conversationId: string) => `${API_BASE}/tenants/${tenantId}/inbox/conversations/${conversationId}/attachments`
 
 export async function uploadAttachment(tenantId: string, conversationId: string, file: File, signal?: AbortSignal): Promise<UploadedAttachment> {
