@@ -139,7 +139,7 @@ export default function DelegatedContextPane({ conversationId }: { conversationI
         </CollapsibleSection>
       )}
       {target && (
-        <DelegatedSections target={target} conversationId={conversationId} contactId={contactId} can={can} closed={c?.status === 'closed'} unassigned={!c?.assigned_to_user_id} idPrefix="d" />
+        <DelegatedSections target={target} conversationId={conversationId} contactId={contactId} can={can} closed={c?.status === 'closed'} unassigned={!c?.assigned_to_user_id && c?.conversation_kind !== 'group'} idPrefix="d" />
       )}
       {!can('attendance.history') && (
         <p role="note" className="m-4 rounded-control bg-surface-muted px-3 py-2 text-[12px] text-text-secondary">

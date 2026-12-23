@@ -472,7 +472,7 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
             key={conversationId}
             conversationId={conversationId}
             groupAccountId={conversation?.group_account_id}
-            unassigned={!conversation?.assigned_to_user_id}
+            mine={mine}
             can={can}
           />
         ) : !conversationLoading && ( // which panel is known only when the conversation is

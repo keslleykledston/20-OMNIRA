@@ -281,7 +281,8 @@ function ConversationRow({
   // attendance either (ADR-0018: no waiting metric, nothing to claim).
   const internal = conv.conversation_kind === 'internal';
   const wait = inSpam || internal ? null : waitInfo(conv.waiting_since, now, thresholds);
-  const unassigned = !inSpam && !internal && !conv.assigned_to_user_id && conv.status !== 'closed';
+  // a group is answered by several people at once: having no attendant is its normal state, not a warning (ADR-0062)
+  const unassigned = !inSpam && !internal && conv.conversation_kind !== 'group' && !conv.assigned_to_user_id && conv.status !== 'closed';
   const state = conv.status === 'closed' ? 'Finalizada' : unassigned ? 'Sem atendente' : internal ? 'Interna' : 'Em atendimento';
   return (
     <li>

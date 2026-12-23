@@ -98,6 +98,8 @@ export interface ServiceCase {
   origin_session_id: string | null
   customer_id?: string | null
   opened_at: string
+  created_by_user_id?: string | null
+  created_by_name?: string
   version: number
 }
 

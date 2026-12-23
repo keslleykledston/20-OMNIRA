@@ -70,7 +70,7 @@ export default function SessionExtras({ session, can, hub, scope, group = false,
             {caseItems.map((c) => (
               <li key={c.id} className="flex items-center justify-between gap-2 rounded-control border border-border-subtle bg-surface px-2 py-1 text-xs">
                 <span className="min-w-0 truncate text-text-primary"><span className="font-medium">{c.case_number}</span> · {c.title}</span>
-                <span className="flex-shrink-0 text-text-tertiary">{CASE_STATUS_LABEL[c.status]}</span>
+                <span className="flex-shrink-0 text-text-tertiary">{c.created_by_name ? `${c.created_by_name} · ` : ''}{CASE_STATUS_LABEL[c.status]}</span>
               </li>
             ))}
           </ul>

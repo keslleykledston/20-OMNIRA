@@ -129,7 +129,7 @@ export default function HubContextPane({ detail, fullContext, onOpenFull }: Prop
       </CollapsibleSection>
 
       {target && (
-        <DelegatedSections target={target} conversationId={conversation.id} contactId={contactId} can={can} closed={closed} unassigned={conversation.assignment === 'none'} companyNames={companyNames} idPrefix="hub" />
+        <DelegatedSections target={target} conversationId={conversation.id} contactId={contactId} can={can} closed={closed} unassigned={conversation.assignment === 'none' && !conversation.group} companyNames={companyNames} idPrefix="hub" />
       )}
 
       <CollapsibleSection id="hub-timeline" title="Linha do tempo" icon="tickets" defaultOpen>

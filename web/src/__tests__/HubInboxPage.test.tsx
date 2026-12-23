@@ -282,14 +282,14 @@ describe('Navigation — there is no separate "Hub" entry (ADR-0039 revisão: Co
 
 describe('HubInboxPage — claiming and replying (write path)', () => {
   const a = item('a', { tenant_name: 'ISP Roraima' });
-  const open = async (assignment: 'none' | 'me' | 'other', over: { canReply?: boolean; canFinalize?: boolean; status?: string } = {}) => {
+  const open = async (assignment: 'none' | 'me' | 'other', over: { canReply?: boolean; canFinalize?: boolean; status?: string; group?: boolean } = {}) => {
     pages = { 'hub-1': [{ items: [a], has_more: false }] };
     const base = detail(a);
     details = {
       'hub-1/a': {
         ...base,
         access: { source: 'hub', can_reply: over.canReply ?? true, can_finalize: over.canFinalize ?? true },
-        conversation: { ...base.conversation, status: over.status ?? 'open', assignment },
+        conversation: { ...base.conversation, status: over.status ?? 'open', assignment, group: over.group },
       },
     };
     serve();
@@ -392,6 +392,12 @@ describe('HubInboxPage — claiming and replying (write path)', () => {
     expect(screen.getByRole('note')).toHaveTextContent('com outro operador');
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Assumir' })).toBeNull();
+  });
+
+  it.each([['none'], ['other']] as const)('a group is answered without holding it (%s), and only its holder finalizes or transfers', async (assignment) => {
+    await open(assignment, { group: true });
+    expect(await screen.findByRole('textbox')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Assumir|Finalizar atendimento|Transferir conversa/ })).toBeNull();
   });
 
   it('finalized attendance cannot be answered', async () => {
