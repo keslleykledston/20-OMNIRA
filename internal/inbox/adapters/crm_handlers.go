@@ -474,6 +474,8 @@ type externalTicketCreatorShort interface {
 // updateTicketStatusRequest — PRODUCT.6-O2B3 external status mutation body
 type updateTicketStatusRequest struct {
 	TargetStatus string `json:"target_status"`
+	// ServiceCaseID (optional): the demand whose ticket is meant; without it, the conversation's active ticket.
+	ServiceCaseID *uuid.UUID `json:"service_case_id"`
 }
 
 // updateTicketStatusResponse — PRODUCT.6-O2B3 external status mutation response
@@ -551,6 +553,7 @@ func (h *CRMHandlers) UpdateTicketStatus(w http.ResponseWriter, r *http.Request)
 		ActorUserID:    tc.ActorID,
 		TargetStatus:   req.TargetStatus,
 		IdempotencyKey: idempotencyKey,
+		ServiceCaseID:  req.ServiceCaseID,
 	}
 	var result *ticketsapplication.StatusResult
 	if short, ok := h.updateExternalTicketStatusService.(externalTicketStatusShort); ok && h.dbPool != nil {
@@ -615,6 +618,8 @@ func failUpdateTicketStatus(w http.ResponseWriter, err error) {
 		http.Error(w, "changing the ERP status through the Hub is disabled for this company", http.StatusForbidden)
 	case errors.Is(err, ticketsapplication.ErrForbidden), errors.Is(err, ticketsapplication.ErrNotAssignedToYou):
 		http.Error(w, "forbidden", http.StatusForbidden)
+	case errors.Is(err, ticketsports.ErrCaseNotInConversation):
+		http.Error(w, "the demand does not belong to this conversation", http.StatusNotFound)
 	case errors.Is(err, ticketsapplication.ErrNoActiveTicket):
 		http.Error(w, "no active ticket for this conversation", http.StatusNotFound)
 	case errors.Is(err, ticketsapplication.ErrTicketNotLinked):

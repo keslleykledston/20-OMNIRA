@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import axios from 'axios';
+import { TicketFollowupDialog } from '../components/TicketFollowupDialog';
 import { TicketPanel } from '../components/TicketPanel';
 import { renderAt, setSession } from './testUtils';
 
@@ -346,5 +347,21 @@ describe('TicketPanel - Adicionar ao chamado (mensagens e arquivos)', () => {
     expect(await screen.findByRole('button', { name: 'Estão no CRM' })).toBeInTheDocument();
     expect(calls('/ticket/followup')).toHaveLength(1);
     expect(calls('/retry-files')).toHaveLength(0);
+  });
+
+  it('for the ticket of an occurrence, the sending, the retry and the reading all name the occurrence', async () => {
+    mockApi({
+      followup: { status: 200, data: answer([file('f1', 'rejected')]) },
+      retry: { status: 200, data: answer([file('f1', 'uncertain')]) },
+      reconcile: { status: 200, data: answer([file('f1', 'confirmed')]) },
+    });
+    renderAt(<TicketFollowupDialog open onClose={() => {}} conversationId={CONV} externalTicketId="28182" serviceCaseId="k-1" />);
+    fireEvent.click(await screen.findByLabelText(/Meu link caiu/));
+    fireEvent.click(screen.getByLabelText(/Imagem \(image\/png\)/));
+    confirm();
+    fireEvent.click(await screen.findByRole('button', { name: /Tentar de novo estes arquivos/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Conferir no CRM' }));
+    await waitFor(() => expect(calls('/reconcile')).toHaveLength(1));
+    for (const suffix of ['/ticket/followup', '/retry-files', '/reconcile']) expect(calls(suffix)[0][1]).toMatchObject({ service_case_id: 'k-1' });
   });
 });

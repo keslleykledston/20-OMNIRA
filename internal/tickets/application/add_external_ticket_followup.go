@@ -125,6 +125,8 @@ type AddFollowupCommand struct {
 	IdempotencyKey string
 	// ExpectedExternalTicketID (optional): the external ticket the caller means to write to; when set and the conversation's active ticket is another one, nothing is sent (ErrActiveTicketChanged).
 	ExpectedExternalTicketID string
+	// ServiceCaseID (optional): the demand whose ticket is meant (a group has one per demand); nil = the conversation's active ticket.
+	ServiceCaseID *uuid.UUID
 }
 
 type RetryFollowupFilesCommand struct {
@@ -133,6 +135,8 @@ type RetryFollowupFilesCommand struct {
 	ActorUserID    uuid.UUID
 	AttemptID      uuid.UUID
 	FileIDs        []uuid.UUID
+	// ServiceCaseID (optional): the demand whose ticket is meant (a group has one per demand); nil = the conversation's active ticket.
+	ServiceCaseID *uuid.UUID
 }
 
 type ResolveScope string
@@ -222,9 +226,9 @@ func (s *AddExternalTicketFollowupService) authorizeActor(ctx context.Context, t
 	return nil
 }
 
-// resolveTarget: the conversation's own active, linked ticket and the tenant's runtime for it; never a ticket the caller names.
-func (s *AddExternalTicketFollowupService) resolveTarget(ctx context.Context, tenantID, conversationID uuid.UUID, expected ...string) (*followupTarget, error) {
-	ticket, err := s.localTickets.FindActiveByConversation(ctx, conversationID)
+// resolveTarget: the conversation's own active, linked ticket (or the one of the demand named) and the tenant's runtime for it; never a ticket the caller names.
+func (s *AddExternalTicketFollowupService) resolveTarget(ctx context.Context, tenantID, conversationID uuid.UUID, serviceCaseID *uuid.UUID, expected ...string) (*followupTarget, error) {
+	ticket, err := activeTicket(ctx, s.localTickets, conversationID, serviceCaseID)
 	if err != nil {
 		return nil, err
 	}
@@ -370,7 +374,7 @@ func (s *AddExternalTicketFollowupService) beginFollowup(ctx context.Context, cm
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrNoteInvalid, err)
 	}
-	t, err := s.resolveTarget(ctx, cmd.TenantID, cmd.ConversationID, cmd.ExpectedExternalTicketID)
+	t, err := s.resolveTarget(ctx, cmd.TenantID, cmd.ConversationID, cmd.ServiceCaseID, cmd.ExpectedExternalTicketID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -613,7 +617,7 @@ func (s *AddExternalTicketFollowupService) prepareRetry(ctx context.Context, cmd
 	if err := s.authorizeActor(ctx, cmd.TenantID, cmd.ConversationID, cmd.ActorUserID); err != nil {
 		return nil, err
 	}
-	t, err := s.resolveTarget(ctx, cmd.TenantID, cmd.ConversationID)
+	t, err := s.resolveTarget(ctx, cmd.TenantID, cmd.ConversationID, cmd.ServiceCaseID)
 	if err != nil {
 		return nil, err
 	}

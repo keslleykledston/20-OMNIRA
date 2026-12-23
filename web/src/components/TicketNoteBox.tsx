@@ -27,7 +27,15 @@ const ERROR_TEXT: Record<string, string> = {
   conflict: 'O chamado precisa de verificação antes de receber notas. A nota não foi enviada.',
 };
 
-export function TicketNoteBox({ conversationId, externalTicketId, target }: { conversationId: string; externalTicketId?: string; target?: DelegatedTarget }) {
+interface TicketNoteBoxProps {
+  conversationId: string;
+  externalTicketId?: string;
+  target?: DelegatedTarget;
+  /** The occurrence whose ticket this is (a group has one ticket per occurrence); without it, the conversation's own ticket. */
+  serviceCaseId?: string;
+}
+
+export function TicketNoteBox({ conversationId, externalTicketId, target, serviceCaseId }: TicketNoteBoxProps) {
   const [open, setOpen] = useState(false);
   const [followupOpen, setFollowupOpen] = useState(false);
   const [text, setText] = useState('');
@@ -61,7 +69,7 @@ export function TicketNoteBox({ conversationId, externalTicketId, target }: { co
     setPending(null);
     setConfirmedByPerson(false);
     setCheckFailed(false);
-    const result = await addConversationTicketNote({ conversationId, content: text, isPrivate, idempotencyKey: keyRef.current, target });
+    const result = await addConversationTicketNote({ conversationId, content: text, isPrivate, idempotencyKey: keyRef.current, target, serviceCaseId });
     inFlightRef.current = false;
     switch (result.kind) {
       case 'ok':
@@ -101,7 +109,7 @@ export function TicketNoteBox({ conversationId, externalTicketId, target }: { co
     if (!attemptId || checking) return;
     setChecking(true);
     setCheckFailed(false);
-    const r = await checkConversationFollowupInCRM({ conversationId, attemptId, target });
+    const r = await checkConversationFollowupInCRM({ conversationId, attemptId, target, serviceCaseId });
     setChecking(false);
     if (r.kind !== 'ok') {
       setReadInfo(null);
@@ -143,7 +151,7 @@ export function TicketNoteBox({ conversationId, externalTicketId, target }: { co
 
   // "Adicionar ao chamado": a follow-up with selected messages and files (its own dialog; nothing goes to WhatsApp).
   const followup = (
-    <TicketFollowupDialog open={followupOpen} onClose={() => setFollowupOpen(false)} conversationId={conversationId} externalTicketId={externalTicketId} target={target} />
+    <TicketFollowupDialog open={followupOpen} onClose={() => setFollowupOpen(false)} conversationId={conversationId} externalTicketId={externalTicketId} target={target} serviceCaseId={serviceCaseId} />
   );
 
   if (!open) {
@@ -177,11 +185,11 @@ export function TicketNoteBox({ conversationId, externalTicketId, target }: { co
         <fieldset className="flex items-center gap-3" disabled={sending}>
           <legend className="sr-only">Visibilidade da nota</legend>
           <label className="flex items-center gap-1">
-            <input type="radio" name={`note-visibility-${conversationId}`} checked={isPrivate} onChange={() => { setIsPrivate(true); onEdit(text); }} />
+            <input type="radio" name={`note-visibility-${serviceCaseId ?? conversationId}`} checked={isPrivate} onChange={() => { setIsPrivate(true); onEdit(text); }} />
             Interna (só a equipe)
           </label>
           <label className="flex items-center gap-1">
-            <input type="radio" name={`note-visibility-${conversationId}`} checked={!isPrivate} onChange={() => { setIsPrivate(false); onEdit(text); }} />
+            <input type="radio" name={`note-visibility-${serviceCaseId ?? conversationId}`} checked={!isPrivate} onChange={() => { setIsPrivate(false); onEdit(text); }} />
             Pública
           </label>
         </fieldset>

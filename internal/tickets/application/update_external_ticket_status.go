@@ -91,6 +91,8 @@ type UpdateExternalTicketStatusCommand struct {
 	IdempotencyKey string
 	// ExpectedExternalTicketID (optional): see AddFollowupCommand; a mismatch is ErrActiveTicketChanged and nothing is sent.
 	ExpectedExternalTicketID string
+	// ServiceCaseID (optional): the demand whose ticket is meant (a group has one per demand); nil = the conversation's active ticket.
+	ServiceCaseID *uuid.UUID
 }
 
 // StatusResult is returned for every non-error outcome.
@@ -247,7 +249,7 @@ func (s *UpdateExternalTicketStatusService) authorizeTicket(ctx context.Context,
 		}
 	}
 
-	ticket, err := s.localTickets.FindActiveByConversation(ctx, cmd.ConversationID)
+	ticket, err := activeTicket(ctx, s.localTickets, cmd.ConversationID, cmd.ServiceCaseID)
 	if err != nil {
 		return nil, err
 	}

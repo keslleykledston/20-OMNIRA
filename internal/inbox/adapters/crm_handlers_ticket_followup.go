@@ -69,10 +69,14 @@ type addTicketFollowupRequest struct {
 	AttachmentIDs []uuid.UUID `json:"attachment_ids"`
 	// IdempotencyKey is accepted in the body as well as in the Idempotency-Key header; when both are sent they must be equal.
 	IdempotencyKey string `json:"idempotency_key"`
+	// ServiceCaseID (optional): the demand whose ticket is meant; without it, the conversation's active ticket.
+	ServiceCaseID *uuid.UUID `json:"service_case_id"`
 }
 
 type retryFollowupFilesRequest struct {
 	FileIDs []uuid.UUID `json:"file_ids"`
+	// ServiceCaseID (optional): the demand whose ticket is meant; without it, the conversation's active ticket.
+	ServiceCaseID *uuid.UUID `json:"service_case_id"`
 }
 
 type reconcileFollowupRequest struct {
@@ -83,6 +87,8 @@ type reconcileFollowupRequest struct {
 	CandidateID string `json:"candidate_id"`
 	// FileCandidates (decision "candidate", scope files): file id -> the CRM attachment id the person was shown for it.
 	FileCandidates map[uuid.UUID]string `json:"file_candidates"`
+	// ServiceCaseID (decision "auto"): the demand whose ticket is read, as in the request that made the attempt. The other decisions act on the attempt alone.
+	ServiceCaseID *uuid.UUID `json:"service_case_id"`
 }
 
 // readFileResponse / readResponse: what reading the CRM concluded. Ids, classes and counts only; never the text, a file name taken from the CRM or its words.
@@ -277,7 +283,7 @@ func decodeFollowupBody(w http.ResponseWriter, r *http.Request, into any) bool {
 
 // AddTicketFollowup — POST /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/ticket/followup
 // Header Idempotency-Key (or the body's idempotency_key); body {"content": "...", "private": true|false, "message_ids": [...], "attachment_ids": [...]}.
-// The ticket is the conversation's own linked CRM ticket; the caller never names it. attachment_ids are ids of MESSAGES of this conversation that carry a file
+// The ticket is the conversation's own linked CRM ticket, or the one of the demand named by service_case_id; the caller never names it. attachment_ids are ids of MESSAGES of this conversation that carry a file
 // (at most 10); message_ids are the messages the text was built from (checked, counted, audited; the text is the person's reviewed text). Nothing is sent to
 // WhatsApp. 200 the follow-up is on the ticket (read each file's state in the body) | replay; 409 NOTE_OUTCOME_UNCERTAIN | NOTE_IN_PROGRESS | NOTE_DUPLICATE;
 // 422 NOTE_REJECTED | ATTACHMENT_REFUSED (a selected file cannot be sent, with its reason; nothing was sent).
@@ -307,7 +313,7 @@ func (h *CRMHandlers) AddTicketFollowup(w http.ResponseWriter, r *http.Request) 
 	}
 	cmd := ticketsapplication.AddFollowupCommand{
 		TenantID: tid, ConversationID: cid, ActorUserID: actor, Content: req.Content, Private: *req.Private,
-		MessageIDs: req.MessageIDs, AttachmentIDs: req.AttachmentIDs, IdempotencyKey: key,
+		MessageIDs: req.MessageIDs, AttachmentIDs: req.AttachmentIDs, IdempotencyKey: key, ServiceCaseID: req.ServiceCaseID,
 	}
 	var (
 		res *ticketsapplication.FollowupResult
@@ -368,7 +374,7 @@ func (h *CRMHandlers) RetryTicketFollowupFiles(w http.ResponseWriter, r *http.Re
 	if !decodeFollowupBody(w, r, &req) {
 		return
 	}
-	cmd := ticketsapplication.RetryFollowupFilesCommand{TenantID: tid, ConversationID: cid, ActorUserID: actor, AttemptID: aid, FileIDs: req.FileIDs}
+	cmd := ticketsapplication.RetryFollowupFilesCommand{TenantID: tid, ConversationID: cid, ActorUserID: actor, AttemptID: aid, FileIDs: req.FileIDs, ServiceCaseID: req.ServiceCaseID}
 	var res *ticketsapplication.FollowupResult
 	if short, act, settle, ok, rejected := h.followupShort(w, r, actor); rejected {
 		return
@@ -410,7 +416,7 @@ func (h *CRMHandlers) ReconcileTicketFollowup(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if req.Decision == "auto" {
-		cmd := ticketsapplication.ReconcileByReadCommand{TenantID: tid, ConversationID: cid, ActorUserID: actor, AttemptID: aid}
+		cmd := ticketsapplication.ReconcileByReadCommand{TenantID: tid, ConversationID: cid, ActorUserID: actor, AttemptID: aid, ServiceCaseID: req.ServiceCaseID}
 		var res *ticketsapplication.FollowupResult
 		if short, act, _, ok, rejected := h.followupShort(w, r, actor); rejected {
 			return
@@ -457,6 +463,8 @@ func failFollowup(w http.ResponseWriter, err error) {
 		followupFail(w, http.StatusForbidden, "FORBIDDEN", "forbidden")
 	case errors.Is(err, ticketsapplication.ErrConversationNotFound), errors.Is(err, ticketsapplication.ErrNoActiveTicket):
 		followupFail(w, http.StatusNotFound, "NO_ACTIVE_TICKET", "no active ticket for this conversation")
+	case errors.Is(err, ticketsports.ErrCaseNotInConversation):
+		followupFail(w, http.StatusNotFound, "CASE_NOT_IN_CONVERSATION", "the demand does not belong to this conversation")
 	case errors.Is(err, ticketsapplication.ErrAttemptNotFound):
 		followupFail(w, http.StatusNotFound, "ATTEMPT_NOT_FOUND", "follow-up not found for this conversation")
 	case errors.Is(err, ticketsapplication.ErrUnassigned):

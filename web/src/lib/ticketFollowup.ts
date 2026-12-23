@@ -107,12 +107,14 @@ export async function addConversationTicketFollowup(params: {
   attachmentIds: string[];
   idempotencyKey: string;
   target?: DelegatedTarget;
+  /** The occurrence whose ticket is meant (a group has one per occurrence); without it, the conversation's own ticket. */
+  serviceCaseId?: string;
 }): Promise<AddFollowupResult> {
-  const { conversationId, content, isPrivate, messageIds, attachmentIds, idempotencyKey, target } = params;
+  const { conversationId, content, isPrivate, messageIds, attachmentIds, idempotencyKey, target, serviceCaseId } = params;
   try {
     const res = await axios.post(
       url(conversationId, target),
-      { content, private: isPrivate, message_ids: messageIds, attachment_ids: attachmentIds },
+      { content, private: isPrivate, message_ids: messageIds, attachment_ids: attachmentIds, ...(serviceCaseId && { service_case_id: serviceCaseId }) },
       { headers: { ...scopedHeaders(target), 'Idempotency-Key': idempotencyKey, 'Content-Type': 'application/json' } },
     );
     return { kind: 'ok', data: res.data };
@@ -173,18 +175,18 @@ export const getConversationTicketFollowup = (p: { conversationId: string; attem
   stateCall(() => axios.get(url(p.conversationId, p.target, `/${p.attemptId}`), { headers: scopedHeaders(p.target) }));
 
 /** Sends again ONLY the given files (rejected or not associated), to the follow-up that already exists. Never the text, never a second follow-up. */
-export const retryConversationFollowupFiles = (p: { conversationId: string; attemptId: string; fileIds: string[]; target?: DelegatedTarget }) =>
+export const retryConversationFollowupFiles = (p: { conversationId: string; attemptId: string; fileIds: string[]; target?: DelegatedTarget; serviceCaseId?: string }) =>
   stateCall(() =>
-    axios.post(url(p.conversationId, p.target, `/${p.attemptId}/retry-files`), { file_ids: p.fileIds }, { headers: { ...scopedHeaders(p.target), 'Content-Type': 'application/json' } }),
+    axios.post(url(p.conversationId, p.target, `/${p.attemptId}/retry-files`), { file_ids: p.fileIds, ...(p.serviceCaseId && { service_case_id: p.serviceCaseId }) }, { headers: { ...scopedHeaders(p.target), 'Content-Type': 'application/json' } }),
   );
 
 /**
  * "Conferir no CRM", automatic: the server READS the CRM ticket's timeline and answers a verdict (`read`). Only a PROVEN one changes a state; a probable match
  * stays "pendente de reconciliação" for the person (confirmConversationFollowupCandidate / reconcileConversationFollowup). Nothing is sent.
  */
-export const checkConversationFollowupInCRM = (p: { conversationId: string; attemptId: string; target?: DelegatedTarget }) =>
+export const checkConversationFollowupInCRM = (p: { conversationId: string; attemptId: string; target?: DelegatedTarget; serviceCaseId?: string }) =>
   stateCall(() =>
-    axios.post(url(p.conversationId, p.target, `/${p.attemptId}/reconcile`), { decision: 'auto' }, { headers: { ...scopedHeaders(p.target), 'Content-Type': 'application/json' } }),
+    axios.post(url(p.conversationId, p.target, `/${p.attemptId}/reconcile`), { decision: 'auto', ...(p.serviceCaseId && { service_case_id: p.serviceCaseId }) }, { headers: { ...scopedHeaders(p.target), 'Content-Type': 'application/json' } }),
   );
 
 /**

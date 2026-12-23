@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { createExternalTicket, readCRMContext, type CRMContextCompany, type CRMContextTicket, type ConversationCRMContext } from '../lib/tickets';
+import { createExternalTicket, readCRMContext, type CRMContextCompany, type CRMContextTicket, type ConversationCRMContext, type UpdateExternalTicketStatusResponse } from '../lib/tickets';
 import { newKey, serviceAPI, type ServiceCase } from '../lib/serviceContext';
 import { getTenantId } from '../lib/session';
 import { serviceSessionKey } from './service/ProtocolTag';
 import { Button, Input } from './primitives';
+import CaseTicketActions from './CaseTicketActions';
+import CompanyOpenTickets from './CompanyOpenTickets';
 
 const FIELD =
   'w-full min-w-0 rounded-control border border-border-subtle bg-surface px-3 py-2 text-xs text-text-primary ' +
@@ -22,6 +24,7 @@ interface Props {
 }
 
 const linked = (t: CRMContextTicket) => !!t.external_ticket_id;
+const active = (t: CRMContextTicket) => !t.status || ['open', 'in_progress', 'waiting'].includes(t.status);
 
 // Chamado in a WhatsApp group (ADR-0062): the group's conversation has no ticket of its own, so each occurrence of the attendance opens its own ticket
 // (service_case_id). What is already open comes from the server; the company is one the group is tied to, by id, and the server checks it again.
@@ -57,6 +60,19 @@ export default function GroupTicketPanel({ conversationId, groupAccountId, unass
     void qc.invalidateQueries({ queryKey: contextKey });
   };
 
+  const statusChanged = (localId: string, changed: UpdateExternalTicketStatusResponse) => {
+    qc.setQueryData<ConversationCRMContext>(contextKey, (prev) =>
+      prev && {
+        ...prev,
+        local_tickets: prev.local_tickets.map((t) =>
+          t.local_ticket_id === localId ? { ...t, external_status: changed.external_status, external_status_label: changed.external_status_label } : t,
+        ),
+      },
+    );
+    void qc.invalidateQueries({ queryKey: contextKey });
+    void qc.invalidateQueries({ queryKey: ['crm-open-tickets', tenantId, conversationId] });
+  };
+
   if (!mayRead) return <Frame><p className={NOTE}>Os chamados não estão liberados para o seu acesso.</p></Frame>;
   if (context.isLoading || session.isLoading || cases.isLoading) {
     return <Frame><p className={NOTE} aria-busy="true">Carregando chamados…</p></Frame>;
@@ -76,6 +92,19 @@ export default function GroupTicketPanel({ conversationId, groupAccountId, unass
   // tickets of earlier attendances of this group: still worth showing
   const others = ctx.local_tickets.filter((t) => linked(t) && !items.some((c) => c.id === t.service_case_id));
   const companies = ctx.candidates.filter((c) => c.in_directory);
+
+  // The server checks again who may write; a ticket without an occurrence cannot be named by one, so it is only shown.
+  const actionsOf = (t: CRMContextTicket) =>
+    can('ticket.update') && !unassigned && t.service_case_id && active(t) ? (
+      <CaseTicketActions
+        key={t.local_ticket_id}
+        conversationId={conversationId}
+        caseId={t.service_case_id}
+        ticket={t}
+        onStatus={(changed) => statusChanged(t.local_ticket_id, changed)}
+      />
+    ) : null;
+  const hasTickets = ctx.local_tickets.some(linked);
 
   // why no ticket can be opened now; null = it can
   const obstacle = !ctx.crm_configured
@@ -103,6 +132,7 @@ export default function GroupTicketPanel({ conversationId, groupAccountId, unass
                 conversationId={conversationId}
                 caseItem={c}
                 ticket={ticketOf(c.id)}
+                actions={actionsOf}
                 companies={companies}
                 otherCompany={!!c.customer_id && !!groupAccountId && c.customer_id !== groupAccountId}
                 blocked={!!obstacle}
@@ -128,11 +158,13 @@ export default function GroupTicketPanel({ conversationId, groupAccountId, unass
           <h4 className="mb-1 mt-0 text-xs font-semibold text-text-tertiary">Outros chamados do grupo</h4>
           <ul className="m-0 list-none space-y-1 p-0">
             {others.map((t) => (
-              <li key={t.local_ticket_id} className="text-xs text-text-primary">{t.subject}<TicketLine ticket={t} /></li>
+              <li key={t.local_ticket_id} className="text-xs text-text-primary">{t.subject}<TicketLine ticket={t} />{actionsOf(t)}</li>
             ))}
           </ul>
         </div>
       )}
+      {hasTickets && unassigned && <p className={NOTE}>Assuma a conversa para comentar, mudar a situação ou encerrar um chamado.</p>}
+      <CompanyOpenTickets conversationId={conversationId} companies={companies} />
     </Frame>
   );
 }
@@ -185,6 +217,7 @@ interface CaseTicketProps {
   conversationId: string;
   caseItem: ServiceCase;
   ticket?: CRMContextTicket;
+  actions: (ticket: CRMContextTicket) => React.ReactNode;
   companies: CRMContextCompany[];
   otherCompany: boolean;
   blocked: boolean;
@@ -192,7 +225,7 @@ interface CaseTicketProps {
   onStale: () => void;
 }
 
-function CaseTicket({ conversationId, caseItem, ticket, companies, otherCompany, blocked, onOpened, onStale }: CaseTicketProps) {
+function CaseTicket({ conversationId, caseItem, ticket, actions, companies, otherCompany, blocked, onOpened, onStale }: CaseTicketProps) {
   const storageKey = intentKey(conversationId, caseItem.id);
   const [intent, setIntent] = useState<Intent | null>(() => loadIntent(storageKey));
   const [sending, setSending] = useState(false);
@@ -209,7 +242,7 @@ function CaseTicket({ conversationId, caseItem, ticket, companies, otherCompany,
     storeIntent(storageKey, next);
   };
 
-  if (ticket) return <TicketLine ticket={ticket} />;
+  if (ticket) return <><TicketLine ticket={ticket} />{actions(ticket)}</>;
   if (caseItem.status === 'closed' || caseItem.status === 'cancelled') return null;
 
   // One company tied to the group is not a choice; with several, or when the occurrence names another company, the person says which.

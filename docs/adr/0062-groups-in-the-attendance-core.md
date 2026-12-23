@@ -497,3 +497,19 @@ absolutos variam até 10× entre execuções; vale a ordem de grandeza. Método 
 - **Citação em conversa privada.** `reply_to_message_id` já era aceito em qualquer conversa; a ação "Responder" passa a ser oferecida
   também na conversa privada de linha WAHA. A Cloud API envia sem a citação, então lá a ação não aparece.
 - **Não verificado:** entrega real da menção no WhatsApp (GOWS, ids `@lid`). Coberto só com WAHA falso atrás do adaptador real.
+
+## Ações no chamado de cada ocorrência do grupo (2026-12-22, sem migration)
+
+- **O que muda.** No painel do grupo, o chamado de cada ocorrência aceita nota, mensagens e arquivos, mudança de situação e encerramento. O painel
+  lista também, só quando pedido, os chamados abertos do cliente no CRM (rota que já existia, `GET .../crm/tickets`).
+- **Quem é nomeado.** `POST .../ticket/status`, `/ticket/note`, `/ticket/followup`, `/retry-files` e `/reconcile` (`auto`) aceitam
+  `service_case_id`. Quem chama nomeia a ocorrência, nunca o chamado; o servidor prova que ela pertence à conversa (`case_in_conversation`, sob a
+  RLS de quem chama) e usa o chamado ativo dela. Ocorrência de outra conversa ou de outro tenant: 404. Nomeada a ocorrência, nunca se usa outro
+  chamado no lugar. Sem o campo, nada muda: vale o chamado ativo da conversa, pela regra que já existia.
+- **Permissão.** A mesma de antes: `ticket.update` e ser responsável pela conversa (ou `conversation.manage`). Sem responsável, a tela não oferece ações.
+- **Resposta perdida.** A mudança de situação é guardada no navegador antes de sair; depois de recarregar, a tela só oferece verificar, repetindo o
+  mesmo pedido com a mesma chave.
+- **Encerrar** é a situação 6 no CRM. Não encerra a ocorrência nem o atendimento no OMNIRA; o chamado continua ativo no OMNIRA e pode ser reaberto pela
+  mudança de situação, se o CRM aceitar.
+- **Fora do escopo.** As mesmas ações pelos painéis do Hub, e agir num chamado do cliente que não foi aberto por uma ocorrência deste grupo.
+- **Não verificado:** contra o CRM real. Coberto com CRM falso atrás do adaptador real, em Postgres real.

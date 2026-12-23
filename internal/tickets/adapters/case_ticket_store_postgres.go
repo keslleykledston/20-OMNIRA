@@ -15,6 +15,7 @@ import (
 
 var (
 	_ ports.CaseTicketStore          = (*LocalTicketStore)(nil)
+	_ ports.CaseTicketFinder         = (*LocalTicketStore)(nil)
 	_ ports.ConversationCompanyScope = (*LocalTicketStore)(nil)
 )
 
@@ -32,6 +33,39 @@ func scanLocalTicket(row pgx.Row) (*domain.Ticket, error) {
 	return t, err
 }
 
+// caseLinked: the case belongs to a session of this conversation (case_in_conversation, 000233), evaluated with the caller's own RLS.
+func caseLinked(ctx context.Context, q platformdb.Querier, tenantID, caseID, conversationID uuid.UUID) error {
+	var linked bool
+	if err := q.QueryRow(ctx, `SELECT case_in_conversation($1, $2, $3)`, tenantID, caseID, conversationID).Scan(&linked); err != nil {
+		return fmt.Errorf("tickets: check case of conversation: %w", err)
+	}
+	if !linked {
+		return ports.ErrCaseNotInConversation
+	}
+	return nil
+}
+
+// FindActiveByCase implements ports.CaseTicketFinder: a read, with the same proof of the link as EnsureCaseTicket.
+func (s *LocalTicketStore) FindActiveByCase(ctx context.Context, conversationID, caseID uuid.UUID) (*domain.Ticket, error) {
+	tenantID, err := attemptTenantOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q := platformdb.QuerierFromContext(ctx, s.pool)
+	if err := caseLinked(ctx, q, tenantID, caseID, conversationID); err != nil {
+		return nil, err
+	}
+	t, err := scanLocalTicket(q.QueryRow(ctx, `SELECT `+caseTicketColumns+` FROM tickets
+		WHERE tenant_id = $1 AND service_case_id = $2 AND status IN ('open', 'in_progress', 'waiting')`, tenantID, caseID))
+	if err != nil {
+		return nil, fmt.Errorf("tickets: ticket of the case: %w", err)
+	}
+	if t != nil && t.ConversationID != conversationID {
+		return nil, ports.ErrCaseNotInConversation
+	}
+	return t, nil
+}
+
 // EnsureCaseTicket implements ports.CaseTicketStore. The case must be linked to a session of this conversation (case_in_conversation, 000233,
 // evaluated with the caller's own RLS); the insert is idempotent on the per-case unique index, so two concurrent calls end on the same row.
 // A Hub delegate inserts through the narrow tickets_insert_case_delegated policy, which re-checks the same link in the database.
@@ -41,12 +75,8 @@ func (s *LocalTicketStore) EnsureCaseTicket(ctx context.Context, conversationID,
 		return nil, err
 	}
 	q := platformdb.QuerierFromContext(ctx, s.pool)
-	var linked bool
-	if err := q.QueryRow(ctx, `SELECT case_in_conversation($1, $2, $3)`, tenantID, caseID, conversationID).Scan(&linked); err != nil {
-		return nil, fmt.Errorf("tickets: check case of conversation: %w", err)
-	}
-	if !linked {
-		return nil, ports.ErrCaseNotInConversation
+	if err := caseLinked(ctx, q, tenantID, caseID, conversationID); err != nil {
+		return nil, err
 	}
 	find := func() (*domain.Ticket, error) {
 		return scanLocalTicket(q.QueryRow(ctx, `SELECT `+caseTicketColumns+` FROM tickets WHERE tenant_id = $1 AND service_case_id = $2`, tenantID, caseID))
