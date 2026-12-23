@@ -35,6 +35,8 @@ Rotas que **nunca** saem pela borda: `/internal/*` (o `web/nginx.conf` devolve o
 
 Sem o ajuste do proxy público, uma resposta entre 60 s e 120 s recebe 504 do proxy embora a API a grave (a repetição devolve a mesma resposta, por idempotência do `client_request_id`).
 
+**Anexo de uma resposta (ADR-0024):** as rotas `.../attachments` aceitam 17 MB (16 MiB do arquivo mais o envelope); as demais ficam no padrão de 1 MB. Vale no contêiner `web` (`web/nginx.conf`, provado por `scripts/test-web-nginx-upload-limit.sh`) e **também** no nginx do host de destino, com o trecho `deploy/nginx/omnira-attachment-limit.conf`: faltando em um deles, arquivo acima de 1 MB recebe 413.
+
 ## 2. Ambientes
 
 Um único `docker-compose.yml` serve todos os ambientes. O que muda é o `.env` (e, num host específico, um arquivo pequeno do

@@ -1,7 +1,7 @@
 import React, { useRef, useEffect, useState, useId } from 'react';
 import clsx from 'clsx';
 import { Icon } from '../primitives';
-import { ATTACHMENT_ACCEPT, UploadedAttachment, formatBytes } from '../../lib/attachments';
+import { UploadedAttachment, formatBytes } from '../../lib/attachments';
 import { onSessionEnd } from '../../lib/session';
 import { applyVariables, filterQuickReplies, slashQuery, type QuickReply, type QuickReplyVars } from '../../lib/quickReplies';
 import { filterMentions, mentionQuery, mentionsInText, type MentionCandidate } from '../../lib/mentions';
@@ -371,10 +371,10 @@ export default function MessageComposer({
         )}
         {onAttach && (
           <>
+            {/* no `accept`: with a list of types the macOS picker greyed out every file, without a word. The server decides by CONTENT and says why it refuses. */}
             <input
               ref={fileInputRef}
               type="file"
-              accept={ATTACHMENT_ACCEPT}
               className="hidden"
               data-testid="attachment-input"
               onChange={(e) => void handleFile(e.target.files?.[0])}
