@@ -63,7 +63,7 @@ export default function HubInboxList({ items, selectedId, onSelect, hasMore, loa
                   )}
                   {PRIORITY[it.priority] && <span className="rounded-pill bg-status-warning-soft px-2 py-0.5 text-status-warning-strong">{PRIORITY[it.priority]}</span>}
                   {it.unread_count > 0 && (
-                    <span className="ml-auto rounded-pill bg-accent-primary px-2 py-0.5 font-semibold text-white" aria-label={`${it.unread_count} sem resposta`}>
+                    <span className="ml-auto rounded-pill bg-accent-primary px-2 py-0.5 font-semibold text-on-accent" aria-label={`${it.unread_count} sem resposta`}>
                       {it.unread_count}
                     </span>
                   )}

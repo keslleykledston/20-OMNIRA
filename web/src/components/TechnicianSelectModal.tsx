@@ -88,29 +88,29 @@ export function TechnicianSelectModal({
       left: 0,
       right: 0,
       bottom: 0,
-      backgroundColor: 'rgba(0, 0, 0, 0.5)',
+      backgroundColor: 'var(--color-surface-overlay)',
       display: 'flex',
       justifyContent: 'center',
       alignItems: 'center',
       zIndex: 1000,
     }}>
       <div style={{
-        backgroundColor: 'white',
+        backgroundColor: 'var(--color-surface)',
         borderRadius: '8px',
         padding: '24px',
         maxWidth: '400px',
         width: '90%',
         maxHeight: '80vh',
         overflow: 'auto',
-        boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
+        boxShadow: 'var(--shadow-lg)',
       }}>
         <h2 style={{ margin: '0 0 16px 0', fontSize: '18px', fontWeight: 600 }}>{title}</h2>
 
         {error && (
           <div style={{
             padding: '12px',
-            backgroundColor: '#ffebee',
-            color: '#c62828',
+            backgroundColor: 'var(--color-status-danger-soft)',
+            color: 'var(--color-status-danger-text)',
             borderRadius: '4px',
             marginBottom: '16px',
             fontSize: '13px',
@@ -120,9 +120,9 @@ export function TechnicianSelectModal({
         )}
 
         {loading ? (
-          <div style={{ padding: '16px', textAlign: 'center', color: '#999' }}>Carregando técnicos...</div>
+          <div style={{ padding: '16px', textAlign: 'center', color: 'var(--color-text-tertiary)' }}>Carregando técnicos...</div>
         ) : technicians.length === 0 ? (
-          <div style={{ padding: '16px', textAlign: 'center', color: '#999' }}>Nenhum técnico disponível</div>
+          <div style={{ padding: '16px', textAlign: 'center', color: 'var(--color-text-tertiary)' }}>Nenhum técnico disponível</div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
             {technicians.map((tech) => (
@@ -133,24 +133,24 @@ export function TechnicianSelectModal({
                 style={{
                   padding: '12px 16px',
                   textAlign: 'left',
-                  border: '1px solid #ddd',
+                  border: '1px solid var(--color-border-subtle)',
                   borderRadius: '4px',
-                  backgroundColor: 'white',
+                  backgroundColor: 'var(--color-surface)',
                   cursor: selecting ? 'default' : 'pointer',
                   opacity: selecting ? 0.6 : 1,
                   transition: 'background-color 0.2s',
                 }}
                 onMouseEnter={(e) => {
                   if (!selecting) {
-                    e.currentTarget.style.backgroundColor = '#f5f5f5';
+                    e.currentTarget.style.backgroundColor = 'var(--color-surface-hover)';
                   }
                 }}
                 onMouseLeave={(e) => {
-                  e.currentTarget.style.backgroundColor = 'white';
+                  e.currentTarget.style.backgroundColor = 'var(--color-surface)';
                 }}
               >
                 <div style={{ fontSize: '14px', fontWeight: 500 }}>{tech.name}</div>
-                <div style={{ fontSize: '12px', color: '#666', marginTop: '4px' }}>{tech.email}</div>
+                <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', marginTop: '4px' }}>{tech.email}</div>
               </button>
             ))}
           </div>
@@ -163,9 +163,9 @@ export function TechnicianSelectModal({
             style={{
               padding: '8px 16px',
               fontSize: '13px',
-              border: '1px solid #ddd',
+              border: '1px solid var(--color-border-subtle)',
               borderRadius: '4px',
-              backgroundColor: 'white',
+              backgroundColor: 'var(--color-surface)',
               cursor: selecting ? 'default' : 'pointer',
               opacity: selecting ? 0.6 : 1,
             }}

@@ -204,7 +204,7 @@ export default function ContactsPage() {
             }}
             className={
               'px-3 py-1.5 text-sm font-medium rounded-pill transition-colors ' +
-              (view === v.id ? 'bg-accent-primary text-white' : 'bg-surface-muted text-text-secondary hover:bg-surface-tertiary')
+              (view === v.id ? 'bg-accent-primary text-on-accent' : 'bg-surface-muted text-text-secondary hover:bg-surface-tertiary')
             }
           >
             {v.label}

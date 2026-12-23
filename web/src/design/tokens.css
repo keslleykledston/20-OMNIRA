@@ -16,6 +16,7 @@
   --color-text-tertiary: #60747D;
   --color-text-on-primary: #FFFFFF;
   --color-text-on-danger: #FFFFFF;
+  --color-text-on-accent: #FFFFFF;
 
   /* Color — Borders */
   --color-border-subtle: #DCE5E5;
@@ -28,6 +29,10 @@
   --color-accent-primary-soft: #E0F1EF;
   --color-accent-primary-hover: #106661;
   --color-accent-secondary: #2E90FA;
+  /* Accent-coloured text: darker than the fill, so it also passes on the soft fill. */
+  --color-accent-text: var(--color-accent-primary-hover);
+  --color-link: var(--color-accent-primary);
+  --color-link-hover: var(--color-accent-primary-hover);
 
   /* Tenant context (a small, consistent identity layer; never recolours the app and never the only signal) */
   --tenant-accent: var(--color-accent-primary);
@@ -110,7 +115,7 @@
   --transition-fast: 150ms ease-in-out;
   --transition-base: 200ms ease-in-out;
 
-  /* Dark mode (future) */
+  /* Dark mode and the K3G identity: design/themes.css */
   color-scheme: light;
 }
 

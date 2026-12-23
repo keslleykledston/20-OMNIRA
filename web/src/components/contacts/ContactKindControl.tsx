@@ -165,7 +165,7 @@ export function ContactKindControl({ contactId, kind, internalRole, contactName,
                 onClick={() => change(k)}
                 className={clsx(
                   'px-3 py-1 text-xs font-medium rounded-pill transition-colors disabled:opacity-60',
-                  kind === k ? 'bg-accent-primary text-white' : 'bg-surface-muted text-text-secondary hover:bg-surface-tertiary',
+                  kind === k ? 'bg-accent-primary text-on-accent' : 'bg-surface-muted text-text-secondary hover:bg-surface-tertiary',
                 )}
               >
                 {CONTACT_KIND_LABEL[k]}

@@ -360,7 +360,7 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
             </span>
           )}
           {unassigned && (
-            <button type="button" onClick={() => void claim()} disabled={claiming} className="ml-auto inline-flex items-center gap-1.5 rounded-control bg-accent-primary px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-accent-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary focus-visible:ring-offset-1 disabled:opacity-60">
+            <button type="button" onClick={() => void claim()} disabled={claiming} className="ml-auto inline-flex items-center gap-1.5 rounded-control bg-accent-primary px-3 py-1 text-xs font-medium text-on-accent transition-colors hover:bg-accent-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary focus-visible:ring-offset-1 disabled:opacity-60">
               <Icon name="user-plus" size={14} />
               {claiming ? 'Assumindo…' : 'Assumir atendimento'}
             </button>
@@ -499,7 +499,7 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-surface-muted px-4 py-3 text-xs">
           <span role="status" className="text-text-secondary">Assuma o atendimento para responder.</span>
           {sendError && <span role="alert" className="basis-full text-status-danger">{sendError}</span>}
-          <button type="button" onClick={() => void claim()} disabled={claiming} className="rounded-control bg-accent-primary px-3 py-1.5 font-medium text-white hover:bg-accent-primary-hover disabled:opacity-60">
+          <button type="button" onClick={() => void claim()} disabled={claiming} className="rounded-control bg-accent-primary px-3 py-1.5 font-medium text-on-accent hover:bg-accent-primary-hover disabled:opacity-60">
             {claiming ? 'Assumindo…' : 'Assumir'}
           </button>
         </div>

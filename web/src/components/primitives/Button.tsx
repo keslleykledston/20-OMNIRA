@@ -45,7 +45,7 @@ export function Button({
   const variantStyles = {
     primary: clsx(
       'bg-accent-primary',
-      'text-white',
+      'text-on-accent',
       'hover:bg-accent-primary-hover',
       'disabled:bg-accent-primary'
     ),

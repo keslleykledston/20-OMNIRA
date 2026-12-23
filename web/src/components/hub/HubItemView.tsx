@@ -172,7 +172,7 @@ export default function HubItemView({ hubId, detail, onBack, onToggleContext }: 
         {mode === 'claim' && (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-[12px] text-text-secondary">Assuma a conversa para responder como {tenantName}.</p>
-            <button type="button" onClick={() => void claim()} disabled={busy} className="h-9 rounded-control bg-accent-primary px-3 text-sm font-medium text-white disabled:opacity-50">
+            <button type="button" onClick={() => void claim()} disabled={busy} className="h-9 rounded-control bg-accent-primary px-3 text-sm font-medium text-on-accent disabled:opacity-50">
               Assumir
             </button>
           </div>

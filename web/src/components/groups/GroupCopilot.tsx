@@ -64,7 +64,7 @@ export function GroupCopilot({ group }: Props) {
       >
         <Icon name="sparkles" size={16} />
         Copiloto
-        {pending > 0 && <span aria-hidden="true" className="rounded-pill bg-accent-primary px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white">{pending > 99 ? '99+' : pending}</span>}
+        {pending > 0 && <span aria-hidden="true" className="rounded-pill bg-accent-primary px-1.5 py-0.5 text-[11px] font-semibold leading-none text-on-accent">{pending > 99 ? '99+' : pending}</span>}
       </button>
 
       <Drawer open={open} title={`Copiloto do grupo ${group.name || ''}`.trim()} onClose={close} size="lg">

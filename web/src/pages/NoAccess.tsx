@@ -1,5 +1,6 @@
 import { useNavigate } from 'react-router-dom'
 import { authAPI } from '../lib/api'
+import { Button } from '../components/primitives'
 
 export default function NoAccess() {
   const navigate = useNavigate()
@@ -16,8 +17,8 @@ export default function NoAccess() {
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-600 to-blue-800 flex items-center justify-center p-4">
-      <div className="bg-white rounded-xl shadow-2xl p-8 w-full max-w-md text-center">
+    <div className="min-h-screen bg-canvas flex items-center justify-center p-4">
+      <div className="bg-surface border border-border-subtle rounded-card shadow-md p-8 w-full max-w-md text-center">
         <div className="mb-6">
           <div className="text-6xl text-text-tertiary mb-4">🔒</div>
           <h1 className="text-2xl font-bold text-text-primary">Sem Acesso</h1>
@@ -31,12 +32,9 @@ export default function NoAccess() {
           Entre em contato com o administrador da sua organização para obter acesso.
         </p>
 
-        <button
-          onClick={handleLogout}
-          className="w-full btn-primary font-medium"
-        >
+        <Button onClick={handleLogout} className="w-full">
           Sair
-        </button>
+        </Button>
       </div>
     </div>
   )

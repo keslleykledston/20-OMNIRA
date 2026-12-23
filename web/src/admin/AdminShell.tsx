@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import clsx from 'clsx'
+import { AppearanceMenu } from '../components/AppearanceMenu'
 import { BrandMark } from '../components/BrandMark'
 import { Button, EmptyState, ErrorState, LoadingState } from '../components/primitives'
 import { authAPI } from '../lib/api'
@@ -127,6 +128,7 @@ export default function AdminShell() {
           <a href="/inbox" className="text-sm font-medium text-accent-primary underline-offset-2 hover:underline">
             Voltar ao atendimento
           </a>
+          <AppearanceMenu />
           <Button variant="secondary" size="sm" onClick={signOut}>
             Sair
           </Button>

@@ -1,0 +1,130 @@
+/* Aparência: dois eixos no <html>, escolhidos pela pessoa (lib/appearance.ts): data-theme (light | dark) e data-brand (omnira | k3g).
+   tokens.css é o claro OMNIRA; aqui só entra o que muda. Contraste conferido em __tests__/themeContrast.test.ts. Regras: docs/ux/THEMES.md */
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --color-canvas: #0D191D;
+  --color-surface: #15252A;
+  --color-surface-muted: #1A2C32;
+  --color-surface-tertiary: #20353B;
+  --color-surface-hover: #22383F;
+  --color-surface-overlay: rgba(0, 0, 0, 0.65);
+
+  --color-text-primary: #E6EEEF;
+  --color-text-secondary: #AEBFC4;
+  --color-text-tertiary: #9FB2B7;
+
+  --color-border-subtle: #2B4047;
+  --color-border-light: #4F6971;
+  --color-border-strong: #708A91;
+
+  --color-graphite: #C9D6D9;
+  --color-accent-primary: #2BB5AD;
+  --color-accent-primary-hover: #45C6BF;
+  --color-accent-primary-soft: #14403F;
+  --color-accent-text: #6BD6CE;
+  --color-text-on-accent: #06201F;
+  --color-link: var(--color-accent-text);
+  --color-link-hover: #93E4DE;
+
+  /* As bases de sucesso e perigo também são fundo de botão com texto branco: por isso mais escuras que os textos. */
+  --color-status-success: #0E8552;
+  --color-status-success-text: #62DDA2;
+  --color-status-success-soft: #113A2B;
+  --color-status-success-border: #1F6148;
+  --color-status-success-hover: #0B6E44;
+  --color-status-warning-text: #FDBA5E;
+  --color-status-warning-soft: #3B2B12;
+  --color-status-warning-border: #6D4C1A;
+  --color-status-warning-strong: #FDBA5E;
+  --color-status-danger: #D3372B;
+  --color-status-danger-text: #FFA299;
+  --color-status-danger-soft: #452221;
+  --color-status-danger-border: #743532;
+  --color-status-danger-hover: #B42C22;
+  --color-status-info-text: #8CC3FF;
+  --color-status-info-soft: #17324E;
+  --color-status-info-border: #295280;
+  --color-chart-violet: #9B84FF;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 4px 10px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 10px 24px rgba(0, 0, 0, 0.55);
+}
+
+/* K3G Solutions (manual da marca, 2019): azul-marinho #051830 e azul #00A2DE. Branco sobre o #00A2DE não atinge o contraste mínimo, então o
+   texto sobre ele é o azul-marinho, e textos e links usam um tom mais escuro (claro) ou mais claro (escuro) do mesmo azul. */
+:root[data-brand='k3g'] {
+  --color-canvas: #F3F6F9;
+  --color-surface-muted: #F6F8FA;
+  --color-surface-tertiary: #EDF1F5;
+  --color-surface-hover: #EAEFF4;
+
+  --color-text-primary: #051830;
+  --color-text-secondary: #55606C;
+  --color-text-tertiary: #5B6570;
+
+  --color-border-subtle: #DDE3E9;
+  --color-border-light: #A5AFB9;
+  --color-border-strong: #7F8B97;
+
+  --color-graphite: #051830;
+  --color-accent-primary: #00A2DE;
+  --color-accent-primary-hover: #0094CB;
+  --color-accent-primary-soft: #DFF3FB;
+  --color-accent-text: #00668C;
+  --color-text-on-accent: #051830;
+  --color-link: #00668C;
+  --color-link-hover: #051830;
+  --focus-ring-color: #0085B8;
+}
+
+:root[data-brand='k3g'][data-theme='dark'] {
+  --color-canvas: #030F1F;
+  --color-surface: #0A2036;
+  --color-surface-muted: #0E263F;
+  --color-surface-tertiary: #142E49;
+  --color-surface-hover: #16334F;
+
+  --color-text-primary: #EAF1F7;
+  --color-text-secondary: #AEBECD;
+  --color-text-tertiary: #9FB1C2;
+
+  --color-border-subtle: #1E3A55;
+  --color-border-light: #48637D;
+  --color-border-strong: #6E89A2;
+
+  --color-graphite: #BBC9D6;
+  --color-accent-primary-hover: #2BB6E9;
+  --color-accent-primary-soft: #0A3A57;
+  --color-accent-text: #66CBF3;
+  --color-link: #66CBF3;
+  --color-link-hover: #9FDFF8;
+  --focus-ring-color: #00A2DE;
+}
+
+/* A barra lateral da K3G é azul-marinho também no claro: os componentes seguem com as mesmas classes, só os tokens mudam dentro dela. */
+:root[data-brand='k3g'][data-theme='light'] .shell-sidebar {
+  --color-surface: #051830;
+  --color-surface-muted: #0E263F;
+  --color-surface-hover: #16334F;
+  --color-text-primary: #EAF1F7;
+  --color-text-secondary: #BAC8D6;
+  --color-text-tertiary: #9FB1C2;
+  --color-border-subtle: #1E3A55;
+  --color-accent-primary-soft: #0A3A57;
+  --color-accent-text: #66CBF3;
+  --focus-ring-color: #00A2DE;
+}
+
+/* O logotipo colorido pede fundo branco: o topo da barra volta ao claro. */
+:root[data-brand='k3g'][data-theme='light'] .shell-sidebar .shell-brand {
+  --color-surface-muted: #F6F8FA;
+  --color-text-primary: #051830;
+  --color-text-secondary: #55606C;
+  --color-text-tertiary: #5B6570;
+  --focus-ring-color: #0085B8;
+  background-color: #FFFFFF;
+}

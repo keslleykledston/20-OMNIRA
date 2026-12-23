@@ -1,5 +1,6 @@
 /* Omnira Design System — Imports */
 @import './design/tokens.css';
+@import './design/themes.css';
 @import './design/typography.css';
 
 @tailwind base;
@@ -22,12 +23,12 @@ body {
 }
 
 a {
-  color: var(--color-accent-primary);
+  color: var(--color-link);
   transition: color var(--transition-base);
 }
 
 a:hover {
-  color: var(--color-accent-primary-hover);
+  color: var(--color-link-hover);
 }
 
 button {

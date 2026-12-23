@@ -13,7 +13,7 @@ export function QRCodeView({ qr, errorMessage }: Props) {
         <img
           alt="QR Code para parear o WhatsApp"
           data-testid="qr-image"
-          className="h-56 w-56 max-w-full"
+          className="h-56 w-56 max-w-full bg-white"
           src={`data:${qr.mimetype};base64,${qr.data}`}
         />
       ) : (

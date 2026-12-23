@@ -26,8 +26,8 @@ export function WizardStepper({ steps, current }: Props) {
               <span
                 className={clsx(
                   'flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full text-caption font-semibold transition-colors',
-                  done && 'bg-accent-primary text-white',
-                  active && 'bg-accent-primary text-white',
+                  done && 'bg-accent-primary text-on-accent',
+                  active && 'bg-accent-primary text-on-accent',
                   !done && !active && 'bg-surface-muted text-text-tertiary',
                 )}
               >

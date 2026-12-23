@@ -83,7 +83,7 @@ export default function InstallWizard({ pack, template, queues, onClose }: Props
           <ol aria-label="Etapas" className="m-0 flex list-none gap-2 border-b border-border-subtle p-0 pb-3">
             {steps.map(([k, label], i) => (
               <li key={k} aria-current={k === step ? 'step' : undefined} className={clsx('flex min-w-0 flex-1 items-center gap-2 text-xs font-semibold', k === step ? 'text-accent-primary' : i < stepIndex ? 'text-status-success' : 'text-text-tertiary')}>
-                <span className={clsx('grid h-6 w-6 shrink-0 place-items-center rounded-full border text-[11px]', k === step ? 'border-accent-primary bg-accent-primary text-white' : i < stepIndex ? 'border-status-success bg-status-success-soft' : 'border-border-subtle bg-surface')}>{i < stepIndex ? '✓' : i + 1}</span>
+                <span className={clsx('grid h-6 w-6 shrink-0 place-items-center rounded-full border text-[11px]', k === step ? 'border-accent-primary bg-accent-primary text-on-accent' : i < stepIndex ? 'border-status-success bg-status-success-soft' : 'border-border-subtle bg-surface')}>{i < stepIndex ? '✓' : i + 1}</span>
                 <span className="truncate">{label}</span>
               </li>
             ))}

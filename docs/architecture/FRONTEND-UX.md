@@ -41,7 +41,7 @@ font-family:
 
 ### Superfícies
 - fundo neutro claro no tema light;
-- dark mode futuro preparado por tokens;
+- modo claro, escuro e automático, e identidades OMNIRA e K3G Solutions, por tokens (`docs/ux/THEMES.md`);
 - cards com contraste sutil;
 - cantos arredondados moderados;
 - shadows leves;

@@ -8,7 +8,7 @@ export function TenantBadge({ name, className = '' }: { name: string; className?
       <span
         aria-hidden="true"
         className="flex-shrink-0 rounded-control px-1.5 py-0.5 text-[11px] font-bold tracking-wide"
-        style={{ backgroundColor: 'var(--tenant-accent)', color: 'var(--color-surface)' }}
+        style={{ backgroundColor: 'var(--tenant-accent)', color: 'var(--color-text-on-accent)' }}
       >
         {tenantCode(name)}
       </span>
