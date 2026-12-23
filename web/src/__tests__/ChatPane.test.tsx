@@ -36,6 +36,7 @@ let events: Record<string, unknown>[] = [];
 let timelineDown = false;
 let convExtra: Record<string, unknown> = {};
 let mentionCandidates: { id: string; name: string }[] = [];
+let permissions: string[] | undefined;
 function serve() {
   vi.mocked(axios.get).mockImplementation(async (url: string, config?: any) => {
     if (channelData && (url as string).endsWith(`/inbox/conversations/${CONV}/channel`)) return { data: channelData };
@@ -51,6 +52,7 @@ function serve() {
       return { data: { items, has_more: more, next_cursor: more ? String(offset + pageSize) : undefined } };
     }
     if ((url as string).endsWith(`/inbox/conversations/${CONV}/timeline`)) return timelineDown ? Promise.reject({ response: { status: 500 } }) : { data: { items: events } };
+    if (permissions && (url as string).endsWith('/me/access')) return { data: { role_key: 'tenant_agent', permissions } };
     return Promise.reject({ response: { status: 404 } });
   });
 }
@@ -70,6 +72,7 @@ beforeEach(() => {
   events = [];
   timelineDown = false;
   convExtra = {};
+  permissions = undefined;
   Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 1000 });
   Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 400 });
 });
@@ -410,6 +413,31 @@ describe('ChatPane — answering a WhatsApp group (ADR-0062 G2b)', () => {
     expect(body).toEqual({ text: 'já estamos verificando', reply_to_message_id: 'q' });
     expect(config.headers['Idempotency-Key']).toBeTruthy();
     await waitFor(() => expect(screen.queryByText(/Respondendo a/)).not.toBeInTheDocument());
+  });
+
+  it.each([['nobody holds it', undefined], ['a colleague holds it', 'u-9']])('%s: an agent answers without claiming', async (_name, holder) => {
+    convExtra = { ...group, assigned_to_user_id: holder, assigned_to_name: holder && 'Ana Souza' };
+    channelData = waha;
+    permissions = ['conversation.claim'];
+    thread = [msg('q', 10)];
+    serve();
+    renderAt(<ChatPane conversationId={CONV} />);
+    expect(await screen.findByPlaceholderText('Escreva uma resposta...')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /Responder a esta mensagem/ })).toBeInTheDocument();
+    expect(screen.queryByText(/Resposta indisponível|Assuma o atendimento/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Finalizar' })).not.toBeInTheDocument();
+  });
+
+  it('who may only read the group gets a sentence instead of the composer', async () => {
+    convExtra = { ...group, assigned_to_user_id: undefined };
+    channelData = waha;
+    permissions = ['conversation.read', 'group.read'];
+    thread = [msg('q', 10)];
+    serve();
+    renderAt(<ChatPane conversationId={CONV} />);
+    expect(await screen.findByText(/Somente leitura/)).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('Escreva uma resposta...')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Assumir/ })).not.toBeInTheDocument();
   });
 
   it('keeps the notice instead of the composer when the line cannot send to groups (Cloud API)', async () => {

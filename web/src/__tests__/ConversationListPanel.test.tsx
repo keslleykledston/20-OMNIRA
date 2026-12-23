@@ -153,6 +153,12 @@ describe('ConversationListPanel — Spam inbox', () => {
     expect(Array.from(more.options).map((o) => o.textContent)).toEqual(['Mais…', 'Minhas filas', 'Não classif.', 'Internas', 'Spam']);
   });
 
+  it('a group without an attendant is not flagged: several people answer it', () => {
+    renderPanel([conv('grupo', { conversation_kind: 'group', assigned_to_user_id: undefined })]);
+    expect(screen.getByRole('listitem')).toHaveTextContent('Em atendimento');
+    expect(screen.queryByLabelText('Sem atendente')).not.toBeInTheDocument();
+  });
+
   it('in Spam nobody is "waiting" and nothing is "unassigned": those signals are for conversations to attend', () => {
     renderPanel(
       [conv('golpe', { assigned_to_user_id: undefined, last_message_at: minutesAgo(90), last_message_direction: 'inbound', waiting_since: minutesAgo(90) })],

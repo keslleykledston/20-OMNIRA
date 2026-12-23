@@ -205,7 +205,7 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
   const mine = !!conversation?.assigned_to_user_id && conversation.assigned_to_user_id === currentUserId();
   const closed = conversation?.status === 'closed';
   const ownerLabel = !conversation?.assigned_to_user_id
-    ? 'Sem responsável'
+    ? conversation?.conversation_kind === 'group' ? 'Atendimento compartilhado' : 'Sem responsável'
     : mine
       ? conversation.assigned_to_name ? `${conversation.assigned_to_name} (você)` : 'Você'
       : conversation.assigned_to_name || 'Outro atendente';
@@ -472,7 +472,7 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
             key={conversationId}
             conversationId={conversationId}
             groupAccountId={conversation?.group_account_id}
-            unassigned={!conversation?.assigned_to_user_id}
+            mine={mine}
             can={can}
           />
         ) : !conversationLoading && ( // which panel is known only when the conversation is

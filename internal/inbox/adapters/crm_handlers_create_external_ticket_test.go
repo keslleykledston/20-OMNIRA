@@ -39,8 +39,8 @@ type httpFakeConversation struct {
 	assignedTo *uuid.UUID
 }
 
-func (f *httpFakeConversation) LoadAssignment(ctx context.Context, conversationID uuid.UUID) (*uuid.UUID, bool, error) {
-	return f.assignedTo, f.found, nil
+func (f *httpFakeConversation) LoadAssignment(ctx context.Context, conversationID uuid.UUID) (*uuid.UUID, bool, bool, error) {
+	return f.assignedTo, false, f.found, nil
 }
 
 type httpFakeCompanies struct{ companies []ticketsports.Company }
@@ -64,6 +64,10 @@ func (f *httpFakeLocalTickets) FindActiveByConversation(ctx context.Context, con
 }
 func (f *httpFakeLocalTickets) EnrichExternalProjection(ctx context.Context, ticketID uuid.UUID, provider, externalTicketID, externalStatus, externalStatusLabel string, syncedAt time.Time) error {
 	return nil
+}
+
+func (f *httpFakeLocalTickets) OpenedBy(context.Context, uuid.UUID) (*uuid.UUID, error) {
+	return nil, nil
 }
 
 type httpFakeTicketing struct {
@@ -462,6 +466,10 @@ func (f *failingProjectionLocalTickets) FindActiveByConversation(ctx context.Con
 }
 func (f *failingProjectionLocalTickets) EnrichExternalProjection(ctx context.Context, ticketID uuid.UUID, provider, externalTicketID, externalStatus, externalStatusLabel string, syncedAt time.Time) error {
 	return errors.New("db down")
+}
+
+func (f *failingProjectionLocalTickets) OpenedBy(context.Context, uuid.UUID) (*uuid.UUID, error) {
+	return nil, nil
 }
 
 // M. no configuration maps clearly to integration unavailable (503, same

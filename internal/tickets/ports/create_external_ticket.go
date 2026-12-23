@@ -43,12 +43,13 @@ type PermissionChecker interface {
 	HasPermission(ctx context.Context, userID uuid.UUID, permission string) (bool, error)
 }
 
-// ConversationAuthorizer answers the single question CreateExternalTicket
-// needs about a conversation: who, if anyone, it is assigned to. found=false
+// ConversationAuthorizer answers what the ticket services need about a
+// conversation: who, if anyone, it is assigned to, and whether it is a
+// WhatsApp group's (nobody has to hold those, ADR-0062). found=false
 // means the conversation does not exist (or is not visible under RLS) —
 // distinct from found=true with assignedTo=nil (exists, unassigned).
 type ConversationAuthorizer interface {
-	LoadAssignment(ctx context.Context, conversationID uuid.UUID) (assignedTo *uuid.UUID, found bool, err error)
+	LoadAssignment(ctx context.Context, conversationID uuid.UUID) (assignedTo *uuid.UUID, group, found bool, err error)
 }
 
 // Company is the provider-neutral shape CreateExternalTicket validates a
@@ -105,6 +106,9 @@ type LocalTicketStore interface {
 	// separate interface method only so PRODUCT.6-K2 call sites read
 	// naturally as "the ticket I am about to enrich".
 	FindEnrichmentCandidate(ctx context.Context, conversationID uuid.UUID) (*ticketsdomain.Ticket, error)
+	// OpenedBy is the person whose confirmed external create opened the ticket;
+	// nil when it was not opened that way.
+	OpenedBy(ctx context.Context, ticketID uuid.UUID) (*uuid.UUID, error)
 	// EnrichExternalProjection sets the PRODUCT.6-D projection columns on
 	// an existing ticket. Idempotent: repeating it with the same values is
 	// a no-op. Must reject (return an error) if the ticket already carries

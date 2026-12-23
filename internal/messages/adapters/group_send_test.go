@@ -215,16 +215,36 @@ func TestOnlyWhoMayOperateTheGroupConversationSendsToIt(t *testing.T) {
 		WHERE r.tenant_id IS NULL AND r.key = 'tenant_agent' AND rp.permission_key NOT LIKE 'group.%'`, noGroupsRole)
 	f.exec(`INSERT INTO users (id, external_subject, email, status) VALUES ($1,$2,$3,'active')`, noGroups, noGroups.String(), noGroups.String()+"@invalid")
 	f.exec(`INSERT INTO memberships (tenant_id, user_id, role_id, status) VALUES ($1,$2,$3,'active')`, f.tenantA, noGroups, noGroupsRole)
-	t.Cleanup(func() { f.exec(`DELETE FROM memberships WHERE user_id=$1`, noGroups); f.exec(`DELETE FROM users WHERE id=$1`, noGroups) })
+	t.Cleanup(func() {
+		f.exec(`DELETE FROM memberships WHERE user_id=$1`, noGroups)
+		f.exec(`DELETE FROM users WHERE id=$1`, noGroups)
+	})
 	f.exec(`UPDATE conversations SET assigned_to_user_id=$2 WHERE id=$1`, f.conv, noGroups)
 	code(t, f.sendReq(noGroups, f.tenantA, f.conv, "g2b-deny-0001", `{"text":"oi"}`), 404, "a member without group.read")
 	// the assignee tenant_agent answers the group like a private conversation (owner decision 2026-12-08)
 	f.exec(`UPDATE conversations SET assigned_to_user_id=$2 WHERE id=$1`, f.conv, f.agent1)
 	code(t, f.sendReq(f.agent1, f.tenantA, f.conv, "g2b-agent-0001", `{"text":"oi"}`), 202, "the assigned tenant_agent")
-	// a supervisor who is not the assignee manages (conversation.manage), the same rule as 1:1; unassigned is refused
-	code(t, f.sendReq(f.supervisor, f.tenantA, f.conv, "g2b-mgr-00001", `{"text":"oi"}`), 202, "a manager answers a colleague's group")
+	// shared attendance (owner decision 2026-12-23): a colleague's claim does not stop anyone, and nobody has to claim the group
+	f.exec(`UPDATE conversations SET assigned_to_user_id=$2 WHERE id=$1`, f.conv, f.supervisor)
+	code(t, f.sendReq(f.agent1, f.tenantA, f.conv, "g2b-shared-01", `{"text":"oi"}`), 202, "an agent in a group a colleague holds")
+	code(t, f.sendReq(f.agent2, f.tenantA, f.conv, "g2b-shared-02", `{"text":"oi"}`), 202, "another agent in the same group")
+	if up := f.upload(f.agent1, f.tenantA, f.conv, "foto.png", "image/png", pngFile(t)); up.code != 201 {
+		t.Fatalf("a file in a group a colleague holds: %d %s", up.code, up.body)
+	} else {
+		code(t, f.sendReq(f.agent1, f.tenantA, f.conv, "g2b-shared-03", `{"attachment_id":"`+up.m["id"].(string)+`"}`), 202, "the file goes out")
+	}
 	f.exec(`UPDATE conversations SET assigned_to_user_id=NULL WHERE id=$1`, f.conv)
-	code(t, f.sendReq(f.supervisor, f.tenantA, f.conv, "g2b-unas-0001", `{"text":"oi"}`), 409, "unassigned group")
+	code(t, f.sendReq(f.agent2, f.tenantA, f.conv, "g2b-unas-0001", `{"text":"oi"}`), 202, "a group nobody holds")
+	if n := f.count(`SELECT count(*) FROM conversations WHERE id=$1 AND assigned_to_user_id IS NULL`, f.conv); n != 1 {
+		t.Fatal("writing in a group claimed it")
+	}
+	// a private conversation keeps its rule, and a revoked membership writes nowhere
+	f.exec(`UPDATE conversations SET assigned_to_user_id=$2 WHERE id=$1`, f.convA, f.agent1)
+	code(t, f.sendReq(f.agent2, f.tenantA, f.convA, "g2b-priv-0001", `{"text":"oi"}`), 403, "a private conversation of a colleague")
+	f.exec(`UPDATE memberships SET status='revoked' WHERE tenant_id=$1 AND user_id=$2`, f.tenantA, f.agent2)
+	if r := f.sendReq(f.agent2, f.tenantA, f.conv, "g2b-revok-001", `{"text":"oi"}`); r.code != 403 && r.code != 404 {
+		t.Fatalf("a revoked membership: %d %s", r.code, r.body)
+	}
 	// another tenant's group: through tenant A it does not exist, through tenant B the supervisor is no member (404 from the tenant middleware)
 	code(t, f.sendReq(f.supervisor, f.tenantA, f.convB, "g2b-xten-0001", `{"text":"oi"}`), 404, "tenant B's group through tenant A")
 	code(t, f.sendReq(f.supervisor, f.tenantB, f.convB, "g2b-xten-0002", `{"text":"oi"}`), 404, "tenant B's group as a non-member (the tenant does not exist for them)")
@@ -233,8 +253,8 @@ func TestOnlyWhoMayOperateTheGroupConversationSendsToIt(t *testing.T) {
 	if r.code != 422 || !strings.HasPrefix(r.body, "group_send_unsupported") {
 		t.Fatalf("Cloud API group: %d %q", r.code, r.body)
 	}
-	if n := f.count(`SELECT count(*) FROM messages WHERE conversation_id IN ($1,$2,$3) AND direction='outbound'`, f.conv, f.metaConv, f.convB); n != 2 {
-		t.Fatalf("outbound rows: %d, want the agent's and the manager's", n)
+	if n := f.count(`SELECT count(*) FROM messages WHERE conversation_id IN ($1,$2,$3) AND direction='outbound'`, f.conv, f.metaConv, f.convB); n != 5 {
+		t.Fatalf("outbound rows: %d, want the assignee's, the colleagues' three and the unclaimed group's", n)
 	}
 }
 

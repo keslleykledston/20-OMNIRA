@@ -643,7 +643,7 @@ paths:
         '201': { description: Created in the CRM, content: { application/json: { schema: { type: object } } } }
         '200': { description: Replay of the same intent (Idempotent-Replayed true), content: { application/json: { schema: { type: object } } } }
         '400': { description: 'Invalid command, key or company', content: { text/plain: { schema: { type: string } } } }
-        '403': { description: 'No ticket.create, or the conversation is another agent''s', content: { text/plain: { schema: { type: string } } } }
+        '403': { description: 'No ticket.create, or the conversation is another agent''s (never so in a WhatsApp group''s)', content: { text/plain: { schema: { type: string } } } }
         '404': { description: 'Conversation/local ticket not found, or CASE_NOT_IN_CONVERSATION', content: { application/json: { schema: { type: object } } } }
         '409': { description: 'TICKET_RECONCILIATION_REQUIRED or TICKET_ALREADY_LINKED; or the conversation is unassigned', content: { application/json: { schema: { type: object } } } }
         '422': { description: 'TICKET_DEFINITIVE_FAILURE, COMPANY_NOT_LINKED_TO_GROUP, or the key was used with another body', content: { application/json: { schema: { type: object } } } }
@@ -656,6 +656,7 @@ paths:
       description: |
         The ticket is the conversation's own linked ticket, or the ticket of the demand named in `service_case_id`; the caller never names a ticket.
         `ticket.update` (a Hub delegate needs it in the grant, and the company's switch on), the assignee of the conversation or `conversation.manage`.
+        In a WhatsApp group's conversation, whoever opened the ticket may too, held or not (ADR-0062).
         One attempt is recorded before the request leaves; repeating the same Idempotency-Key checks or replays that attempt. Closing the ticket in the CRM
         closes neither the demand nor the attendance in OMNIRA.
       parameters:
@@ -703,7 +704,7 @@ paths:
       description: |
         Writes a follow-up on the CRM ticket's timeline (CRM contract `POST /api/support/tickets/{id}/timeline`, FIXTURE until homologated). The ticket is
         the conversation's own linked ticket, or the ticket of the demand named in `service_case_id`; the caller never names a ticket. Same door as the status change: `ticket.update` (a Hub delegate needs it in the
-        grant), the assignee of the conversation or `conversation.manage`. The CRM documents NO idempotency, so one attempt is recorded before the request
+        grant), the assignee of the conversation or `conversation.manage`; in a WhatsApp group's conversation `ticket.update` is enough, whoever opened the ticket (ADR-0062). The CRM documents NO idempotency, so one attempt is recorded before the request
         leaves and exactly one request is made, never repeated: a timeout, a transport error after sending, a 5xx/429, an unreadable 2xx or a redirect is
         `NOTE_OUTCOME_UNCERTAIN` (409): the person checks the ticket in the CRM before sending again, with a NEW Idempotency-Key. The same key replays the
         recorded answer and never sends. The same text to the same ticket under another key within seconds is `NOTE_DUPLICATE`. `private` is required
@@ -757,7 +758,7 @@ paths:
         Two steps at the CRM, FIXTURE until homologated: `POST /api/support/tickets/{id}/timeline` creates the follow-up ONCE; then the files go in
         `POST /api/support/tickets/{id}/attachments` (multipart, `followupId` first) in batches of at most 10. NOTHING is sent to WhatsApp. The ticket is the
         conversation's own linked ticket, or the ticket of the demand named in `service_case_id`; the caller never names a ticket. Same door as the note: `ticket.update` (a Hub delegate needs it in the grant, and
-        `media.read` for the files), the assignee of the conversation or `conversation.manage`. `attachment_ids` are ids of MESSAGES of this conversation
+        `media.read` for the files), the assignee of the conversation or `conversation.manage`; in a WhatsApp group's conversation `ticket.update` is enough (ADR-0062). `attachment_ids` are ids of MESSAGES of this conversation
         that carry a file (at most 10); only clean files of an allowed type are sent, read through the media pipeline (never a URL). `message_ids` are the
         messages the text was built from (checked, counted, audited); the text is the person's reviewed text and is never stored or audited.
         A file is `confirmed` only when the CRM lists it with `eventId` equal to the follow-up id; `ok:true` alone is not proof (`not_associated`). The CRM
@@ -803,7 +804,7 @@ paths:
         - { name: attempt_id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
         '200': { description: The state, content: { application/json: { schema: { $ref: '#/components/schemas/FollowupState' } } } }
-        '403': { description: Missing key or not the assignee, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '403': { description: 'Missing key, or not the assignee (a WhatsApp group has no such condition for notes and files)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '404': { description: ATTEMPT_NOT_FOUND (also for an attempt of another conversation), content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
   /tenants/{tenant_id}/conversations/{conversation_id}/ticket/followup/{attempt_id}/retry-files:
     post:
@@ -832,7 +833,7 @@ paths:
                 service_case_id: { type: string, format: uuid, description: 'The demand whose ticket is meant (a group has one ticket per demand). Without it, the active ticket of the conversation' }
       responses:
         '200': { description: The state after the attempt, content: { application/json: { schema: { $ref: '#/components/schemas/FollowupState' } } } }
-        '403': { description: Missing key or not the assignee, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '403': { description: 'Missing key, or not the assignee (a WhatsApp group has no such condition for notes and files)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '404': { description: 'ATTEMPT_NOT_FOUND or CASE_NOT_IN_CONVERSATION', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '409': { description: 'FILE_NOT_RETRYABLE, FOLLOWUP_NOT_CONFIRMED, ATTEMPT_OTHER_TICKET', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '422': { description: 'ATTACHMENT_REFUSED (the file is no longer clean, changed, or not allowed)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
@@ -895,7 +896,7 @@ paths:
                   additionalProperties: { type: string, maxLength: 128 }
       responses:
         '200': { description: 'The state after the decision or the reading (with `read` for auto)', content: { application/json: { schema: { $ref: '#/components/schemas/FollowupState' } } } }
-        '403': { description: Missing key or not the assignee, content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
+        '403': { description: 'Missing key, or not the assignee (a WhatsApp group has no such condition for notes and files)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '404': { description: 'ATTEMPT_NOT_FOUND or CASE_NOT_IN_CONVERSATION', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
         '409': { description: 'NOTHING_TO_RESOLVE (nothing is waiting for a decision, or it was already decided) or CANDIDATE_NOT_CURRENT (decision candidate: the id is not the candidate of the last reading, or it was decided, or another attempt holds it)', content: { application/json: { schema: { $ref: '#/components/schemas/NoteProblem' } } } }
   /tenants/{tenant_id}/conversations/{conversation_id}/crm/context:
@@ -928,7 +929,7 @@ paths:
                   open_tickets: { type: array, items: { type: object, properties: { external_ticket_id: { type: string }, status: { type: string }, status_label: { type: string }, title: { type: string } } } }
                   open_total: { type: integer }
                   open_truncated: { type: boolean }
-                  local_tickets: { type: array, items: { type: object } }
+                  local_tickets: { type: array, description: 'The tickets of the conversation, its own and one per demand', items: { type: object, properties: { opened_by_user_id: { type: string, format: uuid, description: 'Who opened it in the CRM through OMNIRA; omitted when not known' }, opened_by_name: { type: string, description: Omitted when the person has no display name } } } }
         '403': { description: Missing key, content: { text/plain: { schema: { type: string } } } }
         '404': { description: Conversation not found or not visible, content: { text/plain: { schema: { type: string } } } }
   /tenants/{tenant_id}/ticket-reconciliation/create/{attempt_id}/resolve:
@@ -2611,7 +2612,8 @@ paths:
       tags: [Hub]
       summary: Answer a Hub conversation as the company it belongs to (text only)
       description: |
-        Same authorization as claim, and the conversation must already be the caller's (claim first). The message is
+        Same authorization as claim, and the conversation must already be the caller's (claim first), except a
+        WhatsApp group's, which nobody has to hold (ADR-0062). The message is
         stored under the item's tenant with the caller as sender and queued through the normal delivery job; the 24 h
         window, channel readiness and finalization rules are the tenant inbox's. `Idempotency-Key` is required.
         The response names the company the server answered as.
@@ -5880,8 +5882,8 @@ paths:
         and body returns the original message (`200` + `Idempotent-Replayed: true`); the same key with a different
         body is `422`.
 
-        ADR-0062 G2b: this is also how a person answers a WhatsApp group's conversation (`conversation_kind = group`): same claim/assignment
-        rules, and the person's role must hold `group.read` (otherwise the conversation does not exist for them, `404`). Only a line whose
+        ADR-0062 G2b: this is also how a person answers a WhatsApp group's conversation (`conversation_kind = group`): `conversation.claim`, but
+        nobody has to hold it and another holder blocks nobody, and the person's role must hold `group.read` (otherwise the conversation does not exist for them, `404`). Only a line whose
         provider can send to groups (the WhatsApp line connected by QR code) delivers there; on any other the answer is `422` with a body
         starting `group_send_unsupported`. Automatic messages (bot, flows, notices, farewell), external applications and Hub sessions never
         send to a group.
@@ -5926,7 +5928,7 @@ paths:
       description: |
         Only served when `OMNIRA_OUTBOUND_MEDIA_ENABLED=true` (`501` otherwise). `multipart/form-data` with one part named `file`
         (limit 16 MiB; the body is streamed and never spooled to disk). Same authorization as sending (permission `conversation.claim`,
-        assignee or `conversation.manage`, open conversation, active channel, 24 h window on Meta). The server decides what the file IS
+        assignee or `conversation.manage` (a WhatsApp group's conversation needs no assignee), open conversation, active channel, 24 h window on Meta). The server decides what the file IS
         by its bytes, never by the declared type or name: images (JPEG, PNG; WebP on WAHA), audio (OGG, MP3, M4A, AMR), video (MP4),
         PDF and plain text are accepted; archives, executables, active content, PDFs with scripts and anything the provider cannot
         deliver are `422 file not accepted: <reason>`. Image metadata (EXIF/GPS, XMP, text chunks) is removed, the file is scanned by the
@@ -8102,6 +8104,7 @@ components:
             title: { type: string }
             created_at: { type: string, format: date-time }
             assignment: { type: string, enum: [none, me, other], description: Who holds the conversation, relative to the caller (no other user is named). }
+            group: { type: boolean, description: "A WhatsApp group's conversation: the caller answers it without holding it (ADR-0062)." }
         messages:
           type: array
           items:

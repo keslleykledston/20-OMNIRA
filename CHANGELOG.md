@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed (Grupo é atendimento compartilhado — piloto K3G, ADR-0062; sem migration, não implantado)
+- **Ninguém precisa assumir o grupo para escrever nele**, e quem assumiu não bloqueia os colegas. Vale para texto e arquivo, em Conversas e no Hub. Continua exigindo `conversation.claim` e `group.read`. Conversa privada não muda.
+- **Qualquer agente com a permissão de chamado comenta e manda mensagens ou arquivos ao chamado aberto por outro.** Mudar a situação ou encerrar o chamado fica com quem o abriu, o responsável pela conversa ou o supervisor.
+- O painel do grupo mostra quem abriu cada ocorrência e cada chamado. "Assumir" continua, opcional; finalizar e transferir seguem com o responsável ou o supervisor.
+- API: `opened_by_user_id`/`opened_by_name` nos chamados da conversa, `created_by_user_id`/`created_by_name` nas ocorrências, `conversation.group` no item do Hub.
+
 ### Fixed (Anexo: aviso certo quando o antivírus demora, e foto HEIC — ADR-0024; sem migration, não implantado)
 - A espera pelo antivírus no envio de arquivo tem teto de 10 s. Antes eram 60 s, mas a API corta toda resposta após 15 s e o nginx após 60 s: a pessoa recebia a página de erro do nginx em vez de "O antivírus está indisponível". O arquivo continua recusado quando não dá para verificar.
 - A tela nunca mostra o HTML de um proxy: 502, 504, 5xx e falta de conexão têm frase própria.

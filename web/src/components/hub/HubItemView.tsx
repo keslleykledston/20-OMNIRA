@@ -46,7 +46,8 @@ function Bubble({ m }: { m: HubMessage }) {
 function composerMode(d: HubItemDetail): 'readonly' | 'closed' | 'claim' | 'other' | 'reply' {
   if (!d.access.can_reply) return 'readonly';
   if (d.conversation.status === 'closed') return 'closed';
-  if (d.conversation.assignment === 'me') return 'reply';
+  // a group is attended by several people at once: nobody has to hold it (ADR-0062)
+  if (d.conversation.assignment === 'me' || d.conversation.group) return 'reply';
   return d.conversation.assignment === 'other' ? 'other' : 'claim';
 }
 
@@ -177,7 +178,7 @@ export default function HubItemView({ hubId, detail, onBack, onToggleContext }: 
             </button>
           </div>
         )}
-        {mode === 'reply' && (
+        {mode === 'reply' && detail.conversation.assignment === 'me' && (
           <div className="mb-1 flex justify-end gap-4">
             {detail.access.can_finalize && (
               <button type="button" onClick={() => setFinalizing(true)} className="text-xs font-medium text-accent-primary underline-offset-2 hover:underline">Finalizar atendimento</button>

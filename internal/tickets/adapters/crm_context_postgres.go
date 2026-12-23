@@ -160,15 +160,21 @@ func (s *LocalTicketStore) CompanyCandidates(ctx context.Context, conversationID
 	return out, rows.Err()
 }
 
-// ConversationTickets: the conversation's tickets (its own and one per demand), newest first.
+// ConversationTickets: the conversation's tickets (its own and one per demand) with who opened each, newest first.
 func (s *LocalTicketStore) ConversationTickets(ctx context.Context, conversationID uuid.UUID, limit int) ([]ports.LinkedTicket, error) {
 	tenantID, err := attemptTenantOf(ctx)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := platformdb.QuerierFromContext(ctx, s.pool).Query(ctx, `
-		SELECT `+caseTicketColumns+`, service_case_id FROM tickets
-		WHERE tenant_id = $1 AND conversation_id = $2 ORDER BY created_at DESC, id DESC LIMIT $3`, tenantID, conversationID, limit)
+		WITH t AS (
+			SELECT `+caseTicketColumns+`, service_case_id,
+			       (SELECT a.actor_user_id FROM ticket_external_create_attempts a
+			         WHERE a.tenant_id = tickets.tenant_id AND a.conversation_id = tickets.conversation_id AND a.local_ticket_id = tickets.id
+			           AND a.state = 'confirmed_success' ORDER BY a.created_at, a.id LIMIT 1) AS opened_by
+			FROM tickets WHERE tenant_id = $1 AND conversation_id = $2 ORDER BY created_at DESC, id DESC LIMIT $3)
+		SELECT t.*, COALESCE(btrim(u.display_name), '') FROM t LEFT JOIN users u ON u.id = t.opened_by
+		ORDER BY t.created_at DESC, t.id DESC`, tenantID, conversationID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("tickets: conversation tickets: %w", err)
 	}
@@ -178,7 +184,8 @@ func (s *LocalTicketStore) ConversationTickets(ctx context.Context, conversation
 		var l ports.LinkedTicket
 		t := &l.Ticket
 		if err := rows.Scan(&t.ID, &t.TenantID, &t.ConversationID, &t.Status, &t.Priority, &t.Subject, &t.AssignedTo, &t.CreatedAt, &t.UpdatedAt,
-			&t.ResolvedAt, &t.ClosedAt, &t.Provider, &t.ExternalTicketID, &t.ExternalStatus, &t.ExternalStatusLabel, &t.SyncStatus, &t.LastSyncedAt, &l.ServiceCaseID); err != nil {
+			&t.ResolvedAt, &t.ClosedAt, &t.Provider, &t.ExternalTicketID, &t.ExternalStatus, &t.ExternalStatusLabel, &t.SyncStatus, &t.LastSyncedAt, &l.ServiceCaseID,
+			&l.OpenedBy, &l.OpenedByName); err != nil {
 			return nil, err
 		}
 		out = append(out, l)

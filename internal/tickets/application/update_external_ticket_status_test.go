@@ -166,6 +166,7 @@ func (f *fakeStatusAttempts) MarkProjectionSynced(ctx context.Context, attemptID
 type fakeLocalTicketsForStatus struct {
 	mu                     sync.Mutex
 	candidate              *ticketsdomain.Ticket
+	openedBy               *uuid.UUID
 	enrichCalls            int
 	enrichErrSeq           []error
 	gotExternalStatus      string
@@ -174,6 +175,10 @@ type fakeLocalTicketsForStatus struct {
 
 func (f *fakeLocalTicketsForStatus) FindEnrichmentCandidate(ctx context.Context, conversationID uuid.UUID) (*ticketsdomain.Ticket, error) {
 	return f.FindActiveByConversation(ctx, conversationID)
+}
+
+func (f *fakeLocalTicketsForStatus) OpenedBy(context.Context, uuid.UUID) (*uuid.UUID, error) {
+	return f.openedBy, nil
 }
 
 func (f *fakeLocalTicketsForStatus) FindActiveByConversation(ctx context.Context, conversationID uuid.UUID) (*ticketsdomain.Ticket, error) {

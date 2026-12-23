@@ -620,7 +620,7 @@ func failUpdateTicketStatus(w http.ResponseWriter, err error) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 	case errors.Is(err, ticketsports.ErrCaseNotInConversation):
 		http.Error(w, "the demand does not belong to this conversation", http.StatusNotFound)
-	case errors.Is(err, ticketsapplication.ErrNoActiveTicket):
+	case errors.Is(err, ticketsapplication.ErrConversationNotFound), errors.Is(err, ticketsapplication.ErrNoActiveTicket):
 		http.Error(w, "no active ticket for this conversation", http.StatusNotFound)
 	case errors.Is(err, ticketsapplication.ErrTicketNotLinked):
 		http.Error(w, "active ticket is not linked to an external ticket", http.StatusConflict)
@@ -1398,6 +1398,8 @@ type crmLocalTicketDTO struct {
 	ExternalStatus   string     `json:"external_status,omitempty"`
 	ExternalLabel    string     `json:"external_status_label,omitempty"`
 	LastSyncedAt     *string    `json:"last_synced_at,omitempty"`
+	OpenedByUserID   *uuid.UUID `json:"opened_by_user_id,omitempty"`
+	OpenedByName     string     `json:"opened_by_name,omitempty"`
 }
 
 // GetCRMContext — GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/context. The customer of the conversation (by OMNIRA's own
@@ -1482,7 +1484,7 @@ func (h *CRMHandlers) GetCRMContext(w http.ResponseWriter, r *http.Request) {
 	for _, l := range cc.LocalTickets {
 		d := crmLocalTicketDTO{LocalTicketID: l.Ticket.ID, ServiceCaseID: l.ServiceCaseID, Status: string(l.Ticket.Status), Subject: l.Ticket.Subject,
 			Provider: deref(l.Ticket.Provider), ExternalTicketID: deref(l.Ticket.ExternalTicketID), ExternalStatus: deref(l.Ticket.ExternalStatus),
-			ExternalLabel: deref(l.Ticket.ExternalStatusLabel)}
+			ExternalLabel: deref(l.Ticket.ExternalStatusLabel), OpenedByUserID: l.OpenedBy, OpenedByName: l.OpenedByName}
 		if l.Ticket.LastSyncedAt != nil {
 			s := l.Ticket.LastSyncedAt.UTC().Format(time.RFC3339)
 			d.LastSyncedAt = &s

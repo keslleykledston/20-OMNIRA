@@ -50,11 +50,8 @@ func (a *Attachments) delegatedTarget(ctx context.Context, actor, conversationID
 	if sc.Closed {
 		return nil, nil, ErrConversationClosed
 	}
-	switch {
-	case sc.AssignedTo == nil:
-		return nil, nil, ErrUnassigned
-	case *sc.AssignedTo != actor:
-		return nil, nil, ErrNotAssignedToYou
+	if err := mayWrite(sc, actor, false); err != nil {
+		return nil, nil, err
 	}
 	if err := delegatedChannel(sc); err != nil {
 		return nil, nil, err
@@ -146,7 +143,7 @@ func (a *Attachments) SendMediaAs(ctx context.Context, actor, conversationID, at
 	if att == nil || !att.Usable(conversationID, actor, a.sender.clock()) {
 		// a replay of the same request finds the attachment already attached to ITS message: let the store resolve that
 		if att != nil && att.UploadedBy == actor && att.ConversationID == conversationID && att.MessageID != nil {
-			msg, replayed, err := a.store.InsertQueuedMedia(ctx, actor, *sc, *att, caption, idempotencyKey, hash, true)
+			msg, replayed, err := a.store.InsertQueuedMedia(ctx, actor, *sc, *att, caption, idempotencyKey, hash, !sc.Group)
 			if err == nil && replayed && msg.RequestHash == hash && msg.ConversationID == conversationID {
 				return SendResult{Message: msg, Replayed: true}, nil
 			}
@@ -156,7 +153,7 @@ func (a *Attachments) SendMediaAs(ctx context.Context, actor, conversationID, at
 	if !mediadomain.OutboundMimeAllowed(sc.Provider, att.Mime) {
 		return SendResult{}, &AttachmentRejected{Reason: mediadomain.ReasonUnsupportedForChannel}
 	}
-	msg, replayed, err := a.store.InsertQueuedMedia(ctx, actor, *sc, *att, caption, idempotencyKey, hash, true)
+	msg, replayed, err := a.store.InsertQueuedMedia(ctx, actor, *sc, *att, caption, idempotencyKey, hash, !sc.Group)
 	if err != nil {
 		return SendResult{}, err
 	}

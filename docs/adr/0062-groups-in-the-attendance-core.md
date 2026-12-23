@@ -184,7 +184,7 @@ Com `OMNIRA_GROUP_CONVERSATIONS_ENABLED` ligado. Um só mecanismo de envio: o do
 - **Caminho.** `POST .../inbox/conversations/{id}/messages` → `Sender.Compose` (texto) ou `ComposeMedia` (anexo, R-4/`OUTBOUND_MEDIA`) →
   mesma instrução que grava `messages` (`queued`, `sent_by_user_id` = a pessoa) e o job `job.channel.send_text.v1` → worker de entrega →
   adaptador. O nome do atendente não é acrescentado ao texto (o 1:1 não tem essa configuração).
-- **Quem envia.** As mesmas regras do 1:1 (`conversation.claim`; ser o responsável ou ter `conversation.manage`; conversa aberta) sobre
+- **Quem envia.** _(Desde 2026-12-23 o grupo não tem dono para escrever: ver "Grupo é atendimento compartilhado".)_ As mesmas regras do 1:1 (`conversation.claim`; ser o responsável ou ter `conversation.manage`; conversa aberta) sobre
   uma conversa que só existe para quem tem `group.read` (RLS de 000212/000213). O envio só aceita a conversa de grupo quando vem do
   composer (`ports.SendContext.AllowGroup`, ligado só por `Compose`/`ComposeMedia`/upload). `Sender.Send`, usado pelos avisos que a ação de
   uma pessoa dispara (chamado aberto, protocolo, despedida), responde "sem canal" para grupo; o remetente de sistema (bot, fluxos, lembretes,
@@ -279,7 +279,7 @@ administração continua restrita; sem dezenas de permissões; sem sobrescrever 
   admissão e a cada recheck delegado; revogação encerra o stream.
 - **Web.** O painel de operações do Workspace mostra conversa de grupo de operação delegada exatamente quando o servidor a devolve (removido o
   filtro do cliente).
-- **Distribuição automática** continua excluindo grupos (como no membro): o grupo é assumido por uma pessoa.
+- **Distribuição automática** continua excluindo grupos (como no membro): o grupo pode ser assumido por uma pessoa (desde 2026-12-23, opcional).
 - **Não feito / limites.** O nome do autor (participante) da mensagem de grupo pode vir vazio para o delegado: `channel_participants` não tem política
   delegada (decisão: não abrir dados de terceiros do grupo ao Hub nesta etapa). Citação (`reply_to_message_id`) não é suportada no envio delegado.
   O gancho de "assumir" não abre protocolo de grupo (igual antes).
@@ -506,10 +506,35 @@ absolutos variam até 10× entre execuções; vale a ordem de grandeza. Método 
   `service_case_id`. Quem chama nomeia a ocorrência, nunca o chamado; o servidor prova que ela pertence à conversa (`case_in_conversation`, sob a
   RLS de quem chama) e usa o chamado ativo dela. Ocorrência de outra conversa ou de outro tenant: 404. Nomeada a ocorrência, nunca se usa outro
   chamado no lugar. Sem o campo, nada muda: vale o chamado ativo da conversa, pela regra que já existia.
-- **Permissão.** A mesma de antes: `ticket.update` e ser responsável pela conversa (ou `conversation.manage`). Sem responsável, a tela não oferece ações.
+- **Permissão.** _(Substituída em 2026-12-23: ver "Grupo é atendimento compartilhado".)_ A mesma de antes: `ticket.update` e ser responsável pela conversa (ou
+  `conversation.manage`). Sem responsável, a tela não oferece ações.
 - **Resposta perdida.** A mudança de situação é guardada no navegador antes de sair; depois de recarregar, a tela só oferece verificar, repetindo o
   mesmo pedido com a mesma chave.
 - **Encerrar** é a situação 6 no CRM. Não encerra a ocorrência nem o atendimento no OMNIRA; o chamado continua ativo no OMNIRA e pode ser reaberto pela
   mudança de situação, se o CRM aceitar.
 - **Fora do escopo.** As mesmas ações pelos painéis do Hub, e agir num chamado do cliente que não foi aberto por uma ocorrência deste grupo.
 - **Não verificado:** contra o CRM real. Coberto com CRM falso atrás do adaptador real, em Postgres real.
+
+## Grupo é atendimento compartilhado (2026-12-23, sem migration)
+
+No grupo vários atendentes falam com o mesmo cliente. Exigir que um assuma fazia um bloquear o outro. A posse deixa de ser condição para escrever e
+colaborar **só em conversa de grupo**; na conversa privada nada muda.
+
+| Ação no grupo | Quem pode |
+|---|---|
+| Escrever, mandar arquivo | `conversation.claim` (ou `conversation.manage`) e `group.read`; ninguém precisa assumir |
+| Abrir ocorrência, abrir chamado | a permissão da ação (`service.create`, `ticket.create`) |
+| Comentar no chamado, mandar mensagens e arquivos a ele | `ticket.update`, também no chamado aberto por outra pessoa |
+| Mudar a situação do chamado ou encerrá-lo | `ticket.update` e: quem abriu o chamado, o responsável pela conversa ou `conversation.manage` |
+| Finalizar ou transferir o atendimento | como antes: o responsável ou `conversation.manage` |
+
+- **O que distingue as pessoas.** Quem abriu a ocorrência (`created_by_name`) e quem abriu o chamado (`opened_by_name`), mostrados no painel. Quem abriu o
+  chamado é o autor da tentativa de criação confirmada (`ticket_external_create_attempts.actor_user_id`); chamado vinculado sem essa tentativa não tem autor,
+  e a situação dele fica com o responsável ou o supervisor. O nome é o de exibição; sem ele, a tela diz
+  "outro agente". Hoje o banco só mostra o nome de um colega a quem lê a equipe (`membership.read`, 000034: supervisor e administrador); o agente vê
+  "outro agente" até essa regra mudar.
+- **Assumir** continua existindo no grupo, opcional: serve para dizer quem está à frente e para finalizar. Escrever não assume.
+- **O que não afrouxa.** `group.read` e a RLS de grupo, o escopo de filas do contrato do Hub, conversa aberta, linha ativa, a pausa por atendimento
+  externo e a prova de que a ocorrência pertence à conversa. A regra vale também para o agente do Hub dentro do escopo dele.
+- **Avisos automáticos** continuam sem ir a grupo; num grupo sem responsável a recusa passa a ser "sem canal", não "sem responsável".
+- **Limite.** Dois atendentes podem responder ao mesmo tempo; não há aviso de "fulano está digitando".

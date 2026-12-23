@@ -204,24 +204,8 @@ func (s *AddExternalTicketFollowupService) authorizeActor(ctx context.Context, t
 	if !canWrite {
 		return ErrForbidden
 	}
-	assignedTo, found, err := s.conversation.LoadAssignment(ctx, conversationID)
-	if err != nil {
+	if err := authorizeConversationActor(ctx, s.perms, s.conversation, conversationID, actorID); err != nil {
 		return err
-	}
-	if !found {
-		return ErrConversationNotFound
-	}
-	if assignedTo == nil {
-		return ErrUnassigned
-	}
-	if *assignedTo != actorID {
-		canManage, err := s.perms.HasPermission(ctx, actorID, PermissionConversationManage)
-		if err != nil {
-			return err
-		}
-		if !canManage {
-			return ErrNotAssignedToYou
-		}
 	}
 	return nil
 }

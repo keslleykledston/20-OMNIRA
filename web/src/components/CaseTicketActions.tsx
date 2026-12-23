@@ -40,7 +40,7 @@ function storeIntent(storageKey: string, intent: Intent | null) {
 const REFUSED: Record<string, string> = {
   unprocessable: 'O CRM não aceitou esta mudança de situação. Confira a situação atual e tente de novo.',
   invalid: 'O CRM não aceitou esta mudança de situação. Confira a situação atual e tente de novo.',
-  forbidden: 'Só quem está com a conversa, ou um supervisor, pode mudar a situação do chamado.',
+  forbidden: 'Só quem abriu o chamado, quem está com a conversa ou um supervisor pode mudar a situação.',
   not_found: 'Este chamado não está mais ativo nesta conversa. Recarregue a página.',
   unavailable: 'A integração com o CRM está indisponível. Nada foi alterado agora.',
 };
@@ -49,12 +49,14 @@ interface Props {
   conversationId: string;
   caseId: string;
   ticket: CRMContextTicket;
+  /** Whoever opened the ticket, holds the conversation or supervises; a colleague only comments. The server decides. */
+  mayChangeStatus: boolean;
   onStatus: (changed: UpdateExternalTicketStatusResponse) => void;
 }
 
 // What can be done on the ticket of ONE occurrence of a group (ADR-0062): change its status, close it, add a note or messages and files. Every request names the
 // occurrence (service_case_id), never the ticket: the server finds that occurrence's own ticket and checks it belongs to this conversation.
-export default function CaseTicketActions({ conversationId, caseId, ticket, onStatus }: Props) {
+export default function CaseTicketActions({ conversationId, caseId, ticket, mayChangeStatus, onStatus }: Props) {
   const externalId = ticket.external_ticket_id ?? '';
   const storageKey = intentKey(conversationId, caseId);
   const [intent, setIntent] = useState<Intent | null>(() => loadIntent(storageKey, externalId));
@@ -119,7 +121,7 @@ export default function CaseTicketActions({ conversationId, caseId, ticket, onSt
           <Button size="sm" variant="secondary" className="mt-2" isLoading={sending} disabled={sending} onClick={() => void send(intent, true)}>Verificar alteração</Button>
         </div>
       ) : (
-        options && (
+        mayChangeStatus && options && (
           <>
             <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
               <button type="button" className="text-xs text-accent-primary hover:underline" aria-expanded={choosing} onClick={() => setChoosing((v) => !v)}>

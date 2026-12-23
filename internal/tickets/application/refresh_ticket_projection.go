@@ -116,24 +116,8 @@ func (s *RefreshTicketProjectionService) loadLinked(ctx context.Context, cmd Ref
 		return nil, ErrForbidden
 	}
 
-	assignedTo, found, err := s.conversation.LoadAssignment(ctx, cmd.ConversationID)
-	if err != nil {
+	if err := authorizeConversationActor(ctx, s.perms, s.conversation, cmd.ConversationID, cmd.ActorUserID); err != nil {
 		return nil, err
-	}
-	if !found {
-		return nil, ErrConversationNotFound
-	}
-	if assignedTo == nil {
-		return nil, ErrUnassigned
-	}
-	if *assignedTo != cmd.ActorUserID {
-		canManage, err := s.perms.HasPermission(ctx, cmd.ActorUserID, PermissionConversationManage)
-		if err != nil {
-			return nil, err
-		}
-		if !canManage {
-			return nil, ErrNotAssignedToYou
-		}
 	}
 
 	ticket, err := s.localTickets.FindActiveByConversation(ctx, cmd.ConversationID)

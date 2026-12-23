@@ -11,7 +11,7 @@ vi.mock('axios')
 const CONV = 'g-1'
 const GROUP = {
   id: CONV, conversation_kind: 'group', wa_group_id: 'wg-1', group_name: 'InfoRR', group_account_id: 'acc-1', group_account_name: 'INFORR',
-  status: 'open', message_count: 5, unread_count: 0, assigned_to_user_id: 'user-1',
+  status: 'open', message_count: 5, unread_count: 0, assigned_to_user_id: 'u-1',
 }
 const SESSION = {
   id: 's-1', protocol: 'AT-1', external_protocol: null, conversation_id: CONV, contact_id: null, customer_id: 'acc-1', queue_id: null, category_id: null,
@@ -146,7 +146,6 @@ describe('GroupTicketPanel', () => {
   it.each([
     ['no occurrence', { cases: [] }, /Adicionar ocorrência/],
     ['no protocol', { session: null }, /Abra o atendimento com protocolo/],
-    ['nobody holds the conversation', { conversation: { ...GROUP, assigned_to_user_id: undefined } }, /Assuma a conversa/],
     ['client without a CRM link', { ctx: context({ candidates: [] }) }, /não está ligado ao CRM/],
     ['CRM silent', { ctx: context({ crm_available: false, candidates: [{ ...INFORR, in_directory: false }] }) }, /O CRM não respondeu/],
     ['no CRM', { ctx: context({ crm_configured: false, candidates: [] }) }, /não tem CRM\/ERP ligado/],
@@ -156,6 +155,13 @@ describe('GroupTicketPanel', () => {
     show()
     expect(await screen.findByText(text, { selector: 'section[aria-label="Chamados do grupo"] p' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Abrir chamado/ })).toBeNull()
+  })
+
+  it('opens a ticket in a group nobody holds', async () => {
+    serve({ conversation: { ...GROUP, assigned_to_user_id: undefined } })
+    show()
+    expect(await screen.findByRole('button', { name: 'Abrir chamado: OC-1000' })).toBeEnabled()
+    expect(screen.queryByText(/Assuma a conversa/)).toBeNull()
   })
 
   it('Cancelar sends nothing and closes the form', async () => {
@@ -231,8 +237,33 @@ describe('GroupTicketPanel', () => {
       const box = await actions('30124')
       await user.click(box.getByRole('button', { name: 'Encerrar chamado' }))
       await user.click(screen.getByRole('button', { name: 'Encerrar no CRM' }))
-      expect(await box.findByText(/Só quem está com a conversa/)).toBeInTheDocument()
+      expect(await box.findByText(/Só quem abriu o chamado, quem está com a conversa ou um supervisor/)).toBeInTheDocument()
       expect(box.getByRole('button', { name: 'Encerrar chamado' })).toBeInTheDocument()
+    })
+
+    it('an agent the server does not name the colleague to still sees that somebody else opened the ticket', async () => {
+      serve({ ...two, ctx: context({ local_tickets: [ticket, { ...other, opened_by_user_id: 'user-2' }] }) })
+      show()
+      expect(await screen.findByText(/Aberto por outro agente/)).toBeInTheDocument()
+    })
+
+    it.each([['nobody holds', undefined], ['a colleague holds', 'user-9']])('%s the group: anyone comments, only who opened the ticket changes its status', async (_name, holder) => {
+      const mineToo = { ...two, conversation: { ...GROUP, assigned_to_user_id: holder }, ctx: context({ local_tickets: [
+        { ...ticket, opened_by_user_id: 'u-1', opened_by_name: 'Eu Mesmo' }, { ...other, opened_by_user_id: 'user-2', opened_by_name: 'Ana Souza' }] }) }
+      serve(mineToo)
+      show()
+      const own = await actions('30123')
+      expect(own.getByRole('button', { name: 'Encerrar chamado' })).toBeInTheDocument()
+      expect(own.getByRole('button', { name: 'Adicionar nota ao chamado' })).toBeInTheDocument()
+      const colleague = await actions('30124')
+      expect(colleague.getByRole('button', { name: 'Adicionar nota ao chamado' })).toBeInTheDocument()
+      expect(colleague.queryByRole('button', { name: /Encerrar chamado|Alterar situação/ })).toBeNull()
+      expect(screen.getByText(/Aberto por você/)).toBeInTheDocument()
+      expect(screen.getByText(/Aberto por Ana Souza/)).toBeInTheDocument()
+      cleanup()
+      serve({ ...mineToo, perms: [...PERMS, 'conversation.manage'] })
+      show()
+      expect(await (await actions('30124')).findByRole('button', { name: 'Encerrar chamado' })).toBeInTheDocument()
     })
 
     it('a note names the occurrence', async () => {
@@ -250,7 +281,6 @@ describe('GroupTicketPanel', () => {
 
     it.each([
       ['without ticket.update', { ...two, perms: PERMS.filter((p) => p !== 'ticket.update') }],
-      ['when nobody holds the conversation', { ...two, conversation: { ...GROUP, assigned_to_user_id: undefined } }],
       ['for a ticket closed in OMNIRA', { ...two, ctx: context({ local_tickets: [{ ...ticket, status: 'closed' }, { ...other, status: 'closed' }] }) }],
     ])('%s: the tickets are shown and nothing can be done on them', async (_name, opts) => {
       serve(opts)

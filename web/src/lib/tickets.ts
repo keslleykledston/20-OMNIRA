@@ -560,6 +560,9 @@ export interface CRMContextTicket {
   external_ticket_id?: string | null;
   external_status?: string | null;
   external_status_label?: string | null;
+  /** Who opened it from OMNIRA; absent for a ticket that was only linked. */
+  opened_by_user_id?: string | null;
+  opened_by_name?: string | null;
 }
 
 export interface ConversationCRMContext {

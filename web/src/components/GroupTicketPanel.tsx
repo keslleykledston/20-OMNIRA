@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createExternalTicket, readCRMContext, type CRMContextCompany, type CRMContextTicket, type ConversationCRMContext, type UpdateExternalTicketStatusResponse } from '../lib/tickets';
 import { newKey, serviceAPI, type ServiceCase } from '../lib/serviceContext';
-import { getTenantId } from '../lib/session';
+import { currentUserId, currentUserName, getTenantId } from '../lib/session';
 import { serviceSessionKey } from './service/ProtocolTag';
 import { Button, Input } from './primitives';
 import CaseTicketActions from './CaseTicketActions';
@@ -19,7 +19,8 @@ interface Props {
   conversationId: string;
   /** The group's own client: an occurrence of another company never gets the group's company chosen for it. */
   groupAccountId?: string | null;
-  unassigned: boolean;
+  /** The person holds the conversation. Nobody has to: it only adds changing the status of a colleague's ticket. */
+  mine: boolean;
   can: (permission: string) => boolean;
 }
 
@@ -28,7 +29,7 @@ const active = (t: CRMContextTicket) => !t.status || ['open', 'in_progress', 'wa
 
 // Chamado in a WhatsApp group (ADR-0062): the group's conversation has no ticket of its own, so each occurrence of the attendance opens its own ticket
 // (service_case_id). What is already open comes from the server; the company is one the group is tied to, by id, and the server checks it again.
-export default function GroupTicketPanel({ conversationId, groupAccountId, unassigned, can }: Props) {
+export default function GroupTicketPanel({ conversationId, groupAccountId, mine, can }: Props) {
   const tenantId = getTenantId();
   const qc = useQueryClient();
   const contextKey = ['conversation-crm-context', tenantId, conversationId];
@@ -52,7 +53,7 @@ export default function GroupTicketPanel({ conversationId, groupAccountId, unass
       prev && {
         ...prev,
         local_tickets: [
-          { local_ticket_id: localId, service_case_id: caseItem.id, subject: caseItem.title, provider, external_ticket_id: externalId },
+          { local_ticket_id: localId, service_case_id: caseItem.id, subject: caseItem.title, provider, external_ticket_id: externalId, opened_by_user_id: currentUserId(), opened_by_name: currentUserName() },
           ...prev.local_tickets.filter((t) => t.service_case_id !== caseItem.id),
         ],
       },
@@ -93,33 +94,32 @@ export default function GroupTicketPanel({ conversationId, groupAccountId, unass
   const others = ctx.local_tickets.filter((t) => linked(t) && !items.some((c) => c.id === t.service_case_id));
   const companies = ctx.candidates.filter((c) => c.in_directory);
 
-  // The server checks again who may write; a ticket without an occurrence cannot be named by one, so it is only shown.
+  // A group is attended by several people at once: anyone comments on any ticket; its status belongs to who opened it, to who holds the conversation or
+  // to a supervisor. The server checks again who may write; a ticket without an occurrence cannot be named by one, so it is only shown.
   const actionsOf = (t: CRMContextTicket) =>
-    can('ticket.update') && !unassigned && t.service_case_id && active(t) ? (
+    can('ticket.update') && t.service_case_id && active(t) ? (
       <CaseTicketActions
         key={t.local_ticket_id}
         conversationId={conversationId}
         caseId={t.service_case_id}
         ticket={t}
+        mayChangeStatus={mine || can('conversation.manage') || (!!t.opened_by_user_id && t.opened_by_user_id === currentUserId())}
         onStatus={(changed) => statusChanged(t.local_ticket_id, changed)}
       />
     ) : null;
-  const hasTickets = ctx.local_tickets.some(linked);
 
   // why no ticket can be opened now; null = it can
   const obstacle = !ctx.crm_configured
     ? 'Esta empresa não tem CRM/ERP ligado, então não há chamado externo a abrir.'
-    : unassigned
-      ? 'Assuma a conversa para abrir um chamado.'
-      : !can('ticket.create')
-        ? 'Abrir chamado não está liberado para o seu acesso.'
-        : ctx.candidates.length === 0
-          ? 'O cliente deste grupo não está ligado ao CRM. Vincule o cliente em Configuração de grupos para abrir chamados.'
-          : !ctx.crm_available && companies.length === 0
-            ? 'O CRM não respondeu agora. Tente novamente em instantes.'
-            : companies.length === 0
-              ? 'O cliente deste grupo não foi encontrado no CRM. Confira o vínculo em Configuração de grupos.'
-              : null;
+    : !can('ticket.create')
+      ? 'Abrir chamado não está liberado para o seu acesso.'
+      : ctx.candidates.length === 0
+        ? 'O cliente deste grupo não está ligado ao CRM. Vincule o cliente em Configuração de grupos para abrir chamados.'
+        : !ctx.crm_available && companies.length === 0
+          ? 'O CRM não respondeu agora. Tente novamente em instantes.'
+          : companies.length === 0
+            ? 'O cliente deste grupo não foi encontrado no CRM. Confira o vínculo em Configuração de grupos.'
+            : null;
 
   return (
     <Frame>
@@ -163,7 +163,6 @@ export default function GroupTicketPanel({ conversationId, groupAccountId, unass
           </ul>
         </div>
       )}
-      {hasTickets && unassigned && <p className={NOTE}>Assuma a conversa para comentar, mudar a situação ou encerrar um chamado.</p>}
       <CompanyOpenTickets conversationId={conversationId} companies={companies} />
     </Frame>
   );
@@ -178,6 +177,7 @@ function TicketLine({ ticket }: { ticket: CRMContextTicket }) {
     <p className="m-0 mt-1 text-xs text-text-secondary">
       Chamado <span className="font-mono text-text-primary">{ticket.external_ticket_id}</span>
       {ticket.external_status_label ? ` · ${ticket.external_status_label}` : ''}
+      {ticket.opened_by_user_id ? ` · Aberto por ${ticket.opened_by_user_id === currentUserId() ? 'você' : ticket.opened_by_name || 'outro agente'}` : ''}
     </p>
   );
 }
@@ -321,10 +321,10 @@ function CaseTicket({ conversationId, caseItem, ticket, actions, companies, othe
         return;
       case 'invalid':
         if (result.code === 'TICKET_IN_PROGRESS') setError('O chamado ainda está sendo aberto no CRM. Aguarde um instante e confira de novo.');
-        else refused('O chamado não foi aceito. Confira se a conversa está com você e se os campos estão corretos.');
+        else refused('O chamado não foi aceito. Confira se os campos estão corretos.');
         return;
       case 'forbidden':
-        refused('Só quem está com a conversa, ou um supervisor, pode abrir o chamado.');
+        refused('Abrir chamado não está liberado para o seu acesso neste grupo.');
         return;
       case 'not_found':
         refused('Esta ocorrência não foi encontrada nesta conversa. Recarregue a página.');

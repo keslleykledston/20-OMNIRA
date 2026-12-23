@@ -185,7 +185,7 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
     const t = window.setTimeout(() => void queryClient.invalidateQueries({ queryKey: ['conversation-channel', tenantId, conversationId] }), Math.max(wait, 0));
     return () => window.clearTimeout(t);
   }, [windowExpiresAt, queryClient, tenantId, conversationId]);
-  const { can } = useAccess();
+  const { can, data: access } = useAccess();
   const metaLine = !!cs && cs.window_required;
   // Read the conversation, its context and its messages again: what a person does after a 409/412, or when the holder changed.
   const refreshConversation = async () => {
@@ -221,18 +221,20 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
   const unassigned = !!conversation && conversation.status !== 'closed' && !conversation.assigned_to_user_id && !heldByCRM && conversation.conversation_kind !== 'internal';
   const mine = !!conversation?.assigned_to_user_id && conversation.assigned_to_user_id === currentUserId();
   const ownerName = conversation?.assigned_to_name?.trim() || '';
+  const isGroup = conversation?.conversation_kind === 'group';
   const owner = heldByCRM
     ? 'Aplicação externa (CRM)'
     : !conversation?.assigned_to_user_id
-    ? 'Sem responsável'
+    ? isGroup ? 'Atendimento compartilhado' : 'Sem responsável'
     : mine
       ? ownerName ? `${ownerName} (você)` : 'Você'
       : ownerName || 'Outro atendente';
 
-  const isGroup = conversation?.conversation_kind === 'group';
-  // the reply action is offered where the composer is: a group the person can answer from here (open, theirs or managed, line supports it)
+  // a group is attended by several people at once: whoever may attend writes, no matter who holds it (ADR-0062). Without the key the server refuses.
+  const groupReadOnly = isGroup && !!access && !can('conversation.claim') && !can('conversation.manage');
+  // the reply action is offered where the composer is: a group the person can answer from here (open, line supports it)
   const canAnswerGroup = isGroup && !!cs && !!cs.group_send_supported && cs.can_send_text && conversation?.status !== 'closed' &&
-    (mine || (!!conversation?.assigned_to_user_id && can('conversation.manage')));
+    !heldByCRM && !groupReadOnly;
 
   // a 1:1 conversation: the same action, where the line can quote (the WhatsApp line connected by QR code; the Cloud API sends without the quote)
   const canAnswerDirect = !isGroup && conversation?.conversation_kind !== 'internal' && !!cs && cs.can_send_text && !cs.window_required &&
@@ -359,8 +361,8 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
               {HOLDER_LABEL[conversation.control.kind] ?? conversation.control.kind}
             </span>
           )}
-          {unassigned && (
-            <button type="button" onClick={() => void claim()} disabled={claiming} className="ml-auto inline-flex items-center gap-1.5 rounded-control bg-accent-primary px-3 py-1 text-xs font-medium text-on-accent transition-colors hover:bg-accent-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary focus-visible:ring-offset-1 disabled:opacity-60">
+          {unassigned && !groupReadOnly && (
+            <button type="button" onClick={() => void claim()} disabled={claiming} title={isGroup ? 'Opcional: em grupo, todos podem responder sem assumir' : undefined} className={clsx('ml-auto inline-flex items-center gap-1.5 rounded-control px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary focus-visible:ring-offset-1 disabled:opacity-60', isGroup ? 'border border-border-strong bg-surface text-text-primary hover:bg-surface-hover' : 'bg-accent-primary text-on-accent hover:bg-accent-primary-hover')}>
               <Icon name="user-plus" size={14} />
               {claiming ? 'Assumindo…' : 'Assumir atendimento'}
             </button>
@@ -495,7 +497,7 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
         </div>
       ) : heldByCRM ? (
         <ExternalHoldPanel conversationId={conversationId} onRefresh={() => void refreshConversation()} />
-      ) : unassigned && conversation?.contact_kind !== 'spam' ? (
+      ) : unassigned && !isGroup && conversation?.contact_kind !== 'spam' ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-surface-muted px-4 py-3 text-xs">
           <span role="status" className="text-text-secondary">Assuma o atendimento para responder.</span>
           {sendError && <span role="alert" className="basis-full text-status-danger">{sendError}</span>}
@@ -503,9 +505,13 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
             {claiming ? 'Assumindo…' : 'Assumir'}
           </button>
         </div>
-      ) : !!conversation?.assigned_to_user_id && !mine && !can('conversation.manage') && conversation.contact_kind !== 'spam' ? (
+      ) : !isGroup && !!conversation?.assigned_to_user_id && !mine && !can('conversation.manage') && conversation.contact_kind !== 'spam' ? (
         <div role="status" className="border-t border-border-subtle bg-surface-muted px-4 py-3 text-xs text-text-secondary">
           Atendimento com {ownerName || 'outro atendente'}. Resposta indisponível.
+        </div>
+      ) : groupReadOnly ? (
+        <div role="status" className="border-t border-border-subtle bg-surface-muted px-4 py-3 text-xs text-text-secondary">
+          Somente leitura: responder não está liberado para o seu acesso.
         </div>
       ) : isGroup && groupUnsupported ? (
         <div role="status" className="border-t border-border-subtle bg-surface-muted px-4 py-3 text-xs text-text-secondary">

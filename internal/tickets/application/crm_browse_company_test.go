@@ -16,8 +16,8 @@ func (allowAll) HasPermission(context.Context, uuid.UUID, string) (bool, error) 
 
 type heldConversation struct{}
 
-func (heldConversation) LoadAssignment(context.Context, uuid.UUID) (*uuid.UUID, bool, error) {
-	return nil, true, nil
+func (heldConversation) LoadAssignment(context.Context, uuid.UUID) (*uuid.UUID, bool, bool, error) {
+	return nil, false, true, nil
 }
 
 type candidatesStore struct{ cands []ports.CompanyCandidate }

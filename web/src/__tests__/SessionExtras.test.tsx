@@ -31,12 +31,12 @@ beforeEach(() => {
 
 describe('Atendimento com protocolo — ocorrências, ordens de serviço e histórico', () => {
   it('lists the occurrences opened from the protocol with number and state', async () => {
-    serve({ cases: [kase(), kase({ id: 'cs-2', case_number: 'OC-1043', title: 'Troca de roteador', status: 'resolved' })] })
+    serve({ cases: [kase(), kase({ id: 'cs-2', case_number: 'OC-1043', title: 'Troca de roteador', status: 'resolved', created_by_user_id: 'u-2', created_by_name: 'Ana Souza' })] })
     renderAt(<ServiceSessionPanel conversationId={CONV} can={ALL} />)
     const box = await screen.findByLabelText('Ocorrências do atendimento')
     expect(await within(box).findByText(/Cabo rompido na rua/)).toBeInTheDocument()
     expect(within(box).getByText('Em investigação')).toBeInTheDocument()
-    expect(within(box).getByText('Resolvida')).toBeInTheDocument()
+    expect(within(box).getByText('Ana Souza · Resolvida')).toBeInTheDocument()
     const call = vi.mocked(axios.get).mock.calls.find(([u]) => String(u).endsWith('/service-cases')) as [string, any]
     expect(call[1].params.session_id).toBe('s-1')
   })

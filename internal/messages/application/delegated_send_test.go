@@ -80,6 +80,21 @@ func TestDelegatedSender(t *testing.T) {
 			t.Errorf("long: %v", err)
 		}
 	})
+	t.Run("a group's conversation needs no holder: unassigned or with a colleague, the agent answers", func(t *testing.T) {
+		other := uuid.New()
+		for name, assigned := range map[string]*uuid.UUID{"unassigned": nil, "with a colleague": &other} {
+			sc := ready(assigned)
+			sc.Group, sc.ToE164, sc.GroupChatID = true, "", "120363000000000201@g.us"
+			st := &fakeOutbound{sc: sc}
+			if _, err := NewDelegatedSender(st).Send(sys, agent, conv, "oi", "key-12345678", nil); err != nil || st.inserted != 1 || st.require {
+				t.Errorf("%s: err=%v inserted=%d requireAssignee=%v", name, err, st.inserted, st.require)
+			}
+			sc.HeldExternally = true
+			if _, err := NewDelegatedSender(st).Send(sys, agent, conv, "oi", "key-12345679", nil); !errors.Is(err, ErrHeldByExternal) || st.inserted != 1 {
+				t.Errorf("%s, held by an application: %v", name, err)
+			}
+		}
+	})
 	t.Run("the conversation must be the agent's: unassigned and someone else's are refused, no manager bypass", func(t *testing.T) {
 		other := uuid.New()
 		for name, c := range map[string]struct {
