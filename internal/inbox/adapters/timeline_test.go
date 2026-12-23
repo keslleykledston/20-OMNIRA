@@ -123,17 +123,17 @@ func TestTimelineTellsWhatHappenedToTheAttendanceAndNothingMore(t *testing.T) {
 	for _, e := range out.Items {
 		got = append(got, line{e.Kind, e.Actor, e.ActorID, e.Target, e.Protocol, e.Detail})
 	}
-	// Ana (an agent) reads: she may read her own name but not a colleague's (membership.read), so Beto is told by id alone and the screen picks the words
+	// Ana (an agent) reads: her colleague Beto is told by name too, though she may not read the team (tenant_peer_name, 000251)
 	want := []line{
 		{"auto_assigned", "", "", "Ana Atendente", "", ""},
 		{"sent_to_queue", "Ana Atendente", ana.String(), "", "", ""},
-		{"claimed", "", beto.String(), "", "", ""},
-		{"protocol_opened", "", beto.String(), "", "KTG-1", ""},
+		{"claimed", "Beto Atendente", beto.String(), "", "", ""},
+		{"protocol_opened", "Beto Atendente", beto.String(), "", "KTG-1", ""},
 		{"external_claimed", "", "", "", "", ""},
 		{"external_released", "", "", "", "", ""},
 		{"protocol_closed", "", "", "", "KTG-1", ""},
 		{"protocol_opened", "", "", "", "KTG-2", ""},
-		{"finalized", "", beto.String(), "", "KTG-2", "resolved"},
+		{"finalized", "Beto Atendente", beto.String(), "", "KTG-2", "resolved"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d events, want %d: %+v", len(got), len(want), got)

@@ -235,8 +235,13 @@ func (r *PostgresRepository) ListCases(ctx context.Context, f ports.CaseFilter) 
 	return out, next, nil
 }
 
-// nameCreators fills who opened each case with the name they chose; a person without one, or whom the caller may not read (RLS), stays unnamed.
+// nameCreators fills who opened each case with the name they chose; a colleague's comes from tenant_peer_name (the name alone,
+// 000251) when the caller may not read the users row. A person without a name, or for a caller who is no member (a delegated Hub agent), stays unnamed.
 func (r *PostgresRepository) nameCreators(ctx context.Context, cases []domain.Case) error {
+	tenant, err := tenantOf(ctx)
+	if err != nil {
+		return err
+	}
 	var ids []uuid.UUID
 	for _, c := range cases {
 		if c.CreatedBy != nil {
@@ -246,7 +251,9 @@ func (r *PostgresRepository) nameCreators(ctx context.Context, cases []domain.Ca
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := r.q(ctx).Query(ctx, `SELECT id, btrim(display_name) FROM users WHERE id = ANY($1) AND btrim(display_name) <> ''`, ids)
+	rows, err := r.q(ctx).Query(ctx, `
+		SELECT p.id, COALESCE(NULLIF(btrim(u.display_name), ''), tenant_peer_name($2, p.id), '')
+		FROM unnest($1::uuid[]) AS p(id) LEFT JOIN users u ON u.id = p.id`, ids, tenant)
 	if err != nil {
 		return err
 	}

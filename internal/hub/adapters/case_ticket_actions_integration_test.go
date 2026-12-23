@@ -232,11 +232,11 @@ func TestAGroupsTicketsAreSharedAndOnlyTheOpenerChangesTheStatus(t *testing.T) {
 	code, b = write(colleague, "/status", `{"target_status":"5"`)
 	want("the assignee's status", code, b, 200)
 
-	// who opened it reaches everyone; the name only whoever reads the team (membership.read, 000034), which an agent does not
-	for user, named := range map[uuid.UUID]bool{colleague: false, supervisor: true} {
+	// who opened it reaches everyone by name: the supervisor reads the team, a colleague the name alone (tenant_peer_name, 000251)
+	for _, user := range []uuid.UUID{colleague, supervisor} {
 		_, _, b := api.do("GET", base+"/crm/context", "", user, "")
-		if !strings.Contains(b, `"opened_by_user_id":"`+opener.String()+`"`) || strings.Contains(b, `"opened_by_name":"Ana Souza"`) != named {
-			t.Errorf("who opened the ticket (%s), named=%v: %s", opener, named, b)
+		if !strings.Contains(b, `"opened_by_user_id":"`+opener.String()+`"`) || !strings.Contains(b, `"opened_by_name":"Ana Souza"`) {
+			t.Errorf("who opened the ticket (%s): %s", opener, b)
 		}
 	}
 

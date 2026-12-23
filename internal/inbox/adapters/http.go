@@ -336,7 +336,7 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 		       `+activity+`,lm.created_at,coalesce(lm.direction,''),coalesce(lm.message_type,''),left(coalesce(lm.body,''),160),w.since,coalesce(co.kind,''),
 		       c.conversation_kind,c.has_unclassified_participants,c.internal_user_id,coalesce(co.whatsapp_name,''),coalesce(co.internal_role,''),
 		       c.control_kind,c.control_origin,c.control_version,c.control_since,c.wa_group_id,`+groupColumnsSQL+`,
-		       coalesce(lq.name,''),coalesce(NULLIF(btrim(lu.display_name),''),lu.email,'')
+		       coalesce(lq.name,''),coalesce(NULLIF(btrim(lu.display_name),''),lu.email,tenant_peer_name(c.tenant_id,c.assigned_to_user_id),'')
 		FROM conversations c `+conversationJoinsSQL+`
 		LEFT JOIN queues lq ON lq.id=c.queue_id AND lq.tenant_id=c.tenant_id
 		LEFT JOIN users lu ON lu.id=c.assigned_to_user_id
@@ -441,7 +441,7 @@ func (h *InboxAPIHandler) GetConversation(w http.ResponseWriter, r *http.Request
 		// A name is a convenience: if it cannot be read the UI falls back to a generic label.
 		var name string
 		if err := platformdb.QuerierFromContext(r.Context(), h.pool).QueryRow(r.Context(),
-			`SELECT COALESCE(NULLIF(btrim(display_name),''), email, '') FROM users WHERE id=$1`, *item.AssignedToUserID).Scan(&name); err == nil {
+			`SELECT COALESCE((SELECT COALESCE(NULLIF(btrim(display_name),''), email) FROM users WHERE id=$2), tenant_peer_name($1,$2), '')`, tenantID, *item.AssignedToUserID).Scan(&name); err == nil {
 			item.AssignedToName = name
 		}
 	}
