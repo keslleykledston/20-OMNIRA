@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Fixed (Anexo: aviso certo quando o antivírus demora, e foto HEIC — ADR-0024; sem migration, não implantado)
+- A espera pelo antivírus no envio de arquivo tem teto de 10 s. Antes eram 60 s, mas a API corta toda resposta após 15 s e o nginx após 60 s: a pessoa recebia a página de erro do nginx em vez de "O antivírus está indisponível". O arquivo continua recusado quando não dá para verificar.
+- A tela nunca mostra o HTML de um proxy: 502, 504, 5xx e falta de conexão têm frase própria.
+- HEIC/HEIF (foto de iPhone, captura do macOS): o navegador que sabe ler (Safari) converte para JPG antes de enviar; nos outros, o aviso diz para salvar como JPG ou PNG. No servidor, HEIC e AVIF têm motivo próprio (`image_format_not_supported`): antes viravam "o conteúdo não corresponde ao tipo" ou, sem tipo declarado, passavam por vídeo MP4. Vale também para o que chega do cliente.
+
+### Added (Emoji no composer — sem migration, não implantado)
+- Botão de emoji em Conversas e no Hub: categorias, recentes (só neste navegador) e busca em português sem depender de acento. Insere na posição do cursor e fica aberto para o próximo; pelo teclado, Enter escolhe e volta ao texto. Em celular e tablet o botão não aparece: o teclado do aparelho já tem emoji.
+- Sem dependência nova: lista local (nomes de emojibase-data, MIT), baixada só ao abrir o painel.
+
 ### Fixed (Vincular grupo à empresa: busca pelo nome — piloto K3G; sem migration, não implantado)
 - A busca de empresa do CRM ao vincular um grupo ignora acento, pontuação e ordem das palavras ("Áquila" acha "AQUILA TELECOM"), e aceita o CNPJ com ou sem pontuação. Vale no botão "Vincular" do grupo, em "Configuração de grupos" e em "Vincular Grupo". A empresa escolhida continua conferida pelo servidor.
 
