@@ -108,3 +108,19 @@ describe('attachment helpers', () => {
     await expect(uploadAttachment('t', 'c', big)).rejects.toMatchObject({ response: { status: 413 } })
   })
 })
+
+describe('errors that are not the API\'s own', () => {
+  it('never shows a proxy page to the person', () => {
+    const page = '<html><head><title>504 Gateway Time-out</title></head><body>nginx</body></html>'
+    for (const status of [500, 502, 504]) {
+      const said = describeAttachmentError({ response: { status, data: page } })
+      expect(said).not.toMatch(/<|nginx|Gateway/)
+    }
+    expect(describeAttachmentError({ response: { status: 504, data: page } })).toMatch(/demorou para responder/)
+    expect(describeAttachmentError(new Error('Network Error'))).toMatch(/Sem resposta do servidor/)
+  })
+
+  it('says what to do with a HEIC the browser could not convert', () => {
+    expect(describeAttachmentError({ response: { status: 422, data: 'file not accepted: image_format_not_supported' } })).toMatch(/HEIC.*JPG ou PNG/)
+  })
+})
