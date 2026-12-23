@@ -14,7 +14,7 @@ interface Props extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'chi
 
 const TONE: Record<Tone, string> = {
   neutral: 'border-border-subtle bg-surface text-text-secondary hover:bg-surface-hover hover:text-text-primary',
-  primary: 'border-transparent bg-accent-primary text-white hover:bg-accent-primary-hover',
+  primary: 'border-transparent bg-accent-primary text-on-accent hover:bg-accent-primary-hover',
   danger: 'border-border-subtle bg-status-danger-soft text-status-danger hover:bg-status-danger-border',
 }
 

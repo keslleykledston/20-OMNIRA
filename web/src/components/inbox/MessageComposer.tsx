@@ -426,7 +426,7 @@ export default function MessageComposer({
           title="Enviar mensagem"
           className={clsx(
             'flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-control transition-colors',
-            canSend ? 'bg-accent-primary text-white hover:bg-accent-primary-hover' : 'cursor-not-allowed bg-surface-muted text-text-tertiary'
+            canSend ? 'bg-accent-primary text-on-accent hover:bg-accent-primary-hover' : 'cursor-not-allowed bg-surface-muted text-text-tertiary'
           )}
         >
           <Icon name="arrow-up" className="w-4 h-4" />

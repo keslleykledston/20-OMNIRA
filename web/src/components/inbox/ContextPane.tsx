@@ -383,7 +383,7 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
             (an OMNIRA-internal contact id), two different identity domains. */}
         <div className="px-4 pb-3">
           <div className="flex items-start gap-3">
-            <div className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full bg-accent-primary text-base font-semibold text-white">
+            <div className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full bg-accent-primary text-base font-semibold text-on-accent">
               {conversation?.contact_name?.[0]?.toUpperCase() || '?'}
             </div>
             <div className="min-w-0 flex-1">

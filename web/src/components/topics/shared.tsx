@@ -37,7 +37,7 @@ export function SmallButton({
       className={clsx(
         'px-2.5 py-1.5 text-xs font-medium rounded-control border transition-colors',
         tone === 'primary'
-          ? 'bg-accent-primary text-white border-accent-primary hover:opacity-90'
+          ? 'bg-accent-primary text-on-accent border-accent-primary hover:opacity-90'
           : 'bg-surface text-text-primary border-border-subtle hover:bg-surface-muted',
         disabled && 'opacity-50 cursor-not-allowed'
       )}

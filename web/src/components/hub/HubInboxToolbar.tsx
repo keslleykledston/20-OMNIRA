@@ -82,7 +82,7 @@ export default function HubInboxToolbar({ view, onViewChange, search, onSearchCh
               >
                 {f.label}
                 {typeof n === 'number' && n > 0 && (
-                  <span aria-hidden="true" className={clsx('rounded-pill px-1.5 text-xs font-semibold', f.id === 'waiting' ? 'bg-accent-primary text-white' : 'bg-surface-secondary text-text-primary')}>
+                  <span aria-hidden="true" className={clsx('rounded-pill px-1.5 text-xs font-semibold', f.id === 'waiting' ? 'bg-accent-primary text-on-accent' : 'bg-surface-secondary text-text-primary')}>
                     {n > 99 ? '99+' : n}
                   </span>
                 )}

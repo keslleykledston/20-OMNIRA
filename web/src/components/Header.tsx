@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { useAuthStore } from '../lib/store'
 import { authAPI } from '../lib/api'
 import { Button, Avatar, Icon } from './primitives'
+import { AppearanceMenu } from './AppearanceMenu'
 import TenantSwitcher from './TenantSwitcher'
 import { isActing } from '../lib/acting'
 import clsx from 'clsx'
@@ -82,6 +83,8 @@ export default function Header({ onSearch }: { onSearch?: () => void } = {}) {
         >
           Ajuda
         </a>
+        {/* No celular as mesmas opções ficam na gaveta "Mais" (MobileNav): aqui não sobra largura. */}
+        <AppearanceMenu className="hidden sm:block" />
         {!isActing() && <TenantSwitcher />}
         {user && (
           <div className="flex items-center gap-2 sm:gap-3">

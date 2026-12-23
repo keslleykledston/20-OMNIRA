@@ -85,7 +85,7 @@ export default function Accounts() {
           </select>
         </label>
         {canManage && (
-          <button type="button" onClick={() => setCreating((v) => !v)} className="rounded-control bg-accent-primary px-3 py-2 text-sm font-medium text-white hover:opacity-90">
+          <button type="button" onClick={() => setCreating((v) => !v)} className="rounded-control bg-accent-primary px-3 py-2 text-sm font-medium text-on-accent hover:opacity-90">
             Nova empresa
           </button>
         )}
@@ -114,7 +114,7 @@ export default function Accounts() {
               ))}
             </select>
           </label>
-          <button type="submit" disabled={!newName.trim() || create.isPending} className="rounded-control bg-accent-primary px-3 py-2 text-sm font-medium text-white disabled:opacity-50">
+          <button type="submit" disabled={!newName.trim() || create.isPending} className="rounded-control bg-accent-primary px-3 py-2 text-sm font-medium text-on-accent disabled:opacity-50">
             Criar
           </button>
         </form>
@@ -208,7 +208,7 @@ function AccountDetail({ id, canManage, canTickets, onChanged }: { id: string; c
             }}
           >
             <input aria-label="Novo nome" className={FIELD + ' flex-1'} maxLength={200} value={rename} onChange={(e) => setRename(e.target.value)} />
-            <button type="submit" disabled={!rename.trim() || update.isPending} className="rounded-control bg-accent-primary px-3 py-2 text-sm font-medium text-white disabled:opacity-50">
+            <button type="submit" disabled={!rename.trim() || update.isPending} className="rounded-control bg-accent-primary px-3 py-2 text-sm font-medium text-on-accent disabled:opacity-50">
               Salvar
             </button>
             <button type="button" onClick={() => setRename(null)} className="rounded-control border border-border-subtle px-3 py-2 text-sm">

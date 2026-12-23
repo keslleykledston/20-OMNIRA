@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import clsx from 'clsx'
 import { Drawer, Icon } from './primitives'
+import { AppearanceOptions } from './AppearanceMenu'
 import type { IconName } from './primitives/Icon'
 import { useMyHubs } from '../hooks/useMyHubs'
 import { isActing } from '../lib/acting'
@@ -53,18 +54,16 @@ export default function MobileNav() {
             </Link>
           )
         })}
-        {(more.length > 0 || showConsole) && (
-          <button
-            type="button"
-            onClick={() => setMoreOpen(true)}
-            aria-haspopup="dialog"
-            aria-expanded={moreOpen}
-            className={clsx(slot, 'text-text-secondary')}
-          >
-            <Icon name="more" size={22} />
-            <span>Mais</span>
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => setMoreOpen(true)}
+          aria-haspopup="dialog"
+          aria-expanded={moreOpen}
+          className={clsx(slot, 'text-text-secondary')}
+        >
+          <Icon name="more" size={22} />
+          <span>Mais</span>
+        </button>
       </nav>
 
       <Drawer open={moreOpen} title="Mais" onClose={() => setMoreOpen(false)}>
@@ -102,6 +101,10 @@ export default function MobileNav() {
               </a>
             </div>
           )}
+          <div className="border-t border-border-subtle px-2 pt-4">
+            <p className="pb-3 text-[11px] font-semibold uppercase tracking-wider text-text-tertiary">Aparência</p>
+            <AppearanceOptions />
+          </div>
         </div>
       </Drawer>
     </>

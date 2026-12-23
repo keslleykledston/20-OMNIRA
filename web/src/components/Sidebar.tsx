@@ -7,6 +7,7 @@ import { navItems, GROUP_ORDER, GROUP_TITLE, type NavItem } from '../lib/navItem
 import { useTenantDisplay } from '../lib/tenantContext'
 import { isDevSurface } from './UnavailableSurface'
 import { isActing } from '../lib/acting'
+import { useAppearance } from '../lib/appearance'
 import { useMyHubs } from '../hooks/useMyHubs'
 import { useHubWaiting } from '../hooks/useHubWaiting'
 
@@ -22,6 +23,7 @@ function readCollapsed(): boolean {
 
 export default function Sidebar() {
   const location = useLocation()
+  const k3g = useAppearance().brand === 'k3g'
   const [collapsed, setCollapsed] = useState(() => location.pathname === '/inbox' || readCollapsed())
   useEffect(() => {
     setCollapsed(location.pathname === '/inbox' ? true : readCollapsed())
@@ -57,6 +59,8 @@ export default function Sidebar() {
   return (
     <aside
       className={clsx(
+        // Gancho da identidade K3G (design/themes.css): os tokens mudam só aqui dentro
+        'shell-sidebar',
         // Compact (icon-only) on tablet, full width from xl up — 01-FOUNDATION/APP-SHELL.md
         'w-sidebar-compact',
         wide('xl:w-sidebar'),
@@ -72,10 +76,25 @@ export default function Sidebar() {
       )}
     >
       {/* Logo/Branding */}
-      <div className={clsx('px-4 py-6 border-b border-border-subtle', wide('xl:px-6'))}>
+      <div className={clsx('shell-brand px-4 border-b border-border-subtle', k3g ? 'py-4' : 'py-6', wide('xl:px-6'))}>
         <div className={clsx('flex items-center gap-2 justify-center', wide('xl:justify-start'), collapsed && 'xl:flex-col xl:gap-3')}>
-          <BrandMark size={32} label="OMNIRA" />
-          <span className={clsx('hidden font-bold text-text-primary text-lg', wide('xl:inline'))}>OMNIRA</span>
+          {k3g ? (
+            <>
+              {/* Símbolo com o menu em ícones, logotipo completo com ele aberto: só um dos dois aparece por vez. */}
+              <span className={clsx('inline-flex', wide('xl:hidden'))}>
+                <BrandMark size={40} compact />
+              </span>
+              <span className={clsx('hidden flex-col gap-2.5', wide('xl:flex'))}>
+                <BrandMark size={46} />
+                <span className="text-xs font-semibold tracking-wide text-text-secondary">OMNIRA</span>
+              </span>
+            </>
+          ) : (
+            <>
+              <BrandMark size={32} label="OMNIRA" />
+              <span className={clsx('hidden font-bold text-text-primary text-lg', wide('xl:inline'))}>OMNIRA</span>
+            </>
+          )}
           <button
             type="button"
             onClick={toggleCollapsed}
@@ -148,7 +167,7 @@ export default function Sidebar() {
                       {item.path === '/inbox' && waiting > 0 && (
                         <span
                           aria-hidden="true"
-                          className={clsx('absolute -right-2 -top-2 min-w-[16px] rounded-full bg-accent-primary px-1 text-center text-[11px] font-semibold leading-4 text-white', wide('xl:hidden'))}
+                          className={clsx('absolute -right-2 -top-2 min-w-[16px] rounded-full bg-accent-primary px-1 text-center text-[11px] font-semibold leading-4 text-on-accent', wide('xl:hidden'))}
                         >
                           {waiting > 99 ? '99+' : waiting}
                         </span>
@@ -156,7 +175,7 @@ export default function Sidebar() {
                     </span>
                     <span className={clsx('hidden', wide('xl:inline'))}>{item.label}</span>
                     {item.path === '/inbox' && waiting > 0 && (
-                      <span aria-hidden="true" className={clsx('ml-auto hidden rounded-full bg-accent-primary px-1.5 text-[11px] font-semibold leading-5 text-white', wide('xl:inline'))}>
+                      <span aria-hidden="true" className={clsx('ml-auto hidden rounded-full bg-accent-primary px-1.5 text-[11px] font-semibold leading-5 text-on-accent', wide('xl:inline'))}>
                         {waiting > 99 ? '99+' : waiting}
                       </span>
                     )}
