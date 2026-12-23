@@ -343,12 +343,10 @@ services:
     command: ["--config=/etc/otel-collector-config.yml"]
     environment:
       - GOGC=80
+    # The image is distroless: no curl, wget or shell, so a check inside the container can only fail, and each failed exec leaks work in
+    # containerd-shim (a third of a core after two months). Health is read from the host: tools/check-docker-health.sh (port 13133).
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:13133/healthz"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-      start_period: 10s
+      disable: true
     networks:
       - omnira-network
     depends_on:

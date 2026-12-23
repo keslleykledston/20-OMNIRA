@@ -6,6 +6,7 @@ import { onSessionEnd } from '../../lib/session';
 import { applyVariables, filterQuickReplies, slashQuery, type QuickReply, type QuickReplyVars } from '../../lib/quickReplies';
 import { filterMentions, mentionQuery, mentionsInText, type MentionCandidate } from '../../lib/mentions';
 import UnsavedChangesGuard from '../UnsavedChangesGuard';
+import EmojiPicker from './EmojiPicker';
 
 // Drafts live in memory per conversation: switching to another attendance must never carry the text over (it could go to the
 // wrong person) nor lose what was typed for the previous one.
@@ -83,6 +84,8 @@ export default function MessageComposer({
   const [at, setAt] = useState<{ query: string; start: number } | null>(null);
   const [atDismissedAt, setAtDismissedAt] = useState<number | null>(null);
   const [highlight, setHighlight] = useState(0);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
   const pendingCaret = useRef<number | null>(null);
   const listId = useId();
   const keyRef = useRef(draftKey);
@@ -106,6 +109,7 @@ export default function MessageComposer({
     setDismissedAt(null);
     setAt(null);
     setAtDismissedAt(null);
+    setEmojiOpen(false);
   }, [draftKey]);
 
   useEffect(() => {
@@ -180,6 +184,32 @@ export default function MessageComposer({
     setText(value);
   };
 
+  // At the cursor, replacing what is selected (the textarea keeps its selection after losing the focus).
+  const insertEmoji = (emoji: string) => {
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? text.length;
+    const end = el?.selectionEnd ?? start;
+    pendingCaret.current = start + emoji.length;
+    setSlash(null);
+    setAt(null);
+    setText(text.slice(0, start) + emoji + text.slice(end));
+  };
+
+  // the picker stays open while the person picks several or types; a click anywhere else closes it
+  useEffect(() => {
+    if (!emojiOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!boxRef.current?.contains(e.target as Node)) setEmojiOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [emojiOpen]);
+
+  const closeEmoji = () => {
+    setEmojiOpen(false);
+    textareaRef.current?.focus();
+  };
+
   // Auto-grow textarea
   useEffect(() => {
     const textarea = textareaRef.current;
@@ -228,6 +258,12 @@ export default function MessageComposer({
         return;
       }
     }
+    if (e.key === 'Escape' && emojiOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      setEmojiOpen(false);
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey && !disabled) {
       e.preventDefault();
       handleSend();
@@ -237,6 +273,7 @@ export default function MessageComposer({
   const handleSend = async () => {
     if ((text.trim() || attachment) && !disabled && !uploading) {
       const sentFrom = keyRef.current;
+      setEmojiOpen(false);
       // a file's caption goes as typed: a mention is a text message's
       const mentions = attachment ? [] : mentionsInText(text, mentionDrafts.get(sentFrom) ?? []);
       const sent = await (mentions.length ? onSend(text, attachment?.id, mentions) : onSend(text, attachment?.id));
@@ -310,7 +347,7 @@ export default function MessageComposer({
           )}
         </div>
       )}
-      <div className="relative flex items-end gap-2 rounded-lg border border-border-subtle bg-surface p-2 focus-within:ring-2 focus-within:ring-accent-primary">
+      <div ref={boxRef} className="relative flex items-end gap-2 rounded-lg border border-border-subtle bg-surface p-2 focus-within:ring-2 focus-within:ring-accent-primary">
         {menuOpen && (
           <ul
             id={listId}
@@ -369,6 +406,24 @@ export default function MessageComposer({
             ))}
           </ul>
         )}
+        {emojiOpen && !disabled && !menuOpen && !mentionOpen && <EmojiPicker onPick={insertEmoji} onClose={closeEmoji} />}
+        {/* a phone or tablet already has emoji on its own keyboard */}
+        <button
+          type="button"
+          onClick={() => (emojiOpen ? closeEmoji() : setEmojiOpen(true))}
+          disabled={disabled}
+          aria-label="Emojis"
+          aria-haspopup="dialog"
+          aria-expanded={emojiOpen}
+          title="Emojis"
+          className={clsx(
+            'flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-control transition-colors [@media(pointer:coarse)]:hidden',
+            emojiOpen ? 'bg-accent-primary-soft text-accent-primary' : 'text-text-tertiary',
+            disabled ? 'cursor-not-allowed opacity-50' : 'hover:bg-surface-muted hover:text-text-primary'
+          )}
+        >
+          <Icon name="smile" className="w-4 h-4" />
+        </button>
         {onAttach && (
           <>
             {/* no `accept`: with a list of types the macOS picker greyed out every file, without a word. The server decides by CONTENT and says why it refuses. */}

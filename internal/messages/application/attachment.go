@@ -46,6 +46,9 @@ const (
 	MaxTenantBytes = 2 << 30
 	// MaxUploadsPerMinute is the durable (database-counted, so it holds across replicas) per-operator upload rate.
 	MaxUploadsPerMinute = 30
+	// UploadScanTimeout bounds the wait for the antivirus: the API server cuts any answer after 15 s (httpserver WriteTimeout), so a longer
+	// scan would leave the operator with the proxy's 504 page instead of "antivirus unavailable".
+	UploadScanTimeout = 10 * time.Second
 )
 
 // decodeSlots bounds the full image decodes running at once: a 12-megapixel decode allocates ~50 MiB.
@@ -66,10 +69,11 @@ type Attachments struct {
 	files       ports.AttachmentFiles
 	scanner     ports.VirusScanner
 	now         func() time.Time
+	scanTimeout time.Duration
 }
 
 func NewAttachments(sender *Sender, store ports.AttachmentStore, files ports.AttachmentFiles, scanner ports.VirusScanner) *Attachments {
-	return &Attachments{sender: sender, store: store, files: files, scanner: scanner, now: time.Now}
+	return &Attachments{sender: sender, store: store, files: files, scanner: scanner, now: time.Now, scanTimeout: UploadScanTimeout}
 }
 
 // SendMedia queues the uploaded file through the sender THIS service was built with. The HTTP handler goes through here, so the
@@ -175,7 +179,9 @@ func (a *Attachments) ingest(ctx context.Context, target *AttachmentTarget, conv
 		}
 		return nil, err
 	}
-	verdict, err := a.scanner.Scan(ctx, clean)
+	scanCtx, cancel := context.WithTimeout(ctx, a.scanTimeout)
+	verdict, err := a.scanner.Scan(scanCtx, clean)
+	cancel()
 	if err != nil {
 		log.Printf("messages: antivirus unavailable for an upload tenant_id=%s: %v", target.TenantID, err)
 		return nil, ErrScannerUnavailable

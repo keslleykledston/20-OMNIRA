@@ -2,6 +2,7 @@ import axios from 'axios'
 import { API_BASE } from './config'
 import { authHeaders } from './session'
 import { MAX_ATTACHMENT_BYTES, type UploadedAttachment } from './attachments'
+import { heicToJpeg } from './heic'
 import type { AccountRef, GroupPurpose } from './groups'
 
 // Mirrors the Hub schemas in contracts/openapi/omnira-v1.yaml (GET /hubs, /hubs/{id}/inbox, /hubs/{id}/inbox/{item}, POST .../claim and .../messages).
@@ -199,7 +200,8 @@ export const hubWriteAPI = {
       .get<HubChannel>(`${API_BASE}/hubs/${enc(hubId)}/inbox/${enc(itemId)}/channel`, { headers: authHeaders(), params: { expected_tenant_id: expectedTenantId } })
       .then((r) => r.data),
   // ADR-0024 x ADR-0040: a Hub agent's files. The server validates, cleans and scans them like a member's.
-  uploadAttachment: (hubId: string, itemId: string, expectedTenantId: string, file: File): Promise<UploadedAttachment> => {
+  uploadAttachment: async (hubId: string, itemId: string, expectedTenantId: string, original: File): Promise<UploadedAttachment> => {
+    const file = await heicToJpeg(original);
     if (file.size > MAX_ATTACHMENT_BYTES) return Promise.reject(Object.assign(new Error('too large'), { response: { status: 413, data: '' } }));
     const form = new FormData();
     form.append('file', file, file.name);
