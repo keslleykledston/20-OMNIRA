@@ -241,6 +241,12 @@ describe('GroupTicketPanel', () => {
       expect(box.getByRole('button', { name: 'Encerrar chamado' })).toBeInTheDocument()
     })
 
+    it('an agent the server does not name the colleague to still sees that somebody else opened the ticket', async () => {
+      serve({ ...two, ctx: context({ local_tickets: [ticket, { ...other, opened_by_user_id: 'user-2' }] }) })
+      show()
+      expect(await screen.findByText(/Aberto por outro agente/)).toBeInTheDocument()
+    })
+
     it.each([['nobody holds', undefined], ['a colleague holds', 'user-9']])('%s the group: anyone comments, only who opened the ticket changes its status', async (_name, holder) => {
       const mineToo = { ...two, conversation: { ...GROUP, assigned_to_user_id: holder }, ctx: context({ local_tickets: [
         { ...ticket, opened_by_user_id: 'u-1', opened_by_name: 'Eu Mesmo' }, { ...other, opened_by_user_id: 'user-2', opened_by_name: 'Ana Souza' }] }) }

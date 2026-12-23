@@ -620,7 +620,7 @@ func failUpdateTicketStatus(w http.ResponseWriter, err error) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 	case errors.Is(err, ticketsports.ErrCaseNotInConversation):
 		http.Error(w, "the demand does not belong to this conversation", http.StatusNotFound)
-	case errors.Is(err, ticketsapplication.ErrNoActiveTicket):
+	case errors.Is(err, ticketsapplication.ErrConversationNotFound), errors.Is(err, ticketsapplication.ErrNoActiveTicket):
 		http.Error(w, "no active ticket for this conversation", http.StatusNotFound)
 	case errors.Is(err, ticketsapplication.ErrTicketNotLinked):
 		http.Error(w, "active ticket is not linked to an external ticket", http.StatusConflict)

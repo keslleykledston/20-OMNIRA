@@ -177,7 +177,7 @@ function TicketLine({ ticket }: { ticket: CRMContextTicket }) {
     <p className="m-0 mt-1 text-xs text-text-secondary">
       Chamado <span className="font-mono text-text-primary">{ticket.external_ticket_id}</span>
       {ticket.external_status_label ? ` · ${ticket.external_status_label}` : ''}
-      {ticket.opened_by_name ? ` · Aberto por ${ticket.opened_by_user_id === currentUserId() ? 'você' : ticket.opened_by_name}` : ''}
+      {ticket.opened_by_user_id ? ` · Aberto por ${ticket.opened_by_user_id === currentUserId() ? 'você' : ticket.opened_by_name || 'outro agente'}` : ''}
     </p>
   );
 }
