@@ -11,7 +11,7 @@ vi.mock('axios')
 const CONV = 'g-1'
 const GROUP = {
   id: CONV, conversation_kind: 'group', wa_group_id: 'wg-1', group_name: 'InfoRR', group_account_id: 'acc-1', group_account_name: 'INFORR',
-  status: 'open', message_count: 5, unread_count: 0, assigned_to_user_id: 'user-1',
+  status: 'open', message_count: 5, unread_count: 0, assigned_to_user_id: 'u-1',
 }
 const SESSION = {
   id: 's-1', protocol: 'AT-1', external_protocol: null, conversation_id: CONV, contact_id: null, customer_id: 'acc-1', queue_id: null, category_id: null,
@@ -243,7 +243,7 @@ describe('GroupTicketPanel', () => {
 
     it.each([['nobody holds', undefined], ['a colleague holds', 'user-9']])('%s the group: anyone comments, only who opened the ticket changes its status', async (_name, holder) => {
       const mineToo = { ...two, conversation: { ...GROUP, assigned_to_user_id: holder }, ctx: context({ local_tickets: [
-        { ...ticket, opened_by_user_id: 'user-1', opened_by_name: 'Eu Mesmo' }, { ...other, opened_by_user_id: 'user-2', opened_by_name: 'Ana Souza' }] }) }
+        { ...ticket, opened_by_user_id: 'u-1', opened_by_name: 'Eu Mesmo' }, { ...other, opened_by_user_id: 'user-2', opened_by_name: 'Ana Souza' }] }) }
       serve(mineToo)
       show()
       const own = await actions('30123')
