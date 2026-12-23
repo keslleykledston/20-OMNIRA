@@ -24,20 +24,21 @@ func NewConversationAuthorizer(pool *pgxpool.Pool) *ConversationAuthorizer {
 	return &ConversationAuthorizer{pool: pool}
 }
 
-func (a *ConversationAuthorizer) LoadAssignment(ctx context.Context, conversationID uuid.UUID) (*uuid.UUID, bool, error) {
+func (a *ConversationAuthorizer) LoadAssignment(ctx context.Context, conversationID uuid.UUID) (*uuid.UUID, bool, bool, error) {
 	tenantID, err := attemptTenantOf(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	var assignedTo *uuid.UUID
+	var group bool
 	err = platformdb.QuerierFromContext(ctx, a.pool).QueryRow(ctx, `
-		SELECT assigned_to_user_id FROM conversations WHERE tenant_id = $1 AND id = $2`,
-		tenantID, conversationID).Scan(&assignedTo)
+		SELECT assigned_to_user_id, conversation_kind = 'group' FROM conversations WHERE tenant_id = $1 AND id = $2`,
+		tenantID, conversationID).Scan(&assignedTo, &group)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("tickets: load conversation assignment: %w", err)
+		return nil, false, false, fmt.Errorf("tickets: load conversation assignment: %w", err)
 	}
-	return assignedTo, true, nil
+	return assignedTo, group, true, nil
 }

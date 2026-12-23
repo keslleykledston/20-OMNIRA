@@ -269,24 +269,8 @@ func (s *Service) authorize(ctx context.Context, cmd CreateExternalTicketCommand
 		return ErrForbidden
 	}
 
-	assignedTo, found, err := s.conversation.LoadAssignment(ctx, cmd.ConversationID)
-	if err != nil {
+	if err := authorizeConversationActor(ctx, s.perms, s.conversation, cmd.ConversationID, cmd.ActorUserID); err != nil {
 		return err
-	}
-	if !found {
-		return ErrConversationNotFound
-	}
-	if assignedTo == nil {
-		return ErrUnassigned
-	}
-	if *assignedTo != cmd.ActorUserID {
-		canManage, err := s.has(ctx, cmd.ActorUserID, PermissionConversationManage)
-		if err != nil {
-			return err
-		}
-		if !canManage {
-			return ErrNotAssignedToYou
-		}
 	}
 	return nil
 }

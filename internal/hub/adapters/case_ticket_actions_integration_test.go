@@ -172,3 +172,76 @@ func TestWritesOnTheTicketOfADemand(t *testing.T) {
 		t.Errorf("%d note attempts recorded for a ticket nobody was allowed to write on", n)
 	}
 }
+
+// A GROUP is attended by several people at once (owner decision 2026-12-23): nobody claims it to open a ticket or to comment on a colleague's. What
+// tells the agents apart is who opened each ticket: only that person, the conversation's assignee or a supervisor changes its status.
+func TestAGroupsTicketsAreSharedAndOnlyTheOpenerChangesTheStatus(t *testing.T) {
+	g := newGroupConvWorld(t)
+	g.connect("A")
+	crm := newFakeK3G(t)
+	api := g.caseTicketAPI(t)
+	connERP := g.k3gFor(t, "A", crm)
+	acme := g.account("A", "Acme")
+	g.exec(`INSERT INTO account_external_links (tenant_id, account_id, provider, connection_id, external_company_id, source)
+		VALUES ($1, $2, 'k3g', $3, 'co-1', 'directory_selection')`, g.tenant["A"], acme, connERP)
+	g.exec(`UPDATE wa_groups SET account_id = $2 WHERE id = $1`, g.group, acme)
+	opener, colleague := g.tenantMember("A", "tenant_agent", "active"), g.tenantMember("A", "tenant_agent", "active")
+	supervisor, outsider := g.tenantMember("A", "tenant_supervisor", "active"), g.tenantMember("B", "tenant_agent", "active")
+	noGroups := g.memberWithoutGroups("A")
+	base := "/api/v1/tenants/" + g.tenant["A"].String() + "/conversations/" + g.conv.String()
+	kase := g.demand("A", g.conv, "Link caiu")
+	write := func(user uuid.UUID, path, body string) (int, string) {
+		t.Helper()
+		code, _, b := api.do("POST", base+"/ticket"+path, body+`,"service_case_id":"`+kase.String()+`"}`, user, "", "Idempotency-Key", "shared-"+uuid.NewString())
+		return code, b
+	}
+	want := func(what string, code int, body string, codes ...int) {
+		t.Helper()
+		for _, c := range codes {
+			if c == code {
+				return
+			}
+		}
+		t.Errorf("%s: %d %s, want %v", what, code, body, codes)
+	}
+	const note, followup, status = `{"content":"cliente ligou","private":true`, `{"content":"resumo","private":false`, `{"target_status":"2"`
+
+	if code, _, b := api.do("POST", base+"/ticket", caseBody("co-1", "Link caiu", kase), opener, "", "Idempotency-Key", "shared-open-0001"); code != 201 {
+		t.Fatalf("open without claiming: %d %s", code, b)
+	}
+	// nobody holds the conversation, then somebody else does: the same answers for everyone but that holder
+	for _, holder := range []*uuid.UUID{nil, &supervisor} {
+		g.exec(`UPDATE conversations SET assigned_to_user_id = $2 WHERE id = $1`, g.conv, holder)
+		code, b := write(colleague, "/note", note)
+		want("a colleague's note", code, b, 200)
+		code, b = write(colleague, "/followup", followup)
+		want("a colleague's follow-up", code, b, 200)
+		code, b = write(colleague, "/status", status)
+		want("a colleague's status", code, b, 403)
+		code, b = write(opener, "/status", status)
+		want("the opener's status", code, b, 200)
+	}
+	g.exec(`UPDATE conversations SET assigned_to_user_id = NULL WHERE id = $1`, g.conv)
+	code, b := write(supervisor, "/status", `{"target_status":"4"`)
+	want("a supervisor's status", code, b, 200)
+	g.exec(`UPDATE conversations SET assigned_to_user_id = $2 WHERE id = $1`, g.conv, colleague)
+	code, b = write(colleague, "/status", `{"target_status":"5"`)
+	want("the assignee's status", code, b, 200)
+
+	if _, m, b := api.do("GET", base+"/crm/context", "", colleague, ""); m["local_tickets"] == nil || !strings.Contains(b, `"opened_by_user_id":"`+opener.String()+`"`) || !strings.Contains(b, `"opened_by_name":"`) {
+		t.Errorf("the context does not say who opened the ticket: %s", b)
+	}
+
+	g.exec(`UPDATE memberships SET status = 'revoked' WHERE tenant_id = $1 AND user_id = $2`, g.tenant["A"], opener)
+	for who, user := range map[string]uuid.UUID{"a member of another tenant": outsider, "a role that may not read groups": noGroups, "the opener, revoked": opener} {
+		for path, body := range map[string]string{"/note": note, "/followup": followup, "/status": status} {
+			code, b := write(user, path, body)
+			want(who+" "+path, code, b, 403, 404)
+		}
+	}
+	notes := 0
+	crm.set(func(f *fakeK3G) { notes = len(f.notes) })
+	if notes != 4 {
+		t.Errorf("CRM got %d notes, want the colleague's 4", notes)
+	}
+}

@@ -27,12 +27,13 @@ func (f *fakePerms) HasPermission(ctx context.Context, userID uuid.UUID, permiss
 
 type fakeConversation struct {
 	found      bool
+	group      bool
 	assignedTo *uuid.UUID
 	err        error
 }
 
-func (f *fakeConversation) LoadAssignment(ctx context.Context, conversationID uuid.UUID) (*uuid.UUID, bool, error) {
-	return f.assignedTo, f.found, f.err
+func (f *fakeConversation) LoadAssignment(ctx context.Context, conversationID uuid.UUID) (*uuid.UUID, bool, bool, error) {
+	return f.assignedTo, f.group, f.found, f.err
 }
 
 type fakeCompanies struct {
@@ -191,6 +192,8 @@ func (f *fakeLocalTickets) FindEnrichmentCandidate(ctx context.Context, conversa
 	cp := *f.candidate
 	return &cp, nil
 }
+
+func (f *fakeLocalTickets) OpenedBy(context.Context, uuid.UUID) (*uuid.UUID, error) { return nil, nil }
 
 func (f *fakeLocalTickets) FindActiveByConversation(ctx context.Context, conversationID uuid.UUID) (*ticketsdomain.Ticket, error) {
 	return f.FindEnrichmentCandidate(ctx, conversationID)

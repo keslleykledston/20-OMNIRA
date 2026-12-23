@@ -49,6 +49,9 @@ type CompanyCandidate struct {
 type LinkedTicket struct {
 	Ticket        ticketsdomain.Ticket
 	ServiceCaseID *uuid.UUID
+	// who opened it in the CRM; the name is empty when the person has none or is not readable by the caller
+	OpenedBy     *uuid.UUID
+	OpenedByName string
 }
 
 // CRMContextStore reads what OMNIRA itself knows about the conversation's customer and tickets (no provider call).

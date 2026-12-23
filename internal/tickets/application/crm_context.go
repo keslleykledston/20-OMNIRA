@@ -89,7 +89,7 @@ func (s *CRMContextService) authorize(ctx context.Context, tenantID, conversatio
 	if !ok {
 		return ErrForbidden
 	}
-	if _, found, err := s.conversation.LoadAssignment(ctx, conversationID); err != nil {
+	if _, _, found, err := s.conversation.LoadAssignment(ctx, conversationID); err != nil {
 		return err
 	} else if !found {
 		return ErrConversationNotFound

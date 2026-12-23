@@ -66,6 +66,25 @@ func (s *LocalTicketStore) FindActiveByConversation(ctx context.Context, convers
 	return t, nil
 }
 
+// OpenedBy implements ports.LocalTicketStore.OpenedBy.
+func (s *LocalTicketStore) OpenedBy(ctx context.Context, ticketID uuid.UUID) (*uuid.UUID, error) {
+	tenantID, err := attemptTenantOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var actor uuid.UUID
+	err = platformdb.QuerierFromContext(ctx, s.pool).QueryRow(ctx, `
+		SELECT actor_user_id FROM ticket_external_create_attempts
+		WHERE tenant_id = $1 AND local_ticket_id = $2 AND state = 'confirmed_success' ORDER BY created_at, id LIMIT 1`, tenantID, ticketID).Scan(&actor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("tickets: who opened the ticket: %w", err)
+	}
+	return &actor, nil
+}
+
 // FindEnrichmentCandidate is CreateExternalTicket's name for the same
 // primitive as FindActiveByConversation — kept as a thin alias so the
 // PRODUCT.6-K2 create path's own vocabulary ("the ticket I am about to

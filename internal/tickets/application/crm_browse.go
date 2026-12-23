@@ -154,7 +154,7 @@ func (s *CRMBrowseService) begin(ctx context.Context, tenantID, conversationID u
 	if !ok {
 		return zero, "", nil, "", ErrForbidden
 	}
-	if _, found, err := s.conversation.LoadAssignment(ctx, conversationID); err != nil {
+	if _, _, found, err := s.conversation.LoadAssignment(ctx, conversationID); err != nil {
 		return zero, "", nil, "", err
 	} else if !found {
 		return zero, "", nil, "", ErrConversationNotFound

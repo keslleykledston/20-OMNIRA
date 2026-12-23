@@ -229,24 +229,9 @@ func (s *UpdateExternalTicketStatusService) authorizeTicket(ctx context.Context,
 		}
 	}
 
-	assignedTo, found, err := s.conversation.LoadAssignment(ctx, cmd.ConversationID)
-	if err != nil {
-		return nil, err
-	}
-	if !found {
-		return nil, ErrConversationNotFound
-	}
-	if assignedTo == nil {
-		return nil, ErrUnassigned
-	}
-	if *assignedTo != cmd.ActorUserID {
-		canManage, err := s.perms.HasPermission(ctx, cmd.ActorUserID, PermissionConversationManage)
-		if err != nil {
-			return nil, err
-		}
-		if !canManage {
-			return nil, ErrNotAssignedToYou
-		}
+	group, held := holdsConversation(ctx, s.perms, s.conversation, cmd.ConversationID, cmd.ActorUserID)
+	if held != nil && !(group && notHeld(held)) {
+		return nil, held
 	}
 
 	ticket, err := activeTicket(ctx, s.localTickets, cmd.ConversationID, cmd.ServiceCaseID)
@@ -255,6 +240,16 @@ func (s *UpdateExternalTicketStatusService) authorizeTicket(ctx context.Context,
 	}
 	if ticket == nil {
 		return nil, ErrNoActiveTicket
+	}
+	// In a group everyone may add to a ticket; its status answers to whoever opened it, besides the assignee and a manager (ADR-0062).
+	if held != nil {
+		openedBy, err := s.localTickets.OpenedBy(ctx, ticket.ID)
+		if err != nil {
+			return nil, err
+		}
+		if openedBy == nil || *openedBy != cmd.ActorUserID {
+			return nil, held
+		}
 	}
 
 	hasProvider := ticket.Provider != nil && strings.TrimSpace(*ticket.Provider) != ""
