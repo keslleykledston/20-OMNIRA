@@ -108,8 +108,8 @@ func TestClamAVUnreachableOrSilentIsAnError(t *testing.T) {
 	}()
 	c := NewClamAV(ln.Addr().String())
 	c.Timeout = 300 * time.Millisecond
-	if _, err := c.Scan(context.Background(), []byte("x")); err == nil {
-		t.Fatal("a silent antivirus must time out as an error")
+	if _, err := c.Scan(context.Background(), []byte("x")); err == nil || !strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("a silent antivirus must time out as an error that says so: %v", err)
 	}
 	if _, err := NewClamAV("").Scan(context.Background(), []byte("x")); err == nil {
 		t.Fatal("a missing address must be an error")

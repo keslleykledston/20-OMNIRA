@@ -47,6 +47,8 @@ const (
 	ReasonImageUnreadable  = "image_unreadable"
 	ReasonPDFActiveContent = "pdf_active_content"
 	ReasonDeclaredMismatch = "declared_type_mismatch"
+	// ReasonImageFormat: a HEIC/HEIF/AVIF photo. It shares the MP4 container, so it needs its own name: it is neither a video nor a lie.
+	ReasonImageFormat = "image_format_not_supported"
 )
 
 // Rejection is a deliberate refusal: the file is never stored, scanned further, served or sent to a model.
@@ -86,6 +88,9 @@ func Classify(data []byte, declaredMime string) (Result, error) {
 		return Result{}, reject(reason)
 	}
 
+	if isHEIFImage(data) {
+		return Result{}, reject(ReasonImageFormat)
+	}
 	res, ok := sniff(data)
 	if !ok {
 		return Result{}, reject(ReasonTypeNotAllowed)
@@ -140,6 +145,18 @@ func forbiddenSignature(data []byte) string {
 		}
 	}
 	return ""
+}
+
+// isHEIFImage recognises the still-image brands of the ISO container (HEIC, HEIF, AVIF), which sniff would otherwise take for an MP4.
+func isHEIFImage(data []byte) bool {
+	if len(data) < 12 || !bytes.Equal(data[4:8], []byte("ftyp")) {
+		return false
+	}
+	switch string(data[8:12]) {
+	case "heic", "heix", "heim", "heis", "hevc", "hevx", "mif1", "msf1", "heif", "avif", "avis":
+		return true
+	}
+	return false
 }
 
 func sniff(data []byte) (Result, bool) {

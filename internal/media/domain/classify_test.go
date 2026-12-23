@@ -187,3 +187,16 @@ func TestEICARPassesTheTypeFilterSoOnlyTheAntivirusStopsIt(t *testing.T) {
 		t.Fatalf("EICAR as text: %+v %v", got, err)
 	}
 }
+
+// A HEIC photo lives in the same container as an MP4: it must be refused by name, never taken for a video nor called a lie.
+func TestClassifyNamesHEIFImages(t *testing.T) {
+	for _, brand := range []string{"heic", "heix", "mif1", "avif"} {
+		data := append([]byte{0, 0, 0, 0x18}, []byte("ftyp"+brand+"\x00\x00\x00\x00mif1")...)
+		for _, declared := range []string{"image/heic", "", "application/octet-stream", "video/mp4"} {
+			_, err := Classify(data, declared)
+			if reason, ok := IsRejection(err); !ok || reason != ReasonImageFormat {
+				t.Errorf("%s declared %q: %v", brand, declared, err)
+			}
+		}
+	}
+}
