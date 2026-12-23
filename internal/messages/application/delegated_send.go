@@ -25,7 +25,8 @@ import (
 //
 //   - guard re-validates the delegation (grant, contract, queue scope, reply capability) after the conversation is
 //     loaded and before anything is inserted, so a revocation that commits first is honoured.
-//   - the conversation must be assigned to the actor (no manager bypass: a delegated agent has no tenant role), and
+//   - a private conversation must be assigned to the actor (no manager bypass: a delegated agent has no tenant role); a group's needs no
+//     holder (mayWrite), and
 //     InsertQueued re-checks that atomically with FOR SHARE.
 //   - same channel / 24 h window / delivery job as every other outbound text.
 type DelegatedSender struct {
@@ -68,13 +69,8 @@ func (d *DelegatedSender) Send(ctx context.Context, actor, conversationID uuid.U
 	if sc.Closed {
 		return SendResult{}, ErrConversationClosed
 	}
-	switch {
-	case sc.HeldExternally:
-		return SendResult{}, ErrHeldByExternal
-	case sc.AssignedTo == nil:
-		return SendResult{}, ErrUnassigned
-	case *sc.AssignedTo != actor:
-		return SendResult{}, ErrNotAssignedToYou
+	if err := mayWrite(sc, actor, false); err != nil {
+		return SendResult{}, err
 	}
 	if err := delegatedChannel(sc); err != nil {
 		return SendResult{}, err
@@ -84,7 +80,7 @@ func (d *DelegatedSender) Send(ctx context.Context, actor, conversationID uuid.U
 	}
 	sum := sha256.Sum256([]byte(conversationID.String() + "\n" + text))
 	hash := hex.EncodeToString(sum[:])
-	msg, replayed, err := d.store.InsertQueued(ctx, actor, *sc, text, idempotencyKey, hash, true)
+	msg, replayed, err := d.store.InsertQueued(ctx, actor, *sc, text, idempotencyKey, hash, !sc.Group)
 	if err != nil {
 		return SendResult{}, err
 	}

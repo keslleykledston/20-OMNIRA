@@ -126,9 +126,27 @@ func (s *Sender) has(ctx context.Context, user uuid.UUID, permission string) (bo
 
 // prepared is the outcome of the checks every outbound send shares: who may send in which conversation, over which line.
 type prepared struct {
-	tc     *tenancydomain.TenantContext
-	sc     *ports.SendContext
-	manage bool
+	tc *tenancydomain.TenantContext
+	sc *ports.SendContext
+	// requireAssignee: the sender must still hold the conversation when the row is inserted (re-checked atomically by the store)
+	requireAssignee bool
+}
+
+// mayWrite is the rule of who may write in a conversation the caller already reaches: a conversation an application holds belongs to that
+// application; a private one belongs to its assignee (or to a manager); a WhatsApp group's belongs to nobody in particular (ADR-0062, shared
+// attendance): everyone who may answer the group writes in it, whoever claimed it.
+func mayWrite(sc *ports.SendContext, actor uuid.UUID, manage bool) error {
+	switch {
+	case sc.HeldExternally:
+		return ErrHeldByExternal
+	case sc.Group:
+		return nil
+	case sc.AssignedTo == nil:
+		return ErrUnassigned
+	case *sc.AssignedTo != actor && !manage:
+		return ErrNotAssignedToYou
+	}
+	return nil
 }
 
 // authorize runs the checks common to text and template sends. Order matters and is the same as before: shape of the
@@ -178,16 +196,11 @@ func (s *Sender) authorizeConversation(ctx context.Context, conversationID uuid.
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case sc.HeldExternally:
-		return nil, ErrHeldByExternal
-	case sc.AssignedTo == nil:
-		return nil, ErrUnassigned
-	case *sc.AssignedTo != tc.ActorID && !manage:
-		return nil, ErrNotAssignedToYou
+	if err := mayWrite(sc, tc.ActorID, manage); err != nil {
+		return nil, err
 	}
 	if sc.Group {
-		// ADR-0062 G2b: the same claim/assignment rules as above (RLS already required group.read to load it at all), then the group rules
+		// ADR-0062 G2b: RLS already required group.read to load it at all; nobody has to hold it (mayWrite). Then the group's line rules
 		switch {
 		case !allowGroup:
 			return nil, ErrChannelUnavailable
@@ -197,12 +210,12 @@ func (s *Sender) authorizeConversation(ctx context.Context, conversationID uuid.
 			return nil, ErrChannelUnavailable
 		}
 		sc.AllowGroup = true
-		return &prepared{tc: tc, sc: sc, manage: manage}, nil
+		return &prepared{tc: tc, sc: sc}, nil
 	}
 	if sc.ConnectionID == nil || !sc.ConnectionReady || sc.ToE164 == "" {
 		return nil, ErrChannelUnavailable
 	}
-	return &prepared{tc: tc, sc: sc, manage: manage}, nil
+	return &prepared{tc: tc, sc: sc, requireAssignee: !manage}, nil
 }
 
 // withReply checks a quote (it must be a message of this conversation, under the caller's RLS) and records it on the send context.
@@ -303,7 +316,7 @@ func (s *Sender) send(ctx context.Context, conversationID uuid.UUID, text, idemp
 	if err != nil {
 		return SendResult{}, err
 	}
-	tc, sc, manage := p.tc, p.sc, p.manage
+	tc, sc := p.tc, p.sc
 	if _, open := SessionWindow(sc.Provider, sc.LastInboundAt, time.Now()); !open {
 		return SendResult{}, ErrWindowClosed
 	}
@@ -321,8 +334,8 @@ func (s *Sender) send(ctx context.Context, conversationID uuid.UUID, text, idemp
 	}
 	sum := sha256.Sum256([]byte(replyHash(conversationID.String()+"\n"+text, opts)))
 	hash := hex.EncodeToString(sum[:])
-	// A non-manager must still be the assignee at insert time (re-checked atomically by the store).
-	msg, replayed, err := s.store.InsertQueued(ctx, tc.ActorID, *sc, text, idempotencyKey, hash, !manage)
+	// In a private conversation a non-manager must still be the assignee at insert time (re-checked atomically by the store).
+	msg, replayed, err := s.store.InsertQueued(ctx, tc.ActorID, *sc, text, idempotencyKey, hash, p.requireAssignee)
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -347,7 +360,7 @@ func (s *Sender) SendTemplate(ctx context.Context, conversationID, templateID uu
 	if err != nil {
 		return SendResult{}, err
 	}
-	tc, sc, manage := p.tc, p.sc, p.manage
+	tc, sc := p.tc, p.sc
 	if sc.Provider != ProviderMetaCloud {
 		return SendResult{}, ErrTemplateUnsupported
 	}
@@ -364,7 +377,7 @@ func (s *Sender) SendTemplate(ctx context.Context, conversationID, templateID uu
 	}
 	sum := sha256.Sum256([]byte(conversationID.String() + "\ntpl:" + templateID.String() + "\n" + strings.Join(params, "\x1f")))
 	hash := hex.EncodeToString(sum[:])
-	msg, replayed, err := s.store.InsertQueuedTemplate(ctx, tc.ActorID, *sc, body, idempotencyKey, hash, !manage,
+	msg, replayed, err := s.store.InsertQueuedTemplate(ctx, tc.ActorID, *sc, body, idempotencyKey, hash, p.requireAssignee,
 		ports.TemplateSend{Name: tpl.Name, Language: tpl.Language, Params: params})
 	if err != nil {
 		return SendResult{}, err
