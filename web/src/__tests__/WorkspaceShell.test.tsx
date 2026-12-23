@@ -70,4 +70,33 @@ describe('WorkspaceShell', () => {
     expect(screen.getByText('Conversa')).toBeInTheDocument(); // the conversation is still there, usable
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
+
+  describe('with a plain details pane (not collapsible)', () => {
+    const stubWidth = (width: number) => vi.stubGlobal('ResizeObserver', class {
+      callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) { this.callback = callback; }
+      observe() { this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+      disconnect() {}
+      unobserve() {}
+    });
+    const plain = (size: WorkspaceCopilotSize, onSize = vi.fn(), onNarrow = vi.fn()) => {
+      render(<WorkspaceShell collapsible={false} onNarrowChange={onNarrow} list={<div>Lista</div>} chat={<div>Conversa</div>} copilotSize={size} onCopilotSizeChange={onSize} copilot={<div data-testid="details" />} />);
+      return { onSize, onNarrow };
+    };
+
+    it('ignores a collapsed size remembered from the Copilot: the pane keeps a readable width', () => {
+      plain('collapsed');
+      expect(screen.getByRole('separator', { name: 'Redimensionar painel de detalhes' })).toHaveAttribute('aria-valuenow', '360');
+      expect(screen.getByTestId('details').parentElement?.parentElement?.style.gridTemplateColumns).toContain('360px');
+    });
+
+    it('leaves a narrow row, tells the page and does not store the collapsed size', () => {
+      stubWidth(900);
+      const { onSize, onNarrow } = plain('normal');
+      expect(screen.queryByTestId('details')).not.toBeInTheDocument();
+      expect(screen.getByText('Conversa')).toBeInTheDocument();
+      expect(onNarrow).toHaveBeenLastCalledWith(true);
+      expect(onSize).not.toHaveBeenCalled();
+    });
+  });
 });

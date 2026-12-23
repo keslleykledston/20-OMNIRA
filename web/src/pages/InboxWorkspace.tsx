@@ -78,6 +78,7 @@ export default function InboxWorkspace() {
   const { can } = useAccess();
   const [showContext, setShowContext] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [rowNarrow, setRowNarrow] = useState(false);
   const [copilotSize, setCopilotSize] = useState<'collapsed' | 'normal' | 'expanded'>(() => (localStorage.getItem('omnira.copilot.size') as 'collapsed' | 'normal' | 'expanded') || 'normal');
   const changeCopilotSize = (size: 'collapsed' | 'normal' | 'expanded') => { setCopilotSize(size); try { localStorage.setItem('omnira.copilot.size', size); } catch { /* keep the current in-memory preference */ } };
   // Three panes only when the space left AFTER the app sidebar can hold them (the sidebar takes ~224px): below 1440px the
@@ -236,6 +237,8 @@ export default function InboxWorkspace() {
   });
   useActingAccessGuard(getActingHub(), isActing() && copilotFlag && delegatedCopilotFlag);
   const copilotEnabled = copilotFlag && (!isActing() || (delegatedCopilotFlag && delegatedCopilot.isSuccess));
+  // the plain details pane has no rail: when the row cannot hold it, it opens in the drawer, like below 1024 px
+  const contextInRow = desktop && (copilotEnabled || !rowNarrow);
   const Context = isActing() ? DelegatedContextPane : ContextPane;
   const navigateToMessage = (messageId: string) => {
     const target = document.getElementById(`message-${messageId}`);
@@ -251,6 +254,8 @@ export default function InboxWorkspace() {
         copilotVisible={showContext && !!selectedConversationId && desktop}
         copilotSize={copilotSize}
         onCopilotSizeChange={changeCopilotSize}
+        collapsible={copilotEnabled}
+        onNarrowChange={setRowNarrow}
         list={(
         <div
           className={clsx(
@@ -282,7 +287,7 @@ export default function InboxWorkspace() {
             <ChatPane
               conversationId={selectedConversationId}
               onBack={() => setSelectedConversationId(null)}
-              onToggleContext={() => (desktop ? setShowContext(!showContext) : setDrawerOpen(true))}
+              onToggleContext={() => (contextInRow ? setShowContext(!showContext) : setDrawerOpen(true))}
               onNavigateToMessage={navigateToMessage}
             />
           ) : deepLinkState === 'resolving' ? (
@@ -311,7 +316,7 @@ export default function InboxWorkspace() {
         ) : null}
       />
 
-      {!desktop && (
+      {!contextInRow && (
         <Drawer open={drawerOpen && !!selectedConversationId} title={copilotEnabled ? 'OMNIRA Copilot' : 'Detalhes do atendimento'} onClose={() => setDrawerOpen(false)} size={copilotEnabled ? 'lg' : 'sm'}>
           {selectedConversationId && (
             copilotEnabled ? (

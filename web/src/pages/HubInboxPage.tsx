@@ -46,6 +46,7 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
   const desktop = useMediaQuery('(min-width: 1024px)', true);
   const [showContext, setShowContext] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [rowNarrow, setRowNarrow] = useState(false);
   const [copilotSize, setCopilotSize] = useState<'collapsed' | 'normal' | 'expanded'>(() => (localStorage.getItem('omnira.copilot.size') as 'collapsed' | 'normal' | 'expanded') || 'normal');
   const changeCopilotSize = (size: 'collapsed' | 'normal' | 'expanded') => { setCopilotSize(size); try { localStorage.setItem('omnira.copilot.size', size); } catch { /* keep the current in-memory preference */ } };
   const [view, setView] = useState<HubView>('all');
@@ -173,6 +174,8 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
   // The SAME Copilot panel in the details of the item, for that item's company through the Hub — only with both browser opt-ins, the key the server says the grant holds and
   // the server's own admission of the Copilot for this conversation; otherwise the details stay as they were (hooks/useHubCopilot.ts).
   const copilot = useHubCopilot(selected && !detail.isError ? detail.data : undefined);
+  // the plain details pane has no rail: when the row cannot hold it, it opens in the drawer, like below 1024 px
+  const contextInRow = desktop && (copilot.enabled || !rowNarrow);
 
   useEffect(() => {
     if ([hubs.error, inbox.error, detail.error].some(isUnauthorized)) handleUnauthorized();
@@ -250,6 +253,8 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
         copilotVisible={desktop && showContext && !!selected && !!detail.data && !detail.isError}
         copilotSize={copilotSize}
         onCopilotSizeChange={changeCopilotSize}
+        collapsible={copilot.enabled}
+        onNarrowChange={setRowNarrow}
         list={showList && (
           <section aria-label="Caixa do Hub" className="flex h-full min-h-0 flex-col border-r border-border-subtle">
             <HubInboxToolbar view={view} onViewChange={setView} search={search} onSearchChange={setSearch} counts={counts} />
@@ -285,7 +290,7 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
                 hubId={hubId}
                 detail={detail.data}
                 onBack={isMobile ? () => setSelected('') : undefined}
-                onToggleContext={() => (desktop ? setShowContext(!showContext) : setDrawerOpen(true))}
+                onToggleContext={() => (contextInRow ? setShowContext(!showContext) : setDrawerOpen(true))}
               />
             )}
             </div>
@@ -297,7 +302,7 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
           </div>
         ) : null}
       />
-      {!desktop && (
+      {!contextInRow && (
         <Drawer open={drawerOpen && !!selected && !!detail.data && !detail.isError} title={copilot.enabled ? 'OMNIRA Copilot' : 'Detalhes do atendimento'} onClose={() => setDrawerOpen(false)} size={copilot.enabled ? 'lg' : undefined}>
           {detail.data && detailsPane(detail.data, true)}
         </Drawer>

@@ -313,7 +313,7 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
         {/* A spam contact's conversation is not for attending: restore it first (ADR-0014). The two main actions carry their words; the rare ones
             (let go, send to a queue) sit in the menu (UX audit A2). */}
         {canAct && (
-          <div className="flex items-center gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2 pt-1">
             {!conversation?.assigned_to_user_id && (
               <Button size="sm" variant="primary" className="flex-1" onClick={handleAssign} disabled={assignLoading}>
                 <Icon name="user-plus" size={16} />

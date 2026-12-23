@@ -144,8 +144,8 @@ export default function ConversationListPanel({
           />
         </label>
         {segment !== 'closed' && (
-          <div className="flex min-w-0 items-center rounded-control bg-surface-muted p-1" role="group" aria-label="Filtros de conversas">
-            <div className="grid min-w-0 flex-1 grid-cols-3 gap-1" role="tablist" aria-label="Filtros principais">
+          <div className="flex min-w-0 flex-wrap items-center rounded-control bg-surface-muted p-1" role="group" aria-label="Filtros de conversas">
+            <div className="flex flex-auto gap-1" role="tablist" aria-label="Filtros principais">
               {SEGMENTS.slice(0, 3).map((x) => (
                 <button
                   key={x.id}
@@ -154,7 +154,7 @@ export default function ConversationListPanel({
                   aria-selected={segment === x.id}
                   onClick={() => onSegmentChange(x.id)}
                   className={clsx(
-                    'h-8 min-w-0 whitespace-nowrap rounded-control px-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary',
+                    'h-8 flex-auto whitespace-nowrap rounded-control px-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary',
                     segment === x.id ? 'bg-surface text-text-primary shadow-sm' : 'text-text-secondary hover:bg-surface-secondary hover:text-text-primary'
                   )}
                 >
