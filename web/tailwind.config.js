@@ -39,12 +39,21 @@ export default {
         'status-info-border': 'var(--color-status-info-border)',
       },
       textColor: {
-        // Text uses the darker hover shade so the same utility also passes on soft teal fills.
-        'accent-primary': 'var(--color-accent-primary-hover)',
+        // Accent text has its own token: the fill colour alone does not pass as text on the soft fills (or in the dark theme).
+        'accent-primary': 'var(--color-accent-text)',
+        // Text on top of the accent fill: white in OMNIRA light, dark in the dark theme and in the K3G identity.
+        'on-accent': 'var(--color-text-on-accent)',
         'status-success': 'var(--color-status-success-text)',
         'status-warning': 'var(--color-status-warning-text)',
         'status-danger': 'var(--color-status-danger-text)',
         'status-info': 'var(--color-status-info-text)',
+      },
+      borderColor: {
+        // Without this a border with no (or an unresolvable, e.g. `/10` over a var) colour falls to Tailwind's light grey, which glares in the dark theme.
+        DEFAULT: 'var(--color-border-subtle)',
+      },
+      ringColor: {
+        'accent-primary': 'var(--focus-ring-color)',
       },
       width: {
         sidebar: 'var(--sidebar-width-desktop)',
