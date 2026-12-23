@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed (Vincular grupo à empresa: busca pelo nome — piloto K3G; sem migration, não implantado)
+- A busca de empresa do CRM ao vincular um grupo ignora acento, pontuação e ordem das palavras ("Áquila" acha "AQUILA TELECOM"), e aceita o CNPJ com ou sem pontuação. Vale no botão "Vincular" do grupo, em "Configuração de grupos" e em "Vincular Grupo". A empresa escolhida continua conferida pelo servidor.
+
 ### Changed (Retenção de áudio: 120 dias, e não apagar cedo sem transcrição — ADR-0016, migration 000250, não implantado)
 - **Áudio fica 120 dias** (eram 60) e, **sem transcrição concluída, 180**. Vale para conversa privada, grupo e áudio enviado pela equipe. Imagens, vídeos e documentos seguem em 60 dias; prazo próprio da organização e retenção legal prevalecem.
 - A tela "Retenção de dados" mostra o prazo do áudio, e a simulação conta pela mesma regra da varredura.

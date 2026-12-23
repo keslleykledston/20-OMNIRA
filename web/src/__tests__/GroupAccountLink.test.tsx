@@ -167,6 +167,24 @@ describe('GroupAccountLink — linking from local accounts and the CRM directory
     expect(screen.getByRole('button', { name: /ACME Telecom/ })).toBeInTheDocument()
   })
 
+  it.each([
+    ['Áquila', 'AQUILA TELECOM'],
+    ['telecom aquila', 'AQUILA TELECOM'],
+    ['s2bti marques', 'S2BTI - MARQUES COMERCIO LTDA'],
+    ['11222333', 'S2BTI - MARQUES COMERCIO LTDA'],
+  ])('typing "%s" finds only "%s" in the CRM directory', async (typed, found) => {
+    directoryCompanies = [
+      { id: '1', name: 'AQUILA TELECOM', cnpj: '44.555.666/0001-77' },
+      { id: '2', name: 'S2BTI - MARQUES COMERCIO LTDA', cnpj: '11.222.333/0001-81' },
+    ]
+    setup()
+    await userEvent.click(screen.getByRole('button', { name: 'Vincular' }))
+    await screen.findByText('AQUILA TELECOM')
+    await userEvent.type(screen.getByRole('textbox', { name: /buscar/i }), typed)
+    expect(screen.getAllByRole('option')).toHaveLength(1)
+    expect(screen.getByText(found)).toBeInTheDocument()
+  })
+
   it('warns when the CRM directory is unavailable but still offers local accounts', async () => {
     directoryFails = true
     localAccounts = [{ id: 'loc-1', name: 'Empresa Local', account_type: 'customer', status: 'active' }]

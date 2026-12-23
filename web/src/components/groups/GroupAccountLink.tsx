@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Badge, Button } from '../primitives'
 import { useDebounced } from '../../hooks/useDebounced'
 import { accountsAPI } from '../../lib/accounts'
-import { accountDirectoryAPI } from '../../lib/contacts'
+import { accountDirectoryAPI, companyMatches } from '../../lib/contacts'
 import { groupErrorMessage, groupsAPI, type Group, type GroupAccountRef } from '../../lib/groups'
 import { getTenantId } from '../../lib/session'
 
@@ -61,9 +61,8 @@ export function GroupAccountLink({ group, canManage }: Props) {
   const options = useMemo<Option[]>(() => {
     const dirItems = directory.data?.items ?? []
     const seen = new Set(dirItems.map((c) => c.name.trim().toLowerCase()))
-    const needle = query.trim().toLowerCase()
     const dir = dirItems
-      .filter((c) => !needle || c.name.toLowerCase().includes(needle) || (c.cnpj ?? '').includes(needle))
+      .filter((c) => companyMatches(c, query))
       .map((c): Option => ({ key: `d:${c.id}`, label: c.name, detail: c.cnpj ?? 'CRM', ref: { directoryCompanyId: c.id } }))
     // local accounts already shown through a matching directory entry are not repeated; the backend search (q)
     // already narrows this list, so no extra client-side filtering is needed here.

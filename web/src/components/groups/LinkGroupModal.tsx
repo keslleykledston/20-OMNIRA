@@ -4,7 +4,7 @@ import { Button, Modal, SearchField } from '../primitives'
 import { useDebounced } from '../../hooks/useDebounced'
 import { integrationsAPI } from '../../lib/integrations'
 import { accountsAPI } from '../../lib/accounts'
-import { accountDirectoryAPI } from '../../lib/contacts'
+import { accountDirectoryAPI, companyMatches } from '../../lib/contacts'
 import { groupErrorMessage, groupsAPI, type AvailableGroup, type GroupAccountRef } from '../../lib/groups'
 import { getTenantId } from '../../lib/session'
 
@@ -77,9 +77,8 @@ export function LinkGroupModal({ open, onClose, onDone }: Props) {
   const clientOptions = useMemo<Option[]>(() => {
     const dirItems = clientDirectory.data?.items ?? []
     const seen = new Set(dirItems.map((c) => c.name.trim().toLowerCase()))
-    const needle = clientQuery.trim().toLowerCase()
     const dir = dirItems
-      .filter((c) => !needle || c.name.toLowerCase().includes(needle) || (c.cnpj ?? '').includes(needle))
+      .filter((c) => companyMatches(c, clientQuery))
       .map((c): Option => ({ key: `d:${c.id}`, label: c.name, detail: c.cnpj ?? 'CRM', ref: { directoryCompanyId: c.id } }))
     const local = (clientSearch.data ?? [])
       .filter((a) => !seen.has(a.name.trim().toLowerCase()))
