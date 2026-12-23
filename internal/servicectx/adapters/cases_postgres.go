@@ -229,7 +229,43 @@ func (r *PostgresRepository) ListCases(ctx context.Context, f ports.CaseFilter) 
 		last := out[len(out)-1]
 		next = encodeCursor(last.OpenedAt, last.ID)
 	}
+	if err := r.nameCreators(ctx, out); err != nil {
+		return nil, "", err
+	}
 	return out, next, nil
+}
+
+// nameCreators fills who opened each case with the name they chose; a person without one, or whom the caller may not read (RLS), stays unnamed.
+func (r *PostgresRepository) nameCreators(ctx context.Context, cases []domain.Case) error {
+	var ids []uuid.UUID
+	for _, c := range cases {
+		if c.CreatedBy != nil {
+			ids = append(ids, *c.CreatedBy)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := r.q(ctx).Query(ctx, `SELECT id, btrim(display_name) FROM users WHERE id = ANY($1) AND btrim(display_name) <> ''`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	names := map[uuid.UUID]string{}
+	for rows.Next() {
+		var id uuid.UUID
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return err
+		}
+		names[id] = name
+	}
+	for i := range cases {
+		if cases[i].CreatedBy != nil {
+			cases[i].CreatedByName = names[*cases[i].CreatedBy]
+		}
+	}
+	return rows.Err()
 }
 
 // ---- tasks ----

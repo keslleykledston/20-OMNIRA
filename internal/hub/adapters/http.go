@@ -397,9 +397,10 @@ func (h *HTTPHandler) OpenInboxItem(w http.ResponseWriter, r *http.Request) {
 	var convStatus, convTitle string
 	var convCreated time.Time
 	var assignee *uuid.UUID
-	err = q.QueryRow(ctx, `SELECT COALESCE(NULLIF(t.trade_name, ''), t.legal_name), c.status, COALESCE(c.title, ''), c.created_at, c.assigned_to_user_id
+	var group bool // a WhatsApp group's: nobody has to hold it to answer (ADR-0062)
+	err = q.QueryRow(ctx, `SELECT COALESCE(NULLIF(t.trade_name, ''), t.legal_name), c.status, COALESCE(c.title, ''), c.created_at, c.assigned_to_user_id, c.conversation_kind = 'group'
 	                       FROM conversations c JOIN tenants t ON t.id = c.tenant_id
-	                       WHERE c.id = $1 AND c.tenant_id = $2`, item.ConversationID, tc.TenantID).Scan(&tenantName, &convStatus, &convTitle, &convCreated, &assignee)
+	                       WHERE c.id = $1 AND c.tenant_id = $2`, item.ConversationID, tc.TenantID).Scan(&tenantName, &convStatus, &convTitle, &convCreated, &assignee, &group)
 	if err != nil {
 		// RLS hid it or it vanished: same uniform answer, never a 500 that confirms existence
 		writeAccessError(w, application.ErrAccessDenied)
@@ -460,7 +461,7 @@ func (h *HTTPHandler) OpenInboxItem(w http.ResponseWriter, r *http.Request) {
 		"item":         dto,
 		"tenant":       map[string]any{"id": tc.TenantID, "name": tenantName},
 		"access":       map[string]any{"source": tc.Source, "hub_id": tc.HubID, "grant_id": tc.EffectiveGrantID, "can_reply": tc.CanReply, "can_finalize": canFinalize, "keys": keys, "service_keys": serviceKeys},
-		"conversation": map[string]any{"id": item.ConversationID, "status": convStatus, "title": convTitle, "created_at": convCreated, "assignment": assignment},
+		"conversation": map[string]any{"id": item.ConversationID, "status": convStatus, "title": convTitle, "created_at": convCreated, "assignment": assignment, "group": group},
 		"messages":     msgs,
 	})
 }

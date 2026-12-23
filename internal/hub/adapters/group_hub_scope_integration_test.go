@@ -305,6 +305,22 @@ func TestG4DelegateClaimsAnswersAndFinalizesAGroup(t *testing.T) {
 		}
 	})
 
+	t.Run("in scope, nobody holds the group: the answer goes out and claims nothing", func(t *testing.T) {
+		tab := newHubAPI(t, g.world)
+		if code, body, _ := tab.reply(agent, "G", "A", "Sem assumir", "g4-shared-0001"); code != 202 && code != 200 {
+			t.Fatalf("tab reply: %d %s", code, body)
+		}
+		if code, body, _ := api.post(agent, "A", "G", "messages", `{"text":"Também sem assumir"}`, hub, map[string]string{"Idempotency-Key": "g4-shared-0002"}); code != 202 {
+			t.Fatalf("reply: %d %s", code, body)
+		}
+		if g.assignee("G") != nil || g.outbound("G") != 2 {
+			t.Fatalf("assignee %v, outbound %d", g.assignee("G"), g.outbound("G"))
+		}
+		if code, body := tab.open(agent, g.hub, g.itemID("G")); code != 200 || !strings.Contains(body, `"group":true`) {
+			t.Fatalf("the item does not say it is a group: %d %s", code, body)
+		}
+	})
+
 	t.Run("in scope: claim and answer, the answer goes to the group's line", func(t *testing.T) {
 		if code, body, _ := api.post(agent, "A", "G", "assign", `{}`, hub, nil); code != 200 {
 			t.Fatalf("claim: %d %s", code, body)
@@ -316,7 +332,7 @@ func TestG4DelegateClaimsAnswersAndFinalizesAGroup(t *testing.T) {
 		if code != 202 || !strings.Contains(body, `"direction":"outbound"`) {
 			t.Fatalf("reply: %d %s", code, body)
 		}
-		if n := g.count(`SELECT count(*) FROM messages WHERE conversation_id = $1 AND direction = 'outbound' AND in_group_conversation`, g.conv); n != 1 {
+		if n := g.count(`SELECT count(*) FROM messages WHERE conversation_id = $1 AND direction = 'outbound' AND in_group_conversation`, g.conv); n != 3 {
 			t.Fatalf("outbound group messages = %d", n)
 		}
 		if api.original.Load() != 0 {

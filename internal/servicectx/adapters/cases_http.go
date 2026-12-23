@@ -65,13 +65,15 @@ type caseDTO struct {
 	ReopenCount     int        `json:"reopen_count"`
 	Version         int        `json:"version"`
 	UpdatedAt       time.Time  `json:"updated_at"`
+	CreatedByUserID *uuid.UUID `json:"created_by_user_id"`
+	CreatedByName   string     `json:"created_by_name,omitempty"`
 }
 
 func toCaseDTO(c *domain.Case) caseDTO {
 	return caseDTO{ID: c.ID, CaseNumber: c.CaseNumber, Title: c.Title, Description: c.Description, CustomerID: c.CustomerID, CategoryID: c.CategoryID,
 		Priority: string(c.Priority), Status: string(c.Status), AssignedTeamID: c.AssignedTeamID, AssignedAgentID: c.AssignedAgentID, OriginSessionID: c.OriginSessionID,
 		Resolution: c.Resolution, CancelReason: c.CancelReason, OpenedAt: c.OpenedAt, ResolvedAt: c.ResolvedAt, ClosedAt: c.ClosedAt, CancelledAt: c.CancelledAt,
-		ReopenCount: c.ReopenCount, Version: c.Version, UpdatedAt: c.UpdatedAt}
+		ReopenCount: c.ReopenCount, Version: c.Version, UpdatedAt: c.UpdatedAt, CreatedByUserID: c.CreatedBy, CreatedByName: c.CreatedByName}
 }
 
 func writeCase(w http.ResponseWriter, status int, c *domain.Case) {

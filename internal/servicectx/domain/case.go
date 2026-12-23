@@ -92,6 +92,7 @@ type Case struct {
 	Resolution       *string
 	CancelReason     *string
 	CreatedBy        *uuid.UUID
+	CreatedByName    string // display only, filled by the listing
 	OpenedAt         time.Time
 	ResolvedAt       *time.Time
 	ClosedAt         *time.Time
