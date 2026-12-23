@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { API_BASE } from './config'
 import { authHeaders } from './session'
+import { heicToJpeg } from './heic'
 
 /** An uploaded file waiting to be sent (ADR-0024): validated, cleaned and cleared by the antivirus on the server. */
 export interface UploadedAttachment {
@@ -18,6 +19,7 @@ export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
 const base = (tenantId: string, conversationId: string) => `${API_BASE}/tenants/${tenantId}/inbox/conversations/${conversationId}/attachments`
 
 export async function uploadAttachment(tenantId: string, conversationId: string, file: File, signal?: AbortSignal): Promise<UploadedAttachment> {
+  file = await heicToJpeg(file)
   if (file.size > MAX_ATTACHMENT_BYTES) {
     throw Object.assign(new Error('too large'), { response: { status: 413, data: '' } })
   }
@@ -44,6 +46,7 @@ const REASONS: Record<string, string> = {
   pdf_active_content: 'Este PDF contém scripts e foi bloqueado.',
   type_not_allowed: 'Tipo de arquivo não permitido. Use imagem (JPG, PNG), áudio, vídeo MP4, PDF ou texto.',
   declared_type_mismatch: 'O conteúdo do arquivo não corresponde ao tipo informado.',
+  image_format_not_supported: 'O WhatsApp não aceita fotos HEIC, HEIF ou AVIF, e este navegador não conseguiu converter. Salve como JPG ou PNG e anexe de novo.',
   image_too_large: 'A imagem tem resolução alta demais.',
   image_unreadable: 'Não foi possível ler esta imagem.',
   empty: 'O arquivo está vazio.',
@@ -63,7 +66,7 @@ export function describeAttachmentError(err: any): string {
     if (body.includes('cannot send media')) return 'Este canal não envia arquivos.'
     if (body.includes('caption')) return 'A legenda aceita até 1024 caracteres, sem caracteres de controle.'
     if (body.includes('attachment is not available')) return 'O anexo expirou ou já foi enviado. Anexe o arquivo de novo.'
-    return body || 'Arquivo não aceito.'
+    return 'Arquivo não aceito.'
   }
   if (status === 503) return 'O antivírus está indisponível. Tente de novo em instantes.'
   if (status === 429) return 'Muitos envios em sequência. Aguarde um instante.'
@@ -75,7 +78,10 @@ export function describeAttachmentError(err: any): string {
   }
   if (status === 403) return 'Você não pode enviar arquivos nesta conversa.'
   if (status === 501) return 'O envio de arquivos não está habilitado neste servidor.'
-  return body || 'Não foi possível enviar o arquivo.'
+  if (status === 502 || status === 504) return 'O servidor demorou para responder. Se o arquivo não aparecer na conversa, tente de novo em instantes.'
+  if (!status) return 'Sem resposta do servidor. Verifique sua conexão e tente de novo.'
+  // never the raw body: it can be a proxy's HTML page
+  return 'Não foi possível enviar o arquivo.'
 }
 
 export function formatBytes(n: number): string {

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Fixed (Anexo: aviso certo quando o antivírus demora, e foto HEIC — ADR-0024; sem migration, não implantado)
+- A espera pelo antivírus no envio de arquivo tem teto de 10 s. Antes eram 60 s, mas a API corta toda resposta após 15 s e o nginx após 60 s: a pessoa recebia a página de erro do nginx em vez de "O antivírus está indisponível". O arquivo continua recusado quando não dá para verificar.
+- A tela nunca mostra o HTML de um proxy: 502, 504, 5xx e falta de conexão têm frase própria.
+- HEIC/HEIF (foto de iPhone, captura do macOS): o navegador que sabe ler (Safari) converte para JPG antes de enviar; nos outros, o aviso diz para salvar como JPG ou PNG. No servidor, HEIC e AVIF têm motivo próprio (`image_format_not_supported`): antes viravam "o conteúdo não corresponde ao tipo" ou, sem tipo declarado, passavam por vídeo MP4. Vale também para o que chega do cliente.
+
+### Added (Emoji no composer — sem migration, não implantado)
+- Botão de emoji em Conversas e no Hub: categorias, recentes (só neste navegador) e busca em português sem depender de acento. Insere na posição do cursor e fica aberto para o próximo; pelo teclado, Enter escolhe e volta ao texto. Em celular e tablet o botão não aparece: o teclado do aparelho já tem emoji.
+- Sem dependência nova: lista local (nomes de emojibase-data, MIT), baixada só ao abrir o painel.
+
 ### Fixed (Coletor de telemetria: checagem de saúde impossível — sem migration, não implantado)
 - `otel-collector` deixa de rodar `curl` dentro do contêiner a cada 5 s. A imagem não tem `curl`: a checagem falhava sempre, marcava como `unhealthy` um coletor que funciona e fazia o `containerd-shim` consumir CPU sem parar. A saúde continua conferida pelo host, em `tools/check-docker-health.sh` (porta 13133).
 

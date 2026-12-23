@@ -76,6 +76,9 @@ func (c *ClamAV) Scan(ctx context.Context, data []byte) (ports.Verdict, error) {
 			break
 		}
 		if err != nil {
+			if len(reply) == 0 { // a timeout or a reset, not an odd answer: say so
+				return ports.Verdict{}, fmt.Errorf("clamav: read reply: %w", err)
+			}
 			break
 		}
 		if len(reply) > 4096 {

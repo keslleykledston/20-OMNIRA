@@ -624,6 +624,8 @@ function describeSendError(err: any): string {
   if (status === 422 && body.startsWith('mention_invalid')) return 'Só dá para mencionar quem já escreveu neste grupo. Apague a menção e escolha de novo na lista do "@".';
   if (status === 422 && body.includes('quoted message')) return 'A mensagem respondida não está nesta conversa.';
   if (status === 422) return body || 'Mensagem inválida.';
+  if (status === 502 || status === 504) return 'O servidor demorou para responder. Confira se a mensagem aparece na conversa antes de enviar de novo.';
+  if (status >= 500) return 'Erro ao enviar mensagem.'; // never the raw body: it can be a proxy's HTML page
   return body || 'Erro ao enviar mensagem.';
 }
 
