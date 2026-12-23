@@ -10,16 +10,22 @@ interface Props {
   copilotVisible?: boolean;
   copilotSize: WorkspaceCopilotSize;
   onCopilotSizeChange: (size: WorkspaceCopilotSize) => void;
+  /** The right area knows how to draw itself as a 44 px rail (the Copilot does). A plain details pane does not: it ignores the collapsed size and leaves the row when it does not fit. */
+  collapsible?: boolean;
+  /** Tells the page that the row is too narrow for the right area, so a pane that is not collapsible can open in a drawer. */
+  onNarrowChange?: (narrow: boolean) => void;
   className?: string;
 }
 
 const WIDTH_KEY = 'omnira.copilot.width';
 const MIN_WIDTH = 320;
 const MAX_WIDTH = 560;
+const LIST_COLUMN = 'clamp(260px, 23vw, 320px)';
+const listWidth = () => Math.max(260, Math.min(320, window.innerWidth * 0.23)); // LIST_COLUMN in px
 const clamp = (value: number) => Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, value));
 
 /** Shared responsive shell for the inbox and the Hub text inbox. */
-export default function WorkspaceShell({ list, chat, copilot, copilotVisible = true, copilotSize, onCopilotSizeChange, className = '' }: Props) {
+export default function WorkspaceShell({ list, chat, copilot, copilotVisible = true, copilotSize, onCopilotSizeChange, collapsible = true, onNarrowChange, className = '' }: Props) {
   const desktop = useMediaQuery('(min-width: 1024px)', true);
   const rootRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ startX: number; width: number } | null>(null);
@@ -44,17 +50,19 @@ export default function WorkspaceShell({ list, chat, copilot, copilotVisible = t
   // too narrow for four areas side by side: the Copilot keeps a 44 px rail in the row and, when the person expands it, floats ABOVE the right edge of the conversation (no backdrop,
   // the conversation stays visible and usable on its left; collapse brings it back to the rail). Never a modal: it does not darken or block anything.
   const narrow = available > 0 && available < 260 + 420 + 320 + 44;
+  const columnVisible = copilotVisible && (collapsible || !narrow);
   const overlay = narrow && copilotSize !== 'collapsed';
-  const effectiveSize: WorkspaceCopilotSize = narrow ? 'collapsed' : copilotSize;
-  const copilotWidth = effectiveSize === 'collapsed' ? 44 : Math.min(width, Math.max(MIN_WIDTH, available - 260 - 420 - 8));
+  const effectiveSize: WorkspaceCopilotSize = !collapsible ? 'normal' : narrow ? 'collapsed' : copilotSize;
+  const copilotWidth = effectiveSize === 'collapsed' ? 44 : Math.min(width, Math.max(MIN_WIDTH, available - listWidth() - 420));
   const overlayWidth = Math.max(MIN_WIDTH, Math.min(width, available - 96));
   // entering the narrow range starts with the rail (the conversation keeps the room); the person may then expand it over the conversation
   const wasNarrow = useRef(false);
   useEffect(() => {
-    if (narrow && !wasNarrow.current && desktop && copilotVisible && copilotSize !== 'collapsed') onCopilotSizeChange('collapsed');
+    if (collapsible && narrow && !wasNarrow.current && desktop && copilotVisible && copilotSize !== 'collapsed') onCopilotSizeChange('collapsed');
     wasNarrow.current = narrow;
-  }, [narrow, desktop, copilotVisible, copilotSize, onCopilotSizeChange]);
-  const columns = useMemo(() => `clamp(260px, 23vw, 320px) minmax(420px, 1fr) ${copilotWidth}px`, [copilotWidth]);
+  }, [collapsible, narrow, desktop, copilotVisible, copilotSize, onCopilotSizeChange]);
+  useEffect(() => { onNarrowChange?.(narrow); }, [narrow, onNarrowChange]);
+  const columns = useMemo(() => `${LIST_COLUMN} minmax(420px, 1fr) ${copilotWidth}px`, [copilotWidth]);
   const commitWidth = (next: number) => {
     const value = clamp(next);
     setWidth(value);
@@ -78,14 +86,14 @@ export default function WorkspaceShell({ list, chat, copilot, copilotVisible = t
   return (
     <div ref={rootRef} className={`relative flex h-full min-h-0 min-w-0 overflow-hidden ${className}`}>
       {desktop ? (
-        <div className="grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,1fr)]" style={{ gridTemplateColumns: copilotVisible ? columns : 'clamp(260px, 23vw, 320px) minmax(420px, 1fr)' }}>
+        <div className="grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,1fr)]" style={{ gridTemplateColumns: columnVisible ? columns : `${LIST_COLUMN} minmax(420px, 1fr)` }}>
           <div className="h-full min-h-0 min-w-0 overflow-hidden">{list}</div>
           <div className="h-full min-h-0 min-w-0 overflow-hidden">{chat}</div>
-          {copilotVisible && <>
+          {columnVisible && <>
             {effectiveSize !== 'collapsed' && <>
             <div
               role="separator"
-              aria-label="Redimensionar painel do Copiloto"
+              aria-label={collapsible ? 'Redimensionar painel do Copiloto' : 'Redimensionar painel de detalhes'}
               aria-orientation="vertical"
               aria-valuemin={MIN_WIDTH}
               aria-valuemax={MAX_WIDTH}
@@ -100,7 +108,7 @@ export default function WorkspaceShell({ list, chat, copilot, copilotVisible = t
               style={{ left: `calc(100% - ${copilotWidth}px)` }}
             />
             </>}
-            <div className={overlay ? 'absolute inset-y-0 right-0 z-20 h-full min-h-0 overflow-hidden border-l border-border-subtle shadow-xl' : 'h-full min-h-0 min-w-0 overflow-hidden'} style={overlay ? { width: overlayWidth } : undefined}>{copilot}</div>
+            <div className={overlay ? 'absolute inset-y-0 right-0 z-20 h-full min-h-0 overflow-hidden border-l border-border-subtle shadow-xl' : `h-full min-h-0 min-w-0 overflow-hidden ${collapsible ? '' : 'border-l border-border-subtle'}`} style={overlay ? { width: overlayWidth } : undefined}>{copilot}</div>
           </>}
         </div>
       ) : <>
