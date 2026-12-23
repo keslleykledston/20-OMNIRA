@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed (Agente vê o nome dos colegas da mesma empresa — ADR-0062; migration 000251, não implantado)
+- O agente comum passa a ver o **nome** de quem abriu o chamado ou a ocorrência, de quem está com a conversa e de quem aparece na linha do tempo. Antes via "outro agente". Só o nome: o e-mail e o restante do cadastro continuam com quem tem `membership.read`.
+- Vale entre membros da mesma empresa. Outra empresa, vínculo revogado e agente do Hub continuam sem o nome.
+
 ### Changed (Grupo é atendimento compartilhado — piloto K3G, ADR-0062; sem migration, não implantado)
 - **Ninguém precisa assumir o grupo para escrever nele**, e quem assumiu não bloqueia os colegas. Vale para texto e arquivo, em Conversas e no Hub. Continua exigindo `conversation.claim` e `group.read`. Conversa privada não muda.
 - **Qualquer agente com a permissão de chamado comenta e manda mensagens ou arquivos ao chamado aberto por outro.** Mudar a situação ou encerrar o chamado fica com quem o abriu, o responsável pela conversa ou o supervisor.

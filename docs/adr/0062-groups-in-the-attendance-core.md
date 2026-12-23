@@ -531,8 +531,8 @@ colaborar **só em conversa de grupo**; na conversa privada nada muda.
 - **O que distingue as pessoas.** Quem abriu a ocorrência (`created_by_name`) e quem abriu o chamado (`opened_by_name`), mostrados no painel. Quem abriu o
   chamado é o autor da tentativa de criação confirmada (`ticket_external_create_attempts.actor_user_id`); chamado vinculado sem essa tentativa não tem autor,
   e a situação dele fica com o responsável ou o supervisor. O nome é o de exibição; sem ele, a tela diz
-  "outro agente". Hoje o banco só mostra o nome de um colega a quem lê a equipe (`membership.read`, 000034: supervisor e administrador); o agente vê
-  "outro agente" até essa regra mudar.
+  "outro agente". O agente não lê a equipe (`membership.read`, 000034), mas recebe o nome do colega da mesma empresa por `tenant_peer_name` (000251): só o
+  nome, nunca o e-mail; um nome que seja um endereço de e-mail não é devolvido. O agente do Hub, que não é membro, continua sem ver.
 - **Assumir** continua existindo no grupo, opcional: serve para dizer quem está à frente e para finalizar. Escrever não assume.
 - **O que não afrouxa.** `group.read` e a RLS de grupo, o escopo de filas do contrato do Hub, conversa aberta, linha ativa, a pausa por atendimento
   externo e a prova de que a ocorrência pertence à conversa. A regra vale também para o agente do Hub dentro do escopo dele.

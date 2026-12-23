@@ -173,7 +173,7 @@ func (s *LocalTicketStore) ConversationTickets(ctx context.Context, conversation
 			         WHERE a.tenant_id = tickets.tenant_id AND a.conversation_id = tickets.conversation_id AND a.local_ticket_id = tickets.id
 			           AND a.state = 'confirmed_success' ORDER BY a.created_at, a.id LIMIT 1) AS opened_by
 			FROM tickets WHERE tenant_id = $1 AND conversation_id = $2 ORDER BY created_at DESC, id DESC LIMIT $3)
-		SELECT t.*, COALESCE(btrim(u.display_name), '') FROM t LEFT JOIN users u ON u.id = t.opened_by
+		SELECT t.*, COALESCE(NULLIF(btrim(u.display_name), ''), tenant_peer_name($1, t.opened_by), '') FROM t LEFT JOIN users u ON u.id = t.opened_by
 		ORDER BY t.created_at DESC, t.id DESC`, tenantID, conversationID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("tickets: conversation tickets: %w", err)

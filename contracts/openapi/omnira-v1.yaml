@@ -4482,8 +4482,8 @@ paths:
       description: |
         Requires `conversation.read` (delegable to a Hub operator serving the conversation); guarded like the messages, sector scope included. What
         happened TO the attendance, oldest first, at most the latest 300: taken, assigned, released, transferred, sent to a queue, taken over from an
-        external application, claimed or released by an external application, protocol opened or closed, finalized. A person is named only when the
-        reader may read that person (their own name, or `membership.read`); the id is always given. An external application is told by kind alone
+        external application, claimed or released by an external application, protocol opened or closed, finalized. A person is named to
+        the members of the same company (the display name alone, never the e-mail), not to a delegated Hub operator; the id is always given. An external application is told by kind alone
         (never its operator); a finalization by its reason code (never its note or summary). A conversation of another company is a 404.
       parameters:
         - { $ref: '#/components/parameters/TenantId' }

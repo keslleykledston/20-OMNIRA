@@ -108,9 +108,9 @@ func toTimelineEvent(r timelineRow) (TimelineEvent, bool) {
 var timelineSQL = `
 SELECT src, id, at, code, by_name, by_id, from_name, to_name, to_id, extra FROM (
   SELECT 'assignment' AS src, e.id::text AS id, e.created_at AS at, e.reason AS code,
-         COALESCE(NULLIF(btrim(cb.display_name), ''), '') AS by_name, COALESCE(e.changed_by::text, '') AS by_id,
-         COALESCE(NULLIF(btrim(fu.display_name), ''), '') AS from_name,
-         COALESCE(NULLIF(btrim(tu.display_name), ''), '') AS to_name, COALESCE(e.to_user_id::text, '') AS to_id,
+         COALESCE(NULLIF(btrim(cb.display_name), ''), tenant_peer_name($1, e.changed_by), '') AS by_name, COALESCE(e.changed_by::text, '') AS by_id,
+         COALESCE(NULLIF(btrim(fu.display_name), ''), tenant_peer_name($1, e.from_user_id), '') AS from_name,
+         COALESCE(NULLIF(btrim(tu.display_name), ''), tenant_peer_name($1, e.to_user_id), '') AS to_name, COALESCE(e.to_user_id::text, '') AS to_id,
          e.actor_source AS extra
     FROM assignment_events e
     LEFT JOIN users cb ON cb.id = e.changed_by
@@ -127,12 +127,12 @@ SELECT src, id, at, code, by_name, by_id, from_name, to_name, to_id, extra FROM 
    WHERE e.tenant_id = $1 AND e.conversation_id = $2
   UNION ALL
   SELECT 'protocol_opened', s.id::text, s.opened_at, s.protocol,
-         COALESCE(NULLIF(btrim(u.display_name), ''), ''), COALESCE(s.opened_by_user_id::text, ''), '', '', '', s.opened_source
+         COALESCE(NULLIF(btrim(u.display_name), ''), tenant_peer_name($1, s.opened_by_user_id), ''), COALESCE(s.opened_by_user_id::text, ''), '', '', '', s.opened_source
     FROM service_sessions s LEFT JOIN users u ON u.id = s.opened_by_user_id
    WHERE s.tenant_id = $1 AND s.conversation_id = $2
   UNION ALL
   SELECT 'protocol_closed', s.id::text, s.closed_at, s.protocol,
-         COALESCE(NULLIF(btrim(u.display_name), ''), ''), COALESCE(s.closed_by_user_id::text, ''), '', '', '', COALESCE(s.closed_source, '')
+         COALESCE(NULLIF(btrim(u.display_name), ''), tenant_peer_name($1, s.closed_by_user_id), ''), COALESCE(s.closed_by_user_id::text, ''), '', '', '', COALESCE(s.closed_source, '')
     FROM service_sessions s LEFT JOIN users u ON u.id = s.closed_by_user_id
    WHERE s.tenant_id = $1 AND s.conversation_id = $2 AND s.closed_at IS NOT NULL
      -- a finalization closes the protocol in the same breath: the finalization line already says so
@@ -141,7 +141,7 @@ SELECT src, id, at, code, by_name, by_id, from_name, to_name, to_id, extra FROM 
                         AND abs(extract(epoch FROM cc.created_at - s.closed_at)) < 5)
   UNION ALL
   SELECT 'finalized', cc.id::text, cc.created_at, cc.reason,
-         COALESCE(NULLIF(btrim(u.display_name), ''), ''), COALESCE(cc.closed_by_user_id::text, ''),
+         COALESCE(NULLIF(btrim(u.display_name), ''), tenant_peer_name($1, cc.closed_by_user_id), ''), COALESCE(cc.closed_by_user_id::text, ''),
          COALESCE((SELECT s.protocol FROM service_sessions s
                     WHERE s.tenant_id = cc.tenant_id AND s.conversation_id = cc.conversation_id AND s.closed_at IS NOT NULL
                       AND abs(extract(epoch FROM cc.created_at - s.closed_at)) < 5
@@ -155,7 +155,7 @@ SELECT src, id, at, code, by_name, by_id, from_name, to_name, to_id, extra FROM 
    WHERE te.tenant_id = $1 AND te.conversation_id = $2
   UNION ALL
   SELECT 'ticket_note', na.id::text, na.updated_at, CASE WHEN na.is_private THEN 'private' ELSE 'public' END,
-         COALESCE(NULLIF(btrim(u.display_name), ''), ''), na.actor_user_id::text, na.external_ticket_id, '', '',
+         COALESCE(NULLIF(btrim(u.display_name), ''), tenant_peer_name($1, na.actor_user_id), ''), na.actor_user_id::text, na.external_ticket_id, '', '',
          (SELECT count(*)::text FROM ticket_external_followup_files f WHERE f.tenant_id = na.tenant_id AND f.attempt_id = na.id AND f.state = 'confirmed')
     FROM ticket_external_note_attempts na LEFT JOIN users u ON u.id = na.actor_user_id
    WHERE na.tenant_id = $1 AND na.conversation_id = $2 AND na.state = 'confirmed_success'
