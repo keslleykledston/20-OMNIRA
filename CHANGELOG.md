@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed (Grupo é atendimento compartilhado — piloto K3G, ADR-0062; sem migration, não implantado)
+- **Ninguém precisa assumir o grupo para escrever nele**, e quem assumiu não bloqueia os colegas. Vale para texto e arquivo, em Conversas e no Hub. Continua exigindo `conversation.claim` e `group.read`. Conversa privada não muda.
+- **Qualquer agente com a permissão de chamado comenta e manda mensagens ou arquivos ao chamado aberto por outro.** Mudar a situação ou encerrar o chamado fica com quem o abriu, o responsável pela conversa ou o supervisor.
+- O painel do grupo mostra quem abriu cada ocorrência e cada chamado. "Assumir" continua, opcional; finalizar e transferir seguem com o responsável ou o supervisor.
+- API: `opened_by_user_id`/`opened_by_name` nos chamados da conversa, `created_by_user_id`/`created_by_name` nas ocorrências, `conversation.group` no item do Hub.
+
 ### Fixed (Vincular grupo à empresa: busca pelo nome — piloto K3G; sem migration, não implantado)
 - A busca de empresa do CRM ao vincular um grupo ignora acento, pontuação e ordem das palavras ("Áquila" acha "AQUILA TELECOM"), e aceita o CNPJ com ou sem pontuação. Vale no botão "Vincular" do grupo, em "Configuração de grupos" e em "Vincular Grupo". A empresa escolhida continua conferida pelo servidor.
 
