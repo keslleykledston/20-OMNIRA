@@ -95,6 +95,11 @@ function MediaSweepBlock({ sweep, saving, onToggle }: { sweep: RetentionMediaSwe
         <span className="text-xs text-text-tertiary">({own ? 'prazo definido pela organização' : `padrão de ${sweep.legacy_days} dias`})</span>
       </p>
       <p className="mt-1 text-xs text-text-secondary">{why[sweep.why]}</p>
+      {sweep.audio_days !== undefined && (
+        <p className="mt-1 text-xs text-text-secondary">
+          Áudios ficam <strong>{sweep.audio_days} dias</strong>, ou {sweep.audio_untranscribed_days} enquanto não houver transcrição.
+        </p>
+      )}
       <p className="mt-1 text-xs text-text-secondary">
         A varredura segue a política da organização neste servidor: <strong>{sweep.from_policy_enabled ? 'sim' : 'não'}</strong>.
       </p>

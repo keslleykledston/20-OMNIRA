@@ -15,7 +15,7 @@ import (
 
 // OutboundSweeper (ADR-0024) removes files nobody will send any more and applies the retention of the ones that were sent:
 //   - an upload that was never attached to a message and expired (24 h) or was taken out of the composer: the row is deleted;
-//   - a sent file older than the retention window (60 days, like inbound media): the row is marked purged and stays as the record.
+//   - a sent file older than the retention window (60 days, like inbound media; a sent audio is never transcribed, so it gets the longer window of migration 250): the row is marked purged and stays as the record.
 //
 // Unsent uploads: the ROW is deleted first, in one statement that takes the row lock the send path also takes (so a send and a sweep of the same upload
 // cannot both win), and the FILE is removed afterwards (a crash in between leaves an orphan file, which the orphan pass collects).
@@ -105,7 +105,7 @@ func (s *OutboundSweeper) Once(ctx context.Context) (deleted, purged int, err er
 	// fails nothing is marked and the next sweep retries.
 	const sentEligible = `
 		  om.message_id IS NOT NULL AND om.file_purged_at IS NULL AND m.status <> 'queued'
-		  AND om.created_at < retention_media_cutoff(om.tenant_id, now() - make_interval(secs => $1::float8), $2)
+		  AND om.created_at < retention_media_file_cutoff(om.tenant_id, now() - make_interval(secs => $1::float8), $2, om.kind, 'clean', false)
 		  AND NOT retention_media_held(om.tenant_id, om.conversation_id)`
 	var cands []outboundRef
 	if err := s.system(ctx, func(ctx context.Context, q platformdb.Querier) error {

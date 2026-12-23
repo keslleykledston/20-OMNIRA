@@ -85,3 +85,34 @@ func TestGroupMediaPurgeSeesAHoldCreatedAfterTheCandidateList(t *testing.T) {
 		t.Fatalf("the hold must stop the erase: purged=%v removed=%v err=%v", purged, removed, err)
 	}
 }
+
+// Group audios have no transcript today: the file is the only record of what was said, so it waits 180 days (migration 250) while images keep the 60.
+func TestGroupAudioIsKeptLongerThanTheOtherFiles(t *testing.T) {
+	e := newEnv(t)
+	tenant, conn := e.tenant()
+	g := e.group(tenant, conn, jid1, "Suporte", true)
+	mk := func(kind string, ageDays int) uuid.UUID {
+		m := e.groupMediaMessage(tenant, g, "/api/files/"+uuid.NewString(), "image/jpeg")
+		e.exec(`UPDATE wa_group_message_media SET status='clean', kind=$3, created_at = now() - make_interval(days => $2) WHERE group_message_id=$1`, m, ageDays, kind)
+		return m
+	}
+	image, audio, oldAudio := mk("image", 130), mk("audio", 130), mk("audio", 200)
+	repo := NewGroupMediaRepository(e.app)
+	cutoff := time.Now().Add(-60 * 24 * time.Hour)
+	cands, err := repo.ExpiredFiles(e.ctx, cutoff, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[uuid.UUID]bool{}
+	for _, w := range cands {
+		if w.TenantID == tenant {
+			got[w.MessageID] = true
+			if purged, err := repo.PurgeFile(e.ctx, w, cutoff, func() error { return nil }); err != nil || !purged {
+				t.Fatalf("the erase must agree with the list: purged=%v err=%v", purged, err)
+			}
+		}
+	}
+	if !got[image] || got[audio] || !got[oldAudio] {
+		t.Fatalf("eligible: image=%v audio 130d=%v audio 200d=%v, want true/false/true", got[image], got[audio], got[oldAudio])
+	}
+}
