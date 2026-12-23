@@ -11,6 +11,9 @@
 - Botão de emoji em Conversas e no Hub: categorias, recentes (só neste navegador) e busca em português sem depender de acento. Insere na posição do cursor e fica aberto para o próximo; pelo teclado, Enter escolhe e volta ao texto. Em celular e tablet o botão não aparece: o teclado do aparelho já tem emoji.
 - Sem dependência nova: lista local (nomes de emojibase-data, MIT), baixada só ao abrir o painel.
 
+### Fixed (Coletor de telemetria: checagem de saúde impossível — sem migration, não implantado)
+- `otel-collector` deixa de rodar `curl` dentro do contêiner a cada 5 s. A imagem não tem `curl`: a checagem falhava sempre, marcava como `unhealthy` um coletor que funciona e fazia o `containerd-shim` consumir CPU sem parar. A saúde continua conferida pelo host, em `tools/check-docker-health.sh` (porta 13133).
+
 ### Fixed (Vincular grupo à empresa: busca pelo nome — piloto K3G; sem migration, não implantado)
 - A busca de empresa do CRM ao vincular um grupo ignora acento, pontuação e ordem das palavras ("Áquila" acha "AQUILA TELECOM"), e aceita o CNPJ com ou sem pontuação. Vale no botão "Vincular" do grupo, em "Configuração de grupos" e em "Vincular Grupo". A empresa escolhida continua conferida pelo servidor.
 
