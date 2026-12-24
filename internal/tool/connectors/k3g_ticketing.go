@@ -34,6 +34,8 @@ type K3GTicketingConnector struct {
 	client  *http.Client
 	// uploadTimeout bounds ONE attachments request (the files are streamed, so it is much longer than a JSON call). Zero = k3gUploadTimeout.
 	uploadTimeout time.Duration
+	// webURL is the optional public address of the CRM's interface (never the API base, never a secret): only used to build the link "open in the ERP".
+	webURL string
 }
 
 // K3GTicketingConfig mirrors K3GCRMConfig's shape deliberately (same

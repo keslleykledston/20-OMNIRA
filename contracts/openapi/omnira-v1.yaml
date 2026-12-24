@@ -4617,6 +4617,158 @@ paths:
         '403': { $ref: '#/components/responses/Text403' }
         '404': { $ref: '#/components/responses/Text404' }
         '409': { description: 'Not a group conversation', content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/erp/capabilities:
+    get:
+      operationId: getGroupErpCapabilities
+      tags: [Inbox]
+      summary: What the company's ERP adapter and the caller's keys really allow for this group
+      description: |
+        Group-operations F6 (ADR-0062 "Central ERP do grupo"). Delegable with any of `ticket.read`, `ticket.create`, `ticket.update`. Derived on the server from the OPTIONAL interfaces the resolved connector
+        implements and from the caller's permissions: `list`, `detail`, `create`, `link_existing`, `comment`, `attach`, `edit_status`, `edit_fields`, `open_in_erp`, each `{enabled, reason?}`. `reason` is one of
+        `entitlement_off`, `no_permission`, `no_integration`, `credential_invalid`, `no_company`, `company_ambiguous`, `not_supported_by_adapter`, `not_configured`, `hub_status_disabled`.
+        `edit_fields` is always disabled (`not_supported_by_adapter`: the adapter edits only the status). `open_in_erp` is enabled only when the tenant configured the public address of the CRM interface (`web_url`
+        of the connection's credential). With the company's `group_erp_central` switch OFF the answer is 200 with `enabled=false` and everything disabled (`entitlement_off`); an unavailable operation is never a 500.
+        `company.state` is `resolved` or `unresolved` (with `reason`): the company of the group is read on the server from `wa_groups.account_id` and its link on the company's ERP connection.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+      responses:
+        '200':
+          description: The capabilities
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GroupErpCapabilities' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'Not a group conversation', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/erp/tickets:
+    get:
+      operationId: listGroupErpTickets
+      tags: [Inbox]
+      summary: ERP tickets of the group's company, of the group, or of one subject
+      description: |
+        Group-operations F6. Delegable with `ticket.read` or `ticket.create`. `scope=company` (default): the open tickets (`status=open`; `history`, `all` on request) of the ERP company of the group, INCLUDING
+        those opened outside OMNIRA or by other channels; the company is read on the server (never a parameter) and must be unambiguous, otherwise 409 `erp_company_unresolved` (`reason`: `no_company`,
+        `company_ambiguous`) and the conversation is not affected. `scope=group`: the ERP tickets tied to the demands of THIS conversation; `scope=subject` (+ `subject_id`): the ticket of that demand (404 when the
+        demand is not of this conversation). Cursor pagination (`next_cursor`, opaque); `last_synced_at` is when the ERP answered (company) or when OMNIRA last read each linked ticket (group, subject);
+        `cached` says the company page came from the short cache (scoped by tenant, company, kind of caller and request; never decides access). Each row says whether it is tied here (`linked`, `service_case_id`)
+        and whether it is tied to a demand outside this conversation (`linked_elsewhere`, never which). 403 `erp_central_disabled` while the `group_erp_central` switch is OFF.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - { name: scope, in: query, schema: { type: string, enum: [company, group, subject], default: company } }
+        - { name: subject_id, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { type: string, enum: [open, history, all], default: open } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        '200':
+          description: One page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GroupErpTicketPage' }
+        '400': { description: 'Invalid scope, subject_id, status, cursor or page_size', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { description: 'No ticket key, or erp_central_disabled', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'erp_company_unresolved | erp_not_configured | not_a_group | not_supported_by_adapter', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/subjects/{case_id}/erp-ticket/link:
+    post:
+      operationId: linkGroupSubjectErpTicket
+      tags: [Inbox]
+      summary: Tie an EXISTING ERP ticket to a subject, creating nothing in the ERP
+      description: |
+        Group-operations F6. Needs `ticket.create` (delegable). The server reads the ticket from the ERP and links it ONLY when it belongs to the ERP company of the group (read on the server; the ticket id may have
+        come from the screen, it is only a name): a ticket of another company, or one that does not exist, is 404 with no data. One ticket per demand: a demand that already carries ANOTHER ticket is 409
+        `case_already_has_ticket`; a ticket already tied to another demand is 409 `ticket_already_linked`. Idempotent: the same ticket again is 200 `replayed`. The body accepts nothing but `external_ticket_id`
+        (a `company_id` is a 400). Group without one unambiguous company: 409 `erp_company_unresolved`. ERP down: 503 `erp_unavailable`, nothing changed. Audited (`group.erp_ticket_linked`).
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - { name: case_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [external_ticket_id]
+              properties:
+                external_ticket_id: { type: string, maxLength: 128 }
+      responses:
+        '200': { description: 'The ticket was already linked to this subject', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpLink' } } } }
+        '201': { description: Linked, content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpLink' } } } }
+        '400': { description: 'Invalid request', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { description: 'forbidden or erp_central_disabled', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'erp_company_unresolved | case_already_has_ticket | ticket_already_linked | erp_not_configured | not_a_group | not_supported_by_adapter', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
+        '503': { description: 'erp_unavailable', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/erp/preview:
+    post:
+      operationId: previewGroupErpFollowup
+      tags: [Inbox]
+      summary: What WILL be sent to the ERP ticket of a subject, and a confirmation token (sends nothing)
+      description: |
+        Group-operations F6. Needs `ticket.update` (delegable). The destination is the DEMAND (`service_case_id`): its linked, active ERP ticket and the group's company are resolved on the server. Answers the destination,
+        the comment exactly as it will be sent (`visibility` internal|public, the executing agent), the selected messages (ids, direction, kind, time, size of the text; never their text or sender) and the files with
+        name, type and size, and a `confirmation_token`: random, shown once, valid `expires_at` (minutes) for THIS person, conversation, demand, ticket and payload; only its hash is stored (no text, no file, no secret,
+        nothing queued). The same checks as the write (files refused here are refused there). 403 `erp_central_disabled` while the switch is OFF.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GroupErpWrite' }
+      responses:
+        '200': { description: The preview, content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpPreview' } } } }
+        '400': { description: 'Invalid request', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { description: 'forbidden or erp_central_disabled', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'erp_company_unresolved | erp_not_configured | not_a_group | TICKET_NOT_LINKED | NOTE_NOT_SUPPORTED | ATTACHMENTS_NOT_SUPPORTED', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
+        '422': { description: 'ATTACHMENT_REFUSED (a selected file cannot be sent, with its reason)', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/erp/followup:
+    post:
+      operationId: sendGroupErpFollowup
+      tags: [Inbox]
+      summary: Send the previewed comment (with messages and files) to the ERP ticket
+      description: |
+        Group-operations F6. Needs `ticket.update` (delegable) and the `confirmation_token` of the preview with an IDENTICAL payload; the idempotency key is `Idempotency-Key` or `idempotency_key`. Without the token
+        422 `confirmation_required`; 409 `confirmation_mismatch` (the payload, ticket or demand differs from the preview), `confirmation_expired`, `confirmation_already_used` (consumed by another key),
+        `confirmation_invalid` (not this person/conversation). The first write consumes the token; the SAME key and payload again reaches the idempotent flow and answers what already happened (no second write).
+        A refusal that happens before anything is recorded or sent (a file refused, a selection outside the conversation) gives the token back. After the token the write IS the existing follow-up flow
+        (`/conversations/{id}/ticket/followup`): one attempt row before anything leaves, the comment once, each file's own result (`files[]`), the actor kept; the answer has the same body and codes
+        (200 sent, 409 NOTE_OUTCOME_UNCERTAIN | NOTE_IN_PROGRESS | NOTE_DUPLICATE, 422 NOTE_REJECTED | ATTACHMENT_REFUSED). Resuming only the file that failed, and reconciling an uncertain write by READING the ERP
+        before any retry, are the routes that already exist: `.../ticket/followup/{attempt_id}/retry-files` and `.../reconcile` (never a blind retry).
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - { name: Idempotency-Key, in: header, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: '#/components/schemas/GroupErpWrite' }
+                - type: object
+                  required: [confirmation_token]
+                  properties:
+                    confirmation_token: { type: string }
+                    idempotency_key: { type: string }
+      responses:
+        '200': { description: 'The comment is on the ticket (read each file`s state in `files`), or a replay', content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '400': { description: 'Invalid request or idempotency key', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { description: 'forbidden or erp_central_disabled', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'confirmation_* | NOTE_OUTCOME_UNCERTAIN | NOTE_IN_PROGRESS | NOTE_DUPLICATE | erp_company_unresolved | not_a_group', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
+        '422': { description: 'confirmation_required | NOTE_REJECTED | ATTACHMENT_REFUSED', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
   /tenants/{tenant_id}/inbox/conversations/{conversation_id}/reply-obligations/{obligation_id}:
     patch:
       operationId: updateReplyObligation
@@ -9391,6 +9543,145 @@ components:
         sla_budget_seconds: { type: integer }
         sla_counting: { type: string, enum: [wall, business] }
         sla_queue_id: { type: string, format: uuid }
+    GroupErpProblem:
+      type: object
+      required: [code]
+      properties:
+        code: { type: string, description: 'Stable code (erp_company_unresolved, erp_central_disabled, case_already_has_ticket, ticket_already_linked, confirmation_*, ...)' }
+        reason: { type: string }
+        error: { type: string }
+    GroupErpCapability:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: { type: boolean }
+        reason: { type: string, enum: [entitlement_off, no_permission, no_integration, credential_invalid, no_company, company_ambiguous, not_supported_by_adapter, not_configured, hub_status_disabled] }
+    GroupErpCapabilities:
+      type: object
+      required: [enabled, company, capabilities, list_scopes]
+      properties:
+        enabled: { type: boolean }
+        company:
+          type: object
+          required: [state]
+          properties:
+            state: { type: string, enum: [resolved, unresolved] }
+            reason: { type: string }
+        capabilities:
+          type: object
+          required: [list, detail, create, link_existing, comment, attach, edit_status, edit_fields, open_in_erp]
+          properties:
+            list: { $ref: '#/components/schemas/GroupErpCapability' }
+            detail: { $ref: '#/components/schemas/GroupErpCapability' }
+            create: { $ref: '#/components/schemas/GroupErpCapability' }
+            link_existing: { $ref: '#/components/schemas/GroupErpCapability' }
+            comment: { $ref: '#/components/schemas/GroupErpCapability' }
+            attach: { $ref: '#/components/schemas/GroupErpCapability' }
+            edit_status: { $ref: '#/components/schemas/GroupErpCapability' }
+            edit_fields: { $ref: '#/components/schemas/GroupErpCapability' }
+            open_in_erp: { $ref: '#/components/schemas/GroupErpCapability' }
+        list_scopes:
+          type: object
+          properties:
+            company: { $ref: '#/components/schemas/GroupErpCapability' }
+            group: { $ref: '#/components/schemas/GroupErpCapability' }
+            subject: { $ref: '#/components/schemas/GroupErpCapability' }
+    GroupErpTicketRow:
+      type: object
+      required: [external_id, title, status_code, status_label, linked, linked_elsewhere]
+      properties:
+        external_id: { type: string }
+        title: { type: string }
+        status_code: { type: string }
+        status_label: { type: string }
+        assignee: { type: string, nullable: true }
+        updated_at: { type: string, format: date-time, nullable: true }
+        linked: { type: boolean }
+        linked_elsewhere: { type: boolean }
+        service_case_id: { type: string, format: uuid }
+        opened_by_name: { type: string }
+    GroupErpTicketPage:
+      type: object
+      required: [scope, state, items, has_more, total, cached]
+      properties:
+        scope: { type: string, enum: [company, group, subject] }
+        state: { type: string, enum: [ok, not_configured, credential_invalid, crm_unavailable] }
+        company: { type: object, properties: { id: { type: string } } }
+        items: { type: array, items: { $ref: '#/components/schemas/GroupErpTicketRow' } }
+        next_cursor: { type: string }
+        has_more: { type: boolean }
+        total: { type: integer }
+        last_synced_at: { type: string, format: date-time, nullable: true }
+        cached: { type: boolean }
+    GroupErpLink:
+      type: object
+      required: [linked, replayed, service_case_id, local_ticket_id, provider, external_ticket_id]
+      properties:
+        linked: { type: boolean }
+        replayed: { type: boolean }
+        service_case_id: { type: string, format: uuid }
+        local_ticket_id: { type: string, format: uuid }
+        provider: { type: string }
+        external_ticket_id: { type: string }
+        status_code: { type: string }
+        status_label: { type: string }
+    GroupErpWrite:
+      type: object
+      additionalProperties: false
+      required: [service_case_id, content, private]
+      properties:
+        service_case_id: { type: string, format: uuid }
+        content: { type: string }
+        private: { type: boolean, description: 'true = internal comment, false = public' }
+        message_ids: { type: array, maxItems: 100, items: { type: string, format: uuid } }
+        attachment_ids: { type: array, maxItems: 10, items: { type: string, format: uuid }, description: 'ids of MESSAGES of this conversation that carry a file' }
+    GroupErpPreview:
+      type: object
+      required: [action, destination, comment, messages, files, total_file_bytes, confirmation_token, expires_at]
+      properties:
+        action: { type: string, enum: [followup] }
+        destination:
+          type: object
+          properties:
+            company_id: { type: string }
+            provider: { type: string }
+            external_ticket_id: { type: string }
+            status_code: { type: string }
+            status_label: { type: string }
+            service_case_id: { type: string, format: uuid }
+            local_ticket_id: { type: string, format: uuid }
+        comment:
+          type: object
+          properties:
+            content: { type: string }
+            chars: { type: integer }
+            private: { type: boolean }
+            visibility: { type: string, enum: [internal, public] }
+            author: { type: object, properties: { user_id: { type: string, format: uuid }, name: { type: string } } }
+        messages:
+          type: array
+          items:
+            type: object
+            properties:
+              message_id: { type: string, format: uuid }
+              direction: { type: string }
+              kind: { type: string }
+              created_at: { type: string, format: date-time }
+              text_chars: { type: integer }
+              is_evidence: { type: boolean }
+        files:
+          type: array
+          items:
+            type: object
+            properties:
+              message_id: { type: string, format: uuid }
+              name: { type: string }
+              mime: { type: string }
+              size_bytes: { type: integer }
+        total_file_bytes: { type: integer }
+        confirmation_token: { type: string }
+        expires_at: { type: string, format: date-time }
+
     GroupSubjectEvidence:
       type: object
       description: 'F5. A message tied to a subject. References only: the text of the message is read through the messages routes.'

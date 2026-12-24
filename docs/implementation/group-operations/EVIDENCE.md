@@ -37,3 +37,12 @@
 - SLA por demanda calculado na leitura (origem → calendário do setor via `sectors.DueAfter`), sem política = `none`.
 - Testes Postgres real PASS: 6 `TestF5_*` (cenário 3, evidências, isolamento A/B, permissões, flag, SLA com relógio, concorrência 409), `TestF5GroupSubjectsOnTheHubDoors` (3); regressão servicectx completo, F3, views, lifecycle; build/vet/validate-migrations/validate-specs/contrato httpserver.
 - Ressalvas: delegado do Hub com política `business` recebe SLA `none/calendar_unavailable`; sem rota admin para `demand_seconds`; não-membro recebe 403 (flag antes da visibilidade) em vez de 404; down não exercitado; evento `reason=case` sem teste; `service_case_in_conversation` duplica em parte `case_in_conversation`; sem UI; sem worker de alerta.
+
+## G5 (UI) — UNIT/MOCK VERIFIED — commit caa370fe
+- Seção Assuntos, evidências, vínculo de obrigação. vitest 20 novos + regressão (GroupOpsUi 11, ChatPane 30, ContextPane 18, GroupDemands 6); Playwright group-ops 7/7; tsc/build/eslint OK. Pendência: criar assunto em grupo sem sessão.
+
+## G6 — PASS com ressalvas (backend; ERP FALSO, nada validado contra o K3G real)
+- Flag `group_erp_central` (DefaultOff). Migration 000255 (`erp_write_intents`: só hashes, expira em 10 min). Rotas: GET erp/capabilities, GET erp/tickets?scope=, POST subjects/{case}/erp-ticket/link, POST erp/preview, POST erp/followup. Escrita reutiliza `add_external_ticket_followup`; retry de arquivo e reconciliação pelas rotas existentes.
+- Token de confirmação: aleatório 32 bytes, sha256 persistido + hash do payload; 409 `confirmation_mismatch|expired|already_used|invalid`; envio incerto pendente bloqueia novo envio (`write_outcome_uncertain`).
+- Testes Postgres real + fake: `TestF6ERPCentralScenarios4And5` (12 subtestes: cenários 4 e 5, 1 única escrita no fake no timeout, retomada só do anexo, empresa não resolvida, empresa B 404, A/B, membership revogada, token), `TestF6ERPCentralOnTheHubDoors`, `TestF6OpenInTheERPFollowsTheTenantsConfiguration`, unitários; regressão F1–F5, tickets, connectors, contrato httpserver; build/vet/validate-migrations/validate-specs.
+- Ressalvas: `crm_url` depende de `web_url` na credencial (não existe em nenhuma conexão; caminho da URL não verificado no CRM real); empresa exige vínculo único (mais restritivo); delegado do Hub precisa de `contact.read` para resolver a empresa; anexos pelo Hub não testados; cache em memória 20s; down não exercitado; edit_fields não suportado; testes em internal/hub/adapters (fora da allowlist, aceito: é onde mora o fake).

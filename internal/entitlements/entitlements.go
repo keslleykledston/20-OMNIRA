@@ -53,6 +53,10 @@ const (
 	// evidence N:N, an informative classification, the per-demand SLA indicator and the optional "resolve its open reply obligations" of the resolve command. The occurrence itself
 	// and its routes are not new and do not depend on it. It changes what people can do and what the group's list shows, so it starts OFF and is the owner's call per company.
 	GroupCaseSubjects = "group_case_subjects"
+	// GroupERPCentral turns on the ERP/CRM central of a group (group-operations F6, ADR-0062 "Central ERP do grupo"): the effective capabilities of the company's adapter, the
+	// scoped list (company, group, subject), linking an EXISTING ERP ticket to a subject, and the preview + confirmation of what is written to the ticket. The ticket routes
+	// that already exist (open, note, follow-up, status, reconcile) do not depend on it. It changes what people can do, so it starts OFF and is the owner's call per company.
+	GroupERPCentral = "group_erp_central"
 )
 
 // ErrDisabled: the company's operator has switched this capability off.
@@ -92,6 +96,8 @@ var Registry = []Capability{
 		"Os comandos de resposta pendente de grupo (403) e, em Todos, a regra de pendência: com a chave ligada, mensagem de cliente sem resposta deixa de manter o grupo em Todos por si só; fica a resposta pendente marcada e as não lidas de quem consulta. Não apaga nada; responder no grupo não baixa a pendência.", true},
 	{GroupCaseSubjects, "Assuntos do grupo", "Trata a ocorrência como o assunto de uma demanda do grupo: liga mensagens como evidência (uma mensagem pode ter vários assuntos), classifica como informativo, mostra o prazo (SLA) por demanda e permite resolver junto as respostas pendentes que o agente escolher.",
 		"As rotas de assuntos do grupo (evidências, lista e detalhe com prazo), a classificação da ocorrência e a opção de resolver as respostas pendentes ao resolver (403 / 422 com a chave desligada). A ocorrência, o chamado e as rotas de ocorrência de sempre não mudam; desligar não apaga evidências nem classificações.", true},
+	{GroupERPCentral, "Central ERP do grupo", "Mostra, no grupo, o que o ERP da empresa permite (listar, vincular, comentar, anexar), lista os chamados da empresa vinculada ao grupo (inclusive abertos por outros canais), vincula um chamado existente a um assunto e mostra um resumo para confirmar antes de enviar um comentário ao chamado.",
+		"As rotas da central ERP do grupo (listagem por empresa/grupo/assunto, vincular chamado existente, prévia e envio confirmado: 403) e a lista de capacidades (tudo desabilitado). Abrir chamado, nota, acompanhamento, status e reconciliação de sempre não mudam; desligar não apaga vínculos nem desfaz envios.", true},
 }
 
 func Known(key string) bool {

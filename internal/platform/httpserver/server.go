@@ -1095,6 +1095,16 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	// delegable (copilotadapters.DelegationGate: off by default, 404 for a delegate), with the same keys that already read the ticket in crm/context above.
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/tickets", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(copilotadapters.DelegationGate(crmHandler.ListCRMTickets))), "ticket.read", "ticket.create"))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/tickets/{external_id}", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(copilotadapters.DelegationGate(crmHandler.GetCRMTicket))), "ticket.read", "ticket.create"))
+	// group-operations F6 (ADR-0062 "Central ERP do grupo"): the effective capabilities of the company's ERP adapter, the scoped list (company / group / subject), linking an EXISTING
+	// ERP ticket to a subject and the preview + confirmation of a write. All behind group_erp_central (default OFF; 403, the capabilities answer all-disabled). The write itself is the
+	// follow-up flow above, behind a one-time token; retry-files and reconcile stay the routes that exist. A Hub agent reaches them with the ticket keys of its grant.
+	erpCentral := inboxadapters.NewERPCentralHandlers(dbPool, crmHandler)
+	const erpBase = "/api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}"
+	s.mux.Handle("GET "+erpBase+"/erp/capabilities", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(http.HandlerFunc(erpCentral.Capabilities))), "ticket.read", "ticket.create", "ticket.update"))
+	s.mux.Handle("GET "+erpBase+"/erp/tickets", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(http.HandlerFunc(erpCentral.Tickets))), "ticket.read", "ticket.create"))
+	s.mux.Handle("POST "+erpBase+"/subjects/{case_id}/erp-ticket/link", tenancyadapters.Delegable("ticket.create", authnMiddleware(tenantSession(http.HandlerFunc(erpCentral.LinkTicket)))))
+	s.mux.Handle("POST "+erpBase+"/erp/preview", tenancyadapters.Delegable("ticket.update", authnMiddleware(tenantSession(http.HandlerFunc(erpCentral.Preview)))))
+	s.mux.Handle("POST "+erpBase+"/erp/followup", tenancyadapters.Delegable("ticket.update", authnMiddleware(tenantSession(http.HandlerFunc(erpCentral.Followup)))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/crm/companies", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.ListCompanies))), "ticket.create", "contact.classify", "group.manage"))
 
 	// PRODUCT.7C1: AI conversation summary. generator is nil whenever AI is

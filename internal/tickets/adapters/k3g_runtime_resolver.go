@@ -205,6 +205,8 @@ func buildTicketingRuntime(net connectors.CRMNet, tenantID, connectionID uuid.UU
 		return nil, &ports.ResolutionError{Code: ports.ResolutionCredentialInvalid, Message: "credential is not usable to construct the ticketing connector"}
 	}
 
+	// optional, public, no secret: the address of the CRM's interface, to build the link "open in the ERP" (absent = no link)
+	ticketingConnector.WithWebURL(credential.Fields["web_url"])
 	return &ports.TicketingRuntime{
 		CompanyDirectory:   NewK3GCompanyDirectory(crmClient),
 		TicketingConnector: ticketingConnector,

@@ -100,6 +100,8 @@ type DetailResult struct {
 	// Acts: this is the ticket the note/follow-up/status services act on (the conversation's ACTIVE one), so the panel may offer writes on it.
 	Acts      bool
 	FetchedAt time.Time
+	// CRMURL is the provider's own page of the ticket, only when the connector can build it from the tenant's configuration ("" otherwise: no link is offered).
+	CRMURL string
 }
 
 // CRMBrowseService lists and reads a company's tickets in the CRM for the agent working a conversation. READ-ONLY: writes stay in the existing
@@ -363,6 +365,7 @@ func (s *CRMBrowseService) detail(ctx context.Context, run SessionRunner, tenant
 		}
 	}
 	out.Detail, out.FetchedAt = d, time.Now().UTC()
+	out.CRMURL = ticketPageURL(rt.TicketingConnector, d.ExternalID)
 	out.Linked = linkedSet(linked)[d.ExternalID]
 	if f, ok := s.store.(interface {
 		FindActiveByConversation(ctx context.Context, conversationID uuid.UUID) (*ticketsdomain.Ticket, error)
@@ -375,4 +378,14 @@ func (s *CRMBrowseService) detail(ctx context.Context, run SessionRunner, tenant
 		})
 	}
 	return out, nil
+}
+
+// ticketPageURL: the provider's page of the ticket when its connector can build one from configuration the tenant already holds; "" otherwise.
+func ticketPageURL(c connectors.TicketingConnector, externalID string) string {
+	if b, ok := c.(connectors.TicketURLBuilder); ok {
+		if u, ok := b.TicketURL(externalID); ok {
+			return u
+		}
+	}
+	return ""
 }
