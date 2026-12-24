@@ -338,7 +338,8 @@ const liveInbox = `(SELECT i.id, i.hub_id, i.tenant_id, i.conversation_id,
 		CASE WHEN c.id IS NULL THEN i.assigned_user_id ELSE c.assigned_to_user_id END AS assigned_user_id,
 		i.customer_name, i.channel,
 		CASE WHEN c.id IS NULL THEN i.status ELSE c.status END AS status,
-		i.priority, i.sla_due_at, i.last_activity_at, i.unread_count, i.metadata_json, i.version, i.created_at, i.updated_at
+		i.priority, i.sla_due_at, i.last_activity_at, i.unread_count, i.metadata_json, i.version, i.created_at, i.updated_at,
+		c.conversation_kind AS conversation_kind
 	FROM hub_inbox_items i LEFT JOIN conversations c ON c.tenant_id = i.tenant_id AND c.id = i.conversation_id)`
 
 // inboxColumns is NULL-safe: the table declares DEFAULTs but not NOT NULL on the descriptive columns.
@@ -414,6 +415,22 @@ func (r *PostgresHubRepository) ListHubInboxItems(ctx context.Context, hubID uui
 	default:
 		return nil, "", ErrInvalidSegment
 	}
+	// F2 views (same semantics as the tenant inbox): only for the companies whose inbox_group_views switch is ON (inbox_group_views_enabled, migration 000252), the
+	// others are listed as before. "all" keeps the individual conversations and the groups inside the window or with a known pendency (unread_count > 0: a customer
+	// message with no operator reply since); "group" lists every group; "private" none. The projected last_activity_at is the last valid message (private notes
+	// excluded, ADR-0053), like the tenant list.
+	switch f.View {
+	case "":
+	case "all":
+		args = append(args, f.GroupCutoff)
+		query += fmt.Sprintf(` AND (conversation_kind IS DISTINCT FROM 'group' OR NOT inbox_group_views_enabled(tenant_id) OR COALESCE(last_activity_at, created_at) >= $%d OR COALESCE(unread_count, 0) > 0)`, len(args))
+	case "private":
+		query += ` AND (conversation_kind IS DISTINCT FROM 'group' OR NOT inbox_group_views_enabled(tenant_id))`
+	case "group":
+		query += ` AND (conversation_kind = 'group' OR NOT inbox_group_views_enabled(tenant_id))`
+	default:
+		return nil, "", ErrInvalidView
+	}
 	// The search is on the customer name only (the projection holds no phone number). The user's text is data: LIKE wildcards are escaped.
 	if term := strings.TrimSpace(f.Query); term != "" {
 		args = append(args, "%"+escapeLike(term)+"%")
@@ -456,6 +473,9 @@ func (r *PostgresHubRepository) ListHubInboxItems(ctx context.Context, hubID uui
 	}
 	return items, next, nil
 }
+
+// ErrInvalidView is a `view` the API does not know (a 400).
+var ErrInvalidView = errors.New("invalid inbox view")
 
 // ErrInvalidSegment is a segment the API does not know (a 400, never a silent fallback to "everything").
 var ErrInvalidSegment = errors.New("invalid inbox segment")

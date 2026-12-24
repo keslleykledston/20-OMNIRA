@@ -2508,6 +2508,14 @@ paths:
             pending attendances), `mine` (not finalized and held by the caller), `closed` (finalized: the history). Absent = no narrowing.
             A screen filter that can only NARROW the caller's authorized view. Any other value is a 400 (never a silent "everything").
           schema: { type: string, enum: [open, waiting, mine, closed] }
+        - name: view
+          in: query
+          required: false
+          description: |
+            Same tabs and semantics as the tenant inbox's `view` (group-operations F2): `all` (Todos: individual items plus group items with activity inside the window or unanswered customer messages), `private`
+            (Individuais), `group` (Grupos: every group item the caller may read). Applies per company, only where that company's `inbox_group_views` switch is ON (OFF companies are listed as before); the segment, the
+            search and the company filter apply to every view. Counts (`include=counts`) ignore the view. Any other value, or a repeated one, is a 400.
+          schema: { type: string, enum: [all, private, group] }
         - name: include
           in: query
           required: false
@@ -4293,6 +4301,17 @@ paths:
           in: query
           description: 'ADR-0018. Omitted = every kind except `internal` (conversations with staff are kept but are not attendance); ask for `internal` explicitly. `private` = every kind except `internal` and `group` (the default list without the groups). `internal` also returns the conversations of contacts declared internal (team on a personal number, partners, suppliers), which otherwise stay in the default list. `group` (ADR-0062, only while OMNIRA_GROUP_CONVERSATIONS_ENABLED is on; 400 otherwise): the WhatsApp groups'' conversations, which are also in the default list then. Only a person whose role holds `group.read` ever sees them (RLS).'
           schema: { type: string, enum: [internal, customer_service, external_other, unclassified, group, private] }
+        - name: view
+          in: query
+          description: |
+            Inbox tabs (group-operations F2, ADR-0062), only for a company whose `inbox_group_views` switch is ON (default OFF; OFF: this parameter is validated but ignored and the list is exactly
+            what it was without it). `private` (Individuais): every conversation that is not a WhatsApp group's. `group` (Grupos): every group the caller may read, with no time window.
+            `all` (Todos): the individual conversations as always, plus the groups whose last valid message is inside the window (default 24 h, `OMNIRA_INBOX_GROUP_WINDOW_HOURS`; absolute time on the server, limit
+            inclusive: a message exactly at `now - window` is in) OR that have a known pendency (a customer message with no operator reply after it, `waiting`; further pendencies join in F3). A known
+            pendency is never hidden by age. A group out of `all` stays in `group` and in the search. The order is the same in every view (last valid message, newest first, `id` DESC as the tiebreak; a private note, a
+            read receipt, a ticket update or an old imported message never moves a conversation), so one `cursor` is valid across pages and tabs. `q` and the other filters apply to every view equally.
+            Any other value is a 400.
+          schema: { type: string, enum: [all, private, group] }
       responses:
         '200':
           description: A page of conversations

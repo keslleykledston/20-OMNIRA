@@ -40,6 +40,10 @@ const (
 	// kind 'group', on every door (workspace, Hub, external API). Writing, receiving and opening cases or tickets stay. It changes what people can do, so it starts OFF
 	// and is the owner's call per company.
 	GroupLifecyclePolicy = "group_lifecycle_policy"
+	// InboxGroupViews turns on the Todos / Individuais / Grupos views of the inbox (group-operations F2, ADR-0062): with it ON the list accepts view=all|private|group and
+	// view=all (Todos) shows a GROUP only when its last valid message is inside the company's window (24h by default) or it has a known pendency; view=group still lists every
+	// group. It changes what the list shows, so it starts OFF and is the owner's call per company. OFF: `view` is ignored and the list is exactly what it was.
+	InboxGroupViews = "inbox_group_views"
 )
 
 // ErrDisabled: the company's operator has switched this capability off.
@@ -73,6 +77,8 @@ var Registry = []Capability{
 		"O armazenamento das mensagens de grupos pendentes (sem mídia). Desligado, elas são descartadas como antes. Grupos excluídos nunca são guardados; IA, análise e API externa só leem grupos ativados.", true},
 	{GroupLifecyclePolicy, "Grupos sem atendimento por sessão", "Trata cada grupo de WhatsApp como conversa permanente e compartilhada: ninguém assume, libera, transfere nem finaliza o atendimento do grupo.",
 		"Assumir, liberar, transferir, assumir de aplicação externa e finalizar o atendimento de uma conversa de GRUPO, e a abertura automática de protocolo ao assumir ou finalizar (409 group_session_operation_not_allowed, pela interface e pela API). Enviar e receber mensagens, abrir ocorrência e chamado continuam. Conversa individual nunca é afetada; sessões e atendimentos de grupo que já existem não são alterados nem encerrados.", true},
+	{InboxGroupViews, "Abas Todos, Individuais e Grupos", "Separa a lista de conversas em Todos, Individuais e Grupos: em Todos, o grupo só aparece com mensagem recente (24h) ou pendência de resposta; a aba Grupos lista todos.",
+		"O parâmetro view=all|private|group da lista de conversas (inbox e Hub). Desligado, view é ignorado e a lista é a de sempre. Não apaga nem fecha nada: o grupo fora de Todos continua em Grupos e na busca.", true},
 }
 
 func Known(key string) bool {

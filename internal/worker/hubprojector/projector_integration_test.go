@@ -464,3 +464,52 @@ func TestRunPublishesFreshnessMetrics(t *testing.T) {
 		}
 	}
 }
+
+// group-operations F2 (P03, ADR-0053): a private (internal) note never moves a conversation in the Hub list, exactly as in the tenant list; an imported message older
+// than the newest does not move it back; a second projection and a backfill after the rows were lost give the same value.
+func TestProjector_LastActivityIgnoresPrivateNotesAndRegressiveMessages(t *testing.T) {
+	f := newFx(t)
+	a := f.tenant("A", f.hub)
+	conv := f.conversation(a, &a.queue1)
+	f.message(a, conv, "inbound", 600*time.Second)
+	f.message(a, conv, "inbound", 300*time.Second) // the last VALID message: ~300s ago
+	f.exec(`INSERT INTO messages (tenant_id, conversation_id, direction, status, private, created_at) VALUES ($1, $2, 'outbound', 'noted', true, now() - interval '10 seconds')`, a.id, conv)
+	f.reconcile()
+	ago := func() float64 {
+		var s float64
+		f.must(f.owner.QueryRow(f.ctx, `SELECT extract(epoch FROM now() - last_activity_at) FROM hub_inbox_items WHERE conversation_id = $1`, conv).Scan(&s))
+		return s
+	}
+	if s := ago(); s < 295 || s > 330 {
+		t.Fatalf("a private note moved the conversation: last_activity_at is %.0fs ago, want ~300s", s)
+	}
+	// the private note is not a reply either (ADR-0053): both customer messages are still unanswered
+	if it, _ := f.item(f.hub, a.id, conv); it == nil || it.Unread != 2 {
+		t.Fatalf("unread = %+v, want 2", it)
+	}
+	// regressive update: a message imported with an old timestamp (and a duplicate of the newest) does not move the order
+	f.message(a, conv, "inbound", 9*3600*time.Second)
+	f.message(a, conv, "inbound", 300*time.Second)
+	if res := f.reconcile(); res.Removed != 0 {
+		t.Fatalf("reproject: %+v", res)
+	}
+	if s := ago(); s < 295 || s > 330 {
+		t.Fatalf("an imported old message moved the conversation: %.0fs ago", s)
+	}
+	// idempotent: nothing changed since, so nothing is rewritten
+	if res := f.reconcile(); res.Upserted != 0 || res.Removed != 0 {
+		t.Fatalf("second run must be a no-op: %+v", res)
+	}
+	// backfill from the source after the projection rows are gone gives the same value
+	var before time.Time
+	f.must(f.owner.QueryRow(f.ctx, `SELECT last_activity_at FROM hub_inbox_items WHERE conversation_id = $1`, conv).Scan(&before))
+	f.exec(`DELETE FROM hub_inbox_items WHERE tenant_id = $1`, a.id)
+	if res := f.reconcile(); res.Upserted != 1 {
+		t.Fatalf("backfill: %+v", res)
+	}
+	var after time.Time
+	f.must(f.owner.QueryRow(f.ctx, `SELECT last_activity_at FROM hub_inbox_items WHERE conversation_id = $1`, conv).Scan(&after))
+	if !after.Equal(before) {
+		t.Fatalf("backfill gave %v, the projection had %v", after, before)
+	}
+}

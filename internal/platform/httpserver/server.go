@@ -873,6 +873,9 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	)
 	tenantSession := tenancyadapters.AuthorizationMiddleware(dbPool, authzSvc)
 	handler := inboxadapters.NewInboxAPIHandler(dbPool).WithGroupConversations(cfg != nil && cfg.GroupConversationsEnabled)
+	if cfg != nil {
+		handler = handler.WithGroupWindow(time.Duration(cfg.InboxGroupWindowHours) * time.Hour) // group-operations F2: window of "Todos" for groups
+	}
 	// SSE: authorize once + periodically in short transactions; never hold a tx while streaming.
 	streamAuth := sessionStreamAuthorizer{pool: dbPool, authz: authzSvc}
 	streamSession := inboxadapters.StreamMiddleware(streamAuth)

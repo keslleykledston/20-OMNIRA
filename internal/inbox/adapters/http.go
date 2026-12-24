@@ -28,6 +28,9 @@ type InboxAPIHandler struct {
 	// default): a group conversation is in no list and its read answers 404, so the Inbox is exactly what it was before. RLS
 	// (conversations_group_guard) already hides it from whoever lacks group.read either way.
 	groupConversations bool
+	// groupWindow and now: the window of the "Todos" view for groups and the clock it is measured with (list_views.go); zero / nil = 24h and time.Now.
+	groupWindow time.Duration
+	now         func() time.Time
 }
 
 func NewInboxAPIHandler(pool *pgxpool.Pool) *InboxAPIHandler { return &InboxAPIHandler{pool: pool} }
@@ -276,6 +279,29 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 	if !h.groupConversations {
 		where += " AND c.wa_group_id IS NULL"
 	}
+	const activity = "COALESCE(lm.created_at,c.created_at)"
+	// F2 views (list_views.go): only with the company's switch ON; otherwise `view` is ignored and nothing below changes.
+	view, ok := parseView(w, r.URL.Query().Get("view"))
+	if !ok {
+		return
+	}
+	if view != "" {
+		on, verr := h.groupViewsEnabled(r.Context(), tc.TenantID)
+		if verr != nil {
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+			return
+		}
+		if on {
+			switch view {
+			case "private":
+				where += " AND c.conversation_kind IS DISTINCT FROM 'group'"
+			case "group":
+				where += " AND c.conversation_kind = 'group'"
+			case "all":
+				where += " AND (c.conversation_kind IS DISTINCT FROM 'group' OR " + activity + " >= " + arg(groupViewCutoff(h.clock(), h.groupWindow)) + " OR " + groupPendingExceptionSQL + ")"
+			}
+		}
+	}
 	switch ck := r.URL.Query().Get("conversation_kind"); ck {
 	case "":
 		where += " AND c.conversation_kind <> 'internal'"
@@ -321,7 +347,6 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 	if r.URL.Query().Get("waiting") == "true" {
 		where += " AND lm.direction='inbound'"
 	}
-	const activity = "COALESCE(lm.created_at,c.created_at)"
 	if cursor != nil {
 		where += " AND (" + activity + ",c.id) < (" + arg(cursor.Timestamp) + "," + arg(cursor.ID) + ")"
 	}

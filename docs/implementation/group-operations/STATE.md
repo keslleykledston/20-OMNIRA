@@ -2,7 +2,7 @@
 
 - Baseline: `e50f44bc` (origin/main, CI verde no commit). Branch: `feat/conversation-lifecycle-group-operations`. Worktree: `~/omnira-worktrees/group-ops`.
 - Pacote: V2 (00-START, 01-PRODUCT, 02-IMPLEMENTATION, 03-GATES, 04-AGENT-ORCHESTRATION).
-- Fase atual: F1 concluída (gate G1 PASS com ressalvas) -> próxima F2.
+- Fase atual: F2 backend concluída -> F2-UI e F3 em andamento. Migration livre: 000253.
 - Migration livre: 000252. ADR livre: 0065.
 - Autorização: sem push, deploy, merge, migration em banco real, WhatsApp/ERP reais. Flags novas desligadas por padrão.
 
@@ -10,7 +10,8 @@
 | Fase | Status | Commit |
 |---|---|---|
 | F0 | PASS (G0) | 6a5d3cc8 |
-| F1 | PASS c/ ressalvas (G1) | ver git log |
+| F1 | PASS c/ ressalvas (G1) | 92d23353 |
+| F2 backend | PASS parcial (G2) | ver git log |
 | F1-F9 | pendentes | - |
 
 ## Decisões

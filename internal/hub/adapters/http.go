@@ -57,6 +57,9 @@ type HTTPHandler struct {
 	accessEnabled bool
 	// groupOrganizerEnabled mirrors OMNIRA_GROUP_ORGANIZER_ENABLED for the same reason (ADR-0059's Organizador de grupos).
 	groupOrganizerEnabled bool
+	// groupWindow and now: the window of the "Todos" view for groups and its clock (group-operations F2); zero / nil = 24h and time.Now.
+	groupWindow time.Duration
+	now         func() time.Time
 	// events is the change signal of the aggregated tab (events.go); nil until WithEvents.
 	events *eventsConfig
 	// onClaim lets an optional module learn that the agent assumed the conversation (ADR-0049); nil: nobody.
@@ -209,7 +212,7 @@ func (h *HTTPHandler) ListInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Url.Query().Get reads only the FIRST value: `segment=open&segment=nope` would be accepted as "open". The parameters that narrow the page are single-valued.
-	for _, key := range []string{"segment", "q", "include", "companies"} {
+	for _, key := range []string{"segment", "q", "include", "companies", "view"} {
 		if len(parsed[key]) > 1 {
 			httpError(w, "repeated parameter: "+key, http.StatusBadRequest)
 			return
@@ -235,9 +238,22 @@ func (h *HTTPHandler) ListInbox(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	filter := ports.InboxFilter{Tenants: only, Segment: r.URL.Query().Get("segment"), Query: query, Actor: actor}
+	switch view := r.URL.Query().Get("view"); view {
+	case "":
+	case "all", "private", "group":
+		filter.View = view
+		filter.GroupCutoff = h.groupViewCutoff()
+	default:
+		httpError(w, "invalid view", http.StatusBadRequest)
+		return
+	}
 	items, next, err := h.repo.ListHubInboxItems(r.Context(), hubID, filter, opts.Limit, opts.Cursor)
 	if errors.Is(err, ErrInvalidCursor) {
 		httpError(w, "invalid cursor", http.StatusBadRequest)
+		return
+	}
+	if errors.Is(err, ErrInvalidView) {
+		httpError(w, "invalid view", http.StatusBadRequest)
 		return
 	}
 	if errors.Is(err, ErrInvalidSegment) {
@@ -860,4 +876,33 @@ func (h *HTTPHandler) ReplyItem(w http.ResponseWriter, r *http.Request) {
 		"status": res.Message.Status, "created_at": res.Message.CreatedAt.UTC().Format(time.RFC3339),
 		"tenant": map[string]any{"id": t.Item.TenantID, "name": t.TenantName},
 	})
+}
+
+// WithGroupWindow sets the window of the "Todos" view for groups (OMNIRA_INBOX_GROUP_WINDOW_HOURS); zero or negative keeps 24h.
+func (h *HTTPHandler) WithGroupWindow(d time.Duration) *HTTPHandler {
+	h.groupWindow = d
+	return h
+}
+
+// WithClock injects the clock the window is measured with (tests); nil keeps time.Now.
+func (h *HTTPHandler) WithClock(now func() time.Time) *HTTPHandler {
+	h.now = now
+	return h
+}
+
+// groupViewCutoff is now - window rounded UP to the microsecond PostgreSQL stores (the same rule as the tenant inbox's), so the limit is inclusive.
+func (h *HTTPHandler) groupViewCutoff() time.Time {
+	now := time.Now()
+	if h.now != nil {
+		now = h.now()
+	}
+	window := h.groupWindow
+	if window <= 0 {
+		window = 24 * time.Hour
+	}
+	c := now.Add(-window)
+	if t := c.Truncate(time.Microsecond); t.Before(c) {
+		c = t.Add(time.Microsecond)
+	}
+	return c.UTC()
 }

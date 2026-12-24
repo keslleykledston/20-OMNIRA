@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/omnira/omnira/internal/hub/domain"
@@ -73,6 +74,11 @@ type InboxFilter struct {
 	Segment string
 	Query   string
 	Actor   uuid.UUID
+	// View (group-operations F2): "", "all", "private" or "group", the same semantics as the tenant inbox's `view` and only for the companies whose
+	// inbox_group_views switch is ON (a company with it OFF is listed as before). "" = no view. GroupCutoff is the instant at or after which a group's last message
+	// is recent for "all" (inclusive); the handler computes it with its clock.
+	View        string
+	GroupCutoff time.Time
 }
 
 // InboxCounts is how many items each segment holds for the caller (under RLS), ignoring the segment and the search of the page.
