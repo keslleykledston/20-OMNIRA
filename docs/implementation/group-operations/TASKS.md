@@ -1,0 +1,7 @@
+# TASKS / agentes
+| ID | Fase | Agente | Modelo | Resultado | Tokens obs. |
+|---|---|---|---|---|---|
+| T-F0a | F0 domínio/inbox | Explore | haiku | PASS | 127,9k |
+| T-F0b | F0 ERP/IA/comunidades | Explore | haiku | PASS | 123,0k |
+| T-F0c | F0 Hub/UI/testes | Explore | haiku | PASS | 88,3k |
+Tentativas F0: 1 por tarefa. Concorrência máx. 3.
