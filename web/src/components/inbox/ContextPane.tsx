@@ -37,6 +37,7 @@ import { GROUP_SESSION_NOT_ALLOWED_TEXT, isGroupSessionProblem, isSessionlessGro
 import { groupOpsAPI } from '../../lib/groupOps';
 import ReplyObligationsPanel from './ReplyObligationsPanel';
 import { GroupSubjectsSection } from './GroupSubjectsPanel';
+import { GroupErpSection } from './GroupErpPanel';
 import type { InboxCounts } from '../../types/api';
 
 interface ContextPaneProps {
@@ -493,7 +494,10 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
       )}
 
       {/* F5: the group's subjects (occurrences as demands). Absent while the company's switch is off: the server answers 403 and the section never renders. */}
-      {group && !!conversation?.capabilities && <GroupSubjectsSection conversationId={conversationId} can={can} />}
+      {group && !!conversation?.capabilities && <GroupSubjectsSection conversationId={conversationId} can={can} sessionless={sessionless} companyName={conversation?.group_account_name} />}
+
+      {/* F6: the ERP tickets of the group's company. Absent while the company's switch is off (capabilities: everything disabled). */}
+      {group && !!conversation?.capabilities && <GroupErpSection conversationId={conversationId} can={can} />}
 
       {showObligations && (
         <CollapsibleSection id="reply-obligations" title="Respostas pendentes" icon="clock" defaultOpen>

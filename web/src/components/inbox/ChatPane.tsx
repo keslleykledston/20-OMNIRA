@@ -19,6 +19,8 @@ import { dayLabel, GROUP_SESSION_NOT_ALLOWED_TEXT, isGroupSessionProblem, isSess
 import { describeObligationError, groupOpsAPI, obligationsKey } from '../../lib/groupOps';
 import { useGroupSubjects } from '../../lib/groupSubjects';
 import SubjectLinkDialog from './SubjectLinkDialog';
+import GroupErpFollowupDialog from './GroupErpFollowupDialog';
+import { capOn, capReason, useGroupErpCapabilities } from '../../lib/groupErp';
 import { useChannelLines, useConversationChannel } from '../../lib/channelLines';
 import { ChannelBadge } from './ChannelBadge';
 import { ChannelOrigin } from './ChannelOrigin';
@@ -291,11 +293,17 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
   // Which subjects a message already sits in is asked only when its picker opens, never per rendered message.
   const subjectsFeature = useGroupSubjects(conversationId, isGroup);
   const canLinkSubjects = isGroup && subjectsFeature.available && !subjectsFeature.isError && can('service.update') && conversation?.status !== 'closed';
+  // F6: "Enviar ao chamado" from the selection. Offered only when the ERP central is on and the capabilities say commenting is allowed; otherwise the reason is said.
+  const erpFeature = useGroupErpCapabilities(conversationId, isGroup);
+  const erpOn = isGroup && erpFeature.visible && conversation?.status !== 'closed';
+  const canSendToTicket = erpOn && capOn(erpFeature.caps, 'comment');
+  const [sendTarget, setSendTarget] = useState<string[] | null>(null);
   const [linkTarget, setLinkTarget] = useState<string[] | null>(null);
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   useEffect(() => {
     setLinkTarget(null);
+    setSendTarget(null);
     setSelecting(false);
     setSelectedIds([]);
   }, [conversationId]);
@@ -456,19 +464,30 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
 
       {/* Timeline: oldest at the top, newest at the bottom next to the composer. A short thread
           sits at the bottom too (justify-end), like WhatsApp. */}
-      {canLinkSubjects && (
+      {(canLinkSubjects || erpOn) && (
         <div className="flex flex-wrap items-center justify-end gap-2 border-b border-border-subtle px-3 py-1 text-xs">
           {selecting ? (
             <>
               <span role="status" className="mr-auto text-text-secondary">{selectedIds.length === 0 ? 'Marque as mensagens' : `${selectedIds.length} ${selectedIds.length === 1 ? 'mensagem selecionada' : 'mensagens selecionadas'}`}</span>
-              <button
+              {canSendToTicket && (
+                <button
+                  type="button"
+                  disabled={selectedIds.length === 0}
+                  onClick={() => setSendTarget(selectedIds)}
+                  className="rounded-control border border-border-strong bg-surface px-2.5 py-1 font-medium text-text-primary hover:bg-surface-hover disabled:opacity-50"
+                >
+                  Enviar ao chamado
+                </button>
+              )}
+              {erpOn && !canSendToTicket && <span className="text-text-tertiary">Enviar ao chamado indisponível: {capReason(erpFeature.caps, 'comment')}</span>}
+              {canLinkSubjects && <button
                 type="button"
                 disabled={selectedIds.length === 0}
                 onClick={() => setLinkTarget(selectedIds)}
                 className="rounded-control bg-accent-primary px-2.5 py-1 font-medium text-on-accent hover:bg-accent-primary-hover disabled:opacity-50"
               >
                 {selectedIds.length === 1 ? 'Vincular 1 mensagem ao assunto' : `Vincular ${selectedIds.length} mensagens ao assunto`}
-              </button>
+              </button>}
               <button type="button" onClick={() => { setSelecting(false); setSelectedIds([]); }} className="text-text-secondary hover:underline">Cancelar</button>
             </>
           ) : (
@@ -714,6 +733,19 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
           quickReplyVars={{ nome_cliente: isGroup ? undefined : conversation?.contact_name, nome_agente: currentUserName() }}
         />
       </div>
+      )}
+      {sendTarget && canSendToTicket && (
+        <GroupErpFollowupDialog
+          conversationId={conversationId}
+          selected={messages.filter((m) => sendTarget.includes(m.id))}
+          companyName={conversation?.group_account_name}
+          onClose={() => setSendTarget(null)}
+          onDone={(text) => {
+            emitInboxNotice(conversationId, text);
+            setSelecting(false);
+            setSelectedIds([]);
+          }}
+        />
       )}
       {linkTarget && canLinkSubjects && (
         <SubjectLinkDialog

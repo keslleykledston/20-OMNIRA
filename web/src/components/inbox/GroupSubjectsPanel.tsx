@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { getTenantId } from '../../lib/session';
@@ -8,8 +8,12 @@ import {
   isSubjectConflict, responsibleLabel, scrollToMessage, slaBadge, subjectEvidenceKey, subjectsAPI, subjectsKey, useGroupSubjects,
   type GroupSubject, type SubjectClassification, type SubjectEvidence,
 } from '../../lib/groupSubjects';
+import { capOn, useGroupErpCapabilities } from '../../lib/groupErp';
+import { newKey, serviceAPI } from '../../lib/serviceContext';
+import { serviceSessionKey } from '../service/ProtocolTag';
 import { Button } from '../primitives';
 import { CollapsibleSection } from './CollapsibleSection';
+import GroupErpFollowupDialog from './GroupErpFollowupDialog';
 
 const FIELD =
   'w-full min-w-0 rounded-control border border-border-subtle bg-surface px-3 py-2 text-xs text-text-primary placeholder:text-text-tertiary ' +
@@ -27,20 +31,23 @@ function when(iso: string): string {
 }
 
 /** "Assuntos" of a group (F5): the occurrences as demands. Absent altogether while the company's switch is off (the server answers 403). */
-export function GroupSubjectsSection({ conversationId, can }: { conversationId: string; can: (permission: string) => boolean }) {
+export function GroupSubjectsSection({ conversationId, can, sessionless = false, companyName }: { conversationId: string; can: (permission: string) => boolean; sessionless?: boolean; companyName?: string | null }) {
   const { denied } = useGroupSubjects(conversationId, true);
   if (denied) return null;
   return (
     <CollapsibleSection id="group-subjects" title="Assuntos" icon="tickets" defaultOpen>
-      <GroupSubjectsPanel key={conversationId} conversationId={conversationId} can={can} />
+      <GroupSubjectsPanel key={conversationId} conversationId={conversationId} can={can} sessionless={sessionless} companyName={companyName} />
     </CollapsibleSection>
   );
 }
 
-export default function GroupSubjectsPanel({ conversationId, can }: { conversationId: string; can: (permission: string) => boolean }) {
+export default function GroupSubjectsPanel({ conversationId, can, sessionless = false, companyName }: { conversationId: string; can: (permission: string) => boolean; sessionless?: boolean; companyName?: string | null }) {
   const tenantId = getTenantId();
   const qc = useQueryClient();
   const list = useGroupSubjects(conversationId, true);
+  const erp = useGroupErpCapabilities(conversationId, true);
+  const erpComment = erp.visible && capOn(erp.caps, 'comment');
+  const [sendFor, setSendFor] = useState<string | null>(null);
   const [view, setView] = useState<'open' | 'resolved'>('open');
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -93,16 +100,27 @@ export default function GroupSubjectsPanel({ conversationId, can }: { conversati
           {shown.length === 0 ? (
             <p className="m-0 text-xs text-text-secondary">
               {view === 'open' ? 'Nenhum assunto aberto neste grupo.' : 'Nenhum assunto resolvido.'}
-              {view === 'open' && can('service.create') ? ' Cada assunto nasce de uma ocorrência; use “Adicionar ocorrência” para abrir uma.' : ''}
+              {view === 'open' && can('service.create') ? (sessionless ? ' Use “Novo assunto” para abrir um.' : ' Cada assunto nasce de uma ocorrência; use “Adicionar ocorrência” para abrir uma.') : ''}
             </p>
           ) : (
             <ul className="m-0 list-none space-y-2 p-0" aria-label={view === 'open' ? 'Assuntos abertos' : 'Assuntos resolvidos'}>
               {shown.map((s) => (
-                <SubjectItem key={s.id} subject={s} conversationId={conversationId} can={can} reload={reload} failed={failed} setError={setError} setNotice={setNotice} />
+                <SubjectItem key={s.id} subject={s} conversationId={conversationId} can={can} reload={reload} failed={failed} setError={setError} setNotice={setNotice} onSendToTicket={erpComment ? () => setSendFor(s.id) : undefined} />
               ))}
             </ul>
           )}
+          {sessionless && can('service.create') && <NewSubjectBox conversationId={conversationId} reload={reload} setNotice={setNotice} setError={setError} />}
         </>
+      )}
+      {sendFor && (
+        <GroupErpFollowupDialog
+          conversationId={conversationId}
+          selected={[]}
+          initialSubjectId={sendFor}
+          companyName={companyName}
+          onClose={() => setSendFor(null)}
+          onDone={(t) => { setNotice(t); setError(null); void reload(); }}
+        />
       )}
     </div>
   );
@@ -116,9 +134,11 @@ interface ItemProps {
   failed: (err: unknown) => Promise<void>;
   setError: (m: string | null) => void;
   setNotice: (m: string | null) => void;
+  /** Present only when the ERP says commenting is allowed here. */
+  onSendToTicket?: () => void;
 }
 
-function SubjectItem({ subject: s, conversationId, can, reload, failed, setError, setNotice }: ItemProps) {
+function SubjectItem({ subject: s, conversationId, can, reload, failed, setError, setNotice, onSendToTicket }: ItemProps) {
   const id = useId();
   const [mode, setMode] = useState<'none' | 'resolve' | 'reopen'>('none');
   const [showEvidence, setShowEvidence] = useState(false);
@@ -196,6 +216,7 @@ function SubjectItem({ subject: s, conversationId, can, reload, failed, setError
       {mode === 'none' ? (
         <div className="mt-2 flex flex-wrap items-center gap-2">
           {open && mayClose && <Button size="sm" variant="secondary" disabled={busy} onClick={() => setMode('resolve')} aria-label={`Resolver assunto ${s.case_number}`}>Resolver</Button>}
+          {open && onSendToTicket && <Button size="sm" variant="secondary" disabled={busy} onClick={onSendToTicket} aria-label={`Enviar ao chamado do assunto ${s.case_number}`}>Enviar ao chamado</Button>}
           {canReopenSubject(s) && mayClose && <Button size="sm" variant="secondary" disabled={busy} onClick={() => setMode('reopen')} aria-label={`Reabrir assunto ${s.case_number}`}>Reabrir</Button>}
           {editable && mayEdit && (
             <label className="flex items-center gap-1.5 text-text-secondary">
@@ -234,6 +255,55 @@ function SubjectItem({ subject: s, conversationId, can, reload, failed, setError
         </form>
       )}
     </li>
+  );
+}
+
+/**
+ * "Novo assunto" for a group WITHOUT a session (the lifecycle policy is on: "Protocolo e tarefas" is hidden, so "Adicionar ocorrência" is not there). The only door today is
+ * POST /service-cases with the session of the conversation (`session_id`): a group that still has one (kept as history) can open a subject; one that never had a session has
+ * no way to tie a new occurrence to the conversation, and the screen says so instead of offering a button that fails.
+ */
+function NewSubjectBox({ conversationId, reload, setNotice, setError }: { conversationId: string; reload: () => Promise<void>; setNotice: (m: string | null) => void; setError: (m: string | null) => void }) {
+  const session = useQuery({ queryKey: [...serviceSessionKey(conversationId)], queryFn: () => serviceAPI.ofConversation(conversationId), retry: false, staleTime: 30_000 });
+  const [open, setOpen] = useState(false);
+  const [title, setTitle] = useState('');
+  const [busy, setBusy] = useState(false);
+  const keyRef = useRef(newKey());
+  if (session.isLoading) return null;
+  const s = session.data;
+  if (!s || s.status === 'closed' || s.status === 'abandoned') {
+    return <p role="note" className="m-0 mt-2 text-xs text-text-tertiary">Novo assunto ainda não está disponível neste grupo: ele não tem um protocolo ao qual o assunto possa ser ligado.</p>;
+  }
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy || !title.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await serviceAPI.openCase({ title: title.trim(), session_id: s.id }, keyRef.current);
+      keyRef.current = newKey();
+      setNotice('Assunto criado.');
+      setTitle('');
+      setOpen(false);
+      await reload();
+    } catch (err) {
+      setError(describeSubjectError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!open) return <div className="mt-2"><Button size="sm" variant="secondary" onClick={() => setOpen(true)}>Novo assunto</Button></div>;
+  return (
+    <form className="mt-2 grid gap-2 text-xs" aria-label="Novo assunto" onSubmit={(e) => void submit(e)}>
+      <label className="grid gap-1 text-text-secondary">
+        <span>Título do assunto</span>
+        <input className={FIELD} maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} autoFocus />
+      </label>
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" disabled={busy || !title.trim()}>Criar assunto</Button>
+        <Button type="button" size="sm" variant="tertiary" disabled={busy} onClick={() => { setOpen(false); setTitle(''); }}>Cancelar</Button>
+      </div>
+    </form>
   );
 }
 

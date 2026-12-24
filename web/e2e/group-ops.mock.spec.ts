@@ -17,7 +17,7 @@ const individual = { id: PRIVATE, conversation_kind: 'customer_service', contact
 
 const COUNTS = { unit: 'distinct_conversations', scope: 'caller_visible_open_conversations', features: { unread: true, reply_obligations: true }, views: { all: { unread_conversations: 2, open_reply_obligation_groups: 1 }, group: { unread_conversations: 1, open_reply_obligation_groups: 1 }, private: { unread_conversations: 1, open_reply_obligation_groups: 0 } } };
 
-async function setup(page: Page, opts: { viewsEnabled?: boolean; subjects?: Record<string, unknown>[]; posts?: { url: string; body: unknown }[] } = {}) {
+async function setup(page: Page, opts: { viewsEnabled?: boolean; subjects?: Record<string, unknown>[]; posts?: { url: string; body: unknown }[]; erp?: boolean } = {}) {
   const views: string[] = [];
   const calls: string[] = [];
   const viewsEnabled = opts.viewsEnabled ?? true;
@@ -37,6 +37,13 @@ async function setup(page: Page, opts: { viewsEnabled?: boolean; subjects?: Reco
     if (url.pathname === '/api/v1/tenants') return json([{ id: TENANT, legal_name: 'ISP Teste' }]);
     if (p.endsWith('/events') || p.includes('/presence')) return route.abort();
     if (p.endsWith('/me/access')) return json({ permissions: ['conversation.claim', 'conversation.transfer', 'conversation.finalize', 'service.read', 'service.create', 'ticket.read', 'group.read', ...(opts.subjects ? ['service.update', 'service.close'] : [])], role_key: 'tenant_agent' });
+    if (opts.erp) {
+      const on = { enabled: true };
+      if (p.endsWith('/erp/capabilities')) return json({ enabled: true, company: { state: 'resolved' }, capabilities: { list: on, detail: on, create: on, link_existing: on, comment: on, attach: on, edit_status: on, edit_fields: { enabled: false, reason: 'not_supported_by_adapter' }, open_in_erp: { enabled: false, reason: 'not_configured' } }, list_scopes: { company: on, group: on, subject: on } });
+      if (p.endsWith('/erp/tickets')) return json({ scope: url.searchParams.get('scope'), state: 'ok', items: [{ external_id: '100', title: 'Link fora do ar', status_code: 'open', status_label: 'Aberto', linked: true, linked_elsewhere: false, service_case_id: 's1' }], has_more: false, total: 1, cached: false, last_synced_at: NOW });
+      if (p.endsWith('/erp/preview')) { opts.posts?.push({ url: p, body: req.postDataJSON() }); return json({ action: 'followup', destination: { external_ticket_id: '100', status_label: 'Aberto', service_case_id: 's1' }, comment: { content: 'Mensagens da conversa:\n[20/12 09:00] Rafael: alguém pode me ajudar?', chars: 60, private: true, visibility: 'internal', author: { name: 'Atendente' } }, messages: [{ message_id: 'm1', direction: 'inbound', kind: 'text', created_at: NOW, text_chars: 22 }], files: [], total_file_bytes: 0, confirmation_token: 'tok-e2e', expires_at: new Date(Date.now() + 600_000).toISOString() }); }
+      if (p.endsWith('/erp/followup')) { opts.posts?.push({ url: p, body: req.postDataJSON() }); return json({ outcome: 'sent', attempt_id: 'a1', external_ticket_id: '100', followup_id: 'fu1', private: true, message_count: 1, attachment_count: 0, replayed: false, files: [] }); }
+    }
     if (opts.subjects) {
       if (p.endsWith(`/${GROUP}/subjects`)) return json({ items: opts.subjects });
       if (p.endsWith('/evidence') && req.method() === 'POST') { opts.posts?.push({ url: p, body: req.postDataJSON() }); return json({ service_case_id: 's2', message_id: 'm1', relation: 'evidence', created_at: NOW, message_created_at: NOW, direction: 'inbound' }, 201); }
@@ -174,4 +181,26 @@ test('assuntos desligados (403): a seção e o botão de vincular não aparecem'
   await expect(page.getByText('Aguardando resposta').first()).toBeVisible();
   await expect(page.getByText('Assuntos', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Vincular a um assunto/ })).toHaveCount(0);
+});
+
+test('chamados no ERP: prévia obrigatória antes de enviar, e o envio leva o token da prévia', async ({ page }) => {
+  const posts: { url: string; body: any }[] = [];
+  await setup(page, { subjects: [SUBJECT('s1')], posts, erp: true });
+  await page.goto('/inbox');
+  await page.getByRole('tab', { name: /Grupos/ }).click();
+  await page.getByText('Grupo Sem Empresa').first().click();
+  await expect(page.getByText('Chamados no ERP', { exact: true })).toBeVisible();
+  await expect(page.getByText(/Ações indisponíveis \(2\)/)).toBeVisible();
+  await page.getByRole('button', { name: 'Selecionar mensagens' }).click();
+  await page.getByRole('checkbox', { name: /Selecionar mensagem/ }).first().check();
+  await page.getByRole('button', { name: 'Enviar ao chamado', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Enviar ao chamado' });
+  await dialog.getByRole('button', { name: 'Revisar envio' }).click();
+  await expect(dialog.getByLabel('Texto que será enviado')).toContainText('Rafael');
+  expect(posts.filter((x) => x.url.endsWith('/erp/followup'))).toHaveLength(0); // the preview alone sends nothing
+  await dialog.getByRole('button', { name: 'Confirmar envio' }).click();
+  await expect(dialog.getByLabel('Resultado do envio')).toContainText('enviado ao chamado');
+  const sent = posts.find((x) => x.url.endsWith('/erp/followup'))!;
+  expect(sent.body.confirmation_token).toBe('tok-e2e');
+  expect(sent.body.service_case_id).toBe('s1');
 });
