@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/omnira/omnira/internal/conversationcontrol"
 	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
 	"log"
 	"net/http"
@@ -656,6 +657,8 @@ func decodeWrite(w http.ResponseWriter, r *http.Request, into any) bool {
 
 func writeReplyError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, conversationcontrol.ErrGroupSessionOperation):
+		conversationcontrol.WriteRefusal(w, err)
 	case errors.Is(err, application.ErrAccessDenied), errors.Is(err, messagesapp.ErrNotFound):
 		httpError(w, "not found", http.StatusNotFound)
 	case errors.Is(err, application.ErrReplyNotAllowed):
@@ -729,6 +732,9 @@ func (h *HTTPHandler) ClaimItem(w http.ResponseWriter, r *http.Request) {
 		writeReplyError(w, err)
 		return
 	}
+	if !refuseGroupSession(w, r.Context(), h.pool, t.Item.TenantID, t.Item.ConversationID, conversationcontrol.OpClaim) {
+		return
+	}
 	changed, err := h.reply.Claim(r.Context(), sc.actor, t)
 	if err != nil {
 		writeReplyError(w, err)
@@ -795,6 +801,13 @@ func (h *HTTPHandler) TransferItem(w http.ResponseWriter, r *http.Request) {
 	t, err := h.reply.Authorize(r.Context(), sc.actor, sc.hub, sc.item, req.ExpectedTenantID, correlationOf(r))
 	if err != nil {
 		writeReplyError(w, err)
+		return
+	}
+	op := conversationcontrol.OpTransfer
+	if req.ToUserID == nil {
+		op = conversationcontrol.OpRelease
+	}
+	if !refuseGroupSession(w, r.Context(), h.pool, t.Item.TenantID, t.Item.ConversationID, op) {
 		return
 	}
 	if err := h.reply.Transfer(r.Context(), sc.actor, t, req.ToUserID); err != nil {

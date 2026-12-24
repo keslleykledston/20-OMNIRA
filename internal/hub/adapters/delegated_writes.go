@@ -15,6 +15,7 @@ import (
 	attendanceadapters "github.com/omnira/omnira/internal/attendance/adapters"
 	attendanceapplication "github.com/omnira/omnira/internal/attendance/application"
 	attendancedomain "github.com/omnira/omnira/internal/attendance/domain"
+	"github.com/omnira/omnira/internal/conversationcontrol"
 	"github.com/omnira/omnira/internal/hub/application"
 	"github.com/omnira/omnira/internal/hub/replying"
 	messagesadapters "github.com/omnira/omnira/internal/messages/adapters"
@@ -85,6 +86,20 @@ func (d *DelegatedWrites) target(w http.ResponseWriter, r *http.Request, tc *ten
 	return t, true
 }
 
+// refuseGroupSession applies the group lifecycle policy (group-operations F1) to a session operation a Hub agent asks for. The switch of a company is readable only
+// by its members (and by the system), so it is read in a system session scoped to the company of the persisted item, never from a request field. ok=false means
+// the response was already written.
+func refuseGroupSession(w http.ResponseWriter, ctx context.Context, pool *pgxpool.Pool, tenantID, conversationID uuid.UUID, op conversationcontrol.Operation) bool {
+	err := platformdb.WithSystemTenantSession(ctx, pool, tenantID, func(c context.Context) error {
+		return conversationcontrol.Enforce(c, platformdb.QuerierFromContext(c, pool), tenantID, conversationID, op)
+	})
+	if err != nil {
+		writeReplyError(w, err)
+		return false
+	}
+	return true
+}
+
 func delegatedContext(r *http.Request) (*tenancydomain.TenantContext, bool) {
 	tc, err := tenancydomain.FromContext(r.Context())
 	if err != nil || tc == nil || tc.Source != tenancydomain.AccessSourceHubServe || tc.HubID == nil {
@@ -103,6 +118,9 @@ func (d *DelegatedWrites) Claim(original http.Handler) http.Handler {
 		}
 		t, ok := d.target(w, r, tc)
 		if !ok {
+			return
+		}
+		if !refuseGroupSession(w, r.Context(), d.pool, t.Item.TenantID, t.Item.ConversationID, conversationcontrol.OpClaim) {
 			return
 		}
 		changed, err := d.reply.Claim(r.Context(), tc.ActorID, t)
@@ -171,6 +189,9 @@ func (d *DelegatedWrites) Release(original http.Handler) http.Handler {
 		if !ok {
 			return
 		}
+		if !refuseGroupSession(w, r.Context(), d.pool, t.Item.TenantID, t.Item.ConversationID, conversationcontrol.OpRelease) {
+			return
+		}
 		if err := d.reply.Transfer(r.Context(), tc.ActorID, t, nil); err != nil {
 			writeReplyError(w, err)
 			return
@@ -201,6 +222,9 @@ func (d *DelegatedWrites) Transfer(original http.Handler) http.Handler {
 		}
 		t, ok := d.target(w, r, tc)
 		if !ok {
+			return
+		}
+		if !refuseGroupSession(w, r.Context(), d.pool, t.Item.TenantID, t.Item.ConversationID, conversationcontrol.OpTransfer) {
 			return
 		}
 		if err := d.reply.Transfer(r.Context(), tc.ActorID, t, &req.TargetUserID); err != nil {

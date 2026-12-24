@@ -5,3 +5,4 @@
 | T-F0b | F0 ERP/IA/comunidades | Explore | haiku | PASS | 123,0k |
 | T-F0c | F0 Hub/UI/testes | Explore | haiku | PASS | 88,3k |
 Tentativas F0: 1 por tarefa. Concorrência máx. 3.
+| T-F1 | F1 lifecycle | general-purpose | sonnet | PASS c/ ressalvas | 256,9k (85 tool uses, ~58 min) |

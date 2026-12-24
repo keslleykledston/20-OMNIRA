@@ -586,6 +586,8 @@ func containsUUID(list []uuid.UUID, id uuid.UUID) bool {
 
 func (h *WriteHandler) fromControl(err error, st *conversationcontrol.State) error {
 	switch {
+	case errors.Is(err, conversationcontrol.ErrGroupSessionOperation):
+		return refuse(http.StatusConflict, conversationcontrol.ProblemCode, "Operation not allowed on a group conversation", "A group is a shared conversation: assuming, releasing, transferring and finalizing its attendance are not available.", st)
 	case errors.Is(err, conversationcontrol.ErrNotFound):
 		return errNotVisible
 	case errors.Is(err, conversationcontrol.ErrStaleVersion):
@@ -674,6 +676,8 @@ func fromMedia(err error, st *conversationcontrol.State) error {
 
 func (h *WriteHandler) fromAttendance(err error, st *conversationcontrol.State) error {
 	switch {
+	case errors.Is(err, conversationcontrol.ErrGroupSessionOperation):
+		return refuse(http.StatusConflict, conversationcontrol.ProblemCode, "Operation not allowed on a group conversation", "A group is a shared conversation: assuming, releasing, transferring and finalizing its attendance are not available.", st)
 	case errors.Is(err, attendancedomain.ErrNotAContact):
 		return refuse(http.StatusUnprocessableEntity, "not_a_customer_conversation", "Not a customer conversation", "Only a conversation with a customer can be finalized.", st)
 	case errors.Is(err, attendancedomain.ErrInvalid):

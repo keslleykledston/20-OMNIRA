@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"github.com/omnira/omnira/internal/conversationcontrol"
 	"time"
 
 	"github.com/google/uuid"
@@ -142,6 +143,10 @@ func (s *ParticipantService) Transfer(
 	// Verificar permissão conversation.manage
 	if ok, err := s.conv.HasPermission(ctx, tc.ActorID, "conversation.manage"); err != nil || !ok {
 		return TransferResult{}, errors.New("participant: forbidden")
+	}
+
+	if err := enforceGroupPolicy(ctx, tc.TenantID, conversationID, conversationcontrol.OpTransfer); err != nil {
+		return TransferResult{}, err
 	}
 
 	// Encontrar assignee atual

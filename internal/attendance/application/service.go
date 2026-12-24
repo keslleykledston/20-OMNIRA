@@ -9,6 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnira/omnira/internal/attendance/domain"
 	"github.com/omnira/omnira/internal/attendance/ports"
+	"github.com/omnira/omnira/internal/conversationcontrol"
+	platformdb "github.com/omnira/omnira/internal/platform/db"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 )
 
@@ -206,6 +208,20 @@ type FinalizeResult struct {
 	Farewell domain.FarewellState
 }
 
+// enforceGroupPolicy refuses finalizing the attendance of a group conversation when the company's group lifecycle policy is ON (group-operations F1). It runs in
+// the request or system session the finalize already holds, right after the conversation is locked; a private conversation costs nothing. A group that was
+// already finalized is not asked: the idempotent answer is not a new operation.
+func enforceGroupPolicy(ctx context.Context, tenantID uuid.UUID, facts *ports.ConversationFacts) error {
+	if !conversationcontrol.Applies(facts.Kind, conversationcontrol.OpFinalize) || facts.Status == "closed" {
+		return nil
+	}
+	q := platformdb.QuerierFromContext(ctx, nil)
+	if q == nil {
+		return errors.New("attendance: no database session to read the group lifecycle policy")
+	}
+	return conversationcontrol.EnforceKind(ctx, q, tenantID, facts.Kind, conversationcontrol.OpFinalize)
+}
+
 func actor(ctx context.Context) (*tenancydomain.TenantContext, error) {
 	tc, err := tenancydomain.FromContext(ctx)
 	if err != nil || tc.TenantID == uuid.Nil || tc.ActorID == uuid.Nil {
@@ -243,6 +259,9 @@ func (s *Service) Finalize(ctx context.Context, raw domain.FinalizeInput) (Final
 	}
 	facts, err := s.repo.LockConversation(ctx, in.ConversationID)
 	if err != nil {
+		return FinalizeResult{}, err
+	}
+	if err := enforceGroupPolicy(ctx, tc.TenantID, facts); err != nil {
 		return FinalizeResult{}, err
 	}
 	// GROUPCONV.2 (ADR-0062 G2): a WhatsApp group's conversation has no contact but is an attendance; it is finalized by a person (RLS already let
@@ -362,6 +381,9 @@ func (s *Service) FinalizeAsHubAgent(ctx context.Context, agent uuid.UUID, raw d
 	if err != nil {
 		return FinalizeResult{}, err
 	}
+	if err := enforceGroupPolicy(ctx, tc.TenantID, facts); err != nil {
+		return FinalizeResult{}, err
+	}
 	// ADR-0062 G4: a WhatsApp group's conversation is finalized by the agent who holds it, like a person's (attendance.Finalize): the caller proved
 	// group.read through the hub inside this transaction. Nothing is sent to the group, nothing is remembered about a contact.
 	group := facts.Kind == KindGroup
@@ -470,6 +492,9 @@ func (s *Service) FinalizeByExternalApp(ctx context.Context, installationID uuid
 	}
 	facts, err := s.repo.LockConversation(ctx, conversationID)
 	if err != nil {
+		return FinalizeResult{}, err
+	}
+	if err := enforceGroupPolicy(ctx, tc.TenantID, facts); err != nil {
 		return FinalizeResult{}, err
 	}
 	if facts.ContactID == nil || facts.Kind == "internal" {

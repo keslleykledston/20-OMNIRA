@@ -2605,7 +2605,7 @@ paths:
         '401': { $ref: '#/components/responses/Text401' }
         '403': { description: The grant is read-only for this company }
         '404': { $ref: '#/components/responses/Text404' }
-        '409': { description: Held by another agent, finalized, or the company on screen is not the item's company }
+        '409': { description: "Held by another agent, finalized, or the company on screen is not the item's company; or `group_session_operation_not_allowed` (a group conversation with the company's `group_lifecycle_policy` ON has no assume/release/transfer/takeover/finalize)", content: { application/problem+json: { schema: { $ref: '#/components/schemas/GroupSessionProblem' } } } }
   /hubs/{hub_id}/inbox/{item_id}/messages:
     post:
       operationId: replyHubInboxItem
@@ -4006,7 +4006,7 @@ paths:
         '401': { $ref: '#/components/responses/Text401' }
         '403': { $ref: '#/components/responses/Text403' }
         '404': { $ref: '#/components/responses/Text404' }
-        '409': { description: Not the holder, target not available, other instance on screen, or finalized }
+        '409': { description: "Not the holder, target not available, other instance on screen, or finalized; or `group_session_operation_not_allowed` (a group conversation with the company's `group_lifecycle_policy` ON has no assume/release/transfer/takeover/finalize)", content: { application/problem+json: { schema: { $ref: '#/components/schemas/GroupSessionProblem' } } } }
   /hubs/{hub_id}/audit:
     get:
       operationId: listHubAudit
@@ -6015,7 +6015,7 @@ paths:
         '401': { $ref: '#/components/responses/Text401' }
         '403': { $ref: '#/components/responses/Text403' }
         '404': { $ref: '#/components/responses/Text404' }
-        '409': { description: "Already assigned to another agent", content: { text/plain: { schema: { type: string } } } }
+        '409': { description: "Already assigned to another agent; or `group_session_operation_not_allowed` (a group conversation with the company's `group_lifecycle_policy` ON has no assume/release/transfer/takeover/finalize)", content: { text/plain: { schema: { type: string } }, application/problem+json: { schema: { $ref: '#/components/schemas/GroupSessionProblem' } } } }
         '422': { description: "Assignee is not an eligible agent of this tenant", content: { text/plain: { schema: { type: string } } } }
   /tenants/{tenant_id}/inbox/conversations/{conversation_id}/unassign:
     post:
@@ -6035,6 +6035,7 @@ paths:
         '401': { $ref: '#/components/responses/Text401' }
         '403': { $ref: '#/components/responses/Text403' }
         '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: "Held by an external application; or `group_session_operation_not_allowed` (a group conversation with the company's `group_lifecycle_policy` ON has no assume/release/transfer/takeover/finalize)", content: { text/plain: { schema: { type: string } }, application/problem+json: { schema: { $ref: '#/components/schemas/GroupSessionProblem' } } } }
   /tenants/{tenant_id}/inbox/queue-options:
     get:
       operationId: listQueueOptions
@@ -6103,7 +6104,7 @@ paths:
         '401': { $ref: '#/components/responses/Text401' }
         '403': { $ref: '#/components/responses/Text403' }
         '404': { $ref: '#/components/responses/Text404' }
-        '409': { description: "Closed, with staff, or held by an external application", content: { text/plain: { schema: { type: string } } } }
+        '409': { description: "Closed, with staff, or held by an external application; or `group_session_operation_not_allowed` (a group conversation with the company's `group_lifecycle_policy` ON has no assume/release/transfer/takeover/finalize)", content: { text/plain: { schema: { type: string } }, application/problem+json: { schema: { $ref: '#/components/schemas/GroupSessionProblem' } } } }
         '422': { description: "The queue does not exist in this company or its sector is off", content: { text/plain: { schema: { type: string } } } }
   /tenants/{tenant_id}/inbox/conversations/{conversation_id}/invite:
     post:
@@ -6163,7 +6164,7 @@ paths:
         '401': { $ref: '#/components/responses/Text401' }
         '403': { $ref: '#/components/responses/Text403' }
         '404': { $ref: '#/components/responses/Text404' }
-        '409': { description: "Conflicting participant state", content: { text/plain: { schema: { type: string } } } }
+        '409': { description: "Conflicting participant state; or `group_session_operation_not_allowed` (a group conversation with the company's `group_lifecycle_policy` ON has no assume/release/transfer/takeover/finalize)", content: { text/plain: { schema: { type: string } }, application/problem+json: { schema: { $ref: '#/components/schemas/GroupSessionProblem' } } } }
         '422': { description: "Target is not an eligible agent of this tenant", content: { text/plain: { schema: { type: string } } } }
   /tenants/{tenant_id}/inbox/conversations/{conversation_id}/transfer-candidates:
     get:
@@ -6889,7 +6890,7 @@ paths:
         '401': { $ref: '#/components/responses/Text401' }
         '403': { $ref: '#/components/responses/Text403' }
         '404': { $ref: '#/components/responses/Text404' }
-        '409': { description: "Not held by an external application, or finalized", content: { text/plain: { schema: { type: string } } } }
+        '409': { description: "Not held by an external application, or finalized; or `group_session_operation_not_allowed` (a group conversation with the company's `group_lifecycle_policy` ON has no assume/release/transfer/takeover/finalize)", content: { text/plain: { schema: { type: string } }, application/problem+json: { schema: { $ref: '#/components/schemas/GroupSessionProblem' } } } }
   /tenants/{tenant_id}/integrations/apps:
     get:
       operationId: listExternalApps
@@ -7332,6 +7333,17 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ChannelConnection' }
   schemas:
+    GroupSessionProblem:
+      type: object
+      description: RFC 9457 problem returned when the group lifecycle policy (capability `group_lifecycle_policy`, per company, default OFF) refuses a session operation on a group conversation. Existing sessions and attendances of the group are left untouched; sending messages and opening cases/tickets stay allowed.
+      required: [type, title, status, code]
+      properties:
+        type: { type: string, example: 'urn:omnira:problem:group_session_operation_not_allowed' }
+        title: { type: string }
+        status: { type: integer, enum: [409] }
+        detail: { type: string }
+        code: { type: string, enum: [group_session_operation_not_allowed] }
+        operation: { type: string, enum: [claim, release, transfer, takeover, finalize, open_session] }
     NoteProblem:
       type: object
       properties:

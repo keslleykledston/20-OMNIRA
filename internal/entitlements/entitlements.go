@@ -35,6 +35,11 @@ const (
 	// any automation (AI, intelligence, media, external API) until the group is enabled. It stores data nobody opted into per group, so it
 	// starts OFF and is the owner's call per company.
 	GroupPendingCapture = "group_pending_capture"
+	// GroupLifecyclePolicy makes a WhatsApp group a permanent shared conversation instead of an attendance (group-operations F1, ADR-0062): the operations of a SESSION
+	// (assume, release, transfer, take over from an application, finalize the attendance, open a protocol on claim or on finalize) are refused for a conversation of
+	// kind 'group', on every door (workspace, Hub, external API). Writing, receiving and opening cases or tickets stay. It changes what people can do, so it starts OFF
+	// and is the owner's call per company.
+	GroupLifecyclePolicy = "group_lifecycle_policy"
 )
 
 // ErrDisabled: the company's operator has switched this capability off.
@@ -66,6 +71,8 @@ var Registry = []Capability{
 		"O que cada pessoa enxerga: conversas de filas fora do alcance do atendente somem das listas e respondem 404 (rotas, mídia, chamados, tópicos, tempo real). Não apaga nem move nada; desligar devolve a visão completa.", true},
 	{GroupPendingCapture, "Guardar grupos ainda não classificados", "Guarda as mensagens de grupos de WhatsApp que ninguém ativou nem excluiu ainda, para o histórico existir quando o grupo for classificado.",
 		"O armazenamento das mensagens de grupos pendentes (sem mídia). Desligado, elas são descartadas como antes. Grupos excluídos nunca são guardados; IA, análise e API externa só leem grupos ativados.", true},
+	{GroupLifecyclePolicy, "Grupos sem atendimento por sessão", "Trata cada grupo de WhatsApp como conversa permanente e compartilhada: ninguém assume, libera, transfere nem finaliza o atendimento do grupo.",
+		"Assumir, liberar, transferir, assumir de aplicação externa e finalizar o atendimento de uma conversa de GRUPO, e a abertura automática de protocolo ao assumir ou finalizar (409 group_session_operation_not_allowed, pela interface e pela API). Enviar e receber mensagens, abrir ocorrência e chamado continuam. Conversa individual nunca é afetada; sessões e atendimentos de grupo que já existem não são alterados nem encerrados.", true},
 }
 
 func Known(key string) bool {
@@ -94,11 +101,16 @@ func NewChecker(pool *pgxpool.Pool) *Checker { return &Checker{pool: pool} }
 
 // Enabled is the company's decision, or the switch's default when none exists (on, except the DefaultOff ones). An unknown key is never enabled.
 func (c *Checker) Enabled(ctx context.Context, tenant uuid.UUID, capability string) (bool, error) {
+	return EnabledOn(ctx, platformdb.QuerierFromContext(ctx, c.pool), tenant, capability)
+}
+
+// EnabledOn is Enabled on a querier the caller already holds (its request or worker transaction), for code that has no pool of its own.
+func EnabledOn(ctx context.Context, q platformdb.Querier, tenant uuid.UUID, capability string) (bool, error) {
 	if !Known(capability) {
 		return false, nil
 	}
 	var enabled bool
-	err := platformdb.QuerierFromContext(ctx, c.pool).QueryRow(ctx,
+	err := q.QueryRow(ctx,
 		`SELECT enabled FROM tenant_entitlements WHERE tenant_id = $1 AND capability = $2`, tenant, capability).Scan(&enabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DefaultEnabled(capability), nil

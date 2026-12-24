@@ -75,6 +75,9 @@ func (h *TakeoverHandler) Takeover(w http.ResponseWriter, r *http.Request) {
 	st, err := h.service.TakeOver(r.Context(), q, tc.TenantID, conversationID, tc.ActorID, req.Reason, r.Header.Get("X-Request-ID"))
 	switch {
 	case err == nil:
+	case errors.Is(err, ErrGroupSessionOperation):
+		WriteRefusal(w, err)
+		return
 	case errors.Is(err, ErrReasonNeeded):
 		http.Error(w, "a reason is required", http.StatusBadRequest)
 		return
