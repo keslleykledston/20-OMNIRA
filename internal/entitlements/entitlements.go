@@ -57,6 +57,11 @@ const (
 	// scoped list (company, group, subject), linking an EXISTING ERP ticket to a subject, and the preview + confirmation of what is written to the ticket. The ticket routes
 	// that already exist (open, note, follow-up, status, reconcile) do not depend on it. It changes what people can do, so it starts OFF and is the owner's call per company.
 	GroupERPCentral = "group_erp_central"
+	// GroupCopilotSubjects turns on the contextual copilot of a group (group-operations F7, ADR-0062 / ADR-0060): the model reads the NEW messages of a group that has its AI consent
+	// ON, together with a short summary of its open subjects and pending replies, and SUGGESTS (assign a message to a subject, a new subject, a reply obligation, a summary, a draft
+	// reply, a draft ticket comment). It never writes, sends or opens anything: a person accepts or rejects each suggestion, with their own permissions. It spends AI budget and
+	// reads customer text, so it starts OFF and is the owner's call per company. OFF: no job is queued, nothing is analysed and the routes answer 403; manual work is unaffected.
+	GroupCopilotSubjects = "group_copilot_subjects"
 )
 
 // ErrDisabled: the company's operator has switched this capability off.
@@ -98,6 +103,8 @@ var Registry = []Capability{
 		"As rotas de assuntos do grupo (evidências, lista e detalhe com prazo), a classificação da ocorrência e a opção de resolver as respostas pendentes ao resolver (403 / 422 com a chave desligada). A ocorrência, o chamado e as rotas de ocorrência de sempre não mudam; desligar não apaga evidências nem classificações.", true},
 	{GroupERPCentral, "Central ERP do grupo", "Mostra, no grupo, o que o ERP da empresa permite (listar, vincular, comentar, anexar), lista os chamados da empresa vinculada ao grupo (inclusive abertos por outros canais), vincula um chamado existente a um assunto e mostra um resumo para confirmar antes de enviar um comentário ao chamado.",
 		"As rotas da central ERP do grupo (listagem por empresa/grupo/assunto, vincular chamado existente, prévia e envio confirmado: 403) e a lista de capacidades (tudo desabilitado). Abrir chamado, nota, acompanhamento, status e reconciliação de sempre não mudam; desligar não apaga vínculos nem desfaz envios.", true},
+	{GroupCopilotSubjects, "Copiloto de assuntos do grupo", "A IA lê as mensagens novas dos grupos com IA habilitada e SUGERE: ligar mensagens a um assunto, propor um novo assunto, marcar resposta pendente, resumir um assunto e rascunhar resposta ou comentário de chamado. A pessoa aceita ou rejeita cada sugestão; a IA nunca escreve, envia nem abre nada sozinha.",
+		"A fila e a análise do copiloto de grupo (nada é lido nem enviado ao provedor de IA) e as rotas de sugestões (403). A operação manual de sempre não muda; desligar não apaga sugestões nem decisões já tomadas.", true},
 }
 
 func Known(key string) bool {

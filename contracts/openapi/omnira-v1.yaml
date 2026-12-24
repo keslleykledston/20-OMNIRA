@@ -4575,6 +4575,106 @@ paths:
         '404': { $ref: '#/components/responses/Text404' }
         '409': { description: 'Not a group conversation, a second origin or a final occurrence', content: { text/plain: { schema: { type: string } } } }
         '422': { description: 'The message does not belong to a conversation this occurrence is tied to', content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/copilot/suggestions:
+    get:
+      operationId: listGroupCopilotSuggestions
+      tags: [Inbox]
+      summary: Suggestions of the contextual copilot of a group
+      description: |
+        Group-operations F7 (ADR-0062 / ADR-0060, P08). The copilot reads the NEW messages of a group whose AI is enabled (plus a short summary of its open subjects, however old, and its pending replies;
+        never the whole history) and SUGGESTS. A suggestion is never an action: it assigns messages to a subject (`assign_message`), proposes a new subject (`new_subject`), a reply obligation for a customer
+        message (`reply_obligation`), a summary of a subject (`subject_summary`), a draft reply (`reply_draft`) or a draft comment for a ticket already tied to a subject (`case_comment_draft`). Every suggestion cites
+        message ids of THIS conversation (`evidence_message_ids`); the server discards any suggestion that cites an id that does not exist in the conversation, a subject or a ticket that is not the conversation's.
+        Whoever may read the group conversation (delegable, `conversation.read`). 403 while the company's `group_copilot_subjects` switch is OFF; 409 for a conversation that is not a group's. Newest first, at most 100.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - name: status
+          in: query
+          schema: { type: string, enum: [proposed, accepted, rejected, superseded, expired, all], default: proposed }
+      responses:
+        '200':
+          description: The suggestions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/GroupCopilotSuggestion' } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'Not a group conversation', content: { text/plain: { schema: { type: string } } } }
+        '422': { description: 'Invalid status filter', content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/copilot/suggestions/{suggestion_id}/accept:
+    post:
+      operationId: acceptGroupCopilotSuggestion
+      tags: [Inbox]
+      summary: Accept a suggestion of the copilot (a person's command)
+      description: |
+        Group-operations F7. Needs `service.update` (delegable) plus the permission of what the suggestion does, asked of the database for the person who accepts (a Hub agent's real person included): `assign_message`
+        ties the messages to the subject (F5 evidence), `reply_obligation` marks the reply obligation (F3), `new_subject` opens the occurrence from the group's service session and ties the messages (F5; 409
+        `subject_needs_session` when the group has no session). The drafts (`subject_summary`, `reply_draft`, `case_comment_draft`) write nothing: the text comes back in `draft` for the composer / the ERP preview
+        of F6, and nothing is sent. Before applying, the state the suggestion stood on is read again: if a person decided meanwhile (the subject was resolved, the obligation closed, the message already tied) the
+        suggestion becomes `superseded`, NOTHING is applied and the answer is 409 `superseded` (a human decision always wins). Already decided: 409 `invalid_state`. Audited and counted.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - { name: suggestion_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Applied (or the draft handed back)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [suggestion, applied]
+                properties:
+                  suggestion: { $ref: '#/components/schemas/GroupCopilotSuggestion' }
+                  applied: { type: object, additionalProperties: true, description: 'ids of what was written: service_case_id, message_ids, obligation_id' }
+                  draft:
+                    type: object
+                    required: [kind, text]
+                    properties:
+                      kind: { type: string, enum: [subject_summary, reply_draft, case_comment_draft] }
+                      text: { type: string }
+                      service_case_id: { type: string, format: uuid }
+                      external_ticket_id: { type: string }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'Not a group conversation; `{code: superseded}` (the state changed, nothing applied); `{code: invalid_state}` (already decided); `{code: subject_needs_session}`', content: { application/json: { schema: { type: object, properties: { code: { type: string }, detail: { type: string } } } } } }
+        '422': { description: 'A reference of the suggestion is not valid for this conversation any more', content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/copilot/suggestions/{suggestion_id}/reject:
+    post:
+      operationId: rejectGroupCopilotSuggestion
+      tags: [Inbox]
+      summary: Reject a suggestion of the copilot
+      description: 'Group-operations F7. Needs `service.update` (delegable). The reason is required (1 to 300 characters). Changes nothing else. Already decided: 409 `invalid_state`. Audited and counted.'
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - { name: suggestion_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 300 }
+      responses:
+        '200': { description: Rejected, content: { application/json: { schema: { $ref: '#/components/schemas/GroupCopilotSuggestion' } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'Not a group conversation or already decided', content: { application/json: { schema: { type: object, properties: { code: { type: string }, detail: { type: string } } } } } }
+        '422': { description: 'The reason is missing or too long', content: { text/plain: { schema: { type: string } } } }
   /tenants/{tenant_id}/inbox/conversations/{conversation_id}/subjects/{case_id}/evidence/{message_id}:
     delete:
       operationId: removeGroupSubjectEvidence
@@ -9682,6 +9782,32 @@ components:
         confirmation_token: { type: string }
         expires_at: { type: string, format: date-time }
 
+    GroupCopilotSuggestion:
+      type: object
+      description: 'F7. A suggestion of the copilot. References and short generated text only; it is never an action. `based_on_state_hash` is the hash of the state it stood on (subject and cited messages): if that state changed, accepting it supersedes it instead of applying it.'
+      required: [id, conversation_id, kind, status, evidence_message_ids, confidence, watermark_message_id, based_on_state_hash, version, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        conversation_id: { type: string, format: uuid }
+        kind: { type: string, enum: [assign_message, new_subject, reply_obligation, subject_summary, reply_draft, case_comment_draft] }
+        status: { type: string, enum: [proposed, accepted, rejected, superseded, expired] }
+        service_case_id: { type: string, format: uuid, description: 'the subject it is about (assign_message, subject_summary, case_comment_draft; optional for reply_obligation and reply_draft)' }
+        external_ticket_id: { type: string, description: 'case_comment_draft: the ticket already tied to the subject' }
+        title: { type: string, description: 'new_subject: the proposed title' }
+        text: { type: string, description: 'subject_summary, reply_draft, case_comment_draft: the generated text, to be reviewed by a person' }
+        evidence_message_ids: { type: array, minItems: 1, maxItems: 10, items: { type: string, format: uuid }, description: 'messages of THIS conversation the suggestion stands on (validated by the server)' }
+        confidence: { type: string, enum: [high, medium, low] }
+        watermark_message_id: { type: string, format: uuid, description: 'the last message the run that made it had read' }
+        based_on_state_hash: { type: string }
+        prompt_version: { type: string }
+        superseded_reason: { type: string, enum: [state_changed, stale_watermark] }
+        decided_by_user_id: { type: string, format: uuid, description: 'the real person who accepted or rejected' }
+        decided_at: { type: string, format: date-time }
+        decision_reason: { type: string }
+        accepted_ref: { type: object, additionalProperties: true }
+        version: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
     GroupSubjectEvidence:
       type: object
       description: 'F5. A message tied to a subject. References only: the text of the message is read through the messages routes.'

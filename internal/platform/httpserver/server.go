@@ -912,6 +912,20 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	s.mux.Handle("POST "+subjectsBase+"/subjects/{case_id}/evidence", tenancyadapters.Delegable("service.update", authnMiddleware(tenantSession(http.HandlerFunc(subjects.AddEvidence)))))
 	s.mux.Handle("DELETE "+subjectsBase+"/subjects/{case_id}/evidence/{message_id}", tenancyadapters.Delegable("service.update", authnMiddleware(tenantSession(http.HandlerFunc(subjects.RemoveEvidence)))))
 	s.mux.Handle("GET "+subjectsBase+"/messages/{message_id}/subjects", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(subjects.OfMessage)))))
+	// group-operations F7 (ADR-0062 / ADR-0060): the suggestions of the contextual copilot of a group. The model only writes SUGGESTIONS (in the worker); accepting one is a person's
+	// command that runs the existing services with that person's own permissions (a Hub agent's delegated session included). Behind group_copilot_subjects (default OFF).
+	copilotStore := grouptriageadapters.NewStore(dbPool)
+	copilotAudit := auditadapters.NewPostgresAuditEventRepository(dbPool)
+	copilotSvc := grouptriageapplication.NewCopilotService(copilotStore, grouptriageapplication.NewSubjectService(copilotStore, copilotAudit), grouptriageapplication.NewService(copilotStore, copilotAudit), copilotAudit)
+	if dbPool != nil && cfg != nil && cfg.ServiceContextEnabled {
+		caseSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{})
+		copilotSvc.WithCaseOpener(grouptriageadapters.NewCaseOpener(caseSvc))
+	}
+	copilot := grouptriageadapters.NewCopilotHandler(copilotSvc)
+	const copilotBase = "/api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/copilot/suggestions"
+	s.mux.Handle("GET "+copilotBase, tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(copilot.List)))))
+	s.mux.Handle("POST "+copilotBase+"/{suggestion_id}/accept", tenancyadapters.Delegable("service.update", authnMiddleware(tenantSession(http.HandlerFunc(copilot.Accept)))))
+	s.mux.Handle("POST "+copilotBase+"/{suggestion_id}/reject", tenancyadapters.Delegable("service.update", authnMiddleware(tenantSession(http.HandlerFunc(copilot.Reject)))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/events", tenancyadapters.Delegable("conversation.read", authnMiddleware(streamSession(http.HandlerFunc(realtimeHandler.StreamInboxEvents)))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/events", tenancyadapters.Delegable("conversation.read", authnMiddleware(streamSession(http.HandlerFunc(realtimeHandler.StreamConversationEvents)))))
 	// Media retrieval: GET /api/v1/tenants/{tenant_id}/messages/{message_id}/media

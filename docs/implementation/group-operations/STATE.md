@@ -2,7 +2,7 @@
 
 - Baseline: `e50f44bc` (origin/main, CI verde no commit). Branch: `feat/conversation-lifecycle-group-operations`. Worktree: `~/omnira-worktrees/group-ops`.
 - Pacote: V2 (00-START, 01-PRODUCT, 02-IMPLEMENTATION, 03-GATES, 04-AGENT-ORCHESTRATION).
-- Fase atual: F6 backend concluída -> F7 (Copiloto) e UI do ERP em andamento. Migration livre: 000256. Flags (todas off): group_lifecycle_policy, inbox_group_views, group_reply_obligations, group_case_subjects, group_erp_central.
+- Fase atual: F7 backend concluída -> F8 (comunidades + lacunas Hub/assunto sem sessão) e UI do Copiloto em andamento. Migration livre: 000257. Flags (todas off): group_lifecycle_policy, inbox_group_views, group_reply_obligations, group_case_subjects, group_erp_central, group_copilot_subjects.
 - Migration livre: 000252. ADR livre: 0065.
 - Autorização: sem push, deploy, merge, migration em banco real, WhatsApp/ERP reais. Flags novas desligadas por padrão.
 
@@ -15,7 +15,8 @@
 | F3 | PASS c/ ressalvas (G3) | dd5048b2 |
 | F2-UI+F4 | PASS parcial (G4) | a2011dd6 |
 | F5 (+UI caa370fe) | PASS c/ ressalvas (G5) | 71b97ef6 |
-| F6 | PASS c/ ressalvas (G6, ERP falso) | ver git log |
+| F6 (+UI bdb1b11f) | PASS c/ ressalvas (G6, ERP falso) | 18e0c587 |
+| F7 | PASS c/ ressalvas (G7, modelo simulado) | ver git log |
 | F1-F9 | pendentes | - |
 
 ## Decisões

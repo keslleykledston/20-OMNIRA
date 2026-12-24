@@ -18,6 +18,8 @@ const (
 	TaskGroupMemory      Task = "group_memory"
 	TaskGroupConsolidate Task = "group_consolidate"
 	TaskGroupProposal    Task = "group_proposal"
+	// group-operations F7: the contextual copilot of a group (suggests subjects, obligations, summaries and drafts; never acts)
+	TaskGroupCopilot Task = "group_copilot"
 	// ADR-0061: suggest which Operational Community a group probably belongs to — suggest-only, a human
 	// always approves or rejects (internal/communities/application).
 	TaskCommunityClassify Task = "community_classify"
