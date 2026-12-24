@@ -17,7 +17,7 @@ const individual = { id: PRIVATE, conversation_kind: 'customer_service', contact
 
 const COUNTS = { unit: 'distinct_conversations', scope: 'caller_visible_open_conversations', features: { unread: true, reply_obligations: true }, views: { all: { unread_conversations: 2, open_reply_obligation_groups: 1 }, group: { unread_conversations: 1, open_reply_obligation_groups: 1 }, private: { unread_conversations: 1, open_reply_obligation_groups: 0 } } };
 
-async function setup(page: Page, opts: { viewsEnabled?: boolean } = {}) {
+async function setup(page: Page, opts: { viewsEnabled?: boolean; subjects?: Record<string, unknown>[]; posts?: { url: string; body: unknown }[] } = {}) {
   const views: string[] = [];
   const calls: string[] = [];
   const viewsEnabled = opts.viewsEnabled ?? true;
@@ -36,7 +36,18 @@ async function setup(page: Page, opts: { viewsEnabled?: boolean } = {}) {
     calls.push(`${req.method()} ${p}`);
     if (url.pathname === '/api/v1/tenants') return json([{ id: TENANT, legal_name: 'ISP Teste' }]);
     if (p.endsWith('/events') || p.includes('/presence')) return route.abort();
-    if (p.endsWith('/me/access')) return json({ permissions: ['conversation.claim', 'conversation.transfer', 'conversation.finalize', 'service.read', 'service.create', 'ticket.read', 'group.read'], role_key: 'tenant_agent' });
+    if (p.endsWith('/me/access')) return json({ permissions: ['conversation.claim', 'conversation.transfer', 'conversation.finalize', 'service.read', 'service.create', 'ticket.read', 'group.read', ...(opts.subjects ? ['service.update', 'service.close'] : [])], role_key: 'tenant_agent' });
+    if (opts.subjects) {
+      if (p.endsWith(`/${GROUP}/subjects`)) return json({ items: opts.subjects });
+      if (p.endsWith('/evidence') && req.method() === 'POST') { opts.posts?.push({ url: p, body: req.postDataJSON() }); return json({ service_case_id: 's2', message_id: 'm1', relation: 'evidence', created_at: NOW, message_created_at: NOW, direction: 'inbound' }, 201); }
+      if (p.endsWith('/messages/m1/subjects')) return json({ items: [] });
+      if (p.includes('/service-cases/') && p.endsWith('/status') && req.method() === 'POST') {
+        opts.posts?.push({ url: p, body: req.postDataJSON() });
+        const id = p.split('/service-cases/')[1].split('/')[0];
+        opts.subjects = opts.subjects.map((x) => (x.id === id ? { ...x, status: 'resolved', version: 6 } : x));
+        return json({ id, status: 'resolved' });
+      }
+    }
     if (p === '/inbox/conversations') {
       const view = url.searchParams.get('view') ?? '';
       views.push(view);
@@ -124,4 +135,43 @@ test('celular: abas na coluna única, sem rolagem horizontal', async ({ page }) 
   await expect(page.getByRole('tablist', { name: 'Tipo de conversa' })).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
   expect(overflow).toBe(false);
+});
+
+const SUBJECT = (id: string, over: Record<string, unknown> = {}) => ({ id, case_number: `OC-${id}`, title: `Assunto ${id}`, status: 'open', priority: 'normal', opened_at: NOW, reopen_count: 0, version: 5, evidence_count: 1, open_reply_obligations: 0, sla: { state: 'none', reason: 'no_policy' }, ...over });
+
+test('assuntos do grupo: SLA em texto, resolver um não mexe no outro e vincular mensagem a um assunto', async ({ page }) => {
+  const posts: { url: string; body: unknown }[] = [];
+  await setup(page, { subjects: [SUBJECT('s1', { sla: { state: 'at_risk', sla_due_at: NOW } }), SUBJECT('s2')], posts });
+  await page.goto('/inbox');
+  await page.getByRole('tab', { name: /Grupos/ }).click();
+  await page.getByText('Grupo Sem Empresa').first().click();
+  const s1 = page.getByRole('listitem').filter({ hasText: 'Assunto s1' });
+  await expect(s1.getByText(/SLA: Em risco/)).toBeVisible();
+  await expect(page.getByRole('listitem').filter({ hasText: 'Assunto s2' }).getByText(/SLA:/)).toHaveCount(0);
+  // resolve s1: the "also close pending replies" box starts unticked
+  await page.getByRole('button', { name: 'Resolver assunto OC-s1' }).click();
+  const form = page.getByRole('form', { name: 'Resolver OC-s1' });
+  await expect(form.getByRole('checkbox')).not.toBeChecked();
+  await form.getByRole('textbox').fill('Resolvido');
+  await form.getByRole('button', { name: 'Confirmar resolução' }).click();
+  await expect(page.getByRole('listitem').filter({ hasText: 'Assunto s1' })).toHaveCount(0);
+  await expect(page.getByRole('list', { name: 'Assuntos abertos' }).getByRole('listitem').filter({ hasText: 'Assunto s2' })).toBeVisible();
+  expect(posts[0].body).toEqual({ status: 'resolved', resolution: 'Resolvido' });
+  // link the message to the remaining subject
+  await page.getByRole('button', { name: /Vincular a um assunto/ }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'Vincular a um assunto' });
+  await dialog.getByRole('checkbox', { name: /OC-s2/ }).check();
+  await dialog.getByRole('button', { name: 'Vincular', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(posts[1].body).toEqual({ message_id: 'm1', relation: 'evidence' });
+});
+
+test('assuntos desligados (403): a seção e o botão de vincular não aparecem', async ({ page }) => {
+  await setup(page);
+  await page.goto('/inbox');
+  await page.getByRole('tab', { name: /Grupos/ }).click();
+  await page.getByText('Grupo Sem Empresa').first().click();
+  await expect(page.getByText('Aguardando resposta').first()).toBeVisible();
+  await expect(page.getByText('Assuntos', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Vincular a um assunto/ })).toHaveCount(0);
 });

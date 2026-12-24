@@ -17,6 +17,8 @@ import { uploadAttachment, removeAttachment, describeAttachmentError } from '../
 import { Icon } from '../primitives';
 import { dayLabel, GROUP_SESSION_NOT_ALLOWED_TEXT, isGroupSessionProblem, isSessionlessGroup, lastReadableMessageId, sessionCaps, sortChronological } from '../../lib/inboxModel';
 import { describeObligationError, groupOpsAPI, obligationsKey } from '../../lib/groupOps';
+import { useGroupSubjects } from '../../lib/groupSubjects';
+import SubjectLinkDialog from './SubjectLinkDialog';
 import { useChannelLines, useConversationChannel } from '../../lib/channelLines';
 import { ChannelBadge } from './ChannelBadge';
 import { ChannelOrigin } from './ChannelOrigin';
@@ -285,6 +287,19 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
   const canAnswerDirect = !isGroup && conversation?.conversation_kind !== 'internal' && !!cs && cs.can_send_text && !cs.window_required &&
     conversation?.status !== 'closed' && !heldByCRM && (mine || (!!conversation?.assigned_to_user_id && can('conversation.manage')));
   const canReply = canAnswerGroup || canAnswerDirect;
+  // Group operations F5: tie messages to the group's subjects. Offered only when the server has the subjects on (the list answers 403 otherwise) and the person may edit.
+  // Which subjects a message already sits in is asked only when its picker opens, never per rendered message.
+  const subjectsFeature = useGroupSubjects(conversationId, isGroup);
+  const canLinkSubjects = isGroup && subjectsFeature.available && !subjectsFeature.isError && can('service.update') && conversation?.status !== 'closed';
+  const [linkTarget, setLinkTarget] = useState<string[] | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  useEffect(() => {
+    setLinkTarget(null);
+    setSelecting(false);
+    setSelectedIds([]);
+  }, [conversationId]);
+  const toggleSelected = (id: string) => setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   // who can be mentioned with "@": the people who wrote in this group. An extra: without it the "@" is just a character.
   const { data: mentionCandidates } = useQuery({
     queryKey: ['inbox-mention-candidates', tenantId, conversationId],
@@ -441,6 +456,26 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
 
       {/* Timeline: oldest at the top, newest at the bottom next to the composer. A short thread
           sits at the bottom too (justify-end), like WhatsApp. */}
+      {canLinkSubjects && (
+        <div className="flex flex-wrap items-center justify-end gap-2 border-b border-border-subtle px-3 py-1 text-xs">
+          {selecting ? (
+            <>
+              <span role="status" className="mr-auto text-text-secondary">{selectedIds.length === 0 ? 'Marque as mensagens' : `${selectedIds.length} ${selectedIds.length === 1 ? 'mensagem selecionada' : 'mensagens selecionadas'}`}</span>
+              <button
+                type="button"
+                disabled={selectedIds.length === 0}
+                onClick={() => setLinkTarget(selectedIds)}
+                className="rounded-control bg-accent-primary px-2.5 py-1 font-medium text-on-accent hover:bg-accent-primary-hover disabled:opacity-50"
+              >
+                {selectedIds.length === 1 ? 'Vincular 1 mensagem ao assunto' : `Vincular ${selectedIds.length} mensagens ao assunto`}
+              </button>
+              <button type="button" onClick={() => { setSelecting(false); setSelectedIds([]); }} className="text-text-secondary hover:underline">Cancelar</button>
+            </>
+          ) : (
+            <button type="button" onClick={() => setSelecting(true)} className="text-text-secondary hover:text-accent-primary hover:underline">Selecionar mensagens</button>
+          )}
+        </div>
+      )}
       <div className="relative flex-1 min-h-0">
         <div ref={scrollRef} onScroll={onScroll} className="absolute inset-0 overflow-y-auto">
           <div ref={contentRef} className="flex min-h-full flex-col justify-end gap-px px-3 py-2">
@@ -512,6 +547,25 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
                       );
                     })()}
                     <MessageBubble message={msg} sender={firstOfRun ? senderLabel(msg, conversation?.contact_name, conversation?.conversation_kind === 'group') : undefined} />
+                    {canLinkSubjects && (
+                      <div className="flex items-center gap-2">
+                        {selecting ? (
+                          <label className="flex items-center gap-1.5 px-1 text-[11px] text-text-secondary">
+                            <input type="checkbox" checked={selectedIds.includes(msg.id)} onChange={() => toggleSelected(msg.id)} onClick={(e) => e.stopPropagation()} aria-label={`Selecionar mensagem${msg.author_name ? ` de ${msg.author_name}` : ''}`} />
+                            Selecionar
+                          </label>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); setLinkTarget([msg.id]); }}
+                            aria-label={`Vincular a um assunto${msg.author_name ? ` (mensagem de ${msg.author_name})` : ''}`}
+                            className="px-1 text-[11px] text-text-tertiary hover:text-accent-primary hover:underline"
+                          >
+                            Vincular a um assunto
+                          </button>
+                        )}
+                      </div>
+                    )}
                     {caps.canTriage && isGroup && msg.direction === 'inbound' && (
                       <div className="flex justify-start">
                         <button
@@ -660,6 +714,19 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
           quickReplyVars={{ nome_cliente: isGroup ? undefined : conversation?.contact_name, nome_agente: currentUserName() }}
         />
       </div>
+      )}
+      {linkTarget && canLinkSubjects && (
+        <SubjectLinkDialog
+          conversationId={conversationId}
+          messageIds={linkTarget}
+          onClose={() => setLinkTarget(null)}
+          onLinked={(text) => {
+            emitInboxNotice(conversationId, text);
+            setLinkTarget(null);
+            setSelecting(false);
+            setSelectedIds([]);
+          }}
+        />
       )}
       <FinalizeDialog
         open={showFinalize}

@@ -36,6 +36,7 @@ import { accountsAPI } from '../../lib/accounts';
 import { GROUP_SESSION_NOT_ALLOWED_TEXT, isGroupSessionProblem, isSessionlessGroup, sessionCaps } from '../../lib/inboxModel';
 import { groupOpsAPI } from '../../lib/groupOps';
 import ReplyObligationsPanel from './ReplyObligationsPanel';
+import { GroupSubjectsSection } from './GroupSubjectsPanel';
 import type { InboxCounts } from '../../types/api';
 
 interface ContextPaneProps {
@@ -490,6 +491,9 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
           <RoutingPanel conversationId={conversationId} />
         </CollapsibleSection>
       )}
+
+      {/* F5: the group's subjects (occurrences as demands). Absent while the company's switch is off: the server answers 403 and the section never renders. */}
+      {group && !!conversation?.capabilities && <GroupSubjectsSection conversationId={conversationId} can={can} />}
 
       {showObligations && (
         <CollapsibleSection id="reply-obligations" title="Respostas pendentes" icon="clock" defaultOpen>
