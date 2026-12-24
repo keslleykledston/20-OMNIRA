@@ -17,7 +17,7 @@ const individual = { id: PRIVATE, conversation_kind: 'customer_service', contact
 
 const COUNTS = { unit: 'distinct_conversations', scope: 'caller_visible_open_conversations', features: { unread: true, reply_obligations: true }, views: { all: { unread_conversations: 2, open_reply_obligation_groups: 1 }, group: { unread_conversations: 1, open_reply_obligation_groups: 1 }, private: { unread_conversations: 1, open_reply_obligation_groups: 0 } } };
 
-async function setup(page: Page, opts: { viewsEnabled?: boolean; subjects?: Record<string, unknown>[]; posts?: { url: string; body: unknown }[]; erp?: boolean } = {}) {
+async function setup(page: Page, opts: { viewsEnabled?: boolean; subjects?: Record<string, unknown>[]; posts?: { url: string; body: unknown }[]; erp?: boolean; copilot?: Record<string, unknown>[] } = {}) {
   const views: string[] = [];
   const calls: string[] = [];
   const viewsEnabled = opts.viewsEnabled ?? true;
@@ -36,13 +36,21 @@ async function setup(page: Page, opts: { viewsEnabled?: boolean; subjects?: Reco
     calls.push(`${req.method()} ${p}`);
     if (url.pathname === '/api/v1/tenants') return json([{ id: TENANT, legal_name: 'ISP Teste' }]);
     if (p.endsWith('/events') || p.includes('/presence')) return route.abort();
-    if (p.endsWith('/me/access')) return json({ permissions: ['conversation.claim', 'conversation.transfer', 'conversation.finalize', 'service.read', 'service.create', 'ticket.read', 'group.read', ...(opts.subjects ? ['service.update', 'service.close'] : [])], role_key: 'tenant_agent' });
+    if (p.endsWith('/me/access')) return json({ permissions: ['conversation.claim', 'conversation.transfer', 'conversation.finalize', 'service.read', 'service.create', 'ticket.read', 'group.read', ...(opts.subjects || opts.copilot ? ['service.update', 'service.close'] : [])], role_key: 'tenant_agent' });
     if (opts.erp) {
       const on = { enabled: true };
       if (p.endsWith('/erp/capabilities')) return json({ enabled: true, company: { state: 'resolved' }, capabilities: { list: on, detail: on, create: on, link_existing: on, comment: on, attach: on, edit_status: on, edit_fields: { enabled: false, reason: 'not_supported_by_adapter' }, open_in_erp: { enabled: false, reason: 'not_configured' } }, list_scopes: { company: on, group: on, subject: on } });
       if (p.endsWith('/erp/tickets')) return json({ scope: url.searchParams.get('scope'), state: 'ok', items: [{ external_id: '100', title: 'Link fora do ar', status_code: 'open', status_label: 'Aberto', linked: true, linked_elsewhere: false, service_case_id: 's1' }], has_more: false, total: 1, cached: false, last_synced_at: NOW });
       if (p.endsWith('/erp/preview')) { opts.posts?.push({ url: p, body: req.postDataJSON() }); return json({ action: 'followup', destination: { external_ticket_id: '100', status_label: 'Aberto', service_case_id: 's1' }, comment: { content: 'Mensagens da conversa:\n[20/12 09:00] Rafael: alguém pode me ajudar?', chars: 60, private: true, visibility: 'internal', author: { name: 'Atendente' } }, messages: [{ message_id: 'm1', direction: 'inbound', kind: 'text', created_at: NOW, text_chars: 22 }], files: [], total_file_bytes: 0, confirmation_token: 'tok-e2e', expires_at: new Date(Date.now() + 600_000).toISOString() }); }
       if (p.endsWith('/erp/followup')) { opts.posts?.push({ url: p, body: req.postDataJSON() }); return json({ outcome: 'sent', attempt_id: 'a1', external_ticket_id: '100', followup_id: 'fu1', private: true, message_count: 1, attachment_count: 0, replayed: false, files: [] }); }
+    }
+    if (opts.copilot) {
+      if (p.endsWith('/copilot/suggestions')) return json({ items: opts.copilot });
+      if (p.endsWith('/accept')) {
+        opts.posts?.push({ url: p, body: req.postDataJSON() });
+        opts.copilot = [];
+        return json({ suggestion: { id: 'sg1', status: 'accepted' }, applied: {}, draft: { kind: 'reply_draft', text: 'Olá, já estamos verificando o seu link.' } });
+      }
     }
     if (opts.subjects) {
       if (p.endsWith(`/${GROUP}/subjects`)) return json({ items: opts.subjects });
@@ -203,4 +211,21 @@ test('chamados no ERP: prévia obrigatória antes de enviar, e o envio leva o to
   const sent = posts.find((x) => x.url.endsWith('/erp/followup'))!;
   expect(sent.body.confirmation_token).toBe('tok-e2e');
   expect(sent.body.service_case_id).toBe('s1');
+});
+
+test('copiloto: sugestão com evidência; aceitar rascunho de resposta só preenche o campo de mensagem', async ({ page }) => {
+  const posts: { url: string; body: unknown }[] = [];
+  const copilot = [{ id: 'sg1', conversation_id: GROUP, kind: 'reply_draft', status: 'proposed', text: 'Olá, já estamos verificando o seu link.', evidence_message_ids: ['m1'], confidence: 'medium', version: 1, created_at: NOW }];
+  const { calls } = await setup(page, { copilot, posts });
+  await page.goto('/inbox');
+  await page.getByRole('tab', { name: /Grupos/ }).click();
+  await page.getByText('Grupo Sem Empresa').first().click();
+  await expect(page.getByText('Sugestões do Copiloto', { exact: true })).toBeVisible();
+  await expect(page.getByText(/Nada foi feito ainda/)).toBeVisible();
+  await expect(page.getByText('Sugestão de IA')).toBeVisible();
+  await expect(page.getByText(/alguém pode me ajudar\?/).first()).toBeVisible(); // the evidence quotes the message
+  await page.getByRole('button', { name: /Aceitar: Rascunho de resposta/ }).click();
+  await expect(page.locator('textarea').last()).toHaveValue('Olá, já estamos verificando o seu link.');
+  expect(posts.map((x) => x.url.split('/').slice(-2).join('/'))).toEqual(['sg1/accept']);
+  expect(calls.filter((c) => c === `POST /inbox/conversations/${GROUP}/messages`)).toHaveLength(0); // never sent
 });

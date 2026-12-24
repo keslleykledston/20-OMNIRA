@@ -38,6 +38,7 @@ import { groupOpsAPI } from '../../lib/groupOps';
 import ReplyObligationsPanel from './ReplyObligationsPanel';
 import { GroupSubjectsSection } from './GroupSubjectsPanel';
 import { GroupErpSection } from './GroupErpPanel';
+import { GroupCopilotSection } from './GroupCopilotPanel';
 import type { InboxCounts } from '../../types/api';
 
 interface ContextPaneProps {
@@ -498,6 +499,9 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
 
       {/* F6: the ERP tickets of the group's company. Absent while the company's switch is off (capabilities: everything disabled). */}
       {group && !!conversation?.capabilities && <GroupErpSection conversationId={conversationId} can={can} />}
+
+      {/* F7: the copilot's suggestions. Absent while the company's switch is off (403); its failure never touches the panels around it. */}
+      {group && !!conversation?.capabilities && <GroupCopilotSection conversationId={conversationId} can={can} />}
 
       {showObligations && (
         <CollapsibleSection id="reply-obligations" title="Respostas pendentes" icon="clock" defaultOpen>

@@ -199,9 +199,14 @@ export default function InboxWorkspace() {
       }
       void queryClient.invalidateQueries({ queryKey: ['inbox-conversations', tenantId] });
       if (viewsEnabledRef.current) void queryClient.invalidateQueries({ queryKey: ['inbox-counts', tenantId] });
+      // F7: the copilot proposed, or somebody decided, a suggestion of this group: read the group's suggestions again (references only in the event)
+      if (event.type === 'conversation_updated' && event.data?.reason === 'copilot_suggestion') {
+        void queryClient.invalidateQueries({ queryKey: event.id ? ['group-copilot-suggestions', tenantId, event.id] : ['group-copilot-suggestions', tenantId] });
+      }
     },
     onReconnect: () => {
       void queryClient.invalidateQueries({ queryKey: ['inbox-conversations', tenantId] });
+      void queryClient.invalidateQueries({ queryKey: ['group-copilot-suggestions', tenantId] });
       if (viewsEnabledRef.current) void queryClient.invalidateQueries({ queryKey: ['inbox-counts', tenantId] });
     },
   });

@@ -66,13 +66,15 @@ export interface GroupErpFollowupDialogProps {
   selected: MessageItem[];
   /** The subject whose ticket is meant, when it starts from a subject. */
   initialSubjectId?: string;
+  /** A text to start from (the copilot's draft): the person reads and edits it, and it still goes through the preview and the confirmation. */
+  initialText?: string;
   /** The company of the group, as the group's own header names it: shown in the destination. */
   companyName?: string | null;
   onClose: () => void;
   onDone?: (text: string) => void;
 }
 
-export default function GroupErpFollowupDialog({ conversationId, selected, initialSubjectId, companyName, onClose, onDone }: GroupErpFollowupDialogProps) {
+export default function GroupErpFollowupDialog({ conversationId, selected, initialSubjectId, initialText, companyName, onClose, onDone }: GroupErpFollowupDialogProps) {
   const tenantId = getTenantId();
   const subjects = useGroupSubjects(conversationId, true);
   const subjectById = useMemo(() => new Map(subjects.subjects.map((s) => [s.id, s])), [subjects.subjects]);
@@ -92,8 +94,8 @@ export default function GroupErpFollowupDialog({ conversationId, selected, initi
   const [caseId, setCaseId] = useState(initialSubjectId ?? '');
   const [isPrivate, setIsPrivate] = useState(true); // internal by default: a public comment is a deliberate choice
   const template = (ids: string[]) => buildFollowupText(selected, selected.filter((m) => ids.includes(m.id) && hasAttachment(m)));
-  const [text, setText] = useState(() => template(sendable.slice(0, FOLLOWUP_MAX_ATTACHMENTS).map((m) => m.id)));
-  const [dirty, setDirty] = useState(false);
+  const [text, setText] = useState(() => initialText ?? template(sendable.slice(0, FOLLOWUP_MAX_ATTACHMENTS).map((m) => m.id)));
+  const [dirty, setDirty] = useState(initialText !== undefined);
 
   const [step, setStep] = useState<Step>('compose');
   const [notice, setNotice] = useState<string | null>(null);
