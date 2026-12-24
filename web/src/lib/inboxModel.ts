@@ -1,4 +1,4 @@
-import type { ConversationItem, MessageItem } from '../types/api';
+import type { ConversationCapabilities, ConversationItem, InboxCounts, MessageItem } from '../types/api';
 
 // 'unclassified' and 'internal' filter by conversation_kind (ADR-0018); the default list leaves internal conversations out.
 export type InboxSegment = 'all' | 'waiting' | 'mine' | 'my_groups' | 'unclassified' | 'internal' | 'spam' | 'closed';
@@ -94,4 +94,106 @@ export function sortChronological(messages: MessageItem[]): MessageItem[] {
     const t = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
     return t !== 0 ? t : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
+}
+
+// ---- Group operations F3/F4 (ADR-0062): tabs, badges and what the server allows on a conversation ----
+
+/** The inbox tabs Todos | Individuais | Grupos; the value is the `view` the API takes. */
+export type InboxView = 'all' | 'private' | 'group';
+
+export const INBOX_VIEWS: { id: InboxView; label: string }[] = [
+  { id: 'all', label: 'Todos' },
+  { id: 'private', label: 'Individuais' },
+  { id: 'group', label: 'Grupos' },
+];
+
+/** The `view` query parameter: only sent while the company has the tabs on (the server ignores it otherwise, but a list without tabs stays exactly as it was). */
+export function viewParam(view: InboxView, viewsEnabled: boolean): InboxView | undefined {
+  return viewsEnabled ? view : undefined;
+}
+
+/** Row badge of unread messages: "99+" when the server capped it, nothing for zero/absent. */
+export function unreadBadge(count: number | undefined, capped?: boolean): string | null {
+  if (!count || count < 0) return null;
+  if (capped || count > 99) return '99+';
+  return String(count);
+}
+
+/** Accessible name of the unread badge. */
+export function unreadLabel(count: number | undefined, capped?: boolean): string {
+  const badge = unreadBadge(count, capped);
+  if (!badge) return '';
+  if (badge === '99+') return 'Mais de 99 mensagens não lidas';
+  return badge === '1' ? '1 mensagem não lida' : `${badge} mensagens não lidas`;
+}
+
+/** Distinct-conversation counters of a tab, from the server (never computed here); null when the server did not send them or the feature is off. */
+export function tabCounts(counts: InboxCounts | undefined, view: InboxView): { unread: number | null; pending: number | null } {
+  const v = counts?.views?.[view];
+  if (!v) return { unread: null, pending: null };
+  return {
+    unread: counts.features?.unread ? v.unread_conversations : null,
+    pending: counts.features?.reply_obligations && view !== 'private' ? v.open_reply_obligation_groups : null,
+  };
+}
+
+/** Next tab for a keyboard arrow/Home/End on the tablist; null for any other key. */
+export function nextViewForKey(current: InboxView, key: string): InboxView | null {
+  const ids = INBOX_VIEWS.map((v) => v.id);
+  const i = ids.indexOf(current);
+  if (key === 'ArrowRight') return ids[(i + 1) % ids.length];
+  if (key === 'ArrowLeft') return ids[(i - 1 + ids.length) % ids.length];
+  if (key === 'Home') return ids[0];
+  if (key === 'End') return ids[ids.length - 1];
+  return null;
+}
+
+/** What the screen offers on a conversation. Without `capabilities` (switch off, old backend) everything session-related stays on, as before. */
+export interface SessionCaps {
+  canClaim: boolean;
+  canTransfer: boolean;
+  canFinalize: boolean;
+  sessionLifecycle: boolean;
+  canTriage: boolean;
+  erpEnabled: boolean;
+}
+
+export function sessionCaps(capabilities: ConversationCapabilities | undefined | null): SessionCaps {
+  if (!capabilities) {
+    return { canClaim: true, canTransfer: true, canFinalize: true, sessionLifecycle: true, canTriage: false, erpEnabled: true };
+  }
+  return {
+    canClaim: capabilities.can_claim !== false,
+    canTransfer: capabilities.can_transfer !== false,
+    canFinalize: capabilities.can_finalize !== false,
+    sessionLifecycle: capabilities.session_lifecycle !== false,
+    canTriage: capabilities.can_triage === true,
+    erpEnabled: capabilities.erp_enabled !== false,
+  };
+}
+
+/** A group conversation whose session lifecycle is off (group_lifecycle_policy ON): no claim/transfer/finalize, no protocol age. */
+export function isSessionlessGroup(conv: Pick<ConversationItem, 'conversation_kind' | 'capabilities'> | null | undefined): boolean {
+  return conv?.conversation_kind === 'group' && conv.capabilities?.session_lifecycle === false;
+}
+
+export const GROUP_SESSION_NOT_ALLOWED_TEXT = 'Grupos não têm atendimento com responsável: qualquer pessoa autorizada responde, sem assumir, transferir ou finalizar.';
+
+/** True for the RFC 9457 409 the API answers when a session operation reaches a group with the lifecycle policy on. */
+export function isGroupSessionProblem(err: unknown): boolean {
+  const e = err as { response?: { status?: number; data?: unknown } } | null;
+  if (e?.response?.status !== 409) return false;
+  const data = e.response.data;
+  if (data && typeof data === 'object') return (data as { code?: string }).code === 'group_session_operation_not_allowed';
+  return typeof data === 'string' && data.includes('group_session_operation_not_allowed');
+}
+
+/** The newest message a person has actually seen in the loaded thread: the last one that is not still being sent. */
+export function lastReadableMessageId(messages: MessageItem[]): string | null {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m.status === 'queued' || m.status === 'pending' || m.status === 'failed' || m.id.startsWith('tmp-')) continue;
+    return m.id;
+  }
+  return null;
 }

@@ -10,12 +10,13 @@ import { useActingAccessGuard } from '../hooks/useActingAccessGuard';
 import ConversationListPanel from '../components/inbox/ConversationListPanel';
 import ChatPane from '../components/inbox/ChatPane';
 import ContextPane from '../components/inbox/ContextPane';
-import { InboxSegment } from '../lib/inboxModel';
+import { InboxSegment, InboxView, viewParam } from '../lib/inboxModel';
+import { groupOpsAPI } from '../lib/groupOps';
 import { useInboxSettings } from '../hooks/useInboxSettings';
 import { useDebounced } from '../hooks/useDebounced';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { Drawer } from '../components/primitives';
-import type { ConversationItem } from '../types/api';
+import type { ConversationItem, InboxCounts } from '../types/api';
 import { useChannelLines } from '../lib/channelLines';
 import { getActingHub, getActingName, isActing } from '../lib/acting';
 import { useAccess } from '../lib/useAccess';
@@ -72,8 +73,11 @@ export default function InboxWorkspace() {
   const queryClient = useQueryClient();
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
   const [segment, setSegment] = useState<InboxSegment>('all');
+  // Group operations F2: Todos | Individuais | Grupos. Only offered (and only sent to the API) while the server says views_enabled.
+  const [view, setView] = useState<InboxView>('all');
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounced(search.trim(), 300);
+  const viewsEnabledRef = useRef(false);
   const { thresholds: waitThresholds } = useInboxSettings();
   const { can } = useAccess();
   const [showContext, setShowContext] = useState(true);
@@ -104,13 +108,16 @@ export default function InboxWorkspace() {
   const {
     data: conversationsData,
     isLoading: listLoading,
+    isError: listError,
+    refetch: refetchList,
     hasNextPage,
     isFetchingNextPage,
     fetchNextPage,
   } = useInfiniteQuery({
-    queryKey: ['inbox-conversations', tenantId, segment, debouncedSearch],
+    // the view is part of the key: an answer for another tab/search can never be shown under this one (react-query drops it, and the signal cancels the request)
+    queryKey: ['inbox-conversations', tenantId, segment, debouncedSearch, view],
     initialPageParam: '' as string,
-    queryFn: async ({ pageParam }) => {
+    queryFn: async ({ pageParam, signal }) => {
       try {
         const res = await axios.get(`${API_BASE}/tenants/${tenantId}/inbox/conversations`, {
           params: {
@@ -125,10 +132,12 @@ export default function InboxWorkspace() {
             // finalized attendances (ADR-0020) are out of the default list; this segment asks for them
             status: segment === 'closed' ? 'closed' : undefined,
             conversation_kind: segment === 'unclassified' || segment === 'internal' ? segment : undefined,
+            view: viewParam(view, viewsEnabledRef.current),
           },
           headers: authHeaders(),
+          signal,
         });
-        return res.data as { items?: ConversationItem[]; has_more?: boolean; next_cursor?: string };
+        return res.data as { items?: ConversationItem[]; has_more?: boolean; next_cursor?: string; views_enabled?: boolean };
       } catch (err) {
         if (isUnauthorized(err)) handleUnauthorized();
         throw err;
@@ -137,7 +146,42 @@ export default function InboxWorkspace() {
     getNextPageParam: (last) => (last.has_more && last.next_cursor ? last.next_cursor : undefined),
     enabled: !!tenantId,
     // attending through a Hub there is no realtime stream yet (ADR-0040 phase 05): the list is refreshed by polling
-    refetchInterval: isActing() ? 15_000 : false,
+    // attending through a Hub there is no realtime stream yet (ADR-0040 phase 05): the list is refreshed by polling. With the tabs on, a light
+    // revalidation every 5 minutes also brings in/out the groups the 24 h window moves, even with no event (the tab must be visible: no background polling).
+    refetchInterval: isActing() ? 15_000 : viewsEnabledRef.current ? 300_000 : false,
+  });
+
+  // Remembered across tabs/searches: while another view loads there is no data yet, and the tabs must not vanish (focus would be lost) meanwhile.
+  const answeredViews = conversationsData?.pages[0]?.views_enabled;
+  const [viewsEnabled, setViewsEnabled] = useState(false);
+  useEffect(() => {
+    if (answeredViews !== undefined) setViewsEnabled(answeredViews === true);
+    else if (conversationsData?.pages.length) setViewsEnabled(false); // an answer without the field: an older backend
+  }, [answeredViews, conversationsData]);
+  useEffect(() => {
+    setViewsEnabled(false);
+    setView('all');
+  }, [tenantId]);
+  viewsEnabledRef.current = viewsEnabled;
+  const activeView: InboxView = viewsEnabled ? view : 'all';
+  // the first answer is what tells the tabs exist: the list read before knowing is read again once, now with the view
+  const viewsSeenRef = useRef(false);
+  useEffect(() => {
+    if (viewsEnabled && !viewsSeenRef.current) {
+      viewsSeenRef.current = true;
+      void queryClient.invalidateQueries({ queryKey: ['inbox-conversations', tenantId] });
+    }
+    if (!viewsEnabled) viewsSeenRef.current = false;
+  }, [viewsEnabled, queryClient, tenantId]);
+
+  // Aggregates of the tabs: distinct conversations computed by the server (never from the loaded rows). A failure only hides the numbers.
+  const countsQuery = useQuery<InboxCounts>({
+    queryKey: ['inbox-counts', tenantId],
+    queryFn: ({ signal }) => groupOpsAPI.counts(signal),
+    enabled: !!tenantId && viewsEnabled,
+    retry: false,
+    staleTime: 15_000,
+    refetchInterval: viewsEnabled && !isActing() ? 300_000 : false,
   });
 
   const conversations: ConversationItem[] = conversationsData?.pages.flatMap((page) => page.items ?? []) ?? [];
@@ -154,9 +198,11 @@ export default function InboxWorkspace() {
         return;
       }
       void queryClient.invalidateQueries({ queryKey: ['inbox-conversations', tenantId] });
+      if (viewsEnabledRef.current) void queryClient.invalidateQueries({ queryKey: ['inbox-counts', tenantId] });
     },
     onReconnect: () => {
       void queryClient.invalidateQueries({ queryKey: ['inbox-conversations', tenantId] });
+      if (viewsEnabledRef.current) void queryClient.invalidateQueries({ queryKey: ['inbox-counts', tenantId] });
     },
   });
 
@@ -278,6 +324,13 @@ export default function InboxWorkspace() {
             waitThresholds={waitThresholds}
             channels={channelLines.data ?? []}
             canReadInternal={can('conversation.read_internal')}
+            viewsEnabled={viewsEnabled}
+            view={activeView}
+            onViewChange={setView}
+            counts={countsQuery.data}
+            countsError={countsQuery.isError}
+            isError={viewsEnabled && listError}
+            onRetry={() => void refetchList()}
           />
         </div>
         )}
@@ -285,7 +338,9 @@ export default function InboxWorkspace() {
         chat={<div className={clsx('h-full min-h-0 min-w-0 lg:flex lg:flex-col', hasSelection ? 'flex flex-col' : 'hidden lg:flex')}>
           {selectedConversationId ? (
             <ChatPane
+              key={selectedConversationId}
               conversationId={selectedConversationId}
+              markReadEnabled={viewsEnabled}
               onBack={() => setSelectedConversationId(null)}
               onToggleContext={() => (contextInRow ? setShowContext(!showContext) : setDrawerOpen(true))}
               onNavigateToMessage={navigateToMessage}
@@ -310,7 +365,7 @@ export default function InboxWorkspace() {
             {copilotEnabled ? (
               <CopilotPanel conversationId={selectedConversationId} operationName={operationName} onOpenConversation={setSelectedConversationId} onSentToQueue={() => setSelectedConversationId(null)} draftKey={`${tenantId}:${getActingHub() || 'member'}:${selectedConversationId}`} onSizeChange={changeCopilotSize} sizeOverride={copilotSize} onNavigateToMessage={navigateToMessage} />
             ) : (
-              <Context conversationId={selectedConversationId} onOpenConversation={setSelectedConversationId} onSentToQueue={() => setSelectedConversationId(null)} />
+              <Context key={selectedConversationId} conversationId={selectedConversationId} onOpenConversation={setSelectedConversationId} onSentToQueue={() => setSelectedConversationId(null)} />
             )}
           </div>
         ) : null}
@@ -322,7 +377,7 @@ export default function InboxWorkspace() {
             copilotEnabled ? (
               <CopilotPanel inDrawer conversationId={selectedConversationId} operationName={operationName} draftKey={`${tenantId}:${getActingHub() || 'member'}:${selectedConversationId}`} onSizeChange={changeCopilotSize} onNavigateToMessage={navigateToMessage} onSentToQueue={() => { setSelectedConversationId(null); setDrawerOpen(false); }} onOpenConversation={(id) => { setSelectedConversationId(id); setDrawerOpen(false); }} />
             ) : (
-              <Context conversationId={selectedConversationId} onSentToQueue={() => { setSelectedConversationId(null); setDrawerOpen(false); }} onOpenConversation={(id) => { setSelectedConversationId(id); setDrawerOpen(false); }} />
+              <Context key={selectedConversationId} conversationId={selectedConversationId} onSentToQueue={() => { setSelectedConversationId(null); setDrawerOpen(false); }} onOpenConversation={(id) => { setSelectedConversationId(id); setDrawerOpen(false); }} />
             )
           )}
         </Drawer>
