@@ -62,7 +62,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // fail answers a domain refusal. A version conflict says so in the body (the client reloads and decides), never overwriting silently.
 func fail(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, domain.ErrDisabled), errors.Is(err, domain.ErrForbidden):
+	case errors.Is(err, domain.ErrDisabled), errors.Is(err, domain.ErrSubjectsDisabled), errors.Is(err, domain.ErrForbidden):
 		http.Error(w, "forbidden", http.StatusForbidden)
 	case errors.Is(err, domain.ErrNotFound):
 		http.Error(w, "not found", http.StatusNotFound)

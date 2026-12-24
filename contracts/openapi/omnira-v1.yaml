@@ -4435,7 +4435,7 @@ paths:
       summary: Mark a message of a group as needing an answer (manual triage)
       description: |
         Group-operations F3. Needs `service.create` (delegable). Idempotent per message: a second call for a message that already has an OPEN obligation returns it with 200 (201 when created). The tenant is the
-        caller's, never the payload's. Assigning to somebody else needs `service.assign`. The assignee must be an active member. `service_case_id` / `topic_thread_id` must be visible to the caller.
+        caller's, never the payload's. Assigning to somebody else needs `service.assign`. The assignee must be an active member. `service_case_id` / `topic_thread_id` must be visible to the caller AND belong to THIS conversation (F5: the database refuses an occurrence or a topic of another conversation, 422).
         Nothing here is automatic: replying in the group, a greeting or a read never creates or closes one. Audited and counted; emits `conversation_updated` with `data.reason = reply_obligation`.
       parameters:
         - { $ref: '#/components/parameters/TenantId' }
@@ -4463,6 +4463,160 @@ paths:
         '404': { $ref: '#/components/responses/Text404' }
         '409': { description: 'Not a group conversation', content: { text/plain: { schema: { type: string } } } }
         '422': { description: 'A reference (message, occurrence, topic, assignee) is not valid for this conversation', content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/subjects:
+    get:
+      operationId: listGroupSubjects
+      tags: [Inbox]
+      summary: Subjects (occurrences) of a group conversation, with evidence count and SLA
+      description: |
+        Group-operations F5 (ADR-0062 "Demandas no grupo"). The subject of a group IS the occurrence (service case): its state, responsible, reopening and history stay on `/service-cases` (the timeline of the case
+        is the history: who, when, from -> to). Whoever may read the group conversation (delegable, `conversation.read`). 403 while the company's `group_case_subjects` switch is OFF; 409 for a conversation that is
+        not a group's. Newest first, at most 100. `sla` is computed on the server from the ORIGIN (the time of the message tied with relation `origin`, else the occurrence's opening) by the demand policy of the
+        demand's queue (`assigned_team_id`, else the conversation's queue) on that queue's calendar when the policy counts business time. No policy, no queue, a cancelled case or an unreadable calendar: `sla.state = none` with a `reason`; never an invented target.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - name: status
+          in: query
+          schema: { type: string, enum: [working, all, open, investigating, waiting, resolved, closed, cancelled], default: working }
+      responses:
+        '200':
+          description: The subjects
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/GroupSubject' } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'Not a group conversation', content: { text/plain: { schema: { type: string } } } }
+        '422': { description: 'Invalid status filter', content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/subjects/{case_id}:
+    get:
+      operationId: getGroupSubject
+      tags: [Inbox]
+      summary: One subject of a group with its evidence
+      description: 'Group-operations F5. `conversation.read` (delegable). 404 when the occurrence does not exist for the caller or is not tied to THIS conversation.'
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - { name: case_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: The subject and its evidence (references only, no message text)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [subject, evidence]
+                properties:
+                  subject: { $ref: '#/components/schemas/GroupSubject' }
+                  evidence: { type: array, items: { $ref: '#/components/schemas/GroupSubjectEvidence' } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'Not a group conversation', content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/subjects/{case_id}/evidence:
+    get:
+      operationId: listGroupSubjectEvidence
+      tags: [Inbox]
+      summary: Messages tied to a subject (oldest first, at most 500)
+      description: 'Group-operations F5. `conversation.read` (delegable).'
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - { name: case_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: The evidence
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/GroupSubjectEvidence' } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'Not a group conversation', content: { text/plain: { schema: { type: string } } } }
+    post:
+      operationId: addGroupSubjectEvidence
+      tags: [Inbox]
+      summary: Tie a message of the group to a subject
+      description: |
+        Group-operations F5. Needs `service.update` (delegable). N:N: a message can sustain several subjects and a subject many messages. Idempotent per (subject, message): 201 when created, 200 with the link that already stood.
+        The message must be a message of THIS conversation (never a private note, never another conversation or company) and the occurrence must be tied to it; a closed or cancelled occurrence is final (409).
+        At most one message has relation `origin` (the SLA counts from it; a second one is 409). Creating no ticket and sending nothing to the group. Audited and counted; emits `conversation_updated` with `data.reason = case_evidence`.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - { name: case_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [message_id]
+              properties:
+                message_id: { type: string, format: uuid }
+                relation: { type: string, enum: [origin, evidence, reply], default: evidence }
+      responses:
+        '200': { description: 'The link that already stood', content: { application/json: { schema: { $ref: '#/components/schemas/GroupSubjectEvidence' } } } }
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/GroupSubjectEvidence' } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'Not a group conversation, a second origin or a final occurrence', content: { text/plain: { schema: { type: string } } } }
+        '422': { description: 'The message does not belong to a conversation this occurrence is tied to', content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/subjects/{case_id}/evidence/{message_id}:
+    delete:
+      operationId: removeGroupSubjectEvidence
+      tags: [Inbox]
+      summary: Untie a message from a subject
+      description: 'Group-operations F5. Needs `service.update` (delegable). The message of origin cannot be removed (409); a final occurrence is not edited (409). Audited and counted; emits `conversation_updated` with `data.reason = case_evidence`.'
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - { name: case_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: message_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Removed }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'Not a group conversation, the origin message or a final occurrence', content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/messages/{message_id}/subjects:
+    get:
+      operationId: listSubjectsOfGroupMessage
+      tags: [Inbox]
+      summary: The subjects a message of the group sustains
+      description: 'Group-operations F5. `conversation.read` (delegable). Only occurrences tied to this conversation the caller may read.'
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - { name: message_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: The subjects
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/GroupSubject' } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'Not a group conversation', content: { text/plain: { schema: { type: string } } } }
   /tenants/{tenant_id}/inbox/conversations/{conversation_id}/reply-obligations/{obligation_id}:
     patch:
       operationId: updateReplyObligation
@@ -9203,6 +9357,52 @@ components:
         version: { type: integer, minimum: 1, description: 'Optimistic-concurrency token: send it back in every command; a stale one is a 409 version_conflict' }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    GroupSubject:
+      type: object
+      description: 'F5. The subject of a group: the occurrence (service case) as the demand, with the evidence count, the OPEN reply obligations tied to it and the SLA indicator (computed on the server).'
+      required: [id, case_number, title, status, priority, opened_at, reopen_count, version, evidence_count, open_reply_obligations, sla]
+      properties:
+        id: { type: string, format: uuid }
+        case_number: { type: string }
+        title: { type: string }
+        status: { type: string, enum: [open, investigating, waiting, resolved, closed, cancelled] }
+        priority: { type: string, enum: [low, normal, high, urgent] }
+        classification: { type: string, enum: [informative, duplicate, no_action], nullable: true }
+        assigned_agent_id: { type: string, format: uuid, nullable: true, description: 'The responsible of THIS subject (independent of the others and of the group)' }
+        assigned_team_id: { type: string, format: uuid, nullable: true }
+        opened_at: { type: string, format: date-time }
+        resolved_at: { type: string, format: date-time, nullable: true }
+        reopen_count: { type: integer, minimum: 0 }
+        version: { type: integer, minimum: 1, description: 'The ETag of the occurrence: send it as If-Match to /service-cases (assign, status, patch); a stale one is 412/409 and nothing is overwritten' }
+        evidence_count: { type: integer, minimum: 0 }
+        open_reply_obligations: { type: integer, minimum: 0 }
+        sla: { $ref: '#/components/schemas/GroupSubjectSla' }
+    GroupSubjectSla:
+      type: object
+      description: 'F5. `none` means there is NO target to measure (never a made-up one). Policy: `sla_policies.demand_seconds` of the demand''s queue, else its sector, else the company; business counting uses that queue''s calendar. A resolved case is judged by WHEN it was resolved.'
+      required: [state]
+      properties:
+        state: { type: string, enum: [ok, at_risk, breached, none] }
+        reason: { type: string, enum: [no_policy, no_queue, cancelled, calendar_unavailable], description: 'Only with state none' }
+        sla_due_at: { type: string, format: date-time }
+        sla_risk_at: { type: string, format: date-time }
+        sla_origin_at: { type: string, format: date-time, description: 'The instant the target counts from: the origin message''s time, never the (later) time somebody noticed it' }
+        sla_origin_source: { type: string, enum: [message, opened_at] }
+        sla_budget_seconds: { type: integer }
+        sla_counting: { type: string, enum: [wall, business] }
+        sla_queue_id: { type: string, format: uuid }
+    GroupSubjectEvidence:
+      type: object
+      description: 'F5. A message tied to a subject. References only: the text of the message is read through the messages routes.'
+      required: [service_case_id, message_id, relation, created_at, message_created_at, direction]
+      properties:
+        service_case_id: { type: string, format: uuid }
+        message_id: { type: string, format: uuid }
+        relation: { type: string, enum: [origin, evidence, reply] }
+        created_by_user_id: { type: string, format: uuid, description: 'The real person (a Hub agent included), set by the database' }
+        created_at: { type: string, format: date-time }
+        message_created_at: { type: string, format: date-time }
+        direction: { type: string }
     InboxCounts:
       type: object
       description: 'F3. Aggregates of the tabs for the CALLER, computed on the server in their own session (company, rows they may read - membership, group.read, Hub scope, sector scope - open conversations, no spam, no internal). Every number counts DISTINCT CONVERSATIONS, never messages or obligations, and numbers of different universes are never summed into one. With `inbox_group_views` OFF every number is 0 and `features` says what is on.'

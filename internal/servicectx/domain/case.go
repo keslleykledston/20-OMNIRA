@@ -99,9 +99,24 @@ type Case struct {
 	CancelledAt      *time.Time
 	ReopenCount      int
 	LastReopenReason *string
-	Version          int
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// Classification is informative only (group-operations F5): informative | duplicate | no_action. It moves no state and asks for no ticket.
+	Classification *string
+	// ObligationsResolved is display only: how many open reply obligations the resolve command closed because the caller asked for it (F5). Never stored.
+	ObligationsResolved int
+	Version             int
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+}
+
+// Classifications of an occurrence (informative; a person's reading of what the demand turned out to be).
+const (
+	ClassificationInformative = "informative"
+	ClassificationDuplicate   = "duplicate"
+	ClassificationNoAction    = "no_action"
+)
+
+func ValidClassification(c string) bool {
+	return c == ClassificationInformative || c == ClassificationDuplicate || c == ClassificationNoAction
 }
 
 // CaseOpenInput starts a case. A case is NEVER created for a conversation by itself: a person, the API or a flow decides it is worth one.
@@ -152,10 +167,12 @@ type CasePatchInput struct {
 	Priority    *Priority
 	CategoryID  *uuid.UUID
 	CustomerID  *uuid.UUID
+	// Classification: nil leaves it alone, "" clears it, otherwise informative | duplicate | no_action (needs the company's group_case_subjects switch).
+	Classification *string
 }
 
 func (in CasePatchInput) Empty() bool {
-	return in.Title == nil && in.Description == nil && in.Priority == nil && in.CategoryID == nil && in.CustomerID == nil
+	return in.Title == nil && in.Description == nil && in.Priority == nil && in.CategoryID == nil && in.CustomerID == nil && in.Classification == nil
 }
 
 func (in CasePatchInput) Normalize() (CasePatchInput, error) {
@@ -180,6 +197,9 @@ func (in CasePatchInput) Normalize() (CasePatchInput, error) {
 	if in.Priority != nil && !in.Priority.Valid() {
 		return CasePatchInput{}, invalid("priority")
 	}
+	if in.Classification != nil && *in.Classification != "" && !ValidClassification(*in.Classification) {
+		return CasePatchInput{}, invalid("classification must be informative, duplicate, no_action or empty")
+	}
 	return out, nil
 }
 
@@ -188,6 +208,8 @@ type CaseStatusInput struct {
 	To         CaseStatus
 	Resolution string
 	Reason     string
+	// ResolveObligations (F5) asks, explicitly, to resolve the OPEN reply obligations linked to the case together with the resolution. Never implied: without it they stay open.
+	ResolveObligations bool
 }
 
 func (in CaseStatusInput) Normalize(from CaseStatus) (CaseStatusInput, error) {
@@ -196,6 +218,9 @@ func (in CaseStatusInput) Normalize(from CaseStatus) (CaseStatusInput, error) {
 		return CaseStatusInput{}, invalid("status")
 	}
 	var err error
+	if in.ResolveObligations && in.To != CaseResolved {
+		return CaseStatusInput{}, invalid("resolve_obligations only goes with resolving the case")
+	}
 	switch {
 	case in.To == CaseResolved:
 		if out.Resolution, err = CleanText(in.Resolution, MaxLongTextLen, "resolution"); err != nil {

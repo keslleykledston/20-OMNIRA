@@ -902,6 +902,16 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	s.mux.Handle("POST "+obligations+"/{obligation_id}/dismiss", tenancyadapters.Delegable("service.create", authnMiddleware(tenantSession(http.HandlerFunc(triage.Dismiss)))))
 	s.mux.Handle("POST "+obligations+"/{obligation_id}/reopen", tenancyadapters.Delegable("service.create", authnMiddleware(tenantSession(http.HandlerFunc(triage.Reopen)))))
 	s.mux.Handle("PATCH "+obligations+"/{obligation_id}", tenancyadapters.Delegable("service.create", authnMiddleware(tenantSession(http.HandlerFunc(triage.Update)))))
+	// group-operations F5 (ADR-0062): the subjects (occurrences) of a group: evidence N:N with messages, the SLA indicator per demand. Behind group_case_subjects (default OFF).
+	// Opening, assigning, resolving and reopening the occurrence are the service-cases routes, with If-Match as always.
+	subjects := grouptriageadapters.NewSubjectsHandler(grouptriageapplication.NewSubjectService(grouptriageadapters.NewStore(dbPool), auditadapters.NewPostgresAuditEventRepository(dbPool)))
+	const subjectsBase = "/api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}"
+	s.mux.Handle("GET "+subjectsBase+"/subjects", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(subjects.List)))))
+	s.mux.Handle("GET "+subjectsBase+"/subjects/{case_id}", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(subjects.Get)))))
+	s.mux.Handle("GET "+subjectsBase+"/subjects/{case_id}/evidence", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(subjects.Evidence)))))
+	s.mux.Handle("POST "+subjectsBase+"/subjects/{case_id}/evidence", tenancyadapters.Delegable("service.update", authnMiddleware(tenantSession(http.HandlerFunc(subjects.AddEvidence)))))
+	s.mux.Handle("DELETE "+subjectsBase+"/subjects/{case_id}/evidence/{message_id}", tenancyadapters.Delegable("service.update", authnMiddleware(tenantSession(http.HandlerFunc(subjects.RemoveEvidence)))))
+	s.mux.Handle("GET "+subjectsBase+"/messages/{message_id}/subjects", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(subjects.OfMessage)))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/events", tenancyadapters.Delegable("conversation.read", authnMiddleware(streamSession(http.HandlerFunc(realtimeHandler.StreamInboxEvents)))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/events", tenancyadapters.Delegable("conversation.read", authnMiddleware(streamSession(http.HandlerFunc(realtimeHandler.StreamConversationEvents)))))
 	// Media retrieval: GET /api/v1/tenants/{tenant_id}/messages/{message_id}/media

@@ -261,6 +261,10 @@ type CaseRepository interface {
 	LinkCaseSession(ctx context.Context, caseID, sessionID uuid.UUID, relation string, by *uuid.UUID, at time.Time) (bool, error)
 	SessionsOfCase(ctx context.Context, caseID uuid.UUID) ([]domain.Session, error)
 	IsActiveMember(ctx context.Context, userID uuid.UUID) (bool, error)
+	// GroupFlag reads one of the company's group-operations switches (000253/000254 group_ops_flag), as the caller may see it (member, Hub delegate, Hub reach).
+	GroupFlag(ctx context.Context, key string) (bool, error)
+	// ResolveObligationsOfCase resolves the OPEN reply obligations linked to the case (group-operations F5, only when the resolve command asked for it) and says how many.
+	ResolveObligationsOfCase(ctx context.Context, caseID uuid.UUID) (int, error)
 }
 
 type TaskFilter struct {

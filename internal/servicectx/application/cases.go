@@ -11,11 +11,14 @@ import (
 
 // Audit actions for cases and tasks.
 const (
-	ActionCaseOpened      = "service_case.opened"
-	ActionCaseUpdated     = "service_case.updated"
-	ActionCaseStatus      = "service_case.status_changed"
-	ActionCaseAssigned    = "service_case.assigned"
-	ActionCaseLinked      = "service_case.session_linked"
+	ActionCaseOpened     = "service_case.opened"
+	ActionCaseUpdated    = "service_case.updated"
+	ActionCaseStatus     = "service_case.status_changed"
+	ActionCaseAssigned   = "service_case.assigned"
+	ActionCaseLinked     = "service_case.session_linked"
+	ActionCaseClassified = "service_case.classified"
+	// groupCaseSubjectsFlag is the company's switch of the group subjects (group-operations F5, entitlements.GroupCaseSubjects).
+	groupCaseSubjectsFlag = "group_case_subjects"
 	ActionTaskCreated     = "service_task.created"
 	ActionTaskUpdated     = "service_task.updated"
 	ActionTaskStatus      = "service_task.status_changed"
@@ -263,6 +266,15 @@ func (s *Service) PatchCase(ctx context.Context, id uuid.UUID, raw domain.CasePa
 	if err := s.checkRefs(ctx, refChecks{customer: in.CustomerID, category: in.CategoryID}); err != nil {
 		return nil, err
 	}
+	if in.Classification != nil {
+		on, err := s.cases.GroupFlag(ctx, groupCaseSubjectsFlag)
+		if err != nil {
+			return nil, err
+		}
+		if !on {
+			return nil, domain.Invalid("the classification of a case needs the company's group subjects switch")
+		}
+	}
 	changed := 0
 	if in.Title != nil {
 		cs.Title, changed = *in.Title, changed+1
@@ -279,6 +291,16 @@ func (s *Service) PatchCase(ctx context.Context, id uuid.UUID, raw domain.CasePa
 	if in.CustomerID != nil {
 		cs.CustomerID, changed = in.CustomerID, changed+1
 	}
+	classified := ""
+	if in.Classification != nil {
+		if *in.Classification == "" {
+			cs.Classification = nil
+		} else {
+			v := *in.Classification
+			cs.Classification = &v
+		}
+		classified, changed = *in.Classification, changed+1
+	}
 	if err := s.cases.UpdateCase(ctx, cs, expectedVersion); err != nil {
 		return nil, err
 	}
@@ -286,10 +308,18 @@ func (s *Service) PatchCase(ctx context.Context, id uuid.UUID, raw domain.CasePa
 	if err != nil {
 		return nil, err
 	}
-	if err := s.emitFor(ctx, c, domain.EvCaseUpdated, "service_case", cs.ID, at, caseLinks(cs), map[string]any{"fields": changed, "case_number": cs.CaseNumber}, ""); err != nil {
+	updated := map[string]any{"fields": changed, "case_number": cs.CaseNumber}
+	if in.Classification != nil {
+		updated["classification"] = classified // an enum, or "" when cleared
+	}
+	if err := s.emitFor(ctx, c, domain.EvCaseUpdated, "service_case", cs.ID, at, caseLinks(cs), updated, ""); err != nil {
 		return nil, err
 	}
-	s.record(ctx, c, ActionCaseUpdated, ResourceCase, cs.ID, map[string]any{"fields": changed})
+	audit := map[string]any{"fields": changed}
+	if in.Classification != nil {
+		audit["classification"] = classified
+	}
+	s.record(ctx, c, ActionCaseUpdated, ResourceCase, cs.ID, audit)
 	return cs, nil
 }
 
@@ -318,6 +348,7 @@ func (s *Service) AssignCase(ctx context.Context, id uuid.UUID, team, agent *uui
 	if err := s.checkRefs(ctx, refChecks{team: team, agent: agent}); err != nil {
 		return nil, err
 	}
+	prevTeam, prevAgent := cs.AssignedTeamID, cs.AssignedAgentID
 	cs.AssignedTeamID, cs.AssignedAgentID = team, agent
 	if err := s.cases.UpdateCase(ctx, cs, expectedVersion); err != nil {
 		return nil, err
@@ -326,8 +357,14 @@ func (s *Service) AssignCase(ctx context.Context, id uuid.UUID, team, agent *uui
 	if err != nil {
 		return nil, err
 	}
-	if err := s.emitFor(ctx, c, domain.EvCaseAssigned, "service_case", cs.ID, at, caseLinks(cs),
-		map[string]any{"case_number": cs.CaseNumber, "team": team != nil, "agent": agent != nil}, ""); err != nil {
+	// who was in charge before and who is now, by id (the timeline of the occurrence is the history of the responsible: who changed it, when, from -> to)
+	assigned := map[string]any{"case_number": cs.CaseNumber, "team": team != nil, "agent": agent != nil}
+	for k, v := range map[string]*uuid.UUID{"agent_from": prevAgent, "agent_to": agent, "team_from": prevTeam, "team_to": team} {
+		if v != nil {
+			assigned[k] = v.String()
+		}
+	}
+	if err := s.emitFor(ctx, c, domain.EvCaseAssigned, "service_case", cs.ID, at, caseLinks(cs), assigned, ""); err != nil {
 		return nil, err
 	}
 	s.record(ctx, c, ActionCaseAssigned, ResourceCase, cs.ID, map[string]any{"team": team != nil, "agent": agent != nil})
@@ -372,6 +409,16 @@ func (s *Service) SetCaseStatus(ctx context.Context, id uuid.UUID, raw domain.Ca
 	from := cs.Status
 	note := ""
 	reopened := false
+	if in.ResolveObligations {
+		// explicit and flag-gated: resolving a case never closes anything else by itself (group-operations F5)
+		on, err := s.cases.GroupFlag(ctx, groupCaseSubjectsFlag)
+		if err != nil {
+			return nil, err
+		}
+		if !on {
+			return nil, domain.Invalid("resolving the reply obligations needs the company's group subjects switch")
+		}
+	}
 	switch {
 	case in.To == domain.CaseResolved:
 		res := in.Resolution
@@ -392,11 +439,20 @@ func (s *Service) SetCaseStatus(ctx context.Context, id uuid.UUID, raw domain.Ca
 	if err := s.cases.UpdateCase(ctx, cs, expectedVersion); err != nil {
 		return nil, err
 	}
-	if err := s.emitFor(ctx, c, domain.EvCaseStatus, "service_case", cs.ID, at, caseLinks(cs),
-		map[string]any{"case_number": cs.CaseNumber, "from": string(from), "to": string(in.To), "reopen": reopened}, note); err != nil {
+	payload := map[string]any{"case_number": cs.CaseNumber, "from": string(from), "to": string(in.To), "reopen": reopened}
+	audit := map[string]any{"from": string(from), "to": string(in.To)}
+	if in.ResolveObligations {
+		n, err := s.cases.ResolveObligationsOfCase(ctx, cs.ID)
+		if err != nil {
+			return nil, err
+		}
+		cs.ObligationsResolved = n
+		payload["obligations_resolved"], audit["obligations_resolved"] = n, n
+	}
+	if err := s.emitFor(ctx, c, domain.EvCaseStatus, "service_case", cs.ID, at, caseLinks(cs), payload, note); err != nil {
 		return nil, err
 	}
-	s.record(ctx, c, ActionCaseStatus, ResourceCase, cs.ID, map[string]any{"from": string(from), "to": string(in.To)})
+	s.record(ctx, c, ActionCaseStatus, ResourceCase, cs.ID, audit)
 	s.metrics.Inc("service_case_status_total", string(in.To))
 	return cs, nil
 }

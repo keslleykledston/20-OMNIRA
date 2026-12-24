@@ -26,3 +26,14 @@
 - `capabilities` por conversa e `views_enabled` na lista (aditivo).
 - Testes Postgres real PASS: 7 `TestF3_*` (inbox) + `TestF3GroupTriageOnTheHubDoors`; regressão inbox inteiro, views F2, lifecycle F1, contrato httpserver; validate-migrations e validate-specs OK.
 - Ressalvas: custo de unread/counts sob RLS não medido; vínculo case/topic não checa pertencimento à conversa (F5); lista do Hub sem unread/capabilities por linha; API externa sem campos novos; down não exercitado; `message_created_at_in_conversation` é SECURITY DEFINER sem checagem do chamador (revisão Codex).
+
+## G4 — PASS parcial (UNIT/MOCK VERIFIED; NOT WIRED contra backend real) — commit a2011dd6
+- Abas, não lidas, leitura por agente, "Respostas pendentes", grupo sem ações de sessão por `capabilities`, grupo sem empresa sem ERP; vazamento A→B no ChatPane corrigido.
+- vitest: groupOpsModel 8, GroupOpsUi 11, arquivos de inbox existentes verdes; build (tsc+vite) OK; eslint 0 erros; Playwright `group-ops.mock.spec.ts` 5/5. Suíte vitest completa NÃO rodada.
+- Lacunas: Hub sem abas/capabilities (HubItemView ainda mostra Assumir/Finalizar); sem marcador de pendência por linha; primeira carga refaz a lista uma vez.
+
+## G5 — PASS com ressalvas (backend)
+- D3 mantida: assunto = `service_case`. Migration 000254: `service_case_message_links` (evidências N:N, guarda de pertencimento), `service_cases.classification`, `sla_policies.demand_seconds`, gatilho que valida caso/tópico da obrigação na mesma conversa (fecha ressalva F3), `group_ops_flag` atualizada. Flag `group_case_subjects` (DefaultOff).
+- SLA por demanda calculado na leitura (origem → calendário do setor via `sectors.DueAfter`), sem política = `none`.
+- Testes Postgres real PASS: 6 `TestF5_*` (cenário 3, evidências, isolamento A/B, permissões, flag, SLA com relógio, concorrência 409), `TestF5GroupSubjectsOnTheHubDoors` (3); regressão servicectx completo, F3, views, lifecycle; build/vet/validate-migrations/validate-specs/contrato httpserver.
+- Ressalvas: delegado do Hub com política `business` recebe SLA `none/calendar_unavailable`; sem rota admin para `demand_seconds`; não-membro recebe 403 (flag antes da visibilidade) em vez de 404; down não exercitado; evento `reason=case` sem teste; `service_case_in_conversation` duplica em parte `case_in_conversation`; sem UI; sem worker de alerta.

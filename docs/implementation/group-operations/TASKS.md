@@ -8,3 +8,5 @@ Tentativas F0: 1 por tarefa. Concorrência máx. 3.
 | T-F1 | F1 lifecycle | general-purpose | sonnet | PASS c/ ressalvas | 256,9k (85 tool uses, ~58 min) |
 | T-F2b | F2 backend | general-purpose | sonnet | PASS c/ ressalvas | 215,4k (85 tool uses, ~103 min) |
 | T-F3 | F3 backend | general-purpose | sonnet | PASS c/ ressalvas | 355,5k (100 tool uses, ~59 min) |
+| T-F4 | F2-UI+F4 web | general-purpose | sonnet | PASS parcial | 212,4k (48 tool uses, ~17 min) |
+| T-F5 | F5 backend | general-purpose | sonnet | PASS c/ ressalvas | 326,7k (72 tool uses, ~48 min) |

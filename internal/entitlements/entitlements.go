@@ -49,6 +49,10 @@ const (
 	// itself (the answer obligation, not the order of the last two messages, says who still owes an answer). Nothing is created automatically. It changes what the list shows and
 	// what people can do, so it starts OFF and is the owner's call per company. The read cursor and the unread counters follow inbox_group_views, not this switch.
 	GroupReplyObligations = "group_reply_obligations"
+	// GroupCaseSubjects turns on the SUBJECTS of a group (group-operations F5, ADR-0062 "Demandas no grupo"): the occurrence (service_case) as the demand of a group, with message
+	// evidence N:N, an informative classification, the per-demand SLA indicator and the optional "resolve its open reply obligations" of the resolve command. The occurrence itself
+	// and its routes are not new and do not depend on it. It changes what people can do and what the group's list shows, so it starts OFF and is the owner's call per company.
+	GroupCaseSubjects = "group_case_subjects"
 )
 
 // ErrDisabled: the company's operator has switched this capability off.
@@ -86,6 +90,8 @@ var Registry = []Capability{
 		"O parâmetro view=all|private|group da lista de conversas (inbox e Hub). Desligado, view é ignorado e a lista é a de sempre. Não apaga nem fecha nada: o grupo fora de Todos continua em Grupos e na busca.", true},
 	{GroupReplyObligations, "Resposta pendente de grupo", "Permite à equipe marcar, manualmente, que um grupo aguarda resposta (a partir de uma mensagem), resolver, descartar, reabrir e atribuir; o grupo com resposta pendente fica em Todos.",
 		"Os comandos de resposta pendente de grupo (403) e, em Todos, a regra de pendência: com a chave ligada, mensagem de cliente sem resposta deixa de manter o grupo em Todos por si só; fica a resposta pendente marcada e as não lidas de quem consulta. Não apaga nada; responder no grupo não baixa a pendência.", true},
+	{GroupCaseSubjects, "Assuntos do grupo", "Trata a ocorrência como o assunto de uma demanda do grupo: liga mensagens como evidência (uma mensagem pode ter vários assuntos), classifica como informativo, mostra o prazo (SLA) por demanda e permite resolver junto as respostas pendentes que o agente escolher.",
+		"As rotas de assuntos do grupo (evidências, lista e detalhe com prazo), a classificação da ocorrência e a opção de resolver as respostas pendentes ao resolver (403 / 422 com a chave desligada). A ocorrência, o chamado e as rotas de ocorrência de sempre não mudam; desligar não apaga evidências nem classificações.", true},
 }
 
 func Known(key string) bool {
