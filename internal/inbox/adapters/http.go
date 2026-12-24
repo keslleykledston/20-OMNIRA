@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	channeladapters "github.com/omnira/omnira/internal/channels/adapters"
+	"github.com/omnira/omnira/internal/conversationcontrol"
 	mediaports "github.com/omnira/omnira/internal/media/ports"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 	"github.com/omnira/omnira/internal/platform/pagination"
@@ -120,6 +121,20 @@ type ConversationItem struct {
 	LastMessageType      string  `json:"last_message_type,omitempty"`
 	LastMessagePreview   string  `json:"last_message_preview,omitempty"`
 	WaitingSince         *string `json:"waiting_since,omitempty"`
+	// F3 (group-operations, ADR-0062), additive. UnreadCount (list only, and only while the company's inbox_group_views switch is ON; absent otherwise): how many inbound
+	// messages (not private notes) the CALLER has not read in this conversation, counted from their own read cursor (from now-window when they have none yet), capped at
+	// 99; UnreadCapped says the real number is higher. It is per person: another agent's reading never changes it, and reading never resolves a reply obligation.
+	UnreadCount  *int `json:"unread_count,omitempty"`
+	UnreadCapped bool `json:"unread_capped,omitempty"`
+	// Capabilities (list and detail): what the server allows on this conversation, so the UI renders actions from it (see conversationcontrol.Capabilities).
+	Capabilities *conversationcontrol.Capabilities `json:"capabilities,omitempty"`
+}
+
+// conversationPage is the list answer: the page plus ViewsEnabled (the company's inbox_group_views switch), so a client knows whether Todos / Individuais / Grupos and the
+// unread counters exist for this company without trying them.
+type conversationPage struct {
+	*pagination.PageResult
+	ViewsEnabled bool `json:"views_enabled"`
 }
 
 // ControlItem is the typed holder of a conversation. Version only grows; a client that read version N and acts later learns about a change by the
@@ -285,20 +300,27 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	flags, ferr := h.groupFlags(r.Context(), tc.TenantID)
+	if ferr != nil {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	// asked BEFORE the page query: its rows keep the request's connection busy until they are read
+	caps := h.capabilityDeriver(r.Context(), tc, flags)
+	// the caller's unread probe (list_views.go): bind placeholders exist only while the switch is ON
+	unreadJoin := unreadJoinSQL(false, "", "")
+	if flags.Views {
+		unreadJoin = unreadJoinSQL(true, arg(tc.ActorID), arg(h.unreadBaseline()))
+	}
 	if view != "" {
-		on, verr := h.groupViewsEnabled(r.Context(), tc.TenantID)
-		if verr != nil {
-			http.Error(w, "internal server error", http.StatusInternalServerError)
-			return
-		}
-		if on {
+		if flags.Views {
 			switch view {
 			case "private":
 				where += " AND c.conversation_kind IS DISTINCT FROM 'group'"
 			case "group":
 				where += " AND c.conversation_kind = 'group'"
 			case "all":
-				where += " AND (c.conversation_kind IS DISTINCT FROM 'group' OR " + activity + " >= " + arg(groupViewCutoff(h.clock(), h.groupWindow)) + " OR " + groupPendingExceptionSQL + ")"
+				where += " AND (c.conversation_kind IS DISTINCT FROM 'group' OR " + activity + " >= " + arg(groupViewCutoff(h.clock(), h.groupWindow)) + " OR " + groupPendingExceptionSQL(flags.Obligations) + ")"
 			}
 		}
 	}
@@ -361,8 +383,10 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 		       `+activity+`,lm.created_at,coalesce(lm.direction,''),coalesce(lm.message_type,''),left(coalesce(lm.body,''),160),w.since,coalesce(co.kind,''),
 		       c.conversation_kind,c.has_unclassified_participants,c.internal_user_id,coalesce(co.whatsapp_name,''),coalesce(co.internal_role,''),
 		       c.control_kind,c.control_origin,c.control_version,c.control_since,c.wa_group_id,`+groupColumnsSQL+`,
-		       coalesce(lq.name,''),coalesce(NULLIF(btrim(lu.display_name),''),lu.email,tenant_peer_name(c.tenant_id,c.assigned_to_user_id),'')
+		       coalesce(lq.name,''),coalesce(NULLIF(btrim(lu.display_name),''),lu.email,tenant_peer_name(c.tenant_id,c.assigned_to_user_id),''),
+		       u.n
 		FROM conversations c `+conversationJoinsSQL+`
+		`+unreadJoin+`
 		LEFT JOIN queues lq ON lq.id=c.queue_id AND lq.tenant_id=c.tenant_id
 		LEFT JOIN users lu ON lu.id=c.assigned_to_user_id
 		LEFT JOIN LATERAL (SELECT tk.status,tk.priority FROM tickets tk
@@ -392,6 +416,7 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 			http.Error(w, "failed to read conversations", http.StatusInternalServerError)
 			return
 		}
+		last.Capabilities = caps(last)
 		items = append(items, last)
 	}
 	hasMore := rows.Next()
@@ -400,7 +425,7 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 		result.NextCursor = (&pagination.Cursor{ID: last.ID.String(), Timestamp: lastActivity}).Encode()
 	}
 	pagination.WritePaginationHeaders(w, result)
-	writeJSON(w, result)
+	writeJSON(w, conversationPage{PageResult: result, ViewsEnabled: flags.Views})
 }
 
 // escapeLike makes user text literal inside a LIKE/ILIKE pattern.
@@ -462,6 +487,11 @@ func (h *InboxAPIHandler) GetConversation(w http.ResponseWriter, r *http.Request
 		return
 	}
 	item.MessageCount = &messageCount
+	if flags, ferr := h.groupFlags(r.Context(), tenantID); ferr == nil {
+		if tc, terr := tenancydomain.FromContext(r.Context()); terr == nil {
+			item.Capabilities = h.capabilityDeriver(r.Context(), tc, flags)(item)
+		}
+	}
 	if item.AssignedToUserID != nil {
 		// A name is a convenience: if it cannot be read the UI falls back to a generic label.
 		var name string
@@ -632,13 +662,21 @@ func scanConversationListItem(row rowScanner) (ConversationItem, time.Time, erro
 	var ctrlKind, ctrlOrigin *string
 	var ctrlVersion int64
 	var ctrlSince *time.Time
+	var unread *int64
 	err := row.Scan(&item.ID, &item.ContactID, &item.ChannelConnectionID, &status, &item.Title, &item.AssignedToUserID, &item.QueueID, &item.ContactName, &item.ContactPhone, &ticketStatus, &ticketPriority, &item.CRMContactID, &created, &updated,
 		&activity, &lastAt, &item.LastMessageDirection, &item.LastMessageType, &item.LastMessagePreview, &waitingSince, &item.ContactKind,
 		&item.ConversationKind, &item.HasUnclassifiedParticipants, &item.InternalUserID, &item.ContactWhatsAppName, &item.ContactInternalRole, &ctrlKind, &ctrlOrigin, &ctrlVersion, &ctrlSince, &item.WaGroupID,
-		&item.GroupName, &item.GroupAccountID, &item.GroupAccountName, &item.QueueName, &item.AssignedToName)
+		&item.GroupName, &item.GroupAccountID, &item.GroupAccountName, &item.QueueName, &item.AssignedToName, &unread)
 	item.Status, item.TicketStatus, item.TicketPriority = status, ticketStatus, ticketPriority
 	item.Control = controlItem(ctrlKind, ctrlOrigin, ctrlVersion, ctrlSince)
 	item.CreatedAt, item.UpdatedAt = created.UTC().Format(time.RFC3339Nano), updated.UTC().Format(time.RFC3339Nano)
+	if unread != nil { // NULL while inbox_group_views is OFF
+		n := int(*unread)
+		if n > unreadCap {
+			n, item.UnreadCapped = unreadCap, true
+		}
+		item.UnreadCount = &n
+	}
 	if lastAt != nil {
 		v := lastAt.UTC().Format(time.RFC3339Nano)
 		item.LastMessageAt = &v

@@ -44,6 +44,11 @@ const (
 	// view=all (Todos) shows a GROUP only when its last valid message is inside the company's window (24h by default) or it has a known pendency; view=group still lists every
 	// group. It changes what the list shows, so it starts OFF and is the owner's call per company. OFF: `view` is ignored and the list is exactly what it was.
 	InboxGroupViews = "inbox_group_views"
+	// GroupReplyObligations turns on the manual "this group is waiting for an answer" obligation (group-operations F3, ADR-0062): the triage commands (create, resolve, dismiss,
+	// reopen, relink, assign), the obligation as a reason that keeps an old group in Todos, and the rule that a customer message without a reply no longer keeps a group in Todos by
+	// itself (the answer obligation, not the order of the last two messages, says who still owes an answer). Nothing is created automatically. It changes what the list shows and
+	// what people can do, so it starts OFF and is the owner's call per company. The read cursor and the unread counters follow inbox_group_views, not this switch.
+	GroupReplyObligations = "group_reply_obligations"
 )
 
 // ErrDisabled: the company's operator has switched this capability off.
@@ -79,6 +84,8 @@ var Registry = []Capability{
 		"Assumir, liberar, transferir, assumir de aplicação externa e finalizar o atendimento de uma conversa de GRUPO, e a abertura automática de protocolo ao assumir ou finalizar (409 group_session_operation_not_allowed, pela interface e pela API). Enviar e receber mensagens, abrir ocorrência e chamado continuam. Conversa individual nunca é afetada; sessões e atendimentos de grupo que já existem não são alterados nem encerrados.", true},
 	{InboxGroupViews, "Abas Todos, Individuais e Grupos", "Separa a lista de conversas em Todos, Individuais e Grupos: em Todos, o grupo só aparece com mensagem recente (24h) ou pendência de resposta; a aba Grupos lista todos.",
 		"O parâmetro view=all|private|group da lista de conversas (inbox e Hub). Desligado, view é ignorado e a lista é a de sempre. Não apaga nem fecha nada: o grupo fora de Todos continua em Grupos e na busca.", true},
+	{GroupReplyObligations, "Resposta pendente de grupo", "Permite à equipe marcar, manualmente, que um grupo aguarda resposta (a partir de uma mensagem), resolver, descartar, reabrir e atribuir; o grupo com resposta pendente fica em Todos.",
+		"Os comandos de resposta pendente de grupo (403) e, em Todos, a regra de pendência: com a chave ligada, mensagem de cliente sem resposta deixa de manter o grupo em Todos por si só; fica a resposta pendente marcada e as não lidas de quem consulta. Não apaga nada; responder no grupo não baixa a pendência.", true},
 }
 
 func Known(key string) bool {

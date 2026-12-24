@@ -276,7 +276,7 @@ func (h *HTTPHandler) ListInbox(w http.ResponseWriter, r *http.Request) {
 		"companies": h.companiesOf(r.Context(), hubID, actor, include["company_counts"])}
 	// The tabs' counters come with the first page only, and only when asked for (under the caller's own session, so only what RLS shows them).
 	if include["counts"] && opts.Cursor == "" {
-		if c, err := h.repo.CountHubInboxSegments(r.Context(), hubID, only, actor); err == nil {
+		if c, err := h.repo.CountHubInboxSegments(r.Context(), hubID, only, actor, h.groupViewCutoff()); err == nil {
 			body["counts"] = c
 		}
 	}

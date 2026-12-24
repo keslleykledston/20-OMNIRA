@@ -137,3 +137,30 @@ func WriteRefusal(w http.ResponseWriter, err error) {
 	}
 	_, _ = w.Write([]byte(body + "}\n"))
 }
+
+// Capabilities is what the SERVER says a conversation allows, so a client renders actions from it instead of guessing from the kind (group-operations F3, ADR-0062). It
+// is derived from this file's own rule (Applies) and the company's switches; it is information for the UI, never the authorization (every door still enforces).
+// With the switches OFF the values are today's behaviour: every session operation is allowed.
+type Capabilities struct {
+	CanClaim         bool `json:"can_claim"`
+	CanTransfer      bool `json:"can_transfer"`
+	CanFinalize      bool `json:"can_finalize"`
+	SessionLifecycle bool `json:"session_lifecycle"` // the conversation has a service session (protocol, age of the attendance, SLA clock)
+	CanTriage        bool `json:"can_triage"`        // the team may mark / resolve a reply obligation on it (groups only, switch group_reply_obligations ON, caller holds service.create)
+	ERPEnabled       bool `json:"erp_enabled"`       // a group with no company linked has no ERP: communication and manual triage only
+}
+
+// CapabilitiesFor derives Capabilities. lifecyclePolicyOn is the company's group_lifecycle_policy; triageOn is group_reply_obligations AND the caller's service.create;
+// hasCompany says the conversation's group has a linked company (only read for a group).
+func CapabilitiesFor(kind string, lifecyclePolicyOn, triageOn, hasCompany bool) Capabilities {
+	refused := func(op Operation) bool { return lifecyclePolicyOn && Applies(kind, op) }
+	isGroup := kind == KindGroup
+	return Capabilities{
+		CanClaim:         !refused(OpClaim),
+		CanTransfer:      !refused(OpTransfer),
+		CanFinalize:      !refused(OpFinalize),
+		SessionLifecycle: !refused(OpOpenSession) && !refused(OpSLA),
+		CanTriage:        isGroup && triageOn,
+		ERPEnabled:       !isGroup || hasCompany,
+	}
+}

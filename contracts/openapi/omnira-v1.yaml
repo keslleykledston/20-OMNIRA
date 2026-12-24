@@ -2514,7 +2514,7 @@ paths:
           description: |
             Same tabs and semantics as the tenant inbox's `view` (group-operations F2): `all` (Todos: individual items plus group items with activity inside the window or unanswered customer messages), `private`
             (Individuais), `group` (Grupos: every group item the caller may read). Applies per company, only where that company's `inbox_group_views` switch is ON (OFF companies are listed as before); the segment, the
-            search and the company filter apply to every view. Counts (`include=counts`) ignore the view. Any other value, or a repeated one, is a 400.
+            search and the company filter apply to every view. Counts (`include=counts`) ignore the view, but carry the caller's `groups_unread` / `groups_with_open_reply_obligation` (distinct groups). A group item stays in `all` while the caller has unread messages or the company has an open reply obligation on it (F3; with `group_reply_obligations` ON the projected "customer wrote last" is no longer a reason). Any other value, or a repeated one, is a 400.
           schema: { type: string, enum: [all, private, group] }
         - name: include
           in: query
@@ -4307,7 +4307,9 @@ paths:
             Inbox tabs (group-operations F2, ADR-0062), only for a company whose `inbox_group_views` switch is ON (default OFF; OFF: this parameter is validated but ignored and the list is exactly
             what it was without it). `private` (Individuais): every conversation that is not a WhatsApp group's. `group` (Grupos): every group the caller may read, with no time window.
             `all` (Todos): the individual conversations as always, plus the groups whose last valid message is inside the window (default 24 h, `OMNIRA_INBOX_GROUP_WINDOW_HOURS`; absolute time on the server, limit
-            inclusive: a message exactly at `now - window` is in) OR that have a known pendency (a customer message with no operator reply after it, `waiting`; further pendencies join in F3). A known
+            inclusive: a message exactly at `now - window` is in) OR that have a known pendency, never hidden by age: messages UNREAD by the caller (their own read cursor), an OPEN reply obligation, and - only while the company's `group_reply_obligations`
+            switch is OFF - a customer message with no operator reply after it (`waiting`). With `group_reply_obligations` ON that last reason is dropped: the answer owed is the obligation a person marked.
+            An open ticket, a case or any other occurrence without a pending action is never a reason by itself (a group with an open ticket and a last message 48 h old is not in `all`). A known
             pendency is never hidden by age. A group out of `all` stays in `group` and in the search. The order is the same in every view (last valid message, newest first, `id` DESC as the tiebreak; a private note, a
             read receipt, a ticket update or an old imported message never moves a conversation), so one `cursor` is valid across pages and tabs. `q` and the other filters apply to every view equally.
             Any other value is a 400.
@@ -4343,6 +4345,240 @@ paths:
         '400': { $ref: '#/components/responses/Text400' }
         '401': { $ref: '#/components/responses/Text401' }
         '404': { $ref: '#/components/responses/Text404' }
+  /tenants/{tenant_id}/inbox/counts:
+    get:
+      operationId: getInboxCounts
+      tags: [Inbox]
+      summary: Aggregates of the inbox tabs for the caller (distinct conversations)
+      description: |
+        Group-operations F3 (ADR-0062). Delegable to a Hub operator (`conversation.read`). See `InboxCounts` for units and scope. Always answers 200 with zeros while the company's `inbox_group_views` switch is OFF.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+      responses:
+        '200':
+          description: The counters
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InboxCounts' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/read:
+    post:
+      operationId: markConversationRead
+      tags: [Inbox]
+      summary: Move the caller's own read cursor of a conversation forward
+      description: |
+        Group-operations F3 (ADR-0062). One cursor per person per conversation; it only moves FORWARD (a message at or before the cursor changes nothing: `advanced:false`) and belongs to the
+        real caller (a Hub agent acting for the company included). The message must be a (non-private) message of this conversation, else 404. Reading changes nothing else: not another person's
+        cursor, not another conversation, not a reply obligation, not the assignment, not the order of the list. Delegable (`conversation.read`). 403 while the company's `inbox_group_views` switch is OFF.
+        A real-time event `conversation_updated` with `data.reason = read` (references only, never who) lets other screens refresh.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [up_to_message_id]
+              properties:
+                up_to_message_id: { type: string, format: uuid, description: 'The newest message the person has actually seen' }
+      responses:
+        '200':
+          description: The cursor after the command
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversation_id, last_read_message_id, last_read_at, advanced]
+                properties:
+                  conversation_id: { type: string, format: uuid }
+                  last_read_message_id: { type: string, format: uuid }
+                  last_read_at: { type: string, format: date-time, description: 'created_at of that message' }
+                  advanced: { type: boolean }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/reply-obligations:
+    get:
+      operationId: listReplyObligations
+      tags: [Inbox]
+      summary: Reply obligations of a group conversation
+      description: Group-operations F3. Whoever may read the group conversation (delegable, `conversation.read`). 403 while the company's `group_reply_obligations` switch is OFF; 409 for a conversation that is not a group's. At most 200, newest first.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - name: status
+          in: query
+          schema: { type: string, enum: [open, resolved, dismissed, all], default: all }
+      responses:
+        '200':
+          description: The obligations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/ReplyObligation' } }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'Not a group conversation', content: { text/plain: { schema: { type: string } } } }
+        '422': { description: 'Invalid status filter', content: { text/plain: { schema: { type: string } } } }
+    post:
+      operationId: createReplyObligation
+      tags: [Inbox]
+      summary: Mark a message of a group as needing an answer (manual triage)
+      description: |
+        Group-operations F3. Needs `service.create` (delegable). Idempotent per message: a second call for a message that already has an OPEN obligation returns it with 200 (201 when created). The tenant is the
+        caller's, never the payload's. Assigning to somebody else needs `service.assign`. The assignee must be an active member. `service_case_id` / `topic_thread_id` must be visible to the caller.
+        Nothing here is automatic: replying in the group, a greeting or a read never creates or closes one. Audited and counted; emits `conversation_updated` with `data.reason = reply_obligation`.
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [origin_message_id]
+              properties:
+                origin_message_id: { type: string, format: uuid }
+                service_case_id: { type: string, format: uuid, nullable: true }
+                topic_thread_id: { type: string, format: uuid, nullable: true }
+                assigned_user_id: { type: string, format: uuid, nullable: true }
+                note: { type: string, maxLength: 500, nullable: true }
+      responses:
+        '200': { description: 'The open obligation that already existed for that message', content: { application/json: { schema: { $ref: '#/components/schemas/ReplyObligation' } } } }
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/ReplyObligation' } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'Not a group conversation', content: { text/plain: { schema: { type: string } } } }
+        '422': { description: 'A reference (message, occurrence, topic, assignee) is not valid for this conversation', content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/reply-obligations/{obligation_id}:
+    patch:
+      operationId: updateReplyObligation
+      tags: [Inbox]
+      summary: Re-link an obligation to an occurrence / topic, assign it, or change its note
+      description: 'Group-operations F3. `service.create` (+ `service.assign` to assign somebody else). A field that is ABSENT is left alone; present with null it is cleared. `version` is required; a stale one is 409 `version_conflict` and nothing is overwritten.'
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - { name: obligation_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [version]
+              properties:
+                version: { type: integer, minimum: 1 }
+                service_case_id: { type: string, format: uuid, nullable: true }
+                topic_thread_id: { type: string, format: uuid, nullable: true }
+                assigned_user_id: { type: string, format: uuid, nullable: true }
+                note: { type: string, maxLength: 500, nullable: true }
+      responses:
+        '200': { description: The obligation, content: { application/json: { schema: { $ref: '#/components/schemas/ReplyObligation' } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'version_conflict (it changed since it was read) or invalid_state', content: { application/json: { schema: { type: object, properties: { code: { type: string, enum: [version_conflict, invalid_state] }, detail: { type: string } } } } } }
+        '422': { description: 'A reference is not valid', content: { text/plain: { schema: { type: string } } } }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/reply-obligations/{obligation_id}/resolve:
+    post:
+      operationId: resolveReplyObligation
+      tags: [Inbox]
+      summary: Resolve a reply obligation
+      description: 'Group-operations F3. The team answered or dealt with it (open -> resolved). Needs the version read; does NOT happen by itself when somebody answers in the group. `service.create` (delegable). Audited and counted; emits `conversation_updated` with `data.reason = reply_obligation`.'
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - { name: obligation_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [version]
+              properties:
+                version: { type: integer, minimum: 1 }
+                note: { type: string, maxLength: 500, nullable: true }
+      responses:
+        '200': { description: The obligation, content: { application/json: { schema: { $ref: '#/components/schemas/ReplyObligation' } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'version_conflict (it changed since it was read) or invalid_state (not in a state that allows this command)', content: { application/json: { schema: { type: object, properties: { code: { type: string, enum: [version_conflict, invalid_state] }, detail: { type: string } } } } } }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/reply-obligations/{obligation_id}/dismiss:
+    post:
+      operationId: dismissReplyObligation
+      tags: [Inbox]
+      summary: Dismiss a reply obligation
+      description: 'Group-operations F3. It needs no answer (open -> dismissed). `service.create` (delegable). Audited and counted; emits `conversation_updated` with `data.reason = reply_obligation`.'
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - { name: obligation_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [version]
+              properties:
+                version: { type: integer, minimum: 1 }
+                note: { type: string, maxLength: 500, nullable: true }
+      responses:
+        '200': { description: The obligation, content: { application/json: { schema: { $ref: '#/components/schemas/ReplyObligation' } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'version_conflict (it changed since it was read) or invalid_state (not in a state that allows this command)', content: { application/json: { schema: { type: object, properties: { code: { type: string, enum: [version_conflict, invalid_state] }, detail: { type: string } } } } } }
+  /tenants/{tenant_id}/inbox/conversations/{conversation_id}/reply-obligations/{obligation_id}/reopen:
+    post:
+      operationId: reopenReplyObligation
+      tags: [Inbox]
+      summary: Reopen a reply obligation
+      description: 'Group-operations F3. Reopen a resolved or dismissed obligation (-> open, reopen_count + 1). `service.create` (delegable). Audited and counted; emits `conversation_updated` with `data.reason = reply_obligation`.'
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - { name: obligation_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [version]
+              properties:
+                version: { type: integer, minimum: 1 }
+                note: { type: string, maxLength: 500, nullable: true }
+      responses:
+        '200': { description: The obligation, content: { application/json: { schema: { $ref: '#/components/schemas/ReplyObligation' } } } }
+        '400': { $ref: '#/components/responses/Text400' }
+        '401': { $ref: '#/components/responses/Text401' }
+        '403': { $ref: '#/components/responses/Text403' }
+        '404': { $ref: '#/components/responses/Text404' }
+        '409': { description: 'version_conflict (it changed since it was read) or invalid_state (not in a state that allows this command)', content: { application/json: { schema: { type: object, properties: { code: { type: string, enum: [version_conflict, invalid_state] }, detail: { type: string } } } } } }
   /tenants/{tenant_id}/integrations/ai:
     get:
       operationId: getAIIntegration
@@ -8079,6 +8315,8 @@ components:
             waiting: { type: integer }
             mine: { type: integer }
             closed: { type: integer }
+            groups_unread: { type: integer, description: 'F3. UNIT: distinct GROUP conversations (open items, companies with inbox_group_views ON) with at least one inbound message the caller has not read (their own cursor; none yet = from now minus the window). Never a count of messages.' }
+            groups_with_open_reply_obligation: { type: integer, description: 'F3. UNIT: distinct group conversations with at least one OPEN reply obligation (companies with group_reply_obligations ON).' }
         companies:
           type: array
           description: The companies the caller currently serves through this hub (live grants); feeds the screen's company filter. Describes, never authorizes.
@@ -8917,6 +9155,9 @@ components:
         last_message_preview: { type: string, description: 'List only; first 160 characters of the last message body' }
         waiting_since: { type: string, format: date-time, description: 'List only; when the customer started waiting for an answer, absent when the last message is ours' }
         message_count: { type: integer, minimum: 0, description: 'Only on the single-conversation read (GET /inbox/conversations/{id}); omitted from list items' }
+        unread_count: { type: integer, minimum: 0, maximum: 99, description: 'List only, and only while the company''s `inbox_group_views` switch is ON (absent otherwise). UNIT: inbound messages (never private notes) the CALLER has not read here, counted after their own read cursor (POST .../read); with no cursor yet, only messages from `now - window` on (default 24 h), so an imported or old backlog does not flood the counter. Capped at 99 (see `unread_capped`). Per person: another agent reading never changes it, and reading never resolves a reply obligation.' }
+        unread_capped: { type: boolean, description: 'True when there are more than 99 unread messages (unread_count is then 99)' }
+        capabilities: { $ref: '#/components/schemas/ConversationCapabilities' }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     ConversationPage:
@@ -8930,6 +9171,61 @@ components:
         next_cursor: { type: string }
         count: { type: integer }
         limit: { type: integer }
+        views_enabled: { type: boolean, description: 'F3. The company''s `inbox_group_views` switch: whether the Todos / Individuais / Grupos views, the read cursor, `unread_count` and GET /inbox/counts are on for this company' }
+    ConversationCapabilities:
+      type: object
+      description: 'F3. What the server allows on this conversation, so a client renders actions from it. Information, not authorization (every route still enforces). With the company''s switches OFF it is the behaviour before F3 (every session operation true; `can_triage` false).'
+      required: [can_claim, can_transfer, can_finalize, session_lifecycle, can_triage, erp_enabled]
+      properties:
+        can_claim: { type: boolean, description: 'false for a group while the company''s `group_lifecycle_policy` is ON' }
+        can_transfer: { type: boolean, description: 'same rule as can_claim' }
+        can_finalize: { type: boolean, description: 'same rule as can_claim' }
+        session_lifecycle: { type: boolean, description: 'The conversation has a service session (protocol, age of the attendance, SLA clock). false for a group while `group_lifecycle_policy` is ON.' }
+        can_triage: { type: boolean, description: 'The caller may mark/resolve reply obligations here: a group, the company''s `group_reply_obligations` ON and the caller holds `service.create`' }
+        erp_enabled: { type: boolean, description: 'false for a group with no company linked (communication and manual triage only); true otherwise' }
+    ReplyObligation:
+      type: object
+      description: 'F3. "The team still owes an answer on this message of this group": a MANUAL fact. Nothing creates or closes it by itself - not a reply in the group (an answer to topic A leaves the obligation on B open), not a greeting, not a read, not an AI. Distinct from a technical action and from an open ticket.'
+      required: [id, conversation_id, status, reopen_count, version, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        conversation_id: { type: string, format: uuid }
+        origin_message_id: { type: string, format: uuid, description: 'The message that needs an answer; absent once that message was deleted by retention' }
+        service_case_id: { type: string, format: uuid, description: 'Optional stable reference to the occurrence (service case) that formalizes the demand' }
+        topic_thread_id: { type: string, format: uuid, description: 'Optional stable reference to the topic (topic_threads) that organizes it; adopted by the later phases' }
+        status: { type: string, enum: [open, resolved, dismissed] }
+        note: { type: string, maxLength: 500 }
+        assigned_user_id: { type: string, format: uuid }
+        created_by_user_id: { type: string, format: uuid, description: 'The real person (a Hub agent included), set by the database' }
+        closed_by_user_id: { type: string, format: uuid }
+        closed_at: { type: string, format: date-time }
+        reopen_count: { type: integer, minimum: 0 }
+        version: { type: integer, minimum: 1, description: 'Optimistic-concurrency token: send it back in every command; a stale one is a 409 version_conflict' }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    InboxCounts:
+      type: object
+      description: 'F3. Aggregates of the tabs for the CALLER, computed on the server in their own session (company, rows they may read - membership, group.read, Hub scope, sector scope - open conversations, no spam, no internal). Every number counts DISTINCT CONVERSATIONS, never messages or obligations, and numbers of different universes are never summed into one. With `inbox_group_views` OFF every number is 0 and `features` says what is on.'
+      required: [unit, scope, features, views]
+      properties:
+        unit: { type: string, enum: [distinct_conversations] }
+        scope: { type: string, enum: [caller_visible_open_conversations] }
+        features:
+          type: object
+          required: [unread, reply_obligations]
+          properties:
+            unread: { type: boolean, description: 'inbox_group_views ON' }
+            reply_obligations: { type: boolean, description: 'inbox_group_views and group_reply_obligations ON' }
+        views:
+          type: object
+          required: [all, group, private]
+          description: '`all` = Todos (every individual + every group that is in Todos; a group with unread messages or an open obligation is always in Todos); `group`; `private`.'
+          additionalProperties:
+            type: object
+            required: [unread_conversations, open_reply_obligation_groups]
+            properties:
+              unread_conversations: { type: integer, minimum: 0, description: 'Conversations of the view with at least one inbound message unread by the caller' }
+              open_reply_obligation_groups: { type: integer, minimum: 0, description: 'GROUPS of the view with at least one open reply obligation (always 0 in `private`)' }
     AIIntegration:
       type: object
       required: [provider, enabled, model, monthly_budget_usd, key_configured, consent_text, consent_version, consent_current, group_media_enabled, audio_enabled, audio_consent_text, audio_consent_version, audio_consent_current]

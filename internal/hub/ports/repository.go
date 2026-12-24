@@ -38,7 +38,7 @@ type HubRepository interface {
 	GetHubInboxItem(ctx context.Context, hubID, tenantID, conversationID uuid.UUID) (*domain.HubInboxItem, error)
 	GetHubInboxItemByID(ctx context.Context, hubID, itemID uuid.UUID) (*domain.HubInboxItem, error)
 	ListHubInboxItems(ctx context.Context, hubID uuid.UUID, filter InboxFilter, limit int, cursor string) ([]*domain.HubInboxItem, string, error)
-	CountHubInboxSegments(ctx context.Context, hubID uuid.UUID, onlyTenants []uuid.UUID, actor uuid.UUID) (InboxCounts, error)
+	CountHubInboxSegments(ctx context.Context, hubID uuid.UUID, onlyTenants []uuid.UUID, actor uuid.UUID, groupCutoff time.Time) (InboxCounts, error)
 	UpsertHubInboxItem(ctx context.Context, item *domain.HubInboxItem) error
 	DeleteHubInboxItem(ctx context.Context, hubID, tenantID, conversationID uuid.UUID) error
 
@@ -87,4 +87,9 @@ type InboxCounts struct {
 	Waiting int `json:"waiting"`
 	Mine    int `json:"mine"`
 	Closed  int `json:"closed"`
+	// F3 (group-operations), the caller's own, in the companies whose inbox_group_views switch is ON and among their OPEN GROUP items: UNITS are DISTINCT GROUP CONVERSATIONS, never
+	// messages. GroupsUnread: groups with at least one message the caller has not read (their own cursor; none yet = from the window cutoff on). GroupsWithOpenReplyObligation:
+	// groups with an open reply obligation (company switch group_reply_obligations ON). Both ignore the segment and the search of the page, like the other counters.
+	GroupsUnread                  int `json:"groups_unread"`
+	GroupsWithOpenReplyObligation int `json:"groups_with_open_reply_obligation"`
 }

@@ -6,8 +6,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/omnira/omnira/internal/entitlements"
+	"github.com/omnira/omnira/internal/conversationcontrol"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
+	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
+	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 )
 
 // Inbox views (group-operations F2, P02/P03, ADR-0062).
@@ -25,12 +27,40 @@ import (
 // DefaultGroupWindow is the window of "Todos" for groups when nothing is configured (OMNIRA_INBOX_GROUP_WINDOW_HOURS).
 const DefaultGroupWindow = 24 * time.Hour
 
-// groupPendingExceptionSQL is the list of reasons that keep an OLD group in "Todos". It is a SQL boolean over the columns of ListConversations (c = conversation, lm = last
-// valid message, w = the unanswered-inbound probe: w.since is set when the customers' last message has no operator reply after it).
+// groupPendingExceptionSQL is the list of reasons that keep an OLD group in "Todos" (group-operations F3). It is a SQL boolean over the columns of ListConversations (c =
+// conversation, lm = last valid message, w = the unanswered-inbound probe, u = the caller's unread probe of unreadJoinSQL). A KNOWN PENDENCY is never hidden by age:
 //
-// EXTENSION POINT FOR F3 (do not hide a known pendency): add here, as further OR terms, "messages unread by the caller" (the per-agent read cursor) and "answer
-// obligation open" (the obligation tied to a topic/message). Until F3 the only known pendency is the one the list already computes (waiting_since).
-const groupPendingExceptionSQL = "w.since IS NOT NULL"
+//   - the caller has messages unread (their own read cursor; see unreadJoinSQL): always a reason (inbox_group_views is ON wherever this is used);
+//   - a reply obligation is OPEN on the group (group_reply_obligations ON): the team still owes an answer, whoever reads or replies;
+//   - with the obligations switch OFF only: the customers' last message has no operator reply after it (w.since), the F2 rule;
+//   - with the obligations switch ON that last rule is DROPPED: the pending answer is the obligation a person marked, not the order of the last two messages (P04 "não
+//     presumir resposta pendente para toda mensagem de grupo"), so a group whose customers wrote last but that nobody marked, and that the caller has read, leaves Todos
+//     after the window (it stays in Grupos).
+//
+// An open ticket, a case or any other "ocorrência" without a pending action is NOT a reason, with the switches on or off.
+func groupPendingExceptionSQL(obligations bool) string {
+	if obligations {
+		return "(u.n > 0 OR EXISTS (SELECT 1 FROM group_reply_obligations go_ WHERE go_.tenant_id=c.tenant_id AND go_.conversation_id=c.id AND go_.status='open'))"
+	}
+	return "(w.since IS NOT NULL OR u.n > 0)"
+}
+
+// unreadCap is the most unread messages a row counts; the DTO says "99+" past it. The probe stops at unreadCap+1 rows, so its cost is bounded however long the backlog is.
+const unreadCap = 99
+
+// unreadJoinSQL joins the caller's read cursor (rc) and the probe u.n of the UNREAD messages of the row for that caller: inbound, not a private note, after the cursor
+// (created_at, id); with NO cursor yet, from the baseline instant on (arg $baseline: now - window, inclusive), so the history that existed before anybody read the
+// conversation (an import, an old backlog) never floods the counter. With the switch OFF it is NULL and costs nothing. `actor` and `baseline` are bind placeholders.
+func unreadJoinSQL(on bool, actor, baseline string) string {
+	if !on {
+		return "LEFT JOIN LATERAL (SELECT NULL::bigint AS n) u ON true"
+	}
+	return `LEFT JOIN conversation_read_cursors rc ON rc.tenant_id=c.tenant_id AND rc.conversation_id=c.id AND rc.user_id=` + actor + `
+		LEFT JOIN LATERAL (SELECT count(*) AS n FROM (SELECT 1 FROM messages um
+			WHERE um.tenant_id=c.tenant_id AND um.conversation_id=c.id AND um.direction='inbound' AND NOT um.private
+			  AND (um.created_at, um.id) > (COALESCE(rc.last_read_at, ` + baseline + `::timestamptz), COALESCE(rc.last_read_message_id, '00000000-0000-0000-0000-000000000000'::uuid))
+			LIMIT ` + "100" + `) x) u ON true`
+}
 
 // groupViewCutoff is the instant at or after which a group's last message is "recent": now - window, rounded UP to the microsecond that PostgreSQL stores, so that a
 // message exactly at the limit is in and one a single microsecond older is out.
@@ -74,7 +104,37 @@ func parseView(w http.ResponseWriter, raw string) (string, bool) {
 	return "", false
 }
 
-// groupViewsEnabled reads the company's switch in the caller's own session (RLS).
-func (h *InboxAPIHandler) groupViewsEnabled(ctx context.Context, tenant uuid.UUID) (bool, error) {
-	return entitlements.EnabledOn(ctx, platformdb.QuerierFromContext(ctx, h.pool), tenant, entitlements.InboxGroupViews)
+// groupFlags are the company's group-operations switches, read through group_ops_flag (migration 000253): a member, a Hub delegate acting for the company and a Hub
+// member with reach all get the company's real decision (the plain table is not readable by a delegate beyond one key, which made a switch look OFF for them).
+type groupFlags struct {
+	Views       bool // inbox_group_views: views, read cursor, unread counters, counts
+	Obligations bool // group_reply_obligations
+	Lifecycle   bool // group_lifecycle_policy (only to describe the conversation's capabilities)
+}
+
+func (h *InboxAPIHandler) groupFlags(ctx context.Context, tenant uuid.UUID) (groupFlags, error) {
+	var f groupFlags
+	err := platformdb.QuerierFromContext(ctx, h.pool).QueryRow(ctx, `SELECT group_ops_flag($1,'inbox_group_views'), group_ops_flag($1,'group_reply_obligations'), group_ops_flag($1,'group_lifecycle_policy')`,
+		tenant).Scan(&f.Views, &f.Obligations, &f.Lifecycle)
+	return f, err
+}
+
+// unreadBaseline is the instant before which a conversation WITHOUT a cursor counts nothing as unread: now - the group window.
+func (h *InboxAPIHandler) unreadBaseline() time.Time {
+	return groupViewCutoff(h.clock(), h.groupWindow)
+}
+
+// capabilityDeriver returns the function that fills ConversationItem.Capabilities for the caller (conversationcontrol.CapabilitiesFor). "The caller may triage" is asked of the
+// database ONCE per request (service.create, in the member or delegated context), and only when the obligations switch is ON; a failure to ask answers "no" (never a
+// capability the server did not confirm).
+func (h *InboxAPIHandler) capabilityDeriver(ctx context.Context, tc *tenancydomain.TenantContext, f groupFlags) func(ConversationItem) *conversationcontrol.Capabilities {
+	triage := false
+	if f.Obligations && tc != nil && tc.ActorID != uuid.Nil {
+		ok, err := tenancyadapters.ActorHasPermission(ctx, platformdb.QuerierFromContext(ctx, h.pool), tc.TenantID, tc.ActorID, "service.create")
+		triage = err == nil && ok
+	}
+	return func(it ConversationItem) *conversationcontrol.Capabilities {
+		c := conversationcontrol.CapabilitiesFor(it.ConversationKind, f.Lifecycle, triage, it.GroupAccountID != nil)
+		return &c
+	}
 }

@@ -36,6 +36,8 @@ import (
 	flowsadapters "github.com/omnira/omnira/internal/flows/adapters"
 	groupaiadapters "github.com/omnira/omnira/internal/groupai/adapters"
 	groupsadapters "github.com/omnira/omnira/internal/groups/adapters"
+	grouptriageadapters "github.com/omnira/omnira/internal/grouptriage/adapters"
+	grouptriageapplication "github.com/omnira/omnira/internal/grouptriage/application"
 	hubadapters "github.com/omnira/omnira/internal/hub/adapters"
 	"github.com/omnira/omnira/internal/hub/provisioning"
 	identityadapters "github.com/omnira/omnira/internal/identity/adapters"
@@ -888,6 +890,18 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/mention-candidates", authnMiddleware(tenantSession(http.HandlerFunc(handler.MentionCandidates))))
 	// what happened to the attendance (taken, handed over, protocol opened/closed, finalized): lines between the messages; guarded like the messages
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/timeline", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(handler.ListTimeline)))))
+	// group-operations F3 (ADR-0062): read cursor per agent, aggregates of the tabs and the manual reply obligations of a group. Each is behind the company's switch
+	// (inbox_group_views / group_reply_obligations, default OFF) and runs in the caller's own RLS session, a Hub agent's delegated one included (the real user is recorded).
+	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/read", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(handler.MarkRead)))))
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/counts", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(handler.Counts)))))
+	triage := grouptriageadapters.NewHandler(grouptriageapplication.NewService(grouptriageadapters.NewStore(dbPool), auditadapters.NewPostgresAuditEventRepository(dbPool)))
+	const obligations = "/api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/reply-obligations"
+	s.mux.Handle("GET "+obligations, tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(triage.List)))))
+	s.mux.Handle("POST "+obligations, tenancyadapters.Delegable("service.create", authnMiddleware(tenantSession(http.HandlerFunc(triage.Create)))))
+	s.mux.Handle("POST "+obligations+"/{obligation_id}/resolve", tenancyadapters.Delegable("service.create", authnMiddleware(tenantSession(http.HandlerFunc(triage.Resolve)))))
+	s.mux.Handle("POST "+obligations+"/{obligation_id}/dismiss", tenancyadapters.Delegable("service.create", authnMiddleware(tenantSession(http.HandlerFunc(triage.Dismiss)))))
+	s.mux.Handle("POST "+obligations+"/{obligation_id}/reopen", tenancyadapters.Delegable("service.create", authnMiddleware(tenantSession(http.HandlerFunc(triage.Reopen)))))
+	s.mux.Handle("PATCH "+obligations+"/{obligation_id}", tenancyadapters.Delegable("service.create", authnMiddleware(tenantSession(http.HandlerFunc(triage.Update)))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/events", tenancyadapters.Delegable("conversation.read", authnMiddleware(streamSession(http.HandlerFunc(realtimeHandler.StreamInboxEvents)))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/events", tenancyadapters.Delegable("conversation.read", authnMiddleware(streamSession(http.HandlerFunc(realtimeHandler.StreamConversationEvents)))))
 	// Media retrieval: GET /api/v1/tenants/{tenant_id}/messages/{message_id}/media

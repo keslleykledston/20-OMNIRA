@@ -17,3 +17,12 @@
 - EXPLAIN 50k conversas/500k mensagens: sem RLS 0,4–2,3s usando `idx_messages_tenant_conversation_created`; views não somam custo. Sob RLS (host carregado, SQL aproximado) 16–89s — custo PRÉ-EXISTENTE da lista, não da F2. RISCO de escala registrado: projeção `last_message_at` seria o remédio (não feito; decisão arquitetural).
 - Limites: Hub usa `last_activity_at` projetado (atraso ≤1 min) e pendência = `unread_count>0`; `include=counts` do Hub ignora view; janela do Hub fixa em 24h (RegisterHubHandlers não recebe cfg).
 - Ressalva F1 revista: o "timeout" de routing/engine não foi reproduzido de forma limpa (reexecução colidiu com edição em curso); reexecutar.
+- G1 ressalva resolvida: `routing/engine` `TestEndToEndFromIngest|TestConcurrentWorkers` reexecutados pelo orquestrador: ok (10,2s). O timeout de 600s foi carga do host.
+
+## G3 — PASS com ressalvas (backend)
+- Migration 000253: `conversation_read_cursors` (por agente, só avança), `group_reply_obligations` (open|resolved|dismissed, version, vínculo opcional a service_case/topic_thread), funções `group_ops_flag`, `group_reply_obligations_enabled`, `message_created_at_in_conversation`; RLS FORCE + pin RESTRICTIVE de delegado; down recusa com obrigações existentes.
+- Flag nova `group_reply_obligations` (DefaultOff). Pacote `internal/grouptriage`. Rotas: POST read, GET inbox/counts, GET/POST reply-obligations, resolve/dismiss/reopen, PATCH.
+- Regra da janela: mensagem válida no corte OU não lidas do chamador OU obrigação aberta OU (só com obrigações off) `w.since`. Ticket aberto sem ação nunca força.
+- `capabilities` por conversa e `views_enabled` na lista (aditivo).
+- Testes Postgres real PASS: 7 `TestF3_*` (inbox) + `TestF3GroupTriageOnTheHubDoors`; regressão inbox inteiro, views F2, lifecycle F1, contrato httpserver; validate-migrations e validate-specs OK.
+- Ressalvas: custo de unread/counts sob RLS não medido; vínculo case/topic não checa pertencimento à conversa (F5); lista do Hub sem unread/capabilities por linha; API externa sem campos novos; down não exercitado; `message_created_at_in_conversation` é SECURITY DEFINER sem checagem do chamador (revisão Codex).
