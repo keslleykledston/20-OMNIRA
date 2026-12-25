@@ -4,6 +4,7 @@ import { authHeaders } from './session'
 import { MAX_ATTACHMENT_BYTES, type UploadedAttachment } from './attachments'
 import { heicToJpeg } from './heic'
 import type { AccountRef, GroupPurpose } from './groups'
+import type { ConversationCapabilities } from '../types/api'
 
 // Mirrors the Hub schemas in contracts/openapi/omnira-v1.yaml (GET /hubs, /hubs/{id}/inbox, /hubs/{id}/inbox/{item}, POST .../claim and .../messages).
 // The Hub API is feature-flagged on the server: when it is off the routes do not exist and /hubs answers 404.
@@ -40,6 +41,13 @@ export interface HubInboxItem {
   unread_count: number
   // Relative to the caller; the server never names another operator. Mirrors the projection (reconciled periodically): opening the item reads the live value.
   assignment?: 'none' | 'me' | 'other'
+  // F8/B2, all optional (an older server omits them and the row is what it was). With the company's inbox_group_views ON (page.views_enabled[tenant_id]) unread_count is the
+  // CALLER's own, capped at 20 in the Hub (unread_capped says it was cut).
+  unread_capped?: boolean
+  // the team's open reply obligations, capped at 99; only while the company's group_reply_obligations switch is ON
+  open_reply_obligations?: number
+  // what the server allows on this conversation for this agent; display only. Absent = the actions of before.
+  capabilities?: ConversationCapabilities
 }
 
 // The tabs of the Hub inbox, like the tenant inbox's: the queue of pending attendances (waiting), the ones I hold (mine), everything not
@@ -73,6 +81,8 @@ export interface HubInboxPage {
   limit: number
   // First page only; narrowed by the company filter, not by the segment or the search.
   counts?: HubSegmentCounts
+  // F8/B2: by company (tenant id) of the page, whether its inbox_group_views switch is ON. Absent on an older server.
+  views_enabled?: Record<string, boolean>
 }
 
 export interface HubMessage {

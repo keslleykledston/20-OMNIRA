@@ -202,7 +202,7 @@ func (h *CRMHandlers) GetCRMTicket(w http.ResponseWriter, r *http.Request) {
 		out["ticket"] = map[string]any{
 			"external_id": d.ExternalID, "number": d.ExternalID, "title": d.Title, "status_code": d.StatusCode, "status_label": d.StatusLabel,
 			"company": browseCompanyDTO{ID: d.CompanyID, Name: d.CompanyName}, "assignee": strOrNil(d.Assignee), "description": d.Description,
-			"created_at": rfc3339OrNil(d.CreatedAt), "updated_at": rfc3339OrNil(d.UpdatedAt), "linked": res.Linked, "crm_url": nil,
+			"created_at": rfc3339OrNil(d.CreatedAt), "updated_at": rfc3339OrNil(d.UpdatedAt), "linked": res.Linked, "crm_url": strOrNil(res.CRMURL),
 		}
 		tl := []map[string]any{}
 		timelineState := "ok"

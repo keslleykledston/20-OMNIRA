@@ -19,10 +19,12 @@ type SLAPolicy struct {
 	QueueWaitSeconds     *int       `json:"queue_wait_seconds,omitempty"`
 	AssignmentSeconds    *int       `json:"assignment_seconds,omitempty"`
 	ResolutionSeconds    *int       `json:"resolution_seconds,omitempty"`
-	RiskPercent          int        `json:"risk_percent"`
-	Counting             string     `json:"counting"` // wall | business
-	Active               bool       `json:"active"`
-	Revision             int        `json:"revision,omitempty"`
+	// DemandSeconds (group-operations F8/B4, additive): the target to treat a DEMAND (an occurrence / subject of a group), counted from its origin message. 1 second to 90 days.
+	DemandSeconds *int   `json:"demand_seconds,omitempty"`
+	RiskPercent   int    `json:"risk_percent"`
+	Counting      string `json:"counting"` // wall | business
+	Active        bool   `json:"active"`
+	Revision      int    `json:"revision,omitempty"`
 }
 
 func validSeconds(v *int, max int) bool { return v == nil || (*v >= 1 && *v <= max) }
@@ -40,10 +42,10 @@ func (p SLAPolicy) validate() string {
 	default:
 		return "scope_kind must be tenant, sector or queue"
 	}
-	if p.FirstResponseSeconds == nil && p.QueueWaitSeconds == nil && p.AssignmentSeconds == nil && p.ResolutionSeconds == nil {
+	if p.FirstResponseSeconds == nil && p.QueueWaitSeconds == nil && p.AssignmentSeconds == nil && p.ResolutionSeconds == nil && p.DemandSeconds == nil {
 		return "at least one metric is required"
 	}
-	if !validSeconds(p.FirstResponseSeconds, 30*86400) || !validSeconds(p.QueueWaitSeconds, 30*86400) || !validSeconds(p.AssignmentSeconds, 30*86400) || !validSeconds(p.ResolutionSeconds, 90*86400) {
+	if !validSeconds(p.FirstResponseSeconds, 30*86400) || !validSeconds(p.QueueWaitSeconds, 30*86400) || !validSeconds(p.AssignmentSeconds, 30*86400) || !validSeconds(p.ResolutionSeconds, 90*86400) || !validSeconds(p.DemandSeconds, 90*86400) {
 		return "a budget must be between 1 second and 30 days (resolution up to 90)"
 	}
 	if p.RiskPercent < 1 || p.RiskPercent > 99 {
@@ -61,7 +63,7 @@ func (h *Handler) ListSLAPolicies(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := q.Query(r.Context(), `SELECT scope_kind, COALESCE(sector_id, queue_id), first_response_seconds, queue_wait_seconds, assignment_seconds, resolution_seconds, risk_percent, counting, active, revision
+	rows, err := q.Query(r.Context(), `SELECT scope_kind, COALESCE(sector_id, queue_id), first_response_seconds, queue_wait_seconds, assignment_seconds, resolution_seconds, demand_seconds, risk_percent, counting, active, revision
 		FROM sla_policies WHERE tenant_id=$1 ORDER BY CASE scope_kind WHEN 'tenant' THEN 0 WHEN 'sector' THEN 1 ELSE 2 END, updated_at LIMIT 500`, tc.TenantID)
 	if err != nil {
 		http.Error(w, "failed to list SLA policies", http.StatusInternalServerError)
@@ -71,7 +73,7 @@ func (h *Handler) ListSLAPolicies(w http.ResponseWriter, r *http.Request) {
 	items := []SLAPolicy{}
 	for rows.Next() {
 		var p SLAPolicy
-		if err := rows.Scan(&p.ScopeKind, &p.ScopeID, &p.FirstResponseSeconds, &p.QueueWaitSeconds, &p.AssignmentSeconds, &p.ResolutionSeconds, &p.RiskPercent, &p.Counting, &p.Active, &p.Revision); err != nil {
+		if err := rows.Scan(&p.ScopeKind, &p.ScopeID, &p.FirstResponseSeconds, &p.QueueWaitSeconds, &p.AssignmentSeconds, &p.ResolutionSeconds, &p.DemandSeconds, &p.RiskPercent, &p.Counting, &p.Active, &p.Revision); err != nil {
 			http.Error(w, "failed to read SLA policies", http.StatusInternalServerError)
 			return
 		}
@@ -132,8 +134,8 @@ func (h *Handler) PutSLAPolicy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := attempt(r, q, func() error {
-			_, e := q.Exec(r.Context(), `INSERT INTO sla_policies (tenant_id, scope_kind, sector_id, queue_id, first_response_seconds, queue_wait_seconds, assignment_seconds, resolution_seconds, risk_percent, counting, active, updated_by)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, tc.TenantID, in.ScopeKind, sectorID, queueID, in.FirstResponseSeconds, in.QueueWaitSeconds, in.AssignmentSeconds, in.ResolutionSeconds, in.RiskPercent, in.Counting, in.Active, tc.ActorID)
+			_, e := q.Exec(r.Context(), `INSERT INTO sla_policies (tenant_id, scope_kind, sector_id, queue_id, first_response_seconds, queue_wait_seconds, assignment_seconds, resolution_seconds, demand_seconds, risk_percent, counting, active, updated_by)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$13,$9,$10,$11,$12)`, tc.TenantID, in.ScopeKind, sectorID, queueID, in.FirstResponseSeconds, in.QueueWaitSeconds, in.AssignmentSeconds, in.ResolutionSeconds, in.RiskPercent, in.Counting, in.Active, tc.ActorID, in.DemandSeconds)
 			return e
 		}); err != nil {
 			if conflict(w, err, "a policy for this scope already exists") {
@@ -151,8 +153,8 @@ func (h *Handler) PutSLAPolicy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rev = current + 1
-		if _, err := q.Exec(r.Context(), `UPDATE sla_policies SET first_response_seconds=$3, queue_wait_seconds=$4, assignment_seconds=$5, resolution_seconds=$6, risk_percent=$7, counting=$8, active=$9, revision=$10, updated_by=$11, updated_at=now()
-			WHERE tenant_id=$1 AND id=$2`, tc.TenantID, id, in.FirstResponseSeconds, in.QueueWaitSeconds, in.AssignmentSeconds, in.ResolutionSeconds, in.RiskPercent, in.Counting, in.Active, rev, tc.ActorID); err != nil {
+		if _, err := q.Exec(r.Context(), `UPDATE sla_policies SET first_response_seconds=$3, queue_wait_seconds=$4, assignment_seconds=$5, resolution_seconds=$6, risk_percent=$7, counting=$8, active=$9, revision=$10, updated_by=$11, demand_seconds=$12, updated_at=now()
+			WHERE tenant_id=$1 AND id=$2`, tc.TenantID, id, in.FirstResponseSeconds, in.QueueWaitSeconds, in.AssignmentSeconds, in.ResolutionSeconds, in.RiskPercent, in.Counting, in.Active, rev, tc.ActorID, in.DemandSeconds); err != nil {
 			http.Error(w, "failed to save the SLA policy", http.StatusInternalServerError)
 			return
 		}

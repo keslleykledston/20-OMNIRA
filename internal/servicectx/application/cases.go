@@ -11,11 +11,14 @@ import (
 
 // Audit actions for cases and tasks.
 const (
-	ActionCaseOpened      = "service_case.opened"
-	ActionCaseUpdated     = "service_case.updated"
-	ActionCaseStatus      = "service_case.status_changed"
-	ActionCaseAssigned    = "service_case.assigned"
-	ActionCaseLinked      = "service_case.session_linked"
+	ActionCaseOpened     = "service_case.opened"
+	ActionCaseUpdated    = "service_case.updated"
+	ActionCaseStatus     = "service_case.status_changed"
+	ActionCaseAssigned   = "service_case.assigned"
+	ActionCaseLinked     = "service_case.session_linked"
+	ActionCaseClassified = "service_case.classified"
+	// groupCaseSubjectsFlag is the company's switch of the group subjects (group-operations F5, entitlements.GroupCaseSubjects).
+	groupCaseSubjectsFlag = "group_case_subjects"
 	ActionTaskCreated     = "service_task.created"
 	ActionTaskUpdated     = "service_task.updated"
 	ActionTaskStatus      = "service_task.status_changed"
@@ -138,6 +141,25 @@ func (s *Service) OpenCase(ctx context.Context, raw domain.CaseOpenInput) (CaseR
 	if customer == nil && origin != nil {
 		customer = origin.CustomerID
 	}
+	// group-operations F8/B1: a SUBJECT of a group opened without a service session (the lifecycle policy refuses sessions in a group). The conversation must be a group the caller
+	// may read (RLS, and group.read asked of the database like every group door); the case is tied to it directly and inherits the group's company when none was given.
+	var direct *ports.ConversationFacts
+	if in.ConversationID != nil {
+		facts, err := s.repo.ReadConversation(ctx, *in.ConversationID)
+		if err != nil {
+			return CaseResult{}, err
+		}
+		if facts.Kind != KindGroup {
+			return CaseResult{}, domain.Invalid("conversation_id is not a group conversation")
+		}
+		if err := s.groupAuthority(ctx, c, facts); err != nil {
+			return CaseResult{}, err
+		}
+		direct = facts
+		if customer == nil {
+			customer = facts.GroupAccountID
+		}
+	}
 	// a DEMAND opened inside a group's attendance may carry a company of its own, other than the group's (owner decision 2026-12): explicit, visible to the
 	// caller (checkRefs above, under RLS and the Hub instance), and only for who holds the authority over the group itself. The group's company and its
 	// session stay as they are; the case and its audit carry the group's company and the one named (ids only).
@@ -166,7 +188,7 @@ func (s *Service) OpenCase(ctx context.Context, raw domain.CaseOpenInput) (CaseR
 	cs := &domain.Case{
 		ID: uuid.New(), TenantID: c.tc.TenantID, CaseNumber: domain.FormatProtocol(prefix, seq), CaseSequence: seq, Title: in.Title, Description: in.Description,
 		CustomerID: customer, CategoryID: in.CategoryID, Priority: in.Priority, Status: domain.CaseOpen, AssignedTeamID: in.AssignedTeamID, AssignedAgentID: in.AssignedAgentID,
-		OriginSessionID: in.SessionID, CreatedBy: c.actorID(), OpenedAt: now, Version: 1, CreatedAt: now, UpdatedAt: now,
+		OriginSessionID: in.SessionID, ConversationID: in.ConversationID, CreatedBy: c.actorID(), OpenedAt: now, Version: 1, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.cases.InsertCase(ctx, cs); err != nil {
 		return CaseResult{}, err
@@ -181,7 +203,13 @@ func (s *Service) OpenCase(ctx context.Context, raw domain.CaseOpenInput) (CaseR
 		}
 		l.session, l.conv, l.contact = &origin.ID, origin.ConversationID, origin.ContactID
 	}
+	if direct != nil {
+		l.conv = &direct.ID
+	}
 	opened := map[string]any{"case_number": cs.CaseNumber, "priority": string(cs.Priority), "from_session": origin != nil, "assigned": cs.AssignedAgentID != nil || cs.AssignedTeamID != nil}
+	if direct != nil {
+		opened["from_group_conversation"] = true
+	}
 	audit := map[string]any{"case_number": cs.CaseNumber, "from_session": origin != nil}
 	if outsideGroup {
 		for _, m := range []map[string]any{opened, audit} {
@@ -263,6 +291,15 @@ func (s *Service) PatchCase(ctx context.Context, id uuid.UUID, raw domain.CasePa
 	if err := s.checkRefs(ctx, refChecks{customer: in.CustomerID, category: in.CategoryID}); err != nil {
 		return nil, err
 	}
+	if in.Classification != nil {
+		on, err := s.cases.GroupFlag(ctx, groupCaseSubjectsFlag)
+		if err != nil {
+			return nil, err
+		}
+		if !on {
+			return nil, domain.Invalid("the classification of a case needs the company's group subjects switch")
+		}
+	}
 	changed := 0
 	if in.Title != nil {
 		cs.Title, changed = *in.Title, changed+1
@@ -279,6 +316,16 @@ func (s *Service) PatchCase(ctx context.Context, id uuid.UUID, raw domain.CasePa
 	if in.CustomerID != nil {
 		cs.CustomerID, changed = in.CustomerID, changed+1
 	}
+	classified := ""
+	if in.Classification != nil {
+		if *in.Classification == "" {
+			cs.Classification = nil
+		} else {
+			v := *in.Classification
+			cs.Classification = &v
+		}
+		classified, changed = *in.Classification, changed+1
+	}
 	if err := s.cases.UpdateCase(ctx, cs, expectedVersion); err != nil {
 		return nil, err
 	}
@@ -286,10 +333,18 @@ func (s *Service) PatchCase(ctx context.Context, id uuid.UUID, raw domain.CasePa
 	if err != nil {
 		return nil, err
 	}
-	if err := s.emitFor(ctx, c, domain.EvCaseUpdated, "service_case", cs.ID, at, caseLinks(cs), map[string]any{"fields": changed, "case_number": cs.CaseNumber}, ""); err != nil {
+	updated := map[string]any{"fields": changed, "case_number": cs.CaseNumber}
+	if in.Classification != nil {
+		updated["classification"] = classified // an enum, or "" when cleared
+	}
+	if err := s.emitFor(ctx, c, domain.EvCaseUpdated, "service_case", cs.ID, at, caseLinks(cs), updated, ""); err != nil {
 		return nil, err
 	}
-	s.record(ctx, c, ActionCaseUpdated, ResourceCase, cs.ID, map[string]any{"fields": changed})
+	audit := map[string]any{"fields": changed}
+	if in.Classification != nil {
+		audit["classification"] = classified
+	}
+	s.record(ctx, c, ActionCaseUpdated, ResourceCase, cs.ID, audit)
 	return cs, nil
 }
 
@@ -318,6 +373,7 @@ func (s *Service) AssignCase(ctx context.Context, id uuid.UUID, team, agent *uui
 	if err := s.checkRefs(ctx, refChecks{team: team, agent: agent}); err != nil {
 		return nil, err
 	}
+	prevTeam, prevAgent := cs.AssignedTeamID, cs.AssignedAgentID
 	cs.AssignedTeamID, cs.AssignedAgentID = team, agent
 	if err := s.cases.UpdateCase(ctx, cs, expectedVersion); err != nil {
 		return nil, err
@@ -326,8 +382,14 @@ func (s *Service) AssignCase(ctx context.Context, id uuid.UUID, team, agent *uui
 	if err != nil {
 		return nil, err
 	}
-	if err := s.emitFor(ctx, c, domain.EvCaseAssigned, "service_case", cs.ID, at, caseLinks(cs),
-		map[string]any{"case_number": cs.CaseNumber, "team": team != nil, "agent": agent != nil}, ""); err != nil {
+	// who was in charge before and who is now, by id (the timeline of the occurrence is the history of the responsible: who changed it, when, from -> to)
+	assigned := map[string]any{"case_number": cs.CaseNumber, "team": team != nil, "agent": agent != nil}
+	for k, v := range map[string]*uuid.UUID{"agent_from": prevAgent, "agent_to": agent, "team_from": prevTeam, "team_to": team} {
+		if v != nil {
+			assigned[k] = v.String()
+		}
+	}
+	if err := s.emitFor(ctx, c, domain.EvCaseAssigned, "service_case", cs.ID, at, caseLinks(cs), assigned, ""); err != nil {
 		return nil, err
 	}
 	s.record(ctx, c, ActionCaseAssigned, ResourceCase, cs.ID, map[string]any{"team": team != nil, "agent": agent != nil})
@@ -372,6 +434,16 @@ func (s *Service) SetCaseStatus(ctx context.Context, id uuid.UUID, raw domain.Ca
 	from := cs.Status
 	note := ""
 	reopened := false
+	if in.ResolveObligations {
+		// explicit and flag-gated: resolving a case never closes anything else by itself (group-operations F5)
+		on, err := s.cases.GroupFlag(ctx, groupCaseSubjectsFlag)
+		if err != nil {
+			return nil, err
+		}
+		if !on {
+			return nil, domain.Invalid("resolving the reply obligations needs the company's group subjects switch")
+		}
+	}
 	switch {
 	case in.To == domain.CaseResolved:
 		res := in.Resolution
@@ -392,11 +464,20 @@ func (s *Service) SetCaseStatus(ctx context.Context, id uuid.UUID, raw domain.Ca
 	if err := s.cases.UpdateCase(ctx, cs, expectedVersion); err != nil {
 		return nil, err
 	}
-	if err := s.emitFor(ctx, c, domain.EvCaseStatus, "service_case", cs.ID, at, caseLinks(cs),
-		map[string]any{"case_number": cs.CaseNumber, "from": string(from), "to": string(in.To), "reopen": reopened}, note); err != nil {
+	payload := map[string]any{"case_number": cs.CaseNumber, "from": string(from), "to": string(in.To), "reopen": reopened}
+	audit := map[string]any{"from": string(from), "to": string(in.To)}
+	if in.ResolveObligations {
+		n, err := s.cases.ResolveObligationsOfCase(ctx, cs.ID)
+		if err != nil {
+			return nil, err
+		}
+		cs.ObligationsResolved = n
+		payload["obligations_resolved"], audit["obligations_resolved"] = n, n
+	}
+	if err := s.emitFor(ctx, c, domain.EvCaseStatus, "service_case", cs.ID, at, caseLinks(cs), payload, note); err != nil {
 		return nil, err
 	}
-	s.record(ctx, c, ActionCaseStatus, ResourceCase, cs.ID, map[string]any{"from": string(from), "to": string(in.To)})
+	s.record(ctx, c, ActionCaseStatus, ResourceCase, cs.ID, audit)
 	s.metrics.Inc("service_case_status_total", string(in.To))
 	return cs, nil
 }

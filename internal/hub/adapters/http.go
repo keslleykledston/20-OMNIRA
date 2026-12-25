@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/omnira/omnira/internal/conversationcontrol"
 	tenancyadapters "github.com/omnira/omnira/internal/tenancy/adapters"
 	"log"
 	"net/http"
@@ -56,6 +57,9 @@ type HTTPHandler struct {
 	accessEnabled bool
 	// groupOrganizerEnabled mirrors OMNIRA_GROUP_ORGANIZER_ENABLED for the same reason (ADR-0059's Organizador de grupos).
 	groupOrganizerEnabled bool
+	// groupWindow and now: the window of the "Todos" view for groups and its clock (group-operations F2); zero / nil = 24h and time.Now.
+	groupWindow time.Duration
+	now         func() time.Time
 	// events is the change signal of the aggregated tab (events.go); nil until WithEvents.
 	events *eventsConfig
 	// onClaim lets an optional module learn that the agent assumed the conversation (ADR-0049); nil: nobody.
@@ -101,6 +105,12 @@ type inboxItemDTO struct {
 	UnreadCount    int        `json:"unread_count"`
 	// Assignment is relative to the caller (none | me | other): the server never names another operator.
 	Assignment string `json:"assignment"`
+	// F8/B2, additive. For a company whose inbox_group_views switch is ON, unread_count is the CALLER's own (their read cursor, capped at 20 in the Hub, unread_capped says it was cut); for the
+	// others it is the projection's, as before. Capabilities say what the server allows on this conversation for this agent (same rules as the company's inbox);
+	// open_reply_obligations (the team's count, capped at 99) exists only while the company's group_reply_obligations switch is ON.
+	UnreadCapped         bool                              `json:"unread_capped,omitempty"`
+	Capabilities         *conversationcontrol.Capabilities `json:"capabilities,omitempty"`
+	OpenReplyObligations *int                              `json:"open_reply_obligations,omitempty"`
 }
 
 func toDTO(i *domain.HubInboxItem, actor uuid.UUID) inboxItemDTO {
@@ -208,7 +218,7 @@ func (h *HTTPHandler) ListInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Url.Query().Get reads only the FIRST value: `segment=open&segment=nope` would be accepted as "open". The parameters that narrow the page are single-valued.
-	for _, key := range []string{"segment", "q", "include", "companies"} {
+	for _, key := range []string{"segment", "q", "include", "companies", "view"} {
 		if len(parsed[key]) > 1 {
 			httpError(w, "repeated parameter: "+key, http.StatusBadRequest)
 			return
@@ -234,9 +244,22 @@ func (h *HTTPHandler) ListInbox(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	filter := ports.InboxFilter{Tenants: only, Segment: r.URL.Query().Get("segment"), Query: query, Actor: actor}
+	switch view := r.URL.Query().Get("view"); view {
+	case "":
+	case "all", "private", "group":
+		filter.View = view
+		filter.GroupCutoff = h.groupViewCutoff()
+	default:
+		httpError(w, "invalid view", http.StatusBadRequest)
+		return
+	}
 	items, next, err := h.repo.ListHubInboxItems(r.Context(), hubID, filter, opts.Limit, opts.Cursor)
 	if errors.Is(err, ErrInvalidCursor) {
 		httpError(w, "invalid cursor", http.StatusBadRequest)
+		return
+	}
+	if errors.Is(err, ErrInvalidView) {
+		httpError(w, "invalid view", http.StatusBadRequest)
 		return
 	}
 	if errors.Is(err, ErrInvalidSegment) {
@@ -248,18 +271,36 @@ func (h *HTTPHandler) ListInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	names := h.tenantNames(r.Context(), items)
+	// F8/B2: per-company switches (views_enabled, a map by tenant id) and per-row capabilities / the caller's unread / open obligations, in two queries for the whole page.
+	var companyOps map[uuid.UUID]CompanyGroupOps
+	var rowOps map[uuid.UUID]ItemGroupOps
+	if c, rws, gerr := h.repo.InboxGroupOps(r.Context(), hubID, actor, items, h.groupViewCutoff()); gerr == nil {
+		companyOps, rowOps = c, rws
+	}
 	out := make([]inboxItemDTO, 0, len(items))
 	for _, it := range items {
 		dto := toDTO(it, actor)
 		dto.TenantName = names[it.TenantID]
+		if op, ok := rowOps[it.ID]; ok {
+			caps := op.Capabilities
+			dto.Capabilities = &caps
+			if op.Unread != nil {
+				dto.UnreadCount, dto.UnreadCapped = *op.Unread, op.UnreadCapped
+			}
+			dto.OpenReplyObligations = op.Obligations
+		}
 		out = append(out, dto)
+	}
+	viewsEnabled := map[string]bool{}
+	for t, c := range companyOps {
+		viewsEnabled[t.String()] = c.Views
 	}
 	pagination.WritePaginationHeaders(w, &pagination.PageResult{Count: len(out), Limit: opts.Limit, HasMore: next != "", NextCursor: next})
 	body := map[string]any{"items": out, "has_more": next != "", "next_cursor": next, "count": len(out), "limit": opts.Limit,
-		"companies": h.companiesOf(r.Context(), hubID, actor, include["company_counts"])}
+		"companies": h.companiesOf(r.Context(), hubID, actor, include["company_counts"]), "views_enabled": viewsEnabled}
 	// The tabs' counters come with the first page only, and only when asked for (under the caller's own session, so only what RLS shows them).
 	if include["counts"] && opts.Cursor == "" {
-		if c, err := h.repo.CountHubInboxSegments(r.Context(), hubID, only, actor); err == nil {
+		if c, err := h.repo.CountHubInboxSegments(r.Context(), hubID, only, actor, h.groupViewCutoff()); err == nil {
 			body["counts"] = c
 		}
 	}
@@ -656,6 +697,8 @@ func decodeWrite(w http.ResponseWriter, r *http.Request, into any) bool {
 
 func writeReplyError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, conversationcontrol.ErrGroupSessionOperation):
+		conversationcontrol.WriteRefusal(w, err)
 	case errors.Is(err, application.ErrAccessDenied), errors.Is(err, messagesapp.ErrNotFound):
 		httpError(w, "not found", http.StatusNotFound)
 	case errors.Is(err, application.ErrReplyNotAllowed):
@@ -729,6 +772,9 @@ func (h *HTTPHandler) ClaimItem(w http.ResponseWriter, r *http.Request) {
 		writeReplyError(w, err)
 		return
 	}
+	if !refuseGroupSession(w, r.Context(), h.pool, t.Item.TenantID, t.Item.ConversationID, conversationcontrol.OpClaim) {
+		return
+	}
 	changed, err := h.reply.Claim(r.Context(), sc.actor, t)
 	if err != nil {
 		writeReplyError(w, err)
@@ -797,6 +843,13 @@ func (h *HTTPHandler) TransferItem(w http.ResponseWriter, r *http.Request) {
 		writeReplyError(w, err)
 		return
 	}
+	op := conversationcontrol.OpTransfer
+	if req.ToUserID == nil {
+		op = conversationcontrol.OpRelease
+	}
+	if !refuseGroupSession(w, r.Context(), h.pool, t.Item.TenantID, t.Item.ConversationID, op) {
+		return
+	}
 	if err := h.reply.Transfer(r.Context(), sc.actor, t, req.ToUserID); err != nil {
 		writeReplyError(w, err)
 		return
@@ -847,4 +900,33 @@ func (h *HTTPHandler) ReplyItem(w http.ResponseWriter, r *http.Request) {
 		"status": res.Message.Status, "created_at": res.Message.CreatedAt.UTC().Format(time.RFC3339),
 		"tenant": map[string]any{"id": t.Item.TenantID, "name": t.TenantName},
 	})
+}
+
+// WithGroupWindow sets the window of the "Todos" view for groups (OMNIRA_INBOX_GROUP_WINDOW_HOURS); zero or negative keeps 24h.
+func (h *HTTPHandler) WithGroupWindow(d time.Duration) *HTTPHandler {
+	h.groupWindow = d
+	return h
+}
+
+// WithClock injects the clock the window is measured with (tests); nil keeps time.Now.
+func (h *HTTPHandler) WithClock(now func() time.Time) *HTTPHandler {
+	h.now = now
+	return h
+}
+
+// groupViewCutoff is now - window rounded UP to the microsecond PostgreSQL stores (the same rule as the tenant inbox's), so the limit is inclusive.
+func (h *HTTPHandler) groupViewCutoff() time.Time {
+	now := time.Now()
+	if h.now != nil {
+		now = h.now()
+	}
+	window := h.groupWindow
+	if window <= 0 {
+		window = 24 * time.Hour
+	}
+	c := now.Add(-window)
+	if t := c.Truncate(time.Microsecond); t.Before(c) {
+		c = t.Add(time.Microsecond)
+	}
+	return c.UTC()
 }

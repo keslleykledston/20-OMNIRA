@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/omnira/omnira/internal/aiusage"
+	"github.com/omnira/omnira/internal/conversationcontrol"
 	"net/http"
 	"strconv"
 	"time"
@@ -126,6 +127,8 @@ func writeErr(w http.ResponseWriter, status int, code, detail string) {
 // fail maps domain errors to HTTP. Unknown errors are a plain 500 with nothing internal leaked.
 func fail(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, conversationcontrol.ErrGroupSessionOperation):
+		conversationcontrol.WriteRefusal(w, err)
 	case errors.Is(err, domain.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not_found", "not found")
 	case errors.Is(err, domain.ErrForbidden):

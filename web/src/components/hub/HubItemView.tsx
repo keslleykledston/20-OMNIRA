@@ -13,6 +13,7 @@ import { ChannelOrigin, channelLabel } from '../inbox/ChannelOrigin';
 import { Icon } from '../primitives';
 import ProtocolTag from '../service/ProtocolTag';
 import { groupAuthorLabel } from '../../lib/senderLabel';
+import type { ConversationCapabilities } from '../../types/api';
 
 const TYPE_LABEL: Record<string, string> = { image: 'Imagem', video: 'Vídeo', audio: 'Áudio', document: 'Documento', sticker: 'Figurinha' };
 
@@ -51,7 +52,7 @@ function composerMode(d: HubItemDetail): 'readonly' | 'closed' | 'claim' | 'othe
   return d.conversation.assignment === 'other' ? 'other' : 'claim';
 }
 
-export default function HubItemView({ hubId, detail, onBack, onToggleContext }: { hubId: string; detail: HubItemDetail; onBack?: () => void; onToggleContext?: () => void }) {
+export default function HubItemView({ hubId, detail, capabilities, onBack, onToggleContext }: { hubId: string; detail: HubItemDetail; /** F8/B2: what the server allows on this conversation (from the list row). Absent = the actions of before. */ capabilities?: ConversationCapabilities; onBack?: () => void; onToggleContext?: () => void }) {
   const end = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -62,6 +63,10 @@ export default function HubItemView({ hubId, detail, onBack, onToggleContext }: 
   const pending = useRef<{ text: string; attachmentId?: string; key: string } | null>(null);
   const tenantName = detail.tenant.name || detail.item.tenant_name || 'Instância não identificada';
   const mode = composerMode(detail);
+  // Only an explicit `false` hides an action (a group with the lifecycle policy ON has no assume/transfer/finalize); absent capabilities keep the previous behaviour.
+  const mayClaim = capabilities?.can_claim !== false;
+  const mayTransfer = capabilities?.can_transfer !== false;
+  const mayFinalize = capabilities?.can_finalize !== false;
   // what the composer may offer on this item's line (files): the server answers, a Hub agent cannot read the company's channel settings
   const channel = useQuery({
     queryKey: ['hub-channel', hubId, detail.tenant.id, detail.item.id],
@@ -140,7 +145,7 @@ export default function HubItemView({ hubId, detail, onBack, onToggleContext }: 
               <ChannelOrigin source={detail.item.channel} />
               <span>{channelLabel(detail.item.channel)}</span>
               {detail.conversation.status === 'closed' && <span>· Finalizado</span>}
-              {(detail.access.keys ?? detail.access.service_keys ?? []).includes('service.read') && (
+              {capabilities?.session_lifecycle !== false && (detail.access.keys ?? detail.access.service_keys ?? []).includes('service.read') && (
                 <ProtocolTag conversationId={detail.conversation.id} hub={{ hubId, tenantId: detail.tenant.id }} />
               )}
             </p>
@@ -170,7 +175,10 @@ export default function HubItemView({ hubId, detail, onBack, onToggleContext }: 
         )}
         {mode === 'closed' && <p role="note" className="text-[12px] text-text-secondary">Atendimento finalizado.</p>}
         {mode === 'other' && <p role="note" className="text-[12px] text-text-secondary">Esta conversa está com outro operador.</p>}
-        {mode === 'claim' && (
+        {mode === 'claim' && !mayClaim && (
+          <p role="note" className="text-[12px] text-text-secondary">Esta conversa não é assumida por atendente.</p>
+        )}
+        {mode === 'claim' && mayClaim && (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-[12px] text-text-secondary">Assuma a conversa para responder como {tenantName}.</p>
             <button type="button" onClick={() => void claim()} disabled={busy} className="h-9 rounded-control bg-accent-primary px-3 text-sm font-medium text-on-accent disabled:opacity-50">
@@ -178,12 +186,12 @@ export default function HubItemView({ hubId, detail, onBack, onToggleContext }: 
             </button>
           </div>
         )}
-        {mode === 'reply' && detail.conversation.assignment === 'me' && (
+        {mode === 'reply' && detail.conversation.assignment === 'me' && (mayFinalize || mayTransfer) && (
           <div className="mb-1 flex justify-end gap-4">
-            {detail.access.can_finalize && (
+            {detail.access.can_finalize && mayFinalize && (
               <button type="button" onClick={() => setFinalizing(true)} className="text-xs font-medium text-accent-primary underline-offset-2 hover:underline">Finalizar atendimento</button>
             )}
-            <button type="button" onClick={() => setTransferring(true)} className="text-xs font-medium text-accent-primary underline-offset-2 hover:underline">Transferir conversa</button>
+            {mayTransfer && <button type="button" onClick={() => setTransferring(true)} className="text-xs font-medium text-accent-primary underline-offset-2 hover:underline">Transferir conversa</button>}
           </div>
         )}
         {mode === 'reply' && (

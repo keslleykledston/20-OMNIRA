@@ -338,7 +338,8 @@ const liveInbox = `(SELECT i.id, i.hub_id, i.tenant_id, i.conversation_id,
 		CASE WHEN c.id IS NULL THEN i.assigned_user_id ELSE c.assigned_to_user_id END AS assigned_user_id,
 		i.customer_name, i.channel,
 		CASE WHEN c.id IS NULL THEN i.status ELSE c.status END AS status,
-		i.priority, i.sla_due_at, i.last_activity_at, i.unread_count, i.metadata_json, i.version, i.created_at, i.updated_at
+		i.priority, i.sla_due_at, i.last_activity_at, i.unread_count, i.metadata_json, i.version, i.created_at, i.updated_at,
+		c.conversation_kind AS conversation_kind
 	FROM hub_inbox_items i LEFT JOIN conversations c ON c.tenant_id = i.tenant_id AND c.id = i.conversation_id)`
 
 // inboxColumns is NULL-safe: the table declares DEFAULTs but not NOT NULL on the descriptive columns.
@@ -400,19 +401,49 @@ func (r *PostgresHubRepository) ListHubInboxItems(ctx context.Context, hubID uui
 		args = append(args, f.Tenants)
 		query += fmt.Sprintf(` AND tenant_id = ANY($%d::uuid[])`, len(args))
 	}
+	// C2: with the views (all | group) the "not finalized" test spares a group of a company with inbox_group_views AND group_lifecycle_policy ON: a group has no session to
+	// finalize, so one an older version left `closed` would otherwise never be listed again. Everything else is as before.
+	notClosed := `COALESCE(status, 'open') <> 'closed'`
+	if f.View == "all" || f.View == "group" {
+		notClosed = `(COALESCE(status, 'open') <> 'closed' OR ` + hubLegacyClosedGroupSQL("li") + `)`
+	}
 	switch f.Segment {
 	case ports.SegmentAll:
 	case ports.SegmentOpen:
-		query += ` AND COALESCE(status, 'open') <> 'closed'`
+		query += ` AND ` + notClosed
 	case ports.SegmentWaiting:
-		query += ` AND COALESCE(status, 'open') <> 'closed' AND assigned_user_id IS NULL`
+		query += ` AND ` + notClosed + ` AND assigned_user_id IS NULL`
 	case ports.SegmentMine:
 		args = append(args, f.Actor)
-		query += fmt.Sprintf(` AND COALESCE(status, 'open') <> 'closed' AND assigned_user_id = $%d`, len(args))
+		query += fmt.Sprintf(` AND `+notClosed+` AND assigned_user_id = $%d`, len(args))
 	case ports.SegmentClosed:
 		query += ` AND status = 'closed'`
 	default:
 		return nil, "", ErrInvalidSegment
+	}
+	// F2 views (same semantics as the tenant inbox): only for the companies whose inbox_group_views switch is ON (inbox_group_views_enabled, migration 000252), the
+	// others are listed as before. "all" keeps the individual conversations and the groups inside the window or with a known pendency (unread_count > 0: a customer
+	// message with no operator reply since); "group" lists every group; "private" none. The projected last_activity_at is the last valid message (private notes
+	// excluded, ADR-0053), like the tenant list.
+	switch f.View {
+	case "":
+	case "all":
+		args = append(args, f.GroupCutoff, f.Actor)
+		cut, actor := len(args)-1, len(args)
+		// F3: the reasons that keep an OLD group in Todos, per company (the same rule as the tenant inbox, groupPendingExceptionSQL): the caller has messages UNREAD (their own
+		// read cursor; none yet = from the window cutoff on), or a reply obligation is OPEN; with the company's group_reply_obligations switch OFF the projected "customer wrote
+		// last" (unread_count > 0) is also a reason, with it ON that last one is dropped (the answer owed is the obligation a person marked).
+		query += fmt.Sprintf(` AND (conversation_kind IS DISTINCT FROM 'group' OR NOT inbox_group_views_enabled(tenant_id) OR COALESCE(last_activity_at, created_at) >= $%[1]d
+			OR (NOT group_reply_obligations_enabled(tenant_id) AND COALESCE(unread_count, 0) > 0)
+			OR (group_reply_obligations_enabled(tenant_id) AND EXISTS (SELECT 1 FROM group_reply_obligations o WHERE o.tenant_id = li.tenant_id AND o.conversation_id = li.conversation_id AND o.status = 'open'))
+			OR group_open_subject_pending(li.tenant_id, li.conversation_id) -- C3 (D7): a subject open or investigating and not classified; false unless group_case_subjects is ON
+			OR `+hubUnreadSQL("li", cut, actor)+`)`, cut)
+	case "private":
+		query += ` AND (conversation_kind IS DISTINCT FROM 'group' OR NOT inbox_group_views_enabled(tenant_id))`
+	case "group":
+		query += ` AND (conversation_kind = 'group' OR NOT inbox_group_views_enabled(tenant_id))`
+	default:
+		return nil, "", ErrInvalidView
 	}
 	// The search is on the customer name only (the projection holds no phone number). The user's text is data: LIKE wildcards are escaped.
 	if term := strings.TrimSpace(f.Query); term != "" {
@@ -457,6 +488,24 @@ func (r *PostgresHubRepository) ListHubInboxItems(ctx context.Context, hubID uui
 	return items, next, nil
 }
 
+// hubLegacyClosedGroupSQL: a group (alias = the live inbox row) of a company with inbox_group_views AND group_lifecycle_policy ON (C2; the tenant inbox's openStatusSQL).
+func hubLegacyClosedGroupSQL(alias string) string {
+	return fmt.Sprintf(`(%[1]s.conversation_kind = 'group' AND group_ops_flag(%[1]s.tenant_id, 'inbox_group_views') AND group_ops_flag(%[1]s.tenant_id, 'group_lifecycle_policy'))`, alias)
+}
+
+// hubUnreadSQL: the caller has at least one inbound message (not a private note) of the item's conversation after their own read cursor; with no cursor yet, from the FIXED
+// instant the company turned inbox_group_views ON (C1; the window cutoff only when the company has none on record), inclusive. cut and actor are the bind parameter numbers
+// of the fallback cutoff and of the caller.
+func hubUnreadSQL(alias string, cut, actor int) string {
+	return fmt.Sprintf(`EXISTS (SELECT 1 FROM messages um
+		LEFT JOIN conversation_read_cursors rc ON rc.tenant_id = %[1]s.tenant_id AND rc.conversation_id = %[1]s.conversation_id AND rc.user_id = $%[3]d
+		WHERE um.tenant_id = %[1]s.tenant_id AND um.conversation_id = %[1]s.conversation_id AND um.direction = 'inbound' AND NOT um.private
+		  AND (um.created_at, um.id) > (COALESCE(rc.last_read_at, group_ops_flag_since(%[1]s.tenant_id, 'inbox_group_views'), $%[2]d::timestamptz), COALESCE(rc.last_read_message_id, '00000000-0000-0000-0000-000000000000'::uuid)))`, alias, cut, actor)
+}
+
+// ErrInvalidView is a `view` the API does not know (a 400).
+var ErrInvalidView = errors.New("invalid inbox view")
+
 // ErrInvalidSegment is a segment the API does not know (a 400, never a silent fallback to "everything").
 var ErrInvalidSegment = errors.New("invalid inbox segment")
 
@@ -467,7 +516,7 @@ func escapeLike(s string) string {
 
 // CountHubInboxSegments counts, under the caller's own session (so only rows RLS shows them), the items of each segment. The screen's
 // company filter narrows it like it narrows the list; the segment and the search of the page do not.
-func (r *PostgresHubRepository) CountHubInboxSegments(ctx context.Context, hubID uuid.UUID, onlyTenants []uuid.UUID, actor uuid.UUID) (ports.InboxCounts, error) {
+func (r *PostgresHubRepository) CountHubInboxSegments(ctx context.Context, hubID uuid.UUID, onlyTenants []uuid.UUID, actor uuid.UUID, groupCutoff time.Time) (ports.InboxCounts, error) {
 	q := platformdb.QuerierFromContext(ctx, r.pool)
 	var c ports.InboxCounts
 	err := q.QueryRow(ctx, `
@@ -478,6 +527,18 @@ func (r *PostgresHubRepository) CountHubInboxSegments(ctx context.Context, hubID
 		FROM `+liveInbox+` li
 		WHERE hub_id = $1 AND (COALESCE(cardinality($2::uuid[]), 0) = 0 OR tenant_id = ANY($2::uuid[]))`,
 		hubID, onlyTenants, actor).Scan(&c.Open, &c.Waiting, &c.Mine, &c.Closed)
+	if err != nil {
+		return c, err
+	}
+	err = q.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE unread), count(*) FILTER (WHERE oblig)
+		FROM (SELECT `+hubUnreadSQL("li", 4, 3)+` AS unread,
+		             (group_reply_obligations_enabled(li.tenant_id)
+		              AND EXISTS (SELECT 1 FROM group_reply_obligations o WHERE o.tenant_id = li.tenant_id AND o.conversation_id = li.conversation_id AND o.status = 'open')) AS oblig
+		      FROM `+liveInbox+` li
+		      WHERE li.hub_id = $1 AND (COALESCE(cardinality($2::uuid[]), 0) = 0 OR li.tenant_id = ANY($2::uuid[]))
+		        AND li.conversation_kind = 'group' AND (COALESCE(li.status, 'open') <> 'closed' OR `+hubLegacyClosedGroupSQL("li")+`) AND inbox_group_views_enabled(li.tenant_id)) t`,
+		hubID, onlyTenants, actor, groupCutoff).Scan(&c.GroupsUnread, &c.GroupsWithOpenReplyObligation)
 	return c, err
 }
 

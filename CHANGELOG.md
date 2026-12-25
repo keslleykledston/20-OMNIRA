@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added (Ciclo de vida de conversa e operação de grupos — ADR-0061/0062; migrations 000252–000259, não implantado)
+- Sete chaves por empresa, todas desligadas por padrão: `group_lifecycle_policy`, `inbox_group_views`, `group_reply_obligations`, `group_case_subjects`, `group_erp_central`, `group_copilot_subjects`, `group_communities_inbox`. Desligadas, o comportamento é o de antes.
+- Grupo sem sessão de atendimento; abas Todos/Individuais/Grupos; não lidas por agente e respostas pendentes; assuntos com evidências e SLA; central de ERP com prévia e confirmação; Copiloto que só sugere; comunidades na aba Grupos.
+- Funções auxiliares do banco respondem só a quem enxerga a conversa.
+- Verificado em Postgres real e com ERP/IA simulados; a tela só com API simulada. Limites e plano de piloto em `docs/implementation/group-operations/READINESS.md`.
+
 ### Changed (Agente vê o nome dos colegas da mesma empresa — ADR-0062; migration 000251, não implantado)
 - O agente comum passa a ver o **nome** de quem abriu o chamado ou a ocorrência, de quem está com a conversa e de quem aparece na linha do tempo. Antes via "outro agente". Só o nome: o e-mail e o restante do cadastro continuam com quem tem `membership.read`.
 - Vale entre membros da mesma empresa. Outra empresa, vínculo revogado e agente do Hub continuam sem o nome.

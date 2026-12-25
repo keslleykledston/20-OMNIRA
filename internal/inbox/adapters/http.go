@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	channeladapters "github.com/omnira/omnira/internal/channels/adapters"
+	"github.com/omnira/omnira/internal/conversationcontrol"
 	mediaports "github.com/omnira/omnira/internal/media/ports"
 	platformdb "github.com/omnira/omnira/internal/platform/db"
 	"github.com/omnira/omnira/internal/platform/pagination"
@@ -28,6 +29,11 @@ type InboxAPIHandler struct {
 	// default): a group conversation is in no list and its read answers 404, so the Inbox is exactly what it was before. RLS
 	// (conversations_group_guard) already hides it from whoever lacks group.read either way.
 	groupConversations bool
+	// groupWindow and now: the window of the "Todos" view for groups and the clock it is measured with (list_views.go); zero / nil = 24h and time.Now.
+	groupWindow time.Duration
+	now         func() time.Time
+	// communities (OMNIRA_OPERATIONAL_COMMUNITIES_ENABLED, group-operations F8): the instance-level switch of the communities in the groups view; see list_communities.go.
+	communities bool
 }
 
 func NewInboxAPIHandler(pool *pgxpool.Pool) *InboxAPIHandler { return &InboxAPIHandler{pool: pool} }
@@ -117,6 +123,25 @@ type ConversationItem struct {
 	LastMessageType      string  `json:"last_message_type,omitempty"`
 	LastMessagePreview   string  `json:"last_message_preview,omitempty"`
 	WaitingSince         *string `json:"waiting_since,omitempty"`
+	// F3 (group-operations, ADR-0062), additive. UnreadCount (list only, and only while the company's inbox_group_views switch is ON; absent otherwise): how many inbound
+	// messages (not private notes) the CALLER has not read in this conversation, counted from their own read cursor (from now-window when they have none yet), capped at
+	// 99; UnreadCapped says the real number is higher. It is per person: another agent's reading never changes it, and reading never resolves a reply obligation.
+	UnreadCount  *int `json:"unread_count,omitempty"`
+	UnreadCapped bool `json:"unread_capped,omitempty"`
+	// Capabilities (list and detail): what the server allows on this conversation, so the UI renders actions from it (see conversationcontrol.Capabilities).
+	Capabilities *conversationcontrol.Capabilities `json:"capabilities,omitempty"`
+	// OpenReplyObligations (list only; F8/B2): how many reply obligations are OPEN on this conversation (a group's), capped at 99; present only while the company's
+	// group_reply_obligations switch is ON (absent otherwise, never a false 0). It is the team's count, not the caller's.
+	OpenReplyObligations *int `json:"open_reply_obligations,omitempty"`
+	// Communities (list only; F8): the operational communities this group belongs to, present only with group_by=community on an enabled company (see list_communities.go).
+	Communities []CommunityRef `json:"communities,omitempty"`
+}
+
+// conversationPage is the list answer: the page plus ViewsEnabled (the company's inbox_group_views switch), so a client knows whether Todos / Individuais / Grupos and the
+// unread counters exist for this company without trying them.
+type conversationPage struct {
+	*pagination.PageResult
+	ViewsEnabled bool `json:"views_enabled"`
 }
 
 // ControlItem is the typed holder of a conversation. Version only grows; a client that read version N and acts later learns about a change by the
@@ -276,6 +301,51 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 	if !h.groupConversations {
 		where += " AND c.wa_group_id IS NULL"
 	}
+	const activity = "COALESCE(lm.created_at,c.created_at)"
+	// F2 views (list_views.go): only with the company's switch ON; otherwise `view` is ignored and nothing below changes.
+	view, ok := parseView(w, r.URL.Query().Get("view"))
+	if !ok {
+		return
+	}
+	flags, ferr := h.groupFlags(r.Context(), tc.TenantID)
+	if ferr != nil {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	// asked BEFORE the page query: its rows keep the request's connection busy until they are read
+	caps := h.capabilityDeriver(r.Context(), tc, flags)
+	// the caller's unread probe (list_views.go): bind placeholders exist only while the switch is ON
+	unreadJoin, unreadCount := unreadSQL(false, "", "")
+	if flags.Views {
+		unreadJoin, unreadCount = unreadSQL(true, arg(tc.ActorID), arg(h.unreadBaseline(flags)))
+	}
+	// F8: communities in the groups view (list_communities.go). Asked BEFORE the page query like the capabilities; params are IGNORED unless every switch is on.
+	comm := communityParams{join: noCommunityColumns}
+	if view == "group" && flags.Views {
+		var okc bool
+		if comm, okc = h.communityParams(w, r, tc, flags, arg); !okc {
+			return
+		}
+		where += comm.where
+	}
+	obligationCount := "NULL::bigint"
+	if flags.Obligations {
+		// the open obligations of a GROUP row, capped (the probe stops at 100 rows); individual rows read 0. A subquery for the same reason as unreadSQL.
+		obligationCount = `(SELECT count(*) FROM (SELECT 1 FROM group_reply_obligations ob_ WHERE c.conversation_kind='group' AND ob_.tenant_id=c.tenant_id
+			AND ob_.conversation_id=c.id AND ob_.status='open' LIMIT 100) x)`
+	}
+	if view != "" {
+		if flags.Views {
+			switch view {
+			case "private":
+				where += " AND c.conversation_kind IS DISTINCT FROM 'group'"
+			case "group":
+				where += " AND c.conversation_kind = 'group'"
+			case "all":
+				where += " AND (c.conversation_kind IS DISTINCT FROM 'group' OR " + activity + " >= " + arg(groupViewCutoff(h.clock(), h.groupWindow)) + " OR " + groupPendingExceptionSQL(flags.Obligations, flags.Subjects, unreadCount) + ")"
+			}
+		}
+	}
 	switch ck := r.URL.Query().Get("conversation_kind"); ck {
 	case "":
 		where += " AND c.conversation_kind <> 'internal'"
@@ -302,7 +372,7 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 	// them with status=closed, or for everything with status=all.
 	switch st := r.URL.Query().Get("status"); st {
 	case "", "open":
-		where += " AND c.status='open'"
+		where += " AND " + flags.openStatusSQL()
 	case "closed":
 		where += " AND c.status='closed'"
 	case "all":
@@ -321,7 +391,6 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 	if r.URL.Query().Get("waiting") == "true" {
 		where += " AND lm.direction='inbound'"
 	}
-	const activity = "COALESCE(lm.created_at,c.created_at)"
 	if cursor != nil {
 		where += " AND (" + activity + ",c.id) < (" + arg(cursor.Timestamp) + "," + arg(cursor.ID) + ")"
 	}
@@ -330,14 +399,23 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 	// JIT-compiling ~870 functions per page at 10k open conversations; with JIT off the same handler answers in ~0.76 s (docs/perf/RLS-BENCHMARK.md).
 	// Transaction-local, best effort.
 	_, _ = platformdb.QuerierFromContext(r.Context(), h.pool).Exec(r.Context(), `SELECT set_config('jit', 'off', true)`)
+	// P03: a send that failed never reached the customer, so it does not reposition the conversation. Behind inbox_group_views like the rest of the new ordering rules:
+	// with the switch OFF the list (individual attendances included) is exactly what it was.
+	lastValidSQL := ""
+	if flags.Views {
+		lastValidSQL = "AND NOT (m.direction='outbound' AND m.status='failed')"
+	}
 	rows, err := platformdb.QuerierFromContext(r.Context(), h.pool).Query(r.Context(), `
 		SELECT c.id,c.contact_id,c.channel_connection_id,c.status,c.title,c.assigned_to_user_id,c.queue_id,
 		       `+displayNameSQL+`,coalesce(co.phone_e164,''),t.status,t.priority,c.crm_contact_id,c.created_at,c.updated_at,
 		       `+activity+`,lm.created_at,coalesce(lm.direction,''),coalesce(lm.message_type,''),left(coalesce(lm.body,''),160),w.since,coalesce(co.kind,''),
 		       c.conversation_kind,c.has_unclassified_participants,c.internal_user_id,coalesce(co.whatsapp_name,''),coalesce(co.internal_role,''),
 		       c.control_kind,c.control_origin,c.control_version,c.control_since,c.wa_group_id,`+groupColumnsSQL+`,
-		       coalesce(lq.name,''),coalesce(NULLIF(btrim(lu.display_name),''),lu.email,tenant_peer_name(c.tenant_id,c.assigned_to_user_id),'')
+		       coalesce(lq.name,''),coalesce(NULLIF(btrim(lu.display_name),''),lu.email,tenant_peer_name(c.tenant_id,c.assigned_to_user_id),''),
+		       `+unreadCount+`,`+obligationCount+`,cm.j
 		FROM conversations c `+conversationJoinsSQL+`
+		`+unreadJoin+`
+		`+comm.join+`
 		LEFT JOIN queues lq ON lq.id=c.queue_id AND lq.tenant_id=c.tenant_id
 		LEFT JOIN users lu ON lu.id=c.assigned_to_user_id
 		LEFT JOIN LATERAL (SELECT tk.status,tk.priority FROM tickets tk
@@ -345,6 +423,7 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 			ORDER BY tk.topic_scoped ASC, tk.created_at DESC LIMIT 1) t ON true
 		LEFT JOIN LATERAL (SELECT m.direction,m.message_type,m.body,m.created_at FROM messages m
 			WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND NOT m.private
+			  `+lastValidSQL+`
 			ORDER BY m.created_at DESC,m.id DESC LIMIT 1) lm ON true
 		LEFT JOIN LATERAL (SELECT min(m.created_at) AS since FROM messages m
 			WHERE lm.direction='inbound' AND m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND m.direction='inbound'
@@ -367,6 +446,7 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 			http.Error(w, "failed to read conversations", http.StatusInternalServerError)
 			return
 		}
+		last.Capabilities = caps(last)
 		items = append(items, last)
 	}
 	hasMore := rows.Next()
@@ -375,7 +455,7 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 		result.NextCursor = (&pagination.Cursor{ID: last.ID.String(), Timestamp: lastActivity}).Encode()
 	}
 	pagination.WritePaginationHeaders(w, result)
-	writeJSON(w, result)
+	writeJSON(w, conversationPage{PageResult: result, ViewsEnabled: flags.Views})
 }
 
 // escapeLike makes user text literal inside a LIKE/ILIKE pattern.
@@ -437,6 +517,11 @@ func (h *InboxAPIHandler) GetConversation(w http.ResponseWriter, r *http.Request
 		return
 	}
 	item.MessageCount = &messageCount
+	if flags, ferr := h.groupFlags(r.Context(), tenantID); ferr == nil {
+		if tc, terr := tenancydomain.FromContext(r.Context()); terr == nil {
+			item.Capabilities = h.capabilityDeriver(r.Context(), tc, flags)(item)
+		}
+	}
 	if item.AssignedToUserID != nil {
 		// A name is a convenience: if it cannot be read the UI falls back to a generic label.
 		var name string
@@ -607,13 +692,32 @@ func scanConversationListItem(row rowScanner) (ConversationItem, time.Time, erro
 	var ctrlKind, ctrlOrigin *string
 	var ctrlVersion int64
 	var ctrlSince *time.Time
+	var unread, oblig *int64
+	var comm []byte
 	err := row.Scan(&item.ID, &item.ContactID, &item.ChannelConnectionID, &status, &item.Title, &item.AssignedToUserID, &item.QueueID, &item.ContactName, &item.ContactPhone, &ticketStatus, &ticketPriority, &item.CRMContactID, &created, &updated,
 		&activity, &lastAt, &item.LastMessageDirection, &item.LastMessageType, &item.LastMessagePreview, &waitingSince, &item.ContactKind,
 		&item.ConversationKind, &item.HasUnclassifiedParticipants, &item.InternalUserID, &item.ContactWhatsAppName, &item.ContactInternalRole, &ctrlKind, &ctrlOrigin, &ctrlVersion, &ctrlSince, &item.WaGroupID,
-		&item.GroupName, &item.GroupAccountID, &item.GroupAccountName, &item.QueueName, &item.AssignedToName)
+		&item.GroupName, &item.GroupAccountID, &item.GroupAccountName, &item.QueueName, &item.AssignedToName, &unread, &oblig, &comm)
 	item.Status, item.TicketStatus, item.TicketPriority = status, ticketStatus, ticketPriority
+	if oblig != nil { // NULL while group_reply_obligations is OFF
+		n := int(*oblig)
+		if n > unreadCap {
+			n = unreadCap
+		}
+		item.OpenReplyObligations = &n
+	}
+	if len(comm) > 0 {
+		_ = json.Unmarshal(comm, &item.Communities)
+	}
 	item.Control = controlItem(ctrlKind, ctrlOrigin, ctrlVersion, ctrlSince)
 	item.CreatedAt, item.UpdatedAt = created.UTC().Format(time.RFC3339Nano), updated.UTC().Format(time.RFC3339Nano)
+	if unread != nil { // NULL while inbox_group_views is OFF
+		n := int(*unread)
+		if n > unreadCap {
+			n, item.UnreadCapped = unreadCap, true
+		}
+		item.UnreadCount = &n
+	}
 	if lastAt != nil {
 		v := lastAt.UTC().Format(time.RFC3339Nano)
 		item.LastMessageAt = &v

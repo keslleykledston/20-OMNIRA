@@ -535,7 +535,9 @@ func (s *Service) Update(ctx context.Context, operator, hub, tenant uuid.UUID, i
 				effective = *prev
 			}
 			if _, err := q.Exec(c, `INSERT INTO tenant_entitlements (tenant_id, capability, enabled, updated_by) VALUES ($1, $2, $3, $4)
-			                        ON CONFLICT (tenant_id, capability) DO UPDATE SET enabled = EXCLUDED.enabled, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+			                        ON CONFLICT (tenant_id, capability) DO UPDATE SET enabled = EXCLUDED.enabled, updated_by = EXCLUDED.updated_by,
+			                          -- updated_at is the instant the decision CHANGED (group-operations C1 reads it as "since when is this switch ON"): saving the same value again does not move it
+			                          updated_at = CASE WHEN tenant_entitlements.enabled IS DISTINCT FROM EXCLUDED.enabled THEN now() ELSE tenant_entitlements.updated_at END`,
 				tenant, cap.Key, want, operator); err != nil {
 				return err
 			}

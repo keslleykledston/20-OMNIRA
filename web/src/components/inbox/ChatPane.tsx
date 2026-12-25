@@ -15,7 +15,12 @@ import { windowLeft } from '../../lib/windowLeft';
 import { getActingHub, isActing } from '../../lib/acting';
 import { uploadAttachment, removeAttachment, describeAttachmentError } from '../../lib/attachments';
 import { Icon } from '../primitives';
-import { dayLabel, sortChronological } from '../../lib/inboxModel';
+import { dayLabel, GROUP_SESSION_NOT_ALLOWED_TEXT, isGroupSessionProblem, isSessionlessGroup, lastReadableMessageId, sessionCaps, sortChronological } from '../../lib/inboxModel';
+import { describeObligationError, groupOpsAPI, obligationsKey } from '../../lib/groupOps';
+import { useGroupSubjects } from '../../lib/groupSubjects';
+import SubjectLinkDialog from './SubjectLinkDialog';
+import GroupErpFollowupDialog from './GroupErpFollowupDialog';
+import { capOn, capReason, useGroupErpCapabilities } from '../../lib/groupErp';
 import { useChannelLines, useConversationChannel } from '../../lib/channelLines';
 import { ChannelBadge } from './ChannelBadge';
 import { ChannelOrigin } from './ChannelOrigin';
@@ -37,12 +42,13 @@ interface ChatPaneProps {
   onBack?: () => void;
   onToggleContext?: () => void;
   onNavigateToMessage?: (messageId: string) => void;
+  /** Group operations F3: the company has the read cursor on (views_enabled); the newest message shown is then reported as read. */
+  markReadEnabled?: boolean;
 }
 
-export default function ChatPane({ conversationId, onBack, onToggleContext, onNavigateToMessage }: ChatPaneProps) {
+export default function ChatPane({ conversationId, onBack, onToggleContext, onNavigateToMessage, markReadEnabled = false }: ChatPaneProps) {
   const tenantId = getTenantId();
   const queryClient = useQueryClient();
-  const [conversation, setConversation] = useState<ConversationItem | null>(null);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   // 409/412: the conversation changed under the person (another holder, a close, a transfer); offer to read it again instead of retrying blind
@@ -57,23 +63,20 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
 
   const lines = useChannelLines();
   const channel = useConversationChannel(conversationId);
-  const line = (lines.data ?? []).find((l) => l.id === conversation?.channel_connection_id);
   const cs = channel.data;
   const windowClosed = !!cs && cs.window_required && !cs.window_open;
   const channelDown = !!cs && !cs.can_send_text;
   // ADR-0062 G2b: a group is answered from here when its line can send to groups (the server says so); otherwise the notice stays
   const groupUnsupported = !!cs && !!cs.group && !cs.group_send_supported;
-  // respostas rápidas ("/" no campo): as da empresa e as da fila desta conversa
-  const quickReplies = useQuickReplies(conversation?.queue_id, undefined, !!conversation);
 
   // Fetch conversation details
   const { data: conversationData } = useQuery({
     queryKey: ['inbox-conversation-detail', tenantId, conversationId],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       try {
         const res = await axios.get(
           `${API_BASE}/tenants/${tenantId}/inbox/conversations/${conversationId}`,
-          { headers: authHeaders() }
+          { headers: authHeaders(), signal }
         );
         return res.data as ConversationItem;
       } catch (err) {
@@ -94,11 +97,11 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
   } = useInfiniteQuery({
     queryKey: ['inbox-messages', tenantId, conversationId],
     initialPageParam: '' as string,
-    queryFn: async ({ pageParam }) => {
+    queryFn: async ({ pageParam, signal }) => {
       try {
         const res = await axios.get(
           `${API_BASE}/tenants/${tenantId}/inbox/conversations/${conversationId}/messages`,
-          { params: { limit: 100, cursor: pageParam || undefined }, headers: authHeaders() }
+          { params: { limit: 100, cursor: pageParam || undefined }, headers: authHeaders(), signal }
         );
         return res.data as { items?: MessageItem[]; has_more?: boolean; next_cursor?: string };
       } catch (err) {
@@ -133,9 +136,13 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
   const selfId = currentUserId() || null;
   const thread = useMemo(() => collapseAdjacentEvents(mergeTimeline(messages, timelineData ?? [], !!hasNextPage), selfId), [messages, timelineData, hasNextPage, selfId]);
 
-  useEffect(() => {
-    if (conversationData) setConversation(conversationData);
-  }, [conversationData]);
+  // Derived, never copied into state: a copy kept the previous conversation on screen while the next one loaded (data of A under B).
+  const conversation: ConversationItem | null = conversationData && conversationData.id === conversationId ? conversationData : null;
+  const caps = sessionCaps(conversation?.capabilities);
+  const sessionless = isSessionlessGroup(conversation);
+  const line = (lines.data ?? []).find((l) => l.id === conversation?.channel_connection_id);
+  // respostas rápidas ("/" no campo): as da empresa e as da fila desta conversa
+  const quickReplies = useQuickReplies(conversation?.queue_id, undefined, !!conversation);
 
   // Realtime events
   useRealtimeEvents({
@@ -164,6 +171,48 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
     isFetchingMore: isFetchingNextPage,
     fetchMore: fetchNextPage,
   });
+
+  // Read cursor (F3): after a short pause, tell the server the newest message actually on screen. One cursor per person, forward only; other conversations are
+  // never touched and a failure is silent (the screen works without it).
+  const lastShownId = lastReadableMessageId(messages.filter((m) => m.conversation_id === conversationId));
+  const lastMarkedRef = useRef<string | null>(null);
+  useEffect(() => {
+    lastMarkedRef.current = null;
+  }, [conversationId]);
+  useEffect(() => {
+    if (!markReadEnabled || !lastShownId || !atBottom || lastMarkedRef.current === lastShownId) return undefined;
+    const t = window.setTimeout(() => {
+      if (document.visibilityState === 'hidden') return;
+      lastMarkedRef.current = lastShownId;
+      groupOpsAPI
+        .markRead(conversationId, lastShownId)
+        .then((r) => {
+          if (r.advanced) {
+            void queryClient.invalidateQueries({ queryKey: ['inbox-conversations', tenantId] });
+            void queryClient.invalidateQueries({ queryKey: ['inbox-counts', tenantId] });
+          }
+        })
+        .catch(() => {
+          lastMarkedRef.current = null; // try again with the next change; nothing is shown
+        });
+    }, 800);
+    return () => window.clearTimeout(t);
+  }, [markReadEnabled, lastShownId, atBottom, conversationId, queryClient, tenantId]);
+  const [triaging, setTriaging] = useState<string | null>(null);
+  const markNeedsReply = async (messageId: string) => {
+    setTriaging(messageId);
+    try {
+      await groupOpsAPI.create(conversationId, messageId);
+      emitInboxNotice(conversationId, 'Mensagem marcada: precisa de resposta.');
+      void queryClient.invalidateQueries({ queryKey: obligationsKey(tenantId, conversationId) });
+      void queryClient.invalidateQueries({ queryKey: ['inbox-counts', tenantId] });
+    } catch (err) {
+      if (isUnauthorized(err)) handleUnauthorized();
+      else setSendError(describeObligationError(err));
+    } finally {
+      setTriaging(null);
+    }
+  };
 
   const [claiming, setClaiming] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
@@ -209,8 +258,8 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
     } catch (err: any) {
       if (isUnauthorized(err)) handleUnauthorized();
       else {
-        setStaleHint(err?.response?.status === 409);
-        setSendError(err?.response?.status === 409 ? 'Este atendimento acabou de ser assumido por outro operador ou por um CRM.' : claimErrorMessage(err));
+        setStaleHint(err?.response?.status === 409 && !isGroupSessionProblem(err));
+        setSendError(isGroupSessionProblem(err) ? GROUP_SESSION_NOT_ALLOWED_TEXT : err?.response?.status === 409 ? 'Este atendimento acabou de ser assumido por outro operador ou por um CRM.' : claimErrorMessage(err));
       }
     } finally {
       setClaiming(false);
@@ -240,6 +289,25 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
   const canAnswerDirect = !isGroup && conversation?.conversation_kind !== 'internal' && !!cs && cs.can_send_text && !cs.window_required &&
     conversation?.status !== 'closed' && !heldByCRM && (mine || (!!conversation?.assigned_to_user_id && can('conversation.manage')));
   const canReply = canAnswerGroup || canAnswerDirect;
+  // Group operations F5: tie messages to the group's subjects. Offered only when the server has the subjects on (the list answers 403 otherwise) and the person may edit.
+  // Which subjects a message already sits in is asked only when its picker opens, never per rendered message.
+  const subjectsFeature = useGroupSubjects(conversationId, isGroup);
+  const canLinkSubjects = isGroup && subjectsFeature.available && !subjectsFeature.isError && can('service.update') && conversation?.status !== 'closed';
+  // F6: "Enviar ao chamado" from the selection. Offered only when the ERP central is on and the capabilities say commenting is allowed; otherwise the reason is said.
+  const erpFeature = useGroupErpCapabilities(conversationId, isGroup);
+  const erpOn = isGroup && erpFeature.visible && conversation?.status !== 'closed';
+  const canSendToTicket = erpOn && capOn(erpFeature.caps, 'comment');
+  const [sendTarget, setSendTarget] = useState<string[] | null>(null);
+  const [linkTarget, setLinkTarget] = useState<string[] | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  useEffect(() => {
+    setLinkTarget(null);
+    setSendTarget(null);
+    setSelecting(false);
+    setSelectedIds([]);
+  }, [conversationId]);
+  const toggleSelected = (id: string) => setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   // who can be mentioned with "@": the people who wrote in this group. An extra: without it the "@" is just a character.
   const { data: mentionCandidates } = useQuery({
     queryKey: ['inbox-mention-candidates', tenantId, conversationId],
@@ -344,30 +412,42 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
       <TenantContextBar />
       {conversation && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border-subtle bg-surface px-4 py-1.5 text-xs">
-          <span
-            className={clsx(
-              'rounded-pill px-2 py-0.5 font-medium',
-              conversation.status === 'closed' ? 'bg-status-muted text-text-secondary' : 'bg-status-success-soft text-status-success',
-            )}
-          >
-            {conversation.status === 'closed' ? 'Finalizado' : 'Em atendimento'}
-          </span>
-          <span className="inline-flex items-center gap-1 text-text-secondary">
-            <Icon name="contacts" size={12} />
-            {owner}
-          </span>
-          {conversation.control && conversation.status !== 'closed' && (
+          {sessionless ? (
+            <>
+              <span className="rounded-pill bg-accent-primary-soft px-2 py-0.5 font-medium text-accent-primary">Grupo monitorado</span>
+              <span className="inline-flex items-center gap-1 text-text-secondary">
+                <Icon name="contacts" size={12} />
+                {conversation.group_account_name ? conversation.group_account_name : 'Sem empresa vinculada'}
+              </span>
+            </>
+          ) : (
+            <>
+              <span
+                className={clsx(
+                  'rounded-pill px-2 py-0.5 font-medium',
+                  conversation.status === 'closed' ? 'bg-status-muted text-text-secondary' : 'bg-status-success-soft text-status-success',
+                )}
+              >
+                {conversation.status === 'closed' ? 'Finalizado' : 'Em atendimento'}
+              </span>
+              <span className="inline-flex items-center gap-1 text-text-secondary">
+                <Icon name="contacts" size={12} />
+                {owner}
+              </span>
+            </>
+          )}
+          {!sessionless && conversation.control && conversation.status !== 'closed' && (
             <span className="rounded-pill bg-surface-muted px-2 py-0.5 text-text-secondary" title="Quem atende esta conversa agora">
               {HOLDER_LABEL[conversation.control.kind] ?? conversation.control.kind}
             </span>
           )}
-          {unassigned && !groupReadOnly && (
+          {unassigned && !groupReadOnly && caps.canClaim && !sessionless && (
             <button type="button" onClick={() => void claim()} disabled={claiming} title={isGroup ? 'Opcional: em grupo, todos podem responder sem assumir' : undefined} className={clsx('ml-auto inline-flex items-center gap-1.5 rounded-control px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary focus-visible:ring-offset-1 disabled:opacity-60', isGroup ? 'border border-border-strong bg-surface text-text-primary hover:bg-surface-hover' : 'bg-accent-primary text-on-accent hover:bg-accent-primary-hover')}>
               <Icon name="user-plus" size={14} />
               {claiming ? 'Assumindo…' : 'Assumir atendimento'}
             </button>
           )}
-          {mine && conversation.status !== 'closed' && conversation.conversation_kind !== 'internal' && (!isActing() || can('conversation.finalize')) && (
+          {mine && caps.canFinalize && conversation.status !== 'closed' && conversation.conversation_kind !== 'internal' && (!isActing() || can('conversation.finalize')) && (
             <button type="button" onClick={() => setShowFinalize(true)} className="ml-auto inline-flex items-center gap-1.5 rounded-control border border-border-strong bg-surface px-3 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary focus-visible:ring-offset-1">
               <Icon name="check-circle" size={14} />
               Finalizar
@@ -384,6 +464,37 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
 
       {/* Timeline: oldest at the top, newest at the bottom next to the composer. A short thread
           sits at the bottom too (justify-end), like WhatsApp. */}
+      {(canLinkSubjects || erpOn) && (
+        <div className="flex flex-wrap items-center justify-end gap-2 border-b border-border-subtle px-3 py-1 text-xs">
+          {selecting ? (
+            <>
+              <span role="status" className="mr-auto text-text-secondary">{selectedIds.length === 0 ? 'Marque as mensagens' : `${selectedIds.length} ${selectedIds.length === 1 ? 'mensagem selecionada' : 'mensagens selecionadas'}`}</span>
+              {canSendToTicket && (
+                <button
+                  type="button"
+                  disabled={selectedIds.length === 0}
+                  onClick={() => setSendTarget(selectedIds)}
+                  className="rounded-control border border-border-strong bg-surface px-2.5 py-1 font-medium text-text-primary hover:bg-surface-hover disabled:opacity-50"
+                >
+                  Enviar ao chamado
+                </button>
+              )}
+              {erpOn && !canSendToTicket && <span className="text-text-tertiary">Enviar ao chamado indisponível: {capReason(erpFeature.caps, 'comment')}</span>}
+              {canLinkSubjects && <button
+                type="button"
+                disabled={selectedIds.length === 0}
+                onClick={() => setLinkTarget(selectedIds)}
+                className="rounded-control bg-accent-primary px-2.5 py-1 font-medium text-on-accent hover:bg-accent-primary-hover disabled:opacity-50"
+              >
+                {selectedIds.length === 1 ? 'Vincular 1 mensagem ao assunto' : `Vincular ${selectedIds.length} mensagens ao assunto`}
+              </button>}
+              <button type="button" onClick={() => { setSelecting(false); setSelectedIds([]); }} className="text-text-secondary hover:underline">Cancelar</button>
+            </>
+          ) : (
+            <button type="button" onClick={() => setSelecting(true)} className="text-text-secondary hover:text-accent-primary hover:underline">Selecionar mensagens</button>
+          )}
+        </div>
+      )}
       <div className="relative flex-1 min-h-0">
         <div ref={scrollRef} onScroll={onScroll} className="absolute inset-0 overflow-y-auto">
           <div ref={contentRef} className="flex min-h-full flex-col justify-end gap-px px-3 py-2">
@@ -397,7 +508,7 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
                 {isFetchingNextPage ? 'Carregando mensagens anteriores...' : 'Carregar mensagens anteriores'}
               </button>
             )}
-            {!hasNextPage && conversation?.created_at && (
+            {!hasNextPage && conversation?.created_at && !sessionless && (
               <p className="mb-1 flex items-center justify-center gap-1.5 text-[11px] text-text-tertiary">
                 <Icon name="clock" size={12} />
                 Início do atendimento · {new Date(conversation.created_at).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
@@ -455,6 +566,38 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
                       );
                     })()}
                     <MessageBubble message={msg} sender={firstOfRun ? senderLabel(msg, conversation?.contact_name, conversation?.conversation_kind === 'group') : undefined} />
+                    {canLinkSubjects && (
+                      <div className="flex items-center gap-2">
+                        {selecting ? (
+                          <label className="flex items-center gap-1.5 px-1 text-[11px] text-text-secondary">
+                            <input type="checkbox" checked={selectedIds.includes(msg.id)} onChange={() => toggleSelected(msg.id)} onClick={(e) => e.stopPropagation()} aria-label={`Selecionar mensagem${msg.author_name ? ` de ${msg.author_name}` : ''}`} />
+                            Selecionar
+                          </label>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); setLinkTarget([msg.id]); }}
+                            aria-label={`Vincular a um assunto${msg.author_name ? ` (mensagem de ${msg.author_name})` : ''}`}
+                            className="px-1 text-[11px] text-text-tertiary hover:text-accent-primary hover:underline"
+                          >
+                            Vincular a um assunto
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {caps.canTriage && isGroup && msg.direction === 'inbound' && (
+                      <div className="flex justify-start">
+                        <button
+                          type="button"
+                          onClick={() => void markNeedsReply(msg.id)}
+                          disabled={triaging === msg.id}
+                          aria-label={`Marcar: precisa de resposta${msg.author_name ? ` (mensagem de ${msg.author_name})` : ''}`}
+                          className="px-1 text-[11px] text-text-tertiary hover:text-accent-primary hover:underline disabled:opacity-60"
+                        >
+                          Precisa de resposta
+                        </button>
+                      </div>
+                    )}
                     {canReply && msg.status !== 'queued' && (
                       <div className={clsx('flex', msg.direction === 'outbound' ? 'justify-end' : 'justify-start')}>
                         <button
@@ -590,6 +733,32 @@ export default function ChatPane({ conversationId, onBack, onToggleContext, onNa
           quickReplyVars={{ nome_cliente: isGroup ? undefined : conversation?.contact_name, nome_agente: currentUserName() }}
         />
       </div>
+      )}
+      {sendTarget && canSendToTicket && (
+        <GroupErpFollowupDialog
+          conversationId={conversationId}
+          selected={messages.filter((m) => sendTarget.includes(m.id))}
+          companyName={conversation?.group_account_name}
+          onClose={() => setSendTarget(null)}
+          onDone={(text) => {
+            emitInboxNotice(conversationId, text);
+            setSelecting(false);
+            setSelectedIds([]);
+          }}
+        />
+      )}
+      {linkTarget && canLinkSubjects && (
+        <SubjectLinkDialog
+          conversationId={conversationId}
+          messageIds={linkTarget}
+          onClose={() => setLinkTarget(null)}
+          onLinked={(text) => {
+            emitInboxNotice(conversationId, text);
+            setLinkTarget(null);
+            setSelecting(false);
+            setSelectedIds([]);
+          }}
+        />
       )}
       <FinalizeDialog
         open={showFinalize}

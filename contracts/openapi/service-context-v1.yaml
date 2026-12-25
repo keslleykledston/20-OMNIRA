@@ -992,6 +992,7 @@ components:
         priority: { $ref: '#/components/schemas/Priority' }
         category_id: { type: string, format: uuid }
         customer_id: { type: string, format: uuid }
+        classification: { type: string, enum: [informative, duplicate, no_action, ''], description: 'Group-operations F5 (needs the company''s `group_case_subjects` switch; 422 with it OFF). Informative only, moves no state and asks for no ticket. An empty string clears it.' }
     CaseStatusRequest:
       type: object
       required: [status]
@@ -1000,6 +1001,7 @@ components:
         status: { $ref: '#/components/schemas/CaseStatus' }
         resolution: { type: string, maxLength: 4000, description: Required to resolve. }
         reason: { type: string, minLength: 3, maxLength: 500, description: Required to cancel and to reopen a resolved case. }
+        resolve_obligations: { type: boolean, default: false, description: 'Group-operations F5 (needs `group_case_subjects`; only with `status: resolved`, 422 otherwise). Also resolves the OPEN group reply obligations linked to this case, in the same transaction. Never implied: without it they stay open. Only the obligations linked to THIS case; another case, the group and the session are untouched.' }
     AssignCaseRequest:
       type: object
       additionalProperties: false
@@ -1029,6 +1031,8 @@ components:
         reopen_count: { type: integer }
         version: { type: integer }
         updated_at: { type: string, format: date-time }
+        classification: { type: string, enum: [informative, duplicate, no_action], nullable: true, description: 'F5, additive. null when none.' }
+        obligations_resolved: { type: integer, description: 'F5, additive; only on the response of a resolve that asked for `resolve_obligations`.' }
     CasePage:
       type: object
       properties:

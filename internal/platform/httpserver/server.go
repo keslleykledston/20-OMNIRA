@@ -36,6 +36,8 @@ import (
 	flowsadapters "github.com/omnira/omnira/internal/flows/adapters"
 	groupaiadapters "github.com/omnira/omnira/internal/groupai/adapters"
 	groupsadapters "github.com/omnira/omnira/internal/groups/adapters"
+	grouptriageadapters "github.com/omnira/omnira/internal/grouptriage/adapters"
+	grouptriageapplication "github.com/omnira/omnira/internal/grouptriage/application"
 	hubadapters "github.com/omnira/omnira/internal/hub/adapters"
 	"github.com/omnira/omnira/internal/hub/provisioning"
 	identityadapters "github.com/omnira/omnira/internal/identity/adapters"
@@ -872,7 +874,10 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 		tenancyadapters.NewPostgresTenantRepository(dbPool),
 	)
 	tenantSession := tenancyadapters.AuthorizationMiddleware(dbPool, authzSvc)
-	handler := inboxadapters.NewInboxAPIHandler(dbPool).WithGroupConversations(cfg != nil && cfg.GroupConversationsEnabled)
+	handler := inboxadapters.NewInboxAPIHandler(dbPool).WithGroupConversations(cfg != nil && cfg.GroupConversationsEnabled).WithCommunities(cfg != nil && cfg.OperationalCommunitiesEnabled)
+	if cfg != nil {
+		handler = handler.WithGroupWindow(time.Duration(cfg.InboxGroupWindowHours) * time.Hour) // group-operations F2: window of "Todos" for groups
+	}
 	// SSE: authorize once + periodically in short transactions; never hold a tx while streaming.
 	streamAuth := sessionStreamAuthorizer{pool: dbPool, authz: authzSvc}
 	streamSession := inboxadapters.StreamMiddleware(streamAuth)
@@ -885,6 +890,52 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/mention-candidates", authnMiddleware(tenantSession(http.HandlerFunc(handler.MentionCandidates))))
 	// what happened to the attendance (taken, handed over, protocol opened/closed, finalized): lines between the messages; guarded like the messages
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/timeline", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(handler.ListTimeline)))))
+	// group-operations F3 (ADR-0062): read cursor per agent, aggregates of the tabs and the manual reply obligations of a group. Each is behind the company's switch
+	// (inbox_group_views / group_reply_obligations, default OFF) and runs in the caller's own RLS session, a Hub agent's delegated one included (the real user is recorded).
+	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/read", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(handler.MarkRead)))))
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/counts", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(handler.Counts)))))
+	// group-operations F8 (ADR-0061): per-community summary of the groups view. Members only (community.read is not delegable) and behind OMNIRA_OPERATIONAL_COMMUNITIES_ENABLED +
+	// the company's group_communities_inbox switch; 403 otherwise.
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/communities/summary", authnMiddleware(tenantSession(http.HandlerFunc(handler.CommunitiesSummary))))
+	triage := grouptriageadapters.NewHandler(grouptriageapplication.NewService(grouptriageadapters.NewStore(dbPool), auditadapters.NewPostgresAuditEventRepository(dbPool)))
+	const obligations = "/api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/reply-obligations"
+	s.mux.Handle("GET "+obligations, tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(triage.List)))))
+	s.mux.Handle("POST "+obligations, tenancyadapters.Delegable("service.create", authnMiddleware(tenantSession(http.HandlerFunc(triage.Create)))))
+	s.mux.Handle("POST "+obligations+"/{obligation_id}/resolve", tenancyadapters.Delegable("service.create", authnMiddleware(tenantSession(http.HandlerFunc(triage.Resolve)))))
+	s.mux.Handle("POST "+obligations+"/{obligation_id}/dismiss", tenancyadapters.Delegable("service.create", authnMiddleware(tenantSession(http.HandlerFunc(triage.Dismiss)))))
+	s.mux.Handle("POST "+obligations+"/{obligation_id}/reopen", tenancyadapters.Delegable("service.create", authnMiddleware(tenantSession(http.HandlerFunc(triage.Reopen)))))
+	s.mux.Handle("PATCH "+obligations+"/{obligation_id}", tenancyadapters.Delegable("service.create", authnMiddleware(tenantSession(http.HandlerFunc(triage.Update)))))
+	// group-operations F5 (ADR-0062): the subjects (occurrences) of a group: evidence N:N with messages, the SLA indicator per demand. Behind group_case_subjects (default OFF).
+	// Opening, assigning, resolving and reopening the occurrence are the service-cases routes, with If-Match as always.
+	subjectSvc := grouptriageapplication.NewSubjectService(grouptriageadapters.NewStore(dbPool), auditadapters.NewPostgresAuditEventRepository(dbPool))
+	if dbPool != nil && cfg != nil && cfg.ServiceContextEnabled {
+		// B1: a new subject is opened tied to the group conversation, without a service session, through the service module with the caller's own permissions
+		caseSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{})
+		subjectSvc.WithCaseOpener(grouptriageadapters.NewCaseOpener(caseSvc))
+	}
+	subjects := grouptriageadapters.NewSubjectsHandler(subjectSvc)
+	const subjectsBase = "/api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}"
+	s.mux.Handle("GET "+subjectsBase+"/subjects", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(subjects.List)))))
+	s.mux.Handle("POST "+subjectsBase+"/subjects", tenancyadapters.Delegable("service.create", authnMiddleware(tenantSession(http.HandlerFunc(subjects.Create)))))
+	s.mux.Handle("GET "+subjectsBase+"/subjects/{case_id}", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(subjects.Get)))))
+	s.mux.Handle("GET "+subjectsBase+"/subjects/{case_id}/evidence", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(subjects.Evidence)))))
+	s.mux.Handle("POST "+subjectsBase+"/subjects/{case_id}/evidence", tenancyadapters.Delegable("service.update", authnMiddleware(tenantSession(http.HandlerFunc(subjects.AddEvidence)))))
+	s.mux.Handle("DELETE "+subjectsBase+"/subjects/{case_id}/evidence/{message_id}", tenancyadapters.Delegable("service.update", authnMiddleware(tenantSession(http.HandlerFunc(subjects.RemoveEvidence)))))
+	s.mux.Handle("GET "+subjectsBase+"/messages/{message_id}/subjects", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(subjects.OfMessage)))))
+	// group-operations F7 (ADR-0062 / ADR-0060): the suggestions of the contextual copilot of a group. The model only writes SUGGESTIONS (in the worker); accepting one is a person's
+	// command that runs the existing services with that person's own permissions (a Hub agent's delegated session included). Behind group_copilot_subjects (default OFF).
+	copilotStore := grouptriageadapters.NewStore(dbPool)
+	copilotAudit := auditadapters.NewPostgresAuditEventRepository(dbPool)
+	copilotSvc := grouptriageapplication.NewCopilotService(copilotStore, grouptriageapplication.NewSubjectService(copilotStore, copilotAudit), grouptriageapplication.NewService(copilotStore, copilotAudit), copilotAudit)
+	if dbPool != nil && cfg != nil && cfg.ServiceContextEnabled {
+		caseSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{})
+		copilotSvc.WithCaseOpener(grouptriageadapters.NewCaseOpener(caseSvc))
+	}
+	copilot := grouptriageadapters.NewCopilotHandler(copilotSvc)
+	const copilotBase = "/api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/copilot/suggestions"
+	s.mux.Handle("GET "+copilotBase, tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(copilot.List)))))
+	s.mux.Handle("POST "+copilotBase+"/{suggestion_id}/accept", tenancyadapters.Delegable("service.update", authnMiddleware(tenantSession(http.HandlerFunc(copilot.Accept)))))
+	s.mux.Handle("POST "+copilotBase+"/{suggestion_id}/reject", tenancyadapters.Delegable("service.update", authnMiddleware(tenantSession(http.HandlerFunc(copilot.Reject)))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/events", tenancyadapters.Delegable("conversation.read", authnMiddleware(streamSession(http.HandlerFunc(realtimeHandler.StreamInboxEvents)))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/events", tenancyadapters.Delegable("conversation.read", authnMiddleware(streamSession(http.HandlerFunc(realtimeHandler.StreamConversationEvents)))))
 	// Media retrieval: GET /api/v1/tenants/{tenant_id}/messages/{message_id}/media
@@ -1068,6 +1119,16 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	// delegable (copilotadapters.DelegationGate: off by default, 404 for a delegate), with the same keys that already read the ticket in crm/context above.
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/tickets", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(copilotadapters.DelegationGate(crmHandler.ListCRMTickets))), "ticket.read", "ticket.create"))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/conversations/{conversation_id}/crm/tickets/{external_id}", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(copilotadapters.DelegationGate(crmHandler.GetCRMTicket))), "ticket.read", "ticket.create"))
+	// group-operations F6 (ADR-0062 "Central ERP do grupo"): the effective capabilities of the company's ERP adapter, the scoped list (company / group / subject), linking an EXISTING
+	// ERP ticket to a subject and the preview + confirmation of a write. All behind group_erp_central (default OFF; 403, the capabilities answer all-disabled). The write itself is the
+	// follow-up flow above, behind a one-time token; retry-files and reconcile stay the routes that exist. A Hub agent reaches them with the ticket keys of its grant.
+	erpCentral := inboxadapters.NewERPCentralHandlers(dbPool, crmHandler)
+	const erpBase = "/api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}"
+	s.mux.Handle("GET "+erpBase+"/erp/capabilities", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(http.HandlerFunc(erpCentral.Capabilities))), "ticket.read", "ticket.create", "ticket.update"))
+	s.mux.Handle("GET "+erpBase+"/erp/tickets", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(http.HandlerFunc(erpCentral.Tickets))), "ticket.read", "ticket.create"))
+	s.mux.Handle("POST "+erpBase+"/subjects/{case_id}/erp-ticket/link", tenancyadapters.Delegable("ticket.create", authnMiddleware(tenantSession(http.HandlerFunc(erpCentral.LinkTicket)))))
+	s.mux.Handle("POST "+erpBase+"/erp/preview", tenancyadapters.Delegable("ticket.update", authnMiddleware(tenantSession(http.HandlerFunc(erpCentral.Preview)))))
+	s.mux.Handle("POST "+erpBase+"/erp/followup", tenancyadapters.Delegable("ticket.update", authnMiddleware(tenantSession(http.HandlerFunc(erpCentral.Followup)))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/crm/companies", tenancyadapters.DelegableAny(authnMiddleware(tenantSession(http.HandlerFunc(crmHandler.ListCompanies))), "ticket.create", "contact.classify", "group.manage"))
 
 	// PRODUCT.7C1: AI conversation summary. generator is nil whenever AI is

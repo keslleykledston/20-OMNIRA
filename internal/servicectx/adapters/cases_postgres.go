@@ -21,14 +21,14 @@ var (
 
 const caseColumns = `id, tenant_id, case_number, case_sequence, title, description, customer_id, category_id, priority, status, assigned_team_id, assigned_agent_id,
 	origin_session_id, resolution, cancel_reason, created_by_user_id, opened_at, resolved_at, closed_at, cancelled_at, reopen_count, last_reopen_reason,
-	version, created_at, updated_at`
+	version, created_at, updated_at, classification, conversation_id`
 
 func scanCase(row pgx.Row) (*domain.Case, error) {
 	c := &domain.Case{}
 	var priority, status string
 	if err := row.Scan(&c.ID, &c.TenantID, &c.CaseNumber, &c.CaseSequence, &c.Title, &c.Description, &c.CustomerID, &c.CategoryID, &priority, &status, &c.AssignedTeamID,
 		&c.AssignedAgentID, &c.OriginSessionID, &c.Resolution, &c.CancelReason, &c.CreatedBy, &c.OpenedAt, &c.ResolvedAt, &c.ClosedAt, &c.CancelledAt, &c.ReopenCount, &c.LastReopenReason,
-		&c.Version, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		&c.Version, &c.CreatedAt, &c.UpdatedAt, &c.Classification, &c.ConversationID); err != nil {
 		return nil, err
 	}
 	c.Priority, c.Status = domain.Priority(priority), domain.CaseStatus(status)
@@ -75,10 +75,10 @@ func (r *PostgresRepository) InsertCase(ctx context.Context, c *domain.Case) err
 	}
 	_, err := r.q(ctx).Exec(ctx, `
 		INSERT INTO service_cases (id, tenant_id, case_number, case_sequence, title, description, customer_id, category_id, priority, status, assigned_team_id, assigned_agent_id,
-			origin_session_id, created_by_user_id, opened_at, version, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+			origin_session_id, created_by_user_id, opened_at, version, created_at, updated_at, conversation_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
 		c.ID, c.TenantID, c.CaseNumber, c.CaseSequence, c.Title, c.Description, c.CustomerID, c.CategoryID, string(c.Priority), string(c.Status), c.AssignedTeamID, c.AssignedAgentID,
-		c.OriginSessionID, c.CreatedBy, c.OpenedAt, c.Version, c.CreatedAt, c.UpdatedAt)
+		c.OriginSessionID, c.CreatedBy, c.OpenedAt, c.Version, c.CreatedAt, c.UpdatedAt, c.ConversationID)
 	return mapErr(err)
 }
 
@@ -89,11 +89,11 @@ func (r *PostgresRepository) UpdateCase(ctx context.Context, c *domain.Case, exp
 	}
 	row := r.q(ctx).QueryRow(ctx, `
 		UPDATE service_cases SET title=$3, description=$4, customer_id=$5, category_id=$6, priority=$7, status=$8, assigned_team_id=$9, assigned_agent_id=$10,
-			resolution=$11, cancel_reason=$12, resolved_at=$13, closed_at=$14, cancelled_at=$15, reopen_count=$16, last_reopen_reason=$17
+			resolution=$11, cancel_reason=$12, resolved_at=$13, closed_at=$14, cancelled_at=$15, reopen_count=$16, last_reopen_reason=$17, classification=$19
 		WHERE tenant_id=$1 AND id=$2 AND version=$18
 		RETURNING version, updated_at`,
 		tenant, c.ID, c.Title, c.Description, c.CustomerID, c.CategoryID, string(c.Priority), string(c.Status), c.AssignedTeamID, c.AssignedAgentID,
-		c.Resolution, c.CancelReason, c.ResolvedAt, c.ClosedAt, c.CancelledAt, c.ReopenCount, c.LastReopenReason, expectedVersion)
+		c.Resolution, c.CancelReason, c.ResolvedAt, c.ClosedAt, c.CancelledAt, c.ReopenCount, c.LastReopenReason, expectedVersion, c.Classification)
 	if err := row.Scan(&c.Version, &c.UpdatedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			var one int
@@ -146,6 +146,31 @@ func (r *PostgresRepository) SessionsOfCase(ctx context.Context, caseID uuid.UUI
 		out = append(out, *s)
 	}
 	return out, rows.Err()
+}
+
+// GroupFlag reads one switch through group_ops_flag, which answers for a member, for a Hub delegate acting for the company and for a Hub reach alike.
+func (r *PostgresRepository) GroupFlag(ctx context.Context, key string) (bool, error) {
+	tenant, err := tenantOf(ctx)
+	if err != nil {
+		return false, err
+	}
+	var on bool
+	err = r.q(ctx).QueryRow(ctx, `SELECT group_ops_flag($1, $2)`, tenant, key).Scan(&on)
+	return on, err
+}
+
+// ResolveObligationsOfCase resolves the open reply obligations linked to the case, under the caller's own RLS (service.create and a visible conversation, as F3 asks).
+// The row trigger signs the closing with the caller and bumps the version.
+func (r *PostgresRepository) ResolveObligationsOfCase(ctx context.Context, caseID uuid.UUID) (int, error) {
+	tenant, err := tenantOf(ctx)
+	if err != nil {
+		return 0, err
+	}
+	tag, err := r.q(ctx).Exec(ctx, `UPDATE group_reply_obligations SET status = 'resolved' WHERE tenant_id = $1 AND service_case_id = $2 AND status = 'open'`, tenant, caseID)
+	if err != nil {
+		return 0, mapErr(err)
+	}
+	return int(tag.RowsAffected()), nil
 }
 
 func (r *PostgresRepository) IsActiveMember(ctx context.Context, userID uuid.UUID) (bool, error) {

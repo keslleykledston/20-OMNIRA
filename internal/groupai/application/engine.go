@@ -408,14 +408,17 @@ func authorLabel(al *domain.Aliaser, m GroupMessage) string {
 }
 
 // cleanText is the text of a message as the model may see it, and as an evidence excerpt may keep it: sanitized, masked, bounded.
-func (e *Engine) cleanText(s string) string {
+func (e *Engine) cleanText(s string) string { return cleanMessageText(s, e.cfg.MessageRunes) }
+
+// cleanMessageText is shared by every reader of group messages (the memory engine and the contextual copilot): sanitized, credentials omitted, masked, bounded.
+func cleanMessageText(s string, maxRunes int) string {
 	clean := untrusted.SanitizeDerivedText(s)
 	if untrusted.ContainsCredential(clean) { // a message that carries a secret never reaches the provider nor an evidence excerpt
 		return "[mensagem omitida: parece conter uma credencial]"
 	}
 	t := strings.TrimSpace(domain.MaskPII(clean))
-	if r := []rune(t); len(r) > e.cfg.MessageRunes {
-		t = string(r[:e.cfg.MessageRunes-1]) + "…"
+	if r := []rune(t); len(r) > maxRunes {
+		t = string(r[:maxRunes-1]) + "…"
 	}
 	return t
 }

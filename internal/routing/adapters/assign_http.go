@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
+	"github.com/omnira/omnira/internal/conversationcontrol"
 	"github.com/omnira/omnira/internal/routing/application"
 )
 
@@ -116,6 +117,8 @@ func respond(w http.ResponseWriter, id uuid.UUID, res application.AssignResult, 
 	case err == nil:
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(assignResponse{ConversationID: id, AssignedToUserID: res.AssignedTo, Changed: res.Changed})
+	case errors.Is(err, conversationcontrol.ErrGroupSessionOperation):
+		conversationcontrol.WriteRefusal(w, err)
 	case errors.Is(err, application.ErrForbidden):
 		http.Error(w, "forbidden", http.StatusForbidden)
 	case errors.Is(err, application.ErrNotFound):

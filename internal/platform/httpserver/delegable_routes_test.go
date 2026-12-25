@@ -130,6 +130,9 @@ func TestTheDelegableRoutesAndTheirKeysAreExactlyTheReviewedOnes(t *testing.T) {
 		"GET " + tn + "/conversations/{conversation_id}/ticket/followup/{attempt_id}":              "ticket.update",
 		"POST " + tn + "/conversations/{conversation_id}/ticket/followup/{attempt_id}/retry-files": "ticket.update",
 		"POST " + tn + "/conversations/{conversation_id}/ticket/followup/{attempt_id}/reconcile":   "ticket.update",
+		// group-operations F3: the read cursor of the agent and the aggregates of the tabs (each behind the company's switch; the cursor is the real person's)
+		"POST " + tn + "/inbox/conversations/{conversation_id}/read": "conversation.read",
+		"GET " + tn + "/inbox/counts":                                "conversation.read",
 		// phase 05: the realtime streams (admitted in a short transaction, rechecked every 15 s)
 		"GET " + tn + "/inbox/events":                                    "conversation.read",
 		"GET " + tn + "/inbox/conversations/{conversation_id}/events":    "conversation.read",

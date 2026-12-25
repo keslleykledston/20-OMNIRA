@@ -707,7 +707,8 @@ func main() {
 		sweepSession := func(ctx context.Context, tenantID uuid.UUID, fn func(context.Context) error) error {
 			return platformdb.WithSystemTenantSession(ctx, dbPool, tenantID, fn)
 		}
-		groupAIEngine := groupaiapp.NewEngine(groupaiadapters.NewStore(dbPool), groupAISession, intelligenceadapters.NewModelRouterFromConfig(cfg, aiGuard), groupAIFlags).
+		groupAIModels := intelligenceadapters.NewModelRouterFromConfig(cfg, aiGuard)
+		groupAIEngine := groupaiapp.NewEngine(groupaiadapters.NewStore(dbPool), groupAISession, groupAIModels, groupAIFlags).
 			WithLedger(aiusageadapters.NewPostgresLedger(dbPool)).WithSweepSessions(sweepSession)
 		go groupAIEngine.RunSweep(workerCtx, time.Minute)
 		if groupAIFlags.MemoryEnabled {
@@ -720,6 +721,10 @@ func main() {
 			}
 			go groupAIEngine.Run(workerCtx, time.Minute)
 			log.Printf("Group copilot started (imports=%v, auto analyze=%v)\n", groupAIFlags.ImportEnabled, groupAIFlags.AutoAnalyze)
+			// group-operations F7: the contextual copilot of a group (suggestions only). It starts with the group AI's own switch, but a job exists only for a company with
+			// group_copilot_subjects ON (default OFF) and a group with its AI consent ON; with neither, the queue is empty and nothing is read.
+			go groupaiapp.NewCopilotEngine(groupaiadapters.NewCopilotStore(dbPool), groupAIModels).WithLedger(aiusageadapters.NewPostgresLedger(dbPool)).
+				WithConfig(groupaiapp.CopilotConfigFromEnv(nil)).Run(workerCtx, 10*time.Second)
 		}
 	}
 

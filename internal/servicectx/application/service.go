@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/omnira/omnira/internal/conversationcontrol"
+	platformdb "github.com/omnira/omnira/internal/platform/db"
 	"github.com/omnira/omnira/internal/servicectx/domain"
 	"github.com/omnira/omnira/internal/servicectx/ports"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
@@ -993,6 +995,21 @@ func (s *Service) Reopen(ctx context.Context, id uuid.UUID, raw domain.ReopenInp
 	return sess, nil
 }
 
+// groupSessionRefused applies the group lifecycle policy (group-operations F1) to the two places that open a protocol BY ITSELF (on claim, on finalize): with the
+// company's switch ON a group never gets one that way. It reads in the session the caller already holds and costs nothing for a private conversation. A refusal is not an
+// error for the caller (the optional module simply does nothing); a failure to read is.
+func (s *Service) groupSessionRefused(ctx context.Context, c caller, conversationID uuid.UUID) (bool, error) {
+	q := platformdb.QuerierFromContext(ctx, nil)
+	if q == nil {
+		return false, nil
+	}
+	err := conversationcontrol.Enforce(ctx, q, c.tc.TenantID, conversationID, conversationcontrol.OpOpenSession)
+	if errors.Is(err, conversationcontrol.ErrGroupSessionOperation) {
+		return true, nil
+	}
+	return false, err
+}
+
 // OpenOnClaim is the hook of "assuming" a conversation (OMNIRA_SERVICE_AUTO_OPEN_ON_CLAIM_ENABLED): the person who took the conversation gets its protocol without
 // a click. It returns the session (nil when the person may not open one, which is not an error: taking a conversation never depends on this module), and says
 // whether it created it. A session that already stands is returned as it is. In a member's context the person needs service.create; in a system session (the Hub
@@ -1004,6 +1021,11 @@ func (s *Service) OpenOnClaim(ctx context.Context, conversationID, actor uuid.UU
 	}
 	if c.system && actor != uuid.Nil {
 		c.onBehalf = &actor
+	}
+	if refused, err := s.groupSessionRefused(ctx, c, conversationID); err != nil {
+		return nil, false, err
+	} else if refused {
+		return nil, false, nil // a group has no protocol of its own on claim (the claim is refused earlier; this covers a hook called directly)
 	}
 	in, err := domain.OpenInput{ConversationID: &conversationID, Source: domain.SourceOperator}.Normalize()
 	if err != nil {
@@ -1042,6 +1064,11 @@ func (s *Service) EnsureForFinalize(ctx context.Context, conversationID uuid.UUI
 	facts, err := s.repo.LockConversation(ctx, conversationID)
 	if err != nil {
 		return false, err
+	}
+	if refused, err := s.groupSessionRefused(ctx, c, conversationID); err != nil {
+		return false, err
+	} else if refused {
+		return false, nil // a group does not get a protocol just because its attendance is being finalized
 	}
 	if facts.ContactID == nil || facts.Kind == "internal" {
 		return false, nil

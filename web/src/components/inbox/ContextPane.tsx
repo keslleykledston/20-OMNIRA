@@ -33,6 +33,13 @@ import ServiceSessionPanel from '../service/ServiceSessionPanel';
 import { serviceSessionKey } from '../service/ProtocolTag';
 import { serviceAPI } from '../../lib/serviceContext';
 import { accountsAPI } from '../../lib/accounts';
+import { GROUP_SESSION_NOT_ALLOWED_TEXT, isGroupSessionProblem, isSessionlessGroup, sessionCaps } from '../../lib/inboxModel';
+import { groupOpsAPI } from '../../lib/groupOps';
+import ReplyObligationsPanel from './ReplyObligationsPanel';
+import { GroupSubjectsSection } from './GroupSubjectsPanel';
+import { GroupErpSection } from './GroupErpPanel';
+import { GroupCopilotSection } from './GroupCopilotPanel';
+import type { InboxCounts } from '../../types/api';
 
 interface ContextPaneProps {
   conversationId: string;
@@ -210,6 +217,11 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
       ? conversation.assigned_to_name ? `${conversation.assigned_to_name} (você)` : 'Você'
       : conversation.assigned_to_name || 'Outro atendente';
   const internal = conversation?.conversation_kind === 'internal';
+  // group operations F4: the server says what is offered here (absent = as before). A group whose session policy is on has no claim/transfer/finalize nor protocol age.
+  const caps = sessionCaps(conversation?.capabilities);
+  const sessionless = isSessionlessGroup(conversation);
+  const counts = useQuery<InboxCounts>({ queryKey: ['inbox-counts', tenantId], queryFn: ({ signal }) => groupOpsAPI.counts(signal), enabled: false }).data;
+  const showObligations = group && !!conversation?.capabilities && (caps.canTriage || !!counts?.features?.reply_obligations);
   const canAct = conversation?.contact_kind !== 'spam' && !closed;
   const [copied, setCopied] = useState(false);
   const copyPhone = async () => {
@@ -299,6 +311,21 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
 
       <div role="tabpanel" id={`${tabsId}-panel-details`} aria-labelledby={`${tabsId}-tab-details`} hidden={tab !== 'details'} className={clsx(tab === 'details' && 'min-h-0 flex-1')}>
       {/* The state of the attendance (who holds it, since when) and what you do to it. */}
+      {sessionless ? (
+        <section aria-label="Grupo monitorado" className="space-y-1.5 border-b border-border-subtle px-4 py-3">
+          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+            <span className="inline-flex flex-shrink-0 items-center gap-1.5 rounded-pill bg-accent-primary-soft px-2 py-0.5 text-xs font-medium text-accent-primary">
+              <Icon name="users" size={12} />
+              Grupo monitorado
+            </span>
+            <span className="min-w-0 break-words font-medium text-text-primary">Atendimento compartilhado</span>
+          </p>
+          <p className="m-0 text-xs text-text-tertiary">
+            Quem tem acesso responde sem assumir. Grupo não tem responsável, transferência nem finalização.
+            {conversation?.message_count != null && ` · ${conversation.message_count} ${conversation.message_count === 1 ? 'mensagem' : 'mensagens'}`}
+          </p>
+        </section>
+      ) : (
       <section aria-label="Atendimento" className="space-y-1.5 border-b border-border-subtle px-4 py-3">
         <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
           <span
@@ -314,17 +341,19 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
             (let go, send to a queue) sit in the menu (UX audit A2). */}
         {canAct && (
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            {!conversation?.assigned_to_user_id && (
+            {!conversation?.assigned_to_user_id && caps.canClaim && (
               <Button size="sm" variant="primary" className="flex-1" onClick={handleAssign} disabled={assignLoading}>
                 <Icon name="user-plus" size={16} />
                 Assumir
               </Button>
             )}
-            <Button size="sm" variant="secondary" className="flex-1" onClick={handleTransfer} disabled={assignLoading || !conversation?.assigned_to_user_id}>
-              <Icon name="transfer" size={16} />
-              Transferir
-            </Button>
-            {!internal && (
+            {caps.canTransfer && (
+              <Button size="sm" variant="secondary" className="flex-1" onClick={handleTransfer} disabled={assignLoading || !conversation?.assigned_to_user_id}>
+                <Icon name="transfer" size={16} />
+                Transferir
+              </Button>
+            )}
+            {!internal && caps.canFinalize && (
               <Button size="sm" variant={conversation?.assigned_to_user_id ? 'primary' : 'secondary'} className="flex-1" aria-label="Finalizar atendimento" onClick={() => setShowFinalize(true)} disabled={assignLoading}>
                 <Icon name="check-circle" size={16} />
                 Finalizar
@@ -334,7 +363,7 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
               <DropdownMenu
                 label="Mais ações do atendimento"
                 actions={[
-                  ...(conversation?.assigned_to_user_id ? [{ label: 'Soltar', destructive: true, disabled: assignLoading, onSelect: handleUnassign }] : []),
+                  ...(conversation?.assigned_to_user_id && caps.canClaim ? [{ label: 'Soltar', destructive: true, disabled: assignLoading, onSelect: handleUnassign }] : []),
                   ...(!internal && conversation?.status !== 'closed' ? [{ label: 'Enviar para uma fila', disabled: assignLoading, onSelect: () => { setQueueError(null); setShowQueueDialog(true) } }] : []),
                 ]}
               />
@@ -355,8 +384,9 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
           </div>
         )}
       </section>
+      )}
 
-      {!internal && (
+      {!internal && !sessionless && (
         <CollapsibleSection id="service-session" title="Protocolo e tarefas" icon="tickets" defaultOpen>
           <ServiceSessionPanel conversationId={conversationId} can={can} conversationClosed={closed} group={group} groupCompanyName={conversation?.group_account_name} />
         </CollapsibleSection>
@@ -373,7 +403,7 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
               <p className="m-0 break-words text-sm text-text-secondary">
                 {conversation?.group_account_name ? `Empresa: ${conversation.group_account_name}` : 'Sem empresa vinculada'}
               </p>
-              <p className="m-0 text-xs text-text-tertiary">Grupo do WhatsApp. Cada demanda é uma tarefa do protocolo.</p>
+              <p className="m-0 text-xs text-text-tertiary">{sessionless ? 'Grupo do WhatsApp monitorado pela equipe. Cada demanda é tratada à parte.' : 'Grupo do WhatsApp. Cada demanda é uma tarefa do protocolo.'}</p>
             </div>
           </div>
         </CollapsibleSection>
@@ -464,10 +494,29 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
         </CollapsibleSection>
       )}
 
+      {/* F5: the group's subjects (occurrences as demands). Absent while the company's switch is off: the server answers 403 and the section never renders. */}
+      {group && !!conversation?.capabilities && <GroupSubjectsSection conversationId={conversationId} can={can} sessionless={sessionless} companyName={conversation?.group_account_name} />}
+
+      {/* F6: the ERP tickets of the group's company. Absent while the company's switch is off (capabilities: everything disabled). */}
+      {group && !!conversation?.capabilities && <GroupErpSection conversationId={conversationId} can={can} />}
+
+      {/* F7: the copilot's suggestions. Absent while the company's switch is off (403); its failure never touches the panels around it. */}
+      {group && !!conversation?.capabilities && <GroupCopilotSection conversationId={conversationId} can={can} />}
+
+      {showObligations && (
+        <CollapsibleSection id="reply-obligations" title="Respostas pendentes" icon="clock" defaultOpen>
+          <ReplyObligationsPanel key={conversationId} conversationId={conversationId} canTriage={caps.canTriage} />
+        </CollapsibleSection>
+      )}
+
       {/* Chamado + atividade CRM */}
       <CollapsibleSection id="ticket" title="Chamado" icon="tickets" defaultOpen>
         {/* a group has no ticket of its own: each occurrence of the attendance opens its own (ADR-0062) */}
-        {group ? (
+        {group && !caps.erpEnabled ? (
+          <p role="note" className="m-0 mx-4 mb-3 rounded-control border border-border-subtle bg-surface p-3 text-xs text-text-secondary">
+            Este grupo ainda não está vinculado a uma empresa. Vincule a empresa em Configuração de grupos para abrir ou consultar chamados. Até lá, a comunicação e a marcação de respostas pendentes continuam disponíveis.
+          </p>
+        ) : group ? (
           <GroupTicketPanel
             key={conversationId}
             conversationId={conversationId}
@@ -516,6 +565,7 @@ export default function ContextPane({ conversationId, onOpenConversation, onSent
 }
 
 function describeAssignError(err: any, action: 'assign' | 'unassign' | 'transfer' | 'route' = 'assign'): string {
+  if (isGroupSessionProblem(err)) return GROUP_SESSION_NOT_ALLOWED_TEXT;
   const status = err?.response?.status;
   const body = typeof err?.response?.data === 'string' ? err.response.data : '';
   if (action === 'route') {

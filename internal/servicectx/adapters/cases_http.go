@@ -67,10 +67,18 @@ type caseDTO struct {
 	UpdatedAt       time.Time  `json:"updated_at"`
 	CreatedByUserID *uuid.UUID `json:"created_by_user_id"`
 	CreatedByName   string     `json:"created_by_name,omitempty"`
+	// additive (group-operations F5): informative classification, and how many reply obligations the resolve command closed when it was asked to
+	Classification      *string `json:"classification"`
+	ObligationsResolved *int    `json:"obligations_resolved,omitempty"`
 }
 
 func toCaseDTO(c *domain.Case) caseDTO {
-	return caseDTO{ID: c.ID, CaseNumber: c.CaseNumber, Title: c.Title, Description: c.Description, CustomerID: c.CustomerID, CategoryID: c.CategoryID,
+	var resolved *int
+	if c.ObligationsResolved > 0 {
+		n := c.ObligationsResolved
+		resolved = &n
+	}
+	return caseDTO{Classification: c.Classification, ObligationsResolved: resolved, ID: c.ID, CaseNumber: c.CaseNumber, Title: c.Title, Description: c.Description, CustomerID: c.CustomerID, CategoryID: c.CategoryID,
 		Priority: string(c.Priority), Status: string(c.Status), AssignedTeamID: c.AssignedTeamID, AssignedAgentID: c.AssignedAgentID, OriginSessionID: c.OriginSessionID,
 		Resolution: c.Resolution, CancelReason: c.CancelReason, OpenedAt: c.OpenedAt, ResolvedAt: c.ResolvedAt, ClosedAt: c.ClosedAt, CancelledAt: c.CancelledAt,
 		ReopenCount: c.ReopenCount, Version: c.Version, UpdatedAt: c.UpdatedAt, CreatedByUserID: c.CreatedBy, CreatedByName: c.CreatedByName}
@@ -260,11 +268,13 @@ func (h *CasesHandler) patchCase(w http.ResponseWriter, r *http.Request) {
 		Priority    *string    `json:"priority"`
 		CategoryID  *uuid.UUID `json:"category_id"`
 		CustomerID  *uuid.UUID `json:"customer_id"`
+		// group-operations F5 (needs group_case_subjects): informative | duplicate | no_action, or "" to clear
+		Classification *string `json:"classification"`
 	}
 	if !decode(w, r, &b) {
 		return
 	}
-	in := domain.CasePatchInput{Title: b.Title, Description: b.Description, CategoryID: b.CategoryID, CustomerID: b.CustomerID}
+	in := domain.CasePatchInput{Title: b.Title, Description: b.Description, CategoryID: b.CategoryID, CustomerID: b.CustomerID, Classification: b.Classification}
 	if b.Priority != nil {
 		p := domain.Priority(*b.Priority)
 		in.Priority = &p
@@ -289,11 +299,13 @@ func (h *CasesHandler) caseStatus(w http.ResponseWriter, r *http.Request) {
 		Status     string `json:"status"`
 		Resolution string `json:"resolution"`
 		Reason     string `json:"reason"`
+		// group-operations F5 (needs group_case_subjects): also resolve the OPEN reply obligations linked to this case. Never implied.
+		ResolveObligations bool `json:"resolve_obligations"`
 	}
 	if !decode(w, r, &b) {
 		return
 	}
-	c, err := h.svc.SetCaseStatus(r.Context(), id, domain.CaseStatusInput{To: domain.CaseStatus(b.Status), Resolution: b.Resolution, Reason: b.Reason}, ifMatch(r))
+	c, err := h.svc.SetCaseStatus(r.Context(), id, domain.CaseStatusInput{To: domain.CaseStatus(b.Status), Resolution: b.Resolution, Reason: b.Reason, ResolveObligations: b.ResolveObligations}, ifMatch(r))
 	if err != nil {
 		fail(w, err)
 		return

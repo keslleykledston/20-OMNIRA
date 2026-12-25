@@ -2,6 +2,8 @@ import clsx from 'clsx';
 import { ChannelOrigin, channelLabel } from '../inbox/ChannelOrigin';
 import type { HubInboxItem } from '../../lib/hub';
 import { TenantBadge } from '../primitives/TenantBadge';
+import { hubUnreadBadge, obligationsBadge } from '../../lib/groupOps';
+import { Icon } from '../primitives';
 
 function when(iso?: string): string {
   if (!iso) return '';
@@ -26,15 +28,20 @@ interface Props {
   hasMore: boolean;
   loadingMore: boolean;
   onLoadMore: () => void;
+  /** F8/B2: by company (tenant id), whether its inbox_group_views switch is ON, as the server said. Absent/false = the row is what it was. */
+  viewsEnabled?: Record<string, boolean>;
 }
 
 // One row per conversation, always showing WHICH company it belongs to (code + full name, never colour alone).
-export default function HubInboxList({ items, selectedId, onSelect, hasMore, loadingMore, onLoadMore }: Props) {
+export default function HubInboxList({ items, selectedId, onSelect, hasMore, loadingMore, onLoadMore, viewsEnabled }: Props) {
   return (
     <div className="flex h-full flex-col overflow-y-auto">
       <ul aria-label="Conversas do Hub" className="divide-y divide-border-subtle">
         {items.map((it) => {
           const selected = it.id === selectedId;
+          // with the company's views ON the number is the caller's own unread (capped at 20 here); otherwise it is the projection's count, as before
+          const ownUnread = viewsEnabled?.[it.tenant_id] === true ? hubUnreadBadge(it.unread_count, it.unread_capped) : null;
+          const pending = obligationsBadge(it.open_reply_obligations);
           return (
             <li key={it.id}>
               <button
@@ -62,8 +69,19 @@ export default function HubInboxList({ items, selectedId, onSelect, hasMore, loa
                     it.assignment && HOLDER[it.assignment] && <span className={clsx('rounded-pill px-2 py-0.5', HOLDER[it.assignment].cls)}>{HOLDER[it.assignment].label}</span>
                   )}
                   {PRIORITY[it.priority] && <span className="rounded-pill bg-status-warning-soft px-2 py-0.5 text-status-warning-strong">{PRIORITY[it.priority]}</span>}
-                  {it.unread_count > 0 && (
-                    <span className="ml-auto rounded-pill bg-accent-primary px-2 py-0.5 font-semibold text-on-accent" aria-label={`${it.unread_count} sem resposta`}>
+                  {pending && (
+                    <span className="ml-auto inline-flex items-center gap-0.5 rounded-pill bg-status-warning-soft px-2 py-0.5 font-medium text-status-warning-strong" title={pending.label} aria-label={pending.label}>
+                      <Icon name="clock" size={10} />
+                      {pending.text}
+                    </span>
+                  )}
+                  {ownUnread && (
+                    <span className={clsx(!pending && 'ml-auto', 'rounded-pill bg-accent-primary px-2 py-0.5 font-semibold text-on-accent tabular-nums')} title={ownUnread.label} aria-label={ownUnread.label}>
+                      {ownUnread.text}
+                    </span>
+                  )}
+                  {!ownUnread && viewsEnabled?.[it.tenant_id] !== true && it.unread_count > 0 && (
+                    <span className={clsx(!pending && 'ml-auto', 'rounded-pill bg-accent-primary px-2 py-0.5 font-semibold text-on-accent')} aria-label={`${it.unread_count} sem resposta`}>
                       {it.unread_count}
                     </span>
                   )}

@@ -119,6 +119,9 @@ func (s Service) ClaimByApplication(ctx context.Context, q platformdb.Querier, t
 	if err != nil {
 		return cur, false, err
 	}
+	if err := Enforce(ctx, q, tenantID, conversationID, OpClaim); err != nil {
+		return cur, false, err
+	}
 	if cur.HeldBy(KindCRMApplication, installationID) {
 		if ifMatch != nil && *ifMatch != cur.Version {
 			return cur, false, ErrStaleVersion
@@ -173,6 +176,9 @@ func (s Service) ReleaseByApplication(ctx context.Context, q platformdb.Querier,
 	if err != nil {
 		return cur, err
 	}
+	if err := Enforce(ctx, q, tenantID, conversationID, OpRelease); err != nil {
+		return cur, err
+	}
 	if !cur.HeldBy(KindCRMApplication, installationID) {
 		return cur, ErrNotHolder
 	}
@@ -212,6 +218,9 @@ func (s Service) TakeOver(ctx context.Context, q platformdb.Querier, tenantID, c
 	}
 	cur, err := s.Lock(ctx, q, tenantID, conversationID)
 	if err != nil {
+		return cur, err
+	}
+	if err := Enforce(ctx, q, tenantID, conversationID, OpTakeover); err != nil {
 		return cur, err
 	}
 	if cur.Status != "open" {
@@ -264,6 +273,9 @@ type Eligible func(ctx context.Context, q platformdb.Querier, tenantID, queueID,
 func (s Service) TransferByApplication(ctx context.Context, q platformdb.Querier, tenantID, conversationID, installationID uuid.UUID, ifMatch int64, to Target, actor Actor, eligible Eligible) (State, error) {
 	cur, err := s.Lock(ctx, q, tenantID, conversationID)
 	if err != nil {
+		return cur, err
+	}
+	if err := Enforce(ctx, q, tenantID, conversationID, OpTransfer); err != nil {
 		return cur, err
 	}
 	if !cur.HeldBy(KindCRMApplication, installationID) {

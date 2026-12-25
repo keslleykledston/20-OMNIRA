@@ -136,6 +136,9 @@ type Config struct {
 	// conversation (conversation_kind 'group') that the Inbox lists and the routing endpoints assign/transfer. Off by default: the endpoint answers 404 and
 	// the Inbox never lists a group conversation, exactly as before. Never sends anything to the group.
 	GroupConversationsEnabled bool
+	// InboxGroupWindowHours (OMNIRA_INBOX_GROUP_WINDOW_HOURS, default 24) is the window of the inbox's "Todos" view for GROUP conversations (group-operations F2, entitlement
+	// inbox_group_views): a group whose last valid message is older than this (and has no known pendency) is out of "Todos" but stays in "Grupos". Absolute time, computed by the server.
+	InboxGroupWindowHours int
 	// FlowsEnabled turns on the Flow Builder API and runtime (ADR-0019). Off by default: nothing changes when unset.
 	FlowsEnabled bool
 	// FlowsAIEnabled lets Flow AI nodes call the platform's configured model (also needs OMNIRA_AI_* ready). Off by default:
@@ -363,6 +366,7 @@ func Load() *Config {
 		CRMAllowHTTP:                            getEnv("OMNIRA_CRM_ALLOW_HTTP", "false") == "true",
 		CRMPrivateAllow:                         getEnv("OMNIRA_CRM_PRIVATE_ALLOW", ""),
 		GroupConversationsEnabled:               getEnv("OMNIRA_GROUP_CONVERSATIONS_ENABLED", "false") == "true",
+		InboxGroupWindowHours:                   getEnvInt("OMNIRA_INBOX_GROUP_WINDOW_HOURS", 24),
 		FlowsEnabled:                            getEnv("OMNIRA_FLOWS_ENABLED", "false") == "true",
 		FlowsAIEnabled:                          getEnv("OMNIRA_FLOWS_AI_ENABLED", "false") == "true",
 		FlowsHTTPEnabled:                        getEnv("OMNIRA_FLOWS_HTTP_ENABLED", "false") == "true",

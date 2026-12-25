@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"github.com/omnira/omnira/internal/conversationcontrol"
 	"time"
 
 	"github.com/google/uuid"
@@ -65,6 +66,11 @@ func (s *ParticipantService) Invite(
 		return InviteResult{}, err
 	} else if err != nil || !found {
 		return InviteResult{}, errors.New("participant: conversation not found")
+	}
+
+	// group-operations F8/B6: co-attending is taking part in the attendance of a conversation; a group has none (company switch group_lifecycle_policy ON: 409)
+	if err := enforceGroupPolicy(ctx, tc.TenantID, conversationID, conversationcontrol.OpClaim); err != nil {
+		return InviteResult{}, err
 	}
 
 	// Verificar se target é eligible (conversation.claim)
@@ -142,6 +148,10 @@ func (s *ParticipantService) Transfer(
 	// Verificar permissão conversation.manage
 	if ok, err := s.conv.HasPermission(ctx, tc.ActorID, "conversation.manage"); err != nil || !ok {
 		return TransferResult{}, errors.New("participant: forbidden")
+	}
+
+	if err := enforceGroupPolicy(ctx, tc.TenantID, conversationID, conversationcontrol.OpTransfer); err != nil {
+		return TransferResult{}, err
 	}
 
 	// Encontrar assignee atual
@@ -233,6 +243,11 @@ func (s *ParticipantService) AcceptInvite(
 
 	tc, err := tenantFromContext(ctx)
 	if err != nil {
+		return AcceptResult{}, err
+	}
+
+	// group-operations F8/B6: an invitation that already exists on a group is not accepted while the lifecycle policy is ON (nothing is deleted; the invitation just stays pending)
+	if err := enforceGroupPolicy(ctx, tc.TenantID, conversationID, conversationcontrol.OpClaim); err != nil {
 		return AcceptResult{}, err
 	}
 

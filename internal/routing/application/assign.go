@@ -6,7 +6,9 @@ import (
 	"log"
 
 	"github.com/google/uuid"
+	"github.com/omnira/omnira/internal/conversationcontrol"
 	"github.com/omnira/omnira/internal/platform/claimhook"
+	platformdb "github.com/omnira/omnira/internal/platform/db"
 	"github.com/omnira/omnira/internal/routing/ports"
 	tenancydomain "github.com/omnira/omnira/internal/tenancy/domain"
 )
@@ -61,6 +63,16 @@ func NewAssigner(repo ports.ConversationAssigner, audit ports.AuditRecorder) *As
 	return &Assigner{repo: repo, audit: audit}
 }
 
+// enforceGroupPolicy refuses a session operation on a group conversation when the company's group lifecycle policy is ON (group-operations F1). It reads in the
+// request's own tenant session, so it needs no wiring; a private conversation costs one indexed read and a group with the switch OFF changes nothing.
+func enforceGroupPolicy(ctx context.Context, tenantID, conversationID uuid.UUID, op conversationcontrol.Operation) error {
+	q := platformdb.QuerierFromContext(ctx, nil)
+	if q == nil {
+		return nil // no database session in the context (a unit test with a fake repository): nothing to read, nothing to refuse
+	}
+	return conversationcontrol.Enforce(ctx, q, tenantID, conversationID, op)
+}
+
 func (a *Assigner) actor(ctx context.Context) (*tenancydomain.TenantContext, error) {
 	tc, err := tenancydomain.FromContext(ctx)
 	if err != nil || tc.TenantID == uuid.Nil || tc.ActorID == uuid.Nil || tc.Source != tenancydomain.AccessSourceDirect {
@@ -109,6 +121,9 @@ func (a *Assigner) Assign(ctx context.Context, conversationID, target uuid.UUID)
 		}
 	}
 	if err != nil {
+		return AssignResult{}, err
+	}
+	if err := enforceGroupPolicy(ctx, tc.TenantID, conversationID, conversationcontrol.OpClaim); err != nil {
 		return AssignResult{}, err
 	}
 	current, found, err := a.repo.LockAssignee(ctx, conversationID)
@@ -178,6 +193,9 @@ func (a *Assigner) Unassign(ctx context.Context, conversationID uuid.UUID) (Assi
 			return AssignResult{}, err
 		}
 	}
+	if err := enforceGroupPolicy(ctx, tc.TenantID, conversationID, conversationcontrol.OpRelease); err != nil {
+		return AssignResult{}, err
+	}
 	current, found, err := a.repo.LockAssignee(ctx, conversationID)
 	if err != nil {
 		return AssignResult{}, err
@@ -230,6 +248,9 @@ func (a *Assigner) RouteToQueue(ctx context.Context, conversationID, queueID uui
 	}
 	// the permission first: someone without it learns nothing about the conversation
 	if err := a.require(ctx, tc.ActorID, PermissionClaim); err != nil {
+		return QueueMoveResult{}, err
+	}
+	if err := enforceGroupPolicy(ctx, tc.TenantID, conversationID, conversationcontrol.OpTransfer); err != nil {
 		return QueueMoveResult{}, err
 	}
 	current, found, err := a.repo.LockAssignee(ctx, conversationID)

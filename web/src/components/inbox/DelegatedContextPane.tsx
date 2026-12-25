@@ -12,6 +12,7 @@ import DelegatedTransferDialog from './DelegatedTransferDialog'
 import { CollapsibleSection } from './CollapsibleSection'
 import DelegatedSections from './DelegatedSections'
 import type { ConversationItem } from '../../types/api'
+import { sessionCaps } from '../../lib/inboxModel'
 
 interface ContactCard {
   id: string
@@ -116,7 +117,7 @@ export default function DelegatedContextPane({ conversationId }: { conversationI
               </>
             )}
           </dl>
-          {heldByMe && (can('conversation.transfer') || can('conversation.claim')) && (
+          {heldByMe && sessionCaps(c?.capabilities).canTransfer && (can('conversation.transfer') || can('conversation.claim')) && (
             <div className="mt-2 flex justify-end">
               <Button variant="secondary" size="sm" onClick={() => setTransferOpen(true)}>Transferir ou devolver</Button>
             </div>
