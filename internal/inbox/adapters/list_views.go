@@ -28,9 +28,9 @@ import (
 const DefaultGroupWindow = 24 * time.Hour
 
 // groupPendingExceptionSQL is the list of reasons that keep an OLD group in "Todos" (group-operations F3). It is a SQL boolean over the columns of ListConversations (c =
-// conversation, lm = last valid message, w = the unanswered-inbound probe, u = the caller's unread probe of unreadJoinSQL). A KNOWN PENDENCY is never hidden by age:
+// conversation, lm = last valid message, w = the unanswered-inbound probe, unread = the caller's unread count of unreadSQL). A KNOWN PENDENCY is never hidden by age:
 //
-//   - the caller has messages unread (their own read cursor; see unreadJoinSQL): always a reason (inbox_group_views is ON wherever this is used);
+//   - the caller has messages unread (their own read cursor; see unreadSQL): always a reason (inbox_group_views is ON wherever this is used);
 //   - a reply obligation is OPEN on the group (group_reply_obligations ON): the team still owes an answer, whoever reads or replies;
 //   - with the obligations switch OFF only: the customers' last message has no operator reply after it (w.since), the F2 rule;
 //   - with the obligations switch ON that last rule is DROPPED: the pending answer is the obligation a person marked, not the order of the last two messages (P04 "não
@@ -40,15 +40,15 @@ const DefaultGroupWindow = 24 * time.Hour
 //     investigation and not classified as informative / duplicate / no action. A subject waiting for the customer (`waiting`), resolved, closed, cancelled or classified is not.
 //
 // An open ERP ticket or any other "ocorrência" without such a pending action is NOT a reason, with the switches on or off.
-func groupPendingExceptionSQL(obligations, subjects bool) string {
+func groupPendingExceptionSQL(obligations, subjects bool, unread string) string {
 	subject := ""
 	if subjects {
 		subject = " OR " + openSubjectExistsSQL("c.tenant_id", "c.id")
 	}
 	if obligations {
-		return "(u.n > 0 OR EXISTS (SELECT 1 FROM group_reply_obligations go_ WHERE go_.tenant_id=c.tenant_id AND go_.conversation_id=c.id AND go_.status='open')" + subject + ")"
+		return "(" + unread + " > 0 OR EXISTS (SELECT 1 FROM group_reply_obligations go_ WHERE go_.tenant_id=c.tenant_id AND go_.conversation_id=c.id AND go_.status='open')" + subject + ")"
 	}
-	return "(w.since IS NOT NULL OR u.n > 0" + subject + ")"
+	return "(w.since IS NOT NULL OR " + unread + " > 0" + subject + ")"
 }
 
 // openSubjectExistsSQL: the group conversation (tenant and conversation SQL expressions) has a subject (service_cases tied to it directly, by its origin session or by a linked
@@ -67,18 +67,21 @@ func openSubjectExistsSQL(tenant, conversation string) string {
 // unreadCap is the most unread messages a row counts; the DTO says "99+" past it. The probe stops at unreadCap+1 rows, so its cost is bounded however long the backlog is.
 const unreadCap = 99
 
-// unreadJoinSQL joins the caller's read cursor (rc) and the probe u.n of the UNREAD messages of the row for that caller: inbound, not a private note, after the cursor
+// unreadSQL returns the join of the caller's read cursor (rc) and the count of the UNREAD messages of the row for that caller: inbound, not a private note, after the cursor
 // (created_at, id); with NO cursor yet, from the baseline instant on (arg $baseline: the instant the company turned the switch ON, inclusive; see unreadBaseline), so the
-// history that existed before the feature (an import, an old backlog) never floods the counter and a newer message never ages out. With the switch OFF it is NULL and costs nothing. `actor` and `baseline` are bind placeholders.
-func unreadJoinSQL(on bool, actor, baseline string) string {
+// history that existed before the feature (an import, an old backlog) never floods the counter and a newer message never ages out. With the switch OFF it is NULL and costs
+// nothing. The count is a subquery and not a join on purpose: PostgreSQL then runs it for the rows of the page, not for every conversation before ORDER BY ... LIMIT.
+// `actor` and `baseline` are bind placeholders.
+func unreadSQL(on bool, actor, baseline string) (join, count string) {
 	if !on {
-		return "LEFT JOIN LATERAL (SELECT NULL::bigint AS n) u ON true"
+		return "", "NULL::bigint"
 	}
-	return `LEFT JOIN conversation_read_cursors rc ON rc.tenant_id=c.tenant_id AND rc.conversation_id=c.id AND rc.user_id=` + actor + `
-		LEFT JOIN LATERAL (SELECT count(*) AS n FROM (SELECT 1 FROM messages um
+	join = `LEFT JOIN conversation_read_cursors rc ON rc.tenant_id=c.tenant_id AND rc.conversation_id=c.id AND rc.user_id=` + actor
+	count = `(SELECT count(*) FROM (SELECT 1 FROM messages um
 			WHERE um.tenant_id=c.tenant_id AND um.conversation_id=c.id AND um.direction='inbound' AND NOT um.private
 			  AND (um.created_at, um.id) > (COALESCE(rc.last_read_at, ` + baseline + `::timestamptz), COALESCE(rc.last_read_message_id, '00000000-0000-0000-0000-000000000000'::uuid))
-			LIMIT ` + "100" + `) x) u ON true`
+			LIMIT 100) x)`
+	return join, count
 }
 
 // groupViewCutoff is the instant at or after which a group's last message is "recent": now - window, rounded UP to the microsecond that PostgreSQL stores, so that a

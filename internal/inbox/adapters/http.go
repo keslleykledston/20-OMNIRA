@@ -315,9 +315,9 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 	// asked BEFORE the page query: its rows keep the request's connection busy until they are read
 	caps := h.capabilityDeriver(r.Context(), tc, flags)
 	// the caller's unread probe (list_views.go): bind placeholders exist only while the switch is ON
-	unreadJoin := unreadJoinSQL(false, "", "")
+	unreadJoin, unreadCount := unreadSQL(false, "", "")
 	if flags.Views {
-		unreadJoin = unreadJoinSQL(true, arg(tc.ActorID), arg(h.unreadBaseline(flags)))
+		unreadJoin, unreadCount = unreadSQL(true, arg(tc.ActorID), arg(h.unreadBaseline(flags)))
 	}
 	// F8: communities in the groups view (list_communities.go). Asked BEFORE the page query like the capabilities; params are IGNORED unless every switch is on.
 	comm := communityParams{join: noCommunityColumns}
@@ -328,11 +328,11 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 		}
 		where += comm.where
 	}
-	obligationJoin := "LEFT JOIN LATERAL (SELECT NULL::bigint AS n) ob ON true"
+	obligationCount := "NULL::bigint"
 	if flags.Obligations {
-		// the open obligations of a GROUP row, capped (the probe stops at 100 rows); individual rows cost nothing and read 0
-		obligationJoin = `LEFT JOIN LATERAL (SELECT count(*) AS n FROM (SELECT 1 FROM group_reply_obligations ob_ WHERE c.conversation_kind='group' AND ob_.tenant_id=c.tenant_id
-			AND ob_.conversation_id=c.id AND ob_.status='open' LIMIT 100) x) ob ON true`
+		// the open obligations of a GROUP row, capped (the probe stops at 100 rows); individual rows read 0. A subquery for the same reason as unreadSQL.
+		obligationCount = `(SELECT count(*) FROM (SELECT 1 FROM group_reply_obligations ob_ WHERE c.conversation_kind='group' AND ob_.tenant_id=c.tenant_id
+			AND ob_.conversation_id=c.id AND ob_.status='open' LIMIT 100) x)`
 	}
 	if view != "" {
 		if flags.Views {
@@ -342,7 +342,7 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 			case "group":
 				where += " AND c.conversation_kind = 'group'"
 			case "all":
-				where += " AND (c.conversation_kind IS DISTINCT FROM 'group' OR " + activity + " >= " + arg(groupViewCutoff(h.clock(), h.groupWindow)) + " OR " + groupPendingExceptionSQL(flags.Obligations, flags.Subjects) + ")"
+				where += " AND (c.conversation_kind IS DISTINCT FROM 'group' OR " + activity + " >= " + arg(groupViewCutoff(h.clock(), h.groupWindow)) + " OR " + groupPendingExceptionSQL(flags.Obligations, flags.Subjects, unreadCount) + ")"
 			}
 		}
 	}
@@ -412,10 +412,9 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 		       c.conversation_kind,c.has_unclassified_participants,c.internal_user_id,coalesce(co.whatsapp_name,''),coalesce(co.internal_role,''),
 		       c.control_kind,c.control_origin,c.control_version,c.control_since,c.wa_group_id,`+groupColumnsSQL+`,
 		       coalesce(lq.name,''),coalesce(NULLIF(btrim(lu.display_name),''),lu.email,tenant_peer_name(c.tenant_id,c.assigned_to_user_id),''),
-		       u.n,ob.n,cm.j
+		       `+unreadCount+`,`+obligationCount+`,cm.j
 		FROM conversations c `+conversationJoinsSQL+`
 		`+unreadJoin+`
-		`+obligationJoin+`
 		`+comm.join+`
 		LEFT JOIN queues lq ON lq.id=c.queue_id AND lq.tenant_id=c.tenant_id
 		LEFT JOIN users lu ON lu.id=c.assigned_to_user_id
