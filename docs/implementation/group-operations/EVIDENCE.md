@@ -55,3 +55,50 @@
 - Rotas: GET copilot/suggestions, POST accept/reject. Aceitar é comando humano; estado mudou → `superseded`.
 - Testes Postgres real: 10 `TestF7*` (rajada 20 → 1 job/1 chamada; debounce/prazo; A/B separados; resposta a A não baixa nada; assunto de 72h retomado; evidência inventada descartada; resposta atrasada superseded; injeção de instrução sem efeito; sem IA/orçamento/provedor → manual segue; custo 1x; A/B 404, membership revogada, Hub, sem group.read); regressão F1–F6, groupai inteiro; build/vet/gofmt/validate-migrations/validate-specs/contrato.
 - Ressalvas: fila própria em vez de `intelligence_jobs` (justificado; revisar); `new_subject` exige sessão (409 `subject_needs_session`); watermark pode pular mensagem commitada com atraso; delegado do Hub pode ver superseded por hash divergente; down não exercitado; TTL/`Maintain` sem teste; sem UI.
+
+## G7 (UI) — UNIT/MOCK VERIFIED — commit aa482da6
+- vitest GroupCopilotSuggestions 12; regressão GroupCopilot 37, GroupErp 14, GroupSubjects 15; Playwright group-ops 9/9; build/eslint OK. Incidente: o implementador sobrescreveu `GroupCopilot.test.tsx`, restaurou do git (conferido sem diff). Limitação: trecho da evidência só para mensagens já carregadas.
+
+## G8 + lacunas F1–F7 — PASS com ressalvas (backend) — commit ccfcd62f
+- Flag `group_communities_inbox` (DefaultOff) + `inbox_group_views` + `community.read`. `view=group&group_by=community&community_id=<uuid>|none`; `GET inbox/communities/summary` (totais de grupos distintos; `groups_in_more_than_one_community`). Hub não expõe comunidades (`community.read` não delegável; sem nova delegação).
+- Migration 000257: `service_cases.conversation_id` (só grupo, imutável; guarda, policies de grupo e de Hub, `service_case_in_conversation`), `group_calendar_spec` (DEFINER), `message_created_at_in_conversation` passa a checar chamador, `group_ops_flag` com a 7ª chave.
+- Lacunas fechadas: assunto sem sessão (`POST inbox/conversations/{c}/subjects`, idempotente, auditado; accept `new_subject`); `open_reply_obligations` por linha; Hub com `views_enabled`/`capabilities`/unread (cap 20); `crm_url` por linha e `include_subject_evidence` preso ao token; SLA business para delegado; `demand_seconds` na rota de sla-policies; coatendimento e FinalizeBySystem recusam grupo com a flag.
+- Testes Postgres real: `TestF8_CommunitiesInTheGroupsView` (7 subtestes: tenant B 404, membership revogada, sem community.read, sem group.read, flags off), `TestF8_ASubjectOfAGroupWithoutASession`, oracle B5, `TestF8Hub*`, `TestF8ERPCentralCrmURLAndSubjectEvidence`; regressão F3–F7; build/vet (reexecutado pelo orquestrador: BUILD_VET_OK), validate-migrations (244 OK), validate-specs OK.
+- Ressalvas: unread no Hub custa ~11 ms/linha sob RLS (cap 20); `group_calendar_spec` não checa visibilidade da conversa (só devolve calendário); guarda de grupo em `service_cases` chama função por linha (não medido); `AcceptInvite` de coatendimento falha na constraint `check_role_dates` da 000032 (PRÉ-EXISTENTE, não corrigido); `/inbox/counts` sem recorte por comunidade.
+
+## Migrations 000252–000257 — up/down/up em Postgres descartável (orquestrador)
+- Script: up até 000251 (dump A) → up tudo (B) → down 257→252 um a um (C) → up tudo (D). Resultado: C == A e D == B (PASS).
+- Achado e corrigido (commit 80df8c65): o down da 000254 recriava a check de `sla_policies` com nome já ocupado (`sla_policies_check`); o original é `sla_policies_check1`.
+- Limite: banco VAZIO. Downs com dados (recusas da 000257, linhas só com `demand_seconds`) não exercitados.
+
+## G8 (UI) — UNIT/MOCK VERIFIED — commit a080a964
+- vitest 202 em 14 arquivos (GroupCommunities 18, HubGroupOps 7), tsc, build, Playwright group-ops 12/12 (mock, Vite do worktree na porta 3100). Dois testes de `GroupErpChat` do caminho antigo de "Novo assunto" foram substituídos. Lacunas: capabilities não vêm no detalhe do item do Hub (só na linha); `HubContextPane` intocado; criação de assunto só com título.
+
+## G9 — revisão independente Codex nº 1: FAIL (6 HIGH, 1 MEDIUM)
+- `codex exec -s read-only` (codex-cli 0.163.0, modelo gpt-6.1-terra, 65.274 tokens), sobre e50f44bc..a080a964, sem alterar arquivos. Íntegra em CODEX-REVIEW-1.md. 1ª tentativa ficou 19 min parada esperando stdin (descartada, nada revisado); relançada com stdin fechado.
+- Achados conferidos no código pelo orquestrador (todos procedem): não lida some após a janela sem cursor; grupo legado fechado fora das visões; ação operacional pendente não segura em Todos; confirmações concorrentes de prévias equivalentes no ERP; watermark do Copiloto pula mensagem atrasada; saída falha reposiciona; helpers DEFINER sem checar chamador. Ciclo de correção 1 aberto (T-C1).
+
+## Regressão de integração no HEAD a080a964 (orquestrador)
+- Execução única com vários pacotes num mesmo banco (`-p 1`): 4 testes falharam e 2 pacotes estouraram o timeout de 10 min (hub/adapters, routing/engine). Os 4 (`TestFinalizeRefusesBadInputAndChangesNothing`, `TestHTTPSuggestClosing...`, `TestPlatformOperator_GrantRevokeAndVisibility`, `TestRunPublishesFreshnessMetrics`) PASSAM isolados em banco limpo: contaminação entre pacotes do meu modo de execução, não regressão. Passaram inteiros: inbox, groupai, tickets, servicectx, sectors, httpserver, routing/adapters, hub/distribution.
+- NÃO concluídos inteiros nesta rodada: hub/adapters e routing/engine (timeout do go test sob carga do host).
+
+## G9 — ciclo de correção 1 — commit 94e509c2 (migration 000258)
+- C1–C7 corrigidos; testes Postgres reais `TestReviewC1..C7` (inbox) e `TestReviewHub*`, `TestReviewC4EquivalentConfirmationsWriteOnce` (2 confirmações simultâneas → 1 escrita no ERP falso + 409), `TestReviewC5LateCommittedMessageIsNotSkipped`, `TestProjector_FailedSendDoesNotMoveLastActivity`. Reexecutados pelo orquestrador: TestReviewC1/2/3/6/7 PASS; build/vet OK; roundtrip 000252–000258 idêntico ao baseline.
+- Mudança fora dos grupos: `hub/companies/service.go` só move `updated_at` do entitlement quando `enabled` muda.
+
+## G9 — revisão Codex nº 2 (delta): FAIL — CODEX-REVIEW-2.md
+- Resolvidos: 1, 2, 3, 4. Parciais: 5 (atraso > 10 min), 6 (`queued`), 7 (visibilidade da conversa). Novos: HIGH `analyzed_floor` reaberto após overflow; MEDIUM backfill; MEDIUM oráculos DEFINER; MEDIUM regra de saída falha valendo com flags desligadas.
+
+## G9 — ciclo de correção 2 — commit 9d979a45
+- `analyzed_floor` monotônico; filtro de saída falha atrás de `inbox_group_views` (tenant e projector). Testes: hubprojector e groupai inteiros PASS; inbox `TestReview|ListViews|TestF3|TestF8` PASS (C6 agora prova flag off = comportamento antigo). SEM teste próprio para overflow do teto de 500.
+
+## G9 — revisão Codex nº 3 (final): FAIL para liberação — CODEX-REVIEW-3.md
+- `analyzed_floor` RESOLVIDO; atendimento individual RESOLVIDO (com flag ligada a regra alcança individuais). Nenhuma regressão nova demonstrável. Condições de piloto: aceite/correção dos helpers DEFINER; confirmar que 000256 nunca foi implantada sozinha; aceitar limites do Copiloto e `queued`; flags off por padrão com procedimento de desativação.
+- Tentativa final (commit 2dda8dfa): `erp_write_equivalent_guard` só responde a quem tem o intent daquele token (fecha o único helper que devolvia mais que booleano/timestamp). `TestReviewC4`, `TestF6*`, `TestF8ERP*` PASS.
+- STATUS DO GATE G9: NÃO APROVADO pelo revisor independente. Limite de ciclos atingido (D10). Pendente de decisão do usuário: aceite de risco dos helpers DEFINER restantes.
+
+## Regressão final — `internal/hub/adapters` inteiro (orquestrador)
+- 1ª rodada (com outras duas baterias em paralelo): 2 FAIL por timeout de 60 s (`TestHubRLS_DirectAndDelegatedMatrix`, `TestHubRLS_ContractBookkeepingRequiresLiveAccess`); isolados passam em 2,0 s e 0,7 s.
+- 2ª rodada, host sem outras cargas de teste, árvore com os ciclos 1 e 2: PASS, 854 s; os dois levaram 47,3 s e 58,9 s (limite 60 s).
+- Mesmo pacote no BASELINE `e50f44bc` (worktree temporário, removido): 47,5 s PASS e 60,0 s FAIL. Conclusão: a lentidão desses dois testes quando rodam depois dos outros do pacote é PRÉ-EXISTENTE neste host e não aumentou com a branch. No CI do GitHub o baseline é verde.
+- Não reexecutado inteiro após 2dda8dfa (mudança só na função `erp_write_equivalent_guard`; `TestReviewC4|TestF6|TestF8ERP` PASS). `routing/engine` inteiro não concluído neste host.

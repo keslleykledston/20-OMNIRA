@@ -14,3 +14,14 @@ Tentativas F0: 1 por tarefa. Concorrência máx. 3.
 | T-F6 | F6 backend | general-purpose | sonnet | PASS c/ ressalvas | 434,3k (104 tool uses, ~65 min) |
 | T-F6ui | F6 UI web | general-purpose | sonnet | PASS (mock) | 218,0k (63 tool uses, ~17 min) |
 | T-F7 | F7 backend | general-purpose | sonnet | PASS c/ ressalvas | 467,7k (139 tool uses, ~42 min) |
+| T-F7ui | F7 UI web | general-purpose | sonnet | PASS (mock) | 141,2k (32 tool uses, ~8 min) |
+| T-F8 | F8 + lacunas backend | general-purpose | sonnet | PASS c/ ressalvas | 616,4k (239 tool uses, ~75 min) |
+| T-F8ui | F8 UI web | general-purpose | sonnet | PASS (mock) | 227,4k (57 tool uses, ~17 min) |
+| T-CX1 | F9 revisão independente | codex exec (read-only) | gpt-6.1-terra | FAIL: 6 HIGH, 1 MEDIUM | 65,3k; 1 tentativa perdida (stdin) |
+| T-C1 | F9 correção ciclo 1 (C1–C7) | general-purpose | sonnet | PASS (Postgres) | 325,6k (114 tool uses, ~72 min) |
+| T-CX2 | F9 revisão Codex do delta | codex exec (read-only) | gpt-6.1-terra | FAIL: 4 resolvidos, 3 parciais, 1 HIGH + 3 MEDIUM novos | 44,3k |
+| T-C2 | F9 correção ciclo 2 | orquestrador | sessão principal | PASS (Postgres) | não medido à parte |
+| T-CX3 | F9 revisão Codex final | codex exec (read-only) | gpt-6.1-terra | FAIL para liberação; sem BLOCKER de código; 4 condições de piloto | 37,2k |
+| T-C3 | F9 tentativa final (guarda ERP) | orquestrador | sessão principal | PASS (Postgres) | não medido à parte |
+Opus: nenhuma escalada feita (nenhum conflito arquitetural exigiu parecer; o item de helpers DEFINER foi levado ao usuário como aceite de risco).
+Consumo observável total de subagentes: ~4,5M tokens (soma das linhas acima); Codex ~147k. Consumo do orquestrador não é exposto pela ferramenta.
