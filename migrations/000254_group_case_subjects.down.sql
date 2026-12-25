@@ -29,7 +29,7 @@ DROP FUNCTION IF EXISTS service_case_in_conversation(UUID, UUID, UUID);
 ALTER TABLE service_cases DROP COLUMN IF EXISTS classification;
 ALTER TABLE sla_policies DROP CONSTRAINT IF EXISTS sla_policies_one_metric_check;
 ALTER TABLE sla_policies DROP COLUMN IF EXISTS demand_seconds;
-ALTER TABLE sla_policies ADD CONSTRAINT sla_policies_check
+ALTER TABLE sla_policies ADD CONSTRAINT sla_policies_check1
   CHECK (first_response_seconds IS NOT NULL OR queue_wait_seconds IS NOT NULL OR assignment_seconds IS NOT NULL OR resolution_seconds IS NOT NULL);
 -- the switch list goes back to the three keys of 000253 (a company's decision on group_case_subjects stays in tenant_entitlements, ignored)
 CREATE OR REPLACE FUNCTION group_ops_flag(p_tenant UUID, p_key TEXT) RETURNS BOOLEAN
