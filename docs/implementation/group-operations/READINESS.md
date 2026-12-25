@@ -38,7 +38,8 @@ Env: `OMNIRA_INBOX_GROUP_WINDOW_HOURS` (24), `OMNIRA_GROUP_COPILOT_IDLE_SECONDS`
 | Migrations | up/down/up de 000252–000259 em Postgres descartável VAZIO: esquema idêntico ao baseline. |
 | Build | `go build`, `go vet`, `tsc`, `npm run build`, validate-migrations, validate-specs. |
 | Regressão | Pacotes inteiros: inbox, groupai, tickets, servicectx, sectors, httpserver, hubprojector, hub/adapters. Com a 000259, o pacote inteiro do Hub teve uma falha: `TestHubRLS_ContractBookkeepingRequiresLiveAccess` estourou o limite de 60 s e passa sozinho em 0,6 s; no baseline esse limite já estourava neste host. |
-| NÃO validado | Tela contra backend real; ERP K3G real; provedor de IA real; WhatsApp real; suíte Go completa; suíte vitest completa; `routing/engine` inteiro; downs com dados; carga. |
+| Homologação em cópia do banco (2026-12-25) | Migrations sobre dados reais, comparação com `main`, fluxos por API, rollback com dados, lista com 3.274 conversas, tela contra backend real. Detalhe em EVIDENCE.md. |
+| NÃO validado | ERP K3G real; provedor de IA real; WhatsApp real; suíte Go completa; suíte vitest completa; `routing/engine` inteiro; carga concorrente; ERP e Copiloto na cópia. |
 
 ## Revisão independente (Codex, somente leitura)
 1. FAIL — 6 HIGH, 1 MEDIUM (CODEX-REVIEW-1.md). Todos conferidos e corrigidos (94e509c2).
@@ -58,7 +59,7 @@ Env: `OMNIRA_INBOX_GROUP_WINDOW_HOURS` (24), `OMNIRA_GROUP_COPILOT_IDLE_SECONDS`
 
 ## Plano de piloto (proposto; nada executado)
 1. Você lê o PR (quando autorizar criá-lo). CI completo no PR cobre o que o host não deixou rodar (suítes inteiras).
-2. Homologação: aplicar 000252–000259 em cópia do banco, repetir down com dados, medir a lista com volume real.
+2. Homologação em cópia do banco: feita em 2026-12-25.
 3. Deploy com TODAS as flags desligadas: comportamento atual preservado (provado por teste em cada fase).
 4. Ligar em UMA empresa interna, nesta ordem, um passo por vez com observação: `inbox_group_views` → `group_reply_obligations` → `group_lifecycle_policy` → `group_case_subjects` → `group_communities_inbox` → `group_erp_central` (só com credencial e ticket de teste no ERP) → `group_copilot_subjects` (só com consentimento de IA e orçamento).
 5. Validar na tela os 7 cenários do 03-GATES com WhatsApp e ERP reais de teste.
@@ -66,10 +67,10 @@ Env: `OMNIRA_INBOX_GROUP_WINDOW_HOURS` (24), `OMNIRA_GROUP_COPILOT_IDLE_SECONDS`
 ## Rollback
 - **Primeiro recurso: desligar a flag da empresa.** Imediato, sem deploy, sem perda de dado; as tabelas novas ficam ignoradas.
 - Código: a versão anterior ignora colunas e tabelas novas (migrations aditivas).
-- Banco: `down` de 000259 → 000252 nessa ordem. O da 000257 RECUSA se houver assunto preso diretamente a conversa (correção para a frente). Downs não exercitados com dados.
+- Banco: `down` de 000259 → 000252 nessa ordem. O da 000257 RECUSA se houver assunto preso diretamente a conversa (correção para a frente). Exercitado com dados em cópia: depois do primeiro assunto preso direto à conversa, o esquema não volta além de 000257.
 - Contador para observar: `omnira_group_session_operation_refused_total`.
 
 ## Pendências que dependem de você
 - Ler o PR e decidir a mesclagem.
-- Autorizar homologação e, depois, deploy.
+- Autorizar o deploy.
 - Mantidos por delegação sua: D9 (`queued` reposiciona) e projeção `last_message_at` adiada até medir.

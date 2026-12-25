@@ -107,3 +107,13 @@
 - `TestGroupHelpersAnswerOnlyWhoSeesTheConversation`: membro sem `group.read`, outra empresa e delegado de Hub de outra fila recebem falso/nulo nos seis helpers.
 - Pacotes inbox, groupai, grouptriage, tickets, servicectx, sectors e platform/db: ok. up/down/up 000252–000259: idêntico.
 - hub/adapters inteiro: 1 falha por limite de 60 s (`ContractBookkeeping...`), que passa isolado em 0,6 s.
+
+## Homologação em cópia descartável do banco (2026-12-25)
+Cópia restaurada de um backup, em rede Docker interna, sem worker e sem saída externa; anonimizada antes das capturas de tela. Cópia apagada ao final.
+- Migrations 000252–000259 sobre dados reais: ~17 s; nenhuma contagem existente mudou.
+- `main` x branch com as chaves desligadas: 18 usuários, 4 empresas, 0 diferenças (só os campos novos). `main` sobre o esquema novo com dados criados pela branch: 0 diferenças.
+- Fluxos pela API com as chaves ligadas: 34/35; o item restante é a lista vazia (200) para conversa inexistente ou de outra empresa, igual na `main`. Nenhum vazamento entre empresas.
+- Rollback com dados: down de 000259 e 000258 ok; 000257 recusa quando há assunto preso direto à conversa, e esse assunto não pode ser apagado (FK de `context_events`). Depois do primeiro assunto direto, o esquema não volta além de 000257: usar chaves desligadas e correção para a frente. Sem dados novos: up/down/up ok, esquema igual ao anterior.
+- Desempenho com 3.274 conversas sintéticas e chaves ligadas: lista padrão/Todos levava 4,1–4,2 s (anterior 1,4 s). Corrigido calculando as contagens só para as linhas da página: 1,6 s (anterior 1,4–1,6 s); aba Grupos ~0,4 s. Comparação com chaves desligadas repetida: 0 diferenças. Testes de integração de `internal/inbox` em Postgres real: ok. `hub/adapters` estourou o limite de 10 min neste host (limitação já registrada acima).
+- Tela contra o backend real da cópia: abas, grupo sem Assumir/Finalizar, conversa individual com Assumir, pendências, vínculo com assunto, celular sem rolagem horizontal. Encontrado e corrigido: um rótulo oculto no painel do ERP fazia a área inteira rolar ao clicar numa ação da mensagem.
+- NÃO exercitado: ERP e Copiloto na cópia; WhatsApp, ERP e provedor de IA reais.
