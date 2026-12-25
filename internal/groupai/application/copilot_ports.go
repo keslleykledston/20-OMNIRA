@@ -75,7 +75,8 @@ type CopilotObligationView struct {
 type CopilotInput struct {
 	Watermark   *CopilotWatermark // where the reading stood when this input was read
 	Messages    []CopilotMessage
-	LastID      uuid.UUID // the last message covered (the new watermark when the run commits)
+	Analyzed    []uuid.UUID // the ids of Messages: what this run covers (the overlap set behind the watermark keeps them, so none is analyzed twice)
+	LastID      uuid.UUID   // the last message covered (the new watermark when the run commits)
 	LastAt      time.Time
 	HasMore     bool
 	Subjects    []CopilotSubjectView
@@ -99,6 +100,7 @@ type CopilotToCommit struct {
 type CopilotCommit struct {
 	Job         CopilotJob
 	Watermark   *CopilotWatermark // the one Load saw; the commit is stale when it is not the current one
+	Analyzed    []uuid.UUID       // the messages this run read (see CopilotInput.Analyzed)
 	LastID      uuid.UUID
 	LastAt      time.Time
 	Suggestions []CopilotToCommit

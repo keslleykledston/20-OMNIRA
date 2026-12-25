@@ -401,15 +401,21 @@ func (r *PostgresHubRepository) ListHubInboxItems(ctx context.Context, hubID uui
 		args = append(args, f.Tenants)
 		query += fmt.Sprintf(` AND tenant_id = ANY($%d::uuid[])`, len(args))
 	}
+	// C2: with the views (all | group) the "not finalized" test spares a group of a company with inbox_group_views AND group_lifecycle_policy ON: a group has no session to
+	// finalize, so one an older version left `closed` would otherwise never be listed again. Everything else is as before.
+	notClosed := `COALESCE(status, 'open') <> 'closed'`
+	if f.View == "all" || f.View == "group" {
+		notClosed = `(COALESCE(status, 'open') <> 'closed' OR ` + hubLegacyClosedGroupSQL("li") + `)`
+	}
 	switch f.Segment {
 	case ports.SegmentAll:
 	case ports.SegmentOpen:
-		query += ` AND COALESCE(status, 'open') <> 'closed'`
+		query += ` AND ` + notClosed
 	case ports.SegmentWaiting:
-		query += ` AND COALESCE(status, 'open') <> 'closed' AND assigned_user_id IS NULL`
+		query += ` AND ` + notClosed + ` AND assigned_user_id IS NULL`
 	case ports.SegmentMine:
 		args = append(args, f.Actor)
-		query += fmt.Sprintf(` AND COALESCE(status, 'open') <> 'closed' AND assigned_user_id = $%d`, len(args))
+		query += fmt.Sprintf(` AND `+notClosed+` AND assigned_user_id = $%d`, len(args))
 	case ports.SegmentClosed:
 		query += ` AND status = 'closed'`
 	default:
@@ -430,6 +436,7 @@ func (r *PostgresHubRepository) ListHubInboxItems(ctx context.Context, hubID uui
 		query += fmt.Sprintf(` AND (conversation_kind IS DISTINCT FROM 'group' OR NOT inbox_group_views_enabled(tenant_id) OR COALESCE(last_activity_at, created_at) >= $%[1]d
 			OR (NOT group_reply_obligations_enabled(tenant_id) AND COALESCE(unread_count, 0) > 0)
 			OR (group_reply_obligations_enabled(tenant_id) AND EXISTS (SELECT 1 FROM group_reply_obligations o WHERE o.tenant_id = li.tenant_id AND o.conversation_id = li.conversation_id AND o.status = 'open'))
+			OR group_open_subject_pending(li.tenant_id, li.conversation_id) -- C3 (D7): a subject open or investigating and not classified; false unless group_case_subjects is ON
 			OR `+hubUnreadSQL("li", cut, actor)+`)`, cut)
 	case "private":
 		query += ` AND (conversation_kind IS DISTINCT FROM 'group' OR NOT inbox_group_views_enabled(tenant_id))`
@@ -481,13 +488,19 @@ func (r *PostgresHubRepository) ListHubInboxItems(ctx context.Context, hubID uui
 	return items, next, nil
 }
 
-// hubUnreadSQL: the caller has at least one inbound message (not a private note) of the item's conversation after their own read cursor; with no cursor yet, from the
-// window cutoff on (inclusive). cut and actor are the bind parameter numbers of the cutoff and of the caller.
+// hubLegacyClosedGroupSQL: a group (alias = the live inbox row) of a company with inbox_group_views AND group_lifecycle_policy ON (C2; the tenant inbox's openStatusSQL).
+func hubLegacyClosedGroupSQL(alias string) string {
+	return fmt.Sprintf(`(%[1]s.conversation_kind = 'group' AND group_ops_flag(%[1]s.tenant_id, 'inbox_group_views') AND group_ops_flag(%[1]s.tenant_id, 'group_lifecycle_policy'))`, alias)
+}
+
+// hubUnreadSQL: the caller has at least one inbound message (not a private note) of the item's conversation after their own read cursor; with no cursor yet, from the FIXED
+// instant the company turned inbox_group_views ON (C1; the window cutoff only when the company has none on record), inclusive. cut and actor are the bind parameter numbers
+// of the fallback cutoff and of the caller.
 func hubUnreadSQL(alias string, cut, actor int) string {
 	return fmt.Sprintf(`EXISTS (SELECT 1 FROM messages um
 		LEFT JOIN conversation_read_cursors rc ON rc.tenant_id = %[1]s.tenant_id AND rc.conversation_id = %[1]s.conversation_id AND rc.user_id = $%[3]d
 		WHERE um.tenant_id = %[1]s.tenant_id AND um.conversation_id = %[1]s.conversation_id AND um.direction = 'inbound' AND NOT um.private
-		  AND (um.created_at, um.id) > (COALESCE(rc.last_read_at, $%[2]d::timestamptz), COALESCE(rc.last_read_message_id, '00000000-0000-0000-0000-000000000000'::uuid)))`, alias, cut, actor)
+		  AND (um.created_at, um.id) > (COALESCE(rc.last_read_at, group_ops_flag_since(%[1]s.tenant_id, 'inbox_group_views'), $%[2]d::timestamptz), COALESCE(rc.last_read_message_id, '00000000-0000-0000-0000-000000000000'::uuid)))`, alias, cut, actor)
 }
 
 // ErrInvalidView is a `view` the API does not know (a 400).
@@ -524,7 +537,7 @@ func (r *PostgresHubRepository) CountHubInboxSegments(ctx context.Context, hubID
 		              AND EXISTS (SELECT 1 FROM group_reply_obligations o WHERE o.tenant_id = li.tenant_id AND o.conversation_id = li.conversation_id AND o.status = 'open')) AS oblig
 		      FROM `+liveInbox+` li
 		      WHERE li.hub_id = $1 AND (COALESCE(cardinality($2::uuid[]), 0) = 0 OR li.tenant_id = ANY($2::uuid[]))
-		        AND li.conversation_kind = 'group' AND COALESCE(li.status, 'open') <> 'closed' AND inbox_group_views_enabled(li.tenant_id)) t`,
+		        AND li.conversation_kind = 'group' AND (COALESCE(li.status, 'open') <> 'closed' OR `+hubLegacyClosedGroupSQL("li")+`) AND inbox_group_views_enabled(li.tenant_id)) t`,
 		hubID, onlyTenants, actor, groupCutoff).Scan(&c.GroupsUnread, &c.GroupsWithOpenReplyObligation)
 	return c, err
 }

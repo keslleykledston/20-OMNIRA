@@ -284,7 +284,7 @@ func (e *CopilotEngine) RunJob(ctx context.Context, j CopilotJob) error {
 	for _, s := range sugs {
 		toCommit = append(toCommit, CopilotToCommit{Suggestion: s, StateHash: snap.HashFor(s)})
 	}
-	cr, err := e.store.Commit(ctx, CopilotCommit{Job: j, Watermark: in.Watermark, LastID: in.LastID, LastAt: in.LastAt, Suggestions: toCommit, Snapshot: snap, Provider: provider, Model: model})
+	cr, err := e.store.Commit(ctx, CopilotCommit{Job: j, Watermark: in.Watermark, Analyzed: in.Analyzed, LastID: in.LastID, LastAt: in.LastAt, Suggestions: toCommit, Snapshot: snap, Provider: provider, Model: model})
 	if err != nil {
 		return err
 	}

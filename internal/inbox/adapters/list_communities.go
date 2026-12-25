@@ -178,7 +178,7 @@ func (h *InboxAPIHandler) CommunitiesSummary(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	q := platformdb.QuerierFromContext(r.Context(), h.pool)
-	where := "c.tenant_id=$1 AND c.status='open' AND c.conversation_kind = 'group'"
+	where := "c.tenant_id=$1 AND " + flags.openStatusSQL() + " AND c.conversation_kind = 'group'"
 	if restricted, perr := tenancyadapters.SectorScopeRestricts(r.Context(), q, tc); perr != nil {
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
@@ -194,7 +194,7 @@ func (h *InboxAPIHandler) CommunitiesSummary(w http.ResponseWriter, r *http.Requ
 	rows, err := q.Query(r.Context(), `
 		WITH g AS (
 		  SELECT c.id, c.wa_group_id,
-		         COALESCE((SELECT max(m.created_at) FROM messages m WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND NOT m.private), c.created_at) AS last_at,
+		         COALESCE((SELECT max(m.created_at) FROM messages m WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND NOT m.private AND NOT (m.direction='outbound' AND m.status='failed')), c.created_at) AS last_at,
 		         `+unreadExistsSQL(flags.Views)+` AS unread,
 		         `+obligation+` AS oblig
 		  FROM conversations c
@@ -211,7 +211,7 @@ func (h *InboxAPIHandler) CommunitiesSummary(w http.ResponseWriter, r *http.Requ
 		LEFT JOIN g ON g.id=gl.conv
 		WHERE oc.tenant_id=$1 AND oc.status='active'
 		GROUP BY oc.id, oc.name, oc.color, oc.icon, oc.sort_order
-		ORDER BY oc.sort_order, lower(oc.name), oc.id`, tc.TenantID, tc.ActorID, h.unreadBaseline())
+		ORDER BY oc.sort_order, lower(oc.name), oc.id`, tc.TenantID, tc.ActorID, h.unreadBaseline(flags))
 	if err != nil {
 		http.Error(w, "failed to summarize", http.StatusInternalServerError)
 		return
@@ -240,7 +240,7 @@ func (h *InboxAPIHandler) CommunitiesSummary(w http.ResponseWriter, r *http.Requ
 	err = q.QueryRow(r.Context(), `
 		WITH g AS (
 		  SELECT c.id, c.wa_group_id,
-		         COALESCE((SELECT max(m.created_at) FROM messages m WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND NOT m.private), c.created_at) AS last_at,
+		         COALESCE((SELECT max(m.created_at) FROM messages m WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND NOT m.private AND NOT (m.direction='outbound' AND m.status='failed')), c.created_at) AS last_at,
 		         `+unreadExistsSQL(flags.Views)+` AS unread,
 		         `+obligation+` AS oblig,
 		         (SELECT count(DISTINCT l.community_id) FROM community_item_links l JOIN operational_communities oc ON oc.tenant_id=l.tenant_id AND oc.id=l.community_id AND oc.status='active'
@@ -250,7 +250,7 @@ func (h *InboxAPIHandler) CommunitiesSummary(w http.ResponseWriter, r *http.Requ
 		  WHERE `+where+`)
 		SELECT count(*) FILTER (WHERE n_comm=0), count(*) FILTER (WHERE n_comm=0 AND unread), count(*) FILTER (WHERE n_comm=0 AND oblig), max(last_at) FILTER (WHERE n_comm=0),
 		       count(*), count(*) FILTER (WHERE unread), count(*) FILTER (WHERE oblig), count(*) FILTER (WHERE n_comm>1)
-		FROM g`, tc.TenantID, tc.ActorID, h.unreadBaseline()).Scan(&none.Groups, &none.UnreadGroups, &none.OpenObligationGroups, &last,
+		FROM g`, tc.TenantID, tc.ActorID, h.unreadBaseline(flags)).Scan(&none.Groups, &none.UnreadGroups, &none.OpenObligationGroups, &last,
 		&resp.TotalGroups, &resp.TotalUnreadGroups, &resp.TotalOpenObligationGroups, &resp.GroupsInMoreThanOneCommunity)
 	if err != nil {
 		http.Error(w, "failed to summarize", http.StatusInternalServerError)

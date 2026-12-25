@@ -38,6 +38,16 @@ type NewWriteIntent struct {
 	ExpiresAt        time.Time
 }
 
+// EquivalentWriteState says what ANOTHER confirmation of the same operation (same company, conversation, ERP ticket and payload) is doing.
+type EquivalentWriteState string
+
+const (
+	EquivalentNone          EquivalentWriteState = ""               // nothing blocks
+	EquivalentInProgress    EquivalentWriteState = "in_progress"    // consumed (or sending) and not settled yet
+	EquivalentUncertain     EquivalentWriteState = "uncertain"      // sent, the ERP's answer was lost: it may already be there
+	EquivalentRecentSuccess EquivalentWriteState = "recent_success" // confirmed by the ERP in the last 10 minutes
+)
+
 // IntentOutcome says what asking to consume a token found.
 type IntentOutcome string
 
@@ -74,6 +84,9 @@ type ERPCentralStore interface {
 	// DisplayName of the person (their own name, never an e-mail), "" when none.
 	DisplayName(ctx context.Context, user uuid.UUID) (string, error)
 	CreateIntent(ctx context.Context, in NewWriteIntent) (uuid.UUID, error)
+	// EquivalentWrite serializes the EQUIVALENT operation (an advisory lock on tenant, conversation, ERP ticket and payload hash, held until the caller's transaction ends) and says
+	// whether a confirmation of it made with ANOTHER token and key is in progress, uncertain or recently successful. A definitive failure and a released token never block.
+	EquivalentWrite(ctx context.Context, tenant, conversation uuid.UUID, externalTicketID, payloadHash, tokenHash, idempotencyKey string, now time.Time) (EquivalentWriteState, uuid.UUID, error)
 	// ConsumeIntent: a conditional UPDATE (one winner). See IntentOutcome.
 	ConsumeIntent(ctx context.Context, tenant uuid.UUID, conversation, actor uuid.UUID, tokenHash, payloadHash, externalTicketID string, caseID *uuid.UUID, idempotencyKey string, now time.Time) (IntentOutcome, error)
 	// ReleaseIntent gives back a token whose write was refused before anything left (nothing was sent): only the one consumed by this key.

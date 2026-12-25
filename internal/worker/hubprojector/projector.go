@@ -91,6 +91,7 @@ src AS (
   LEFT JOIN LATERAL (SELECT m.created_at FROM messages m
         -- ADR-0053 / group-operations F2: a private note never moves the conversation (same rule as the tenant inbox's list, which excludes NOT m.private).
         WHERE m.tenant_id = c.tenant_id AND m.conversation_id = c.id AND NOT m.private
+          AND NOT (m.direction = 'outbound' AND m.status = 'failed') -- a send that failed never reached the customer (P03)
         ORDER BY m.created_at DESC, m.id DESC LIMIT 1) lm ON true
   LEFT JOIN LATERAL (SELECT CASE tk.priority WHEN 'critical' THEN 'urgent' WHEN 'high' THEN 'high' WHEN 'low' THEN 'low' ELSE 'normal' END AS priority
         FROM tickets tk

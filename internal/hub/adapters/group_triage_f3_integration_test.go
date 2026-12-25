@@ -35,7 +35,8 @@ func TestF3GroupTriageOnTheHubDoors(t *testing.T) {
 	t.Cleanup(func() { tenancyadapters.EnableDelegatedServing(false) })
 	flags := func(views, obligations bool) {
 		for k, on := range map[string]bool{"inbox_group_views": views, "group_reply_obligations": obligations} {
-			g.exec(`INSERT INTO tenant_entitlements(tenant_id, capability, enabled) VALUES ($1,$2,$3) ON CONFLICT (tenant_id, capability) DO UPDATE SET enabled = EXCLUDED.enabled`, tenantA, k, on)
+			// C1: the unread baseline of a person without a cursor is the instant the switch was turned ON: one window ago here (what now - window used to be)
+			g.exec(`INSERT INTO tenant_entitlements(tenant_id, capability, enabled, updated_at) VALUES ($1,$2,$3, now() - interval '24 hours') ON CONFLICT (tenant_id, capability) DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = EXCLUDED.updated_at`, tenantA, k, on)
 		}
 	}
 	flags(true, true)

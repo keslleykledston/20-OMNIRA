@@ -46,7 +46,7 @@ const inboxGroupOpsRowsSQL = `
 		SELECT k.item_id, c.tenant_id, c.conversation_kind, wg.account_id IS NOT NULL,
 		       CASE WHEN k.views THEN (SELECT count(*) FROM (SELECT 1 FROM messages um
 		            WHERE um.tenant_id = c.tenant_id AND um.conversation_id = c.id AND um.direction = 'inbound' AND NOT um.private
-		              AND (um.created_at, um.id) > (COALESCE(rc.last_read_at, $5::timestamptz), COALESCE(rc.last_read_message_id, '00000000-0000-0000-0000-000000000000'::uuid))
+		              AND (um.created_at, um.id) > (COALESCE(rc.last_read_at, group_ops_flag_since(c.tenant_id, 'inbox_group_views'), $5::timestamptz), COALESCE(rc.last_read_message_id, '00000000-0000-0000-0000-000000000000'::uuid))
 		            LIMIT 21) x) END,
 		       CASE WHEN k.obligs THEN (SELECT count(*) FROM (SELECT 1 FROM group_reply_obligations o
 		            WHERE c.conversation_kind = 'group' AND o.tenant_id = c.tenant_id AND o.conversation_id = c.id AND o.status = 'open' LIMIT 100) y) END

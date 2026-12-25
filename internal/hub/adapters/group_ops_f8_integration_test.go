@@ -54,7 +54,7 @@ func TestF8HubListRowFacts(t *testing.T) {
 	t.Cleanup(func() { tenancyadapters.EnableDelegatedServing(false) })
 	flags := func(m map[string]bool) {
 		for k, on := range m {
-			g.exec(`INSERT INTO tenant_entitlements(tenant_id, capability, enabled) VALUES ($1,$2,$3) ON CONFLICT (tenant_id, capability) DO UPDATE SET enabled = EXCLUDED.enabled`, tenantA, k, on)
+			g.exec(`INSERT INTO tenant_entitlements(tenant_id, capability, enabled, updated_at) VALUES ($1,$2,$3, now() - interval '24 hours') ON CONFLICT (tenant_id, capability) DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = EXCLUDED.updated_at`, tenantA, k, on)
 		}
 	}
 	var first, last uuid.UUID
@@ -179,7 +179,7 @@ func TestF8HubDelegateKeepsTheFlatGroupsView(t *testing.T) {
 	tenancyadapters.EnableDelegatedServing(true)
 	t.Cleanup(func() { tenancyadapters.EnableDelegatedServing(false) })
 	for _, k := range []string{"inbox_group_views", "group_communities_inbox"} {
-		g.exec(`INSERT INTO tenant_entitlements(tenant_id, capability, enabled) VALUES ($1,$2,true) ON CONFLICT (tenant_id, capability) DO UPDATE SET enabled = true`, tenantA, k)
+		g.exec(`INSERT INTO tenant_entitlements(tenant_id, capability, enabled, updated_at) VALUES ($1,$2,true, now() - interval '24 hours') ON CONFLICT (tenant_id, capability) DO UPDATE SET enabled = true, updated_at = now() - interval '24 hours'`, tenantA, k)
 	}
 	comm := uuid.New()
 	g.exec(`INSERT INTO operational_communities(id, tenant_id, name) VALUES ($1,$2,'ISP')`, comm, tenantA)
@@ -233,7 +233,7 @@ func TestF8HubListRowsQueryExplain(t *testing.T) {
 	g.grantKeys(g.grant(agent, "A"), groupKeys...)
 	tenantA := w.tenant["A"]
 	for _, k := range []string{"inbox_group_views", "group_reply_obligations"} {
-		g.exec(`INSERT INTO tenant_entitlements(tenant_id, capability, enabled) VALUES ($1,$2,true) ON CONFLICT (tenant_id, capability) DO UPDATE SET enabled = true`, tenantA, k)
+		g.exec(`INSERT INTO tenant_entitlements(tenant_id, capability, enabled, updated_at) VALUES ($1,$2,true, now() - interval '24 hours') ON CONFLICT (tenant_id, capability) DO UPDATE SET enabled = true, updated_at = now() - interval '24 hours'`, tenantA, k)
 	}
 	g.exec(`INSERT INTO hub_inbox_items (hub_id, tenant_id, conversation_id, queue_id, last_activity_at) VALUES ($1,$2,$3,$4, now())`, g.hub, tenantA, g.conv, w.queue1["A"])
 	g.exec(`INSERT INTO messages(tenant_id,conversation_id,direction,message_type,body,status,created_at) SELECT $1,$2,'inbound','text','x','received', now() - (n || ' minutes')::interval FROM generate_series(1,300) n`, tenantA, g.conv)

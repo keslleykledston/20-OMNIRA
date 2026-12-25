@@ -141,6 +141,8 @@ func erpFail(w http.ResponseWriter, err error) {
 		erpProblem(w, http.StatusUnprocessableEntity, "confirmation_required", "preview the write and confirm it with the token")
 	case errors.Is(err, ticketsapplication.ErrConfirmationExpired):
 		erpProblem(w, http.StatusConflict, "confirmation_expired", "the confirmation expired: preview again")
+	case errors.Is(err, ticketsapplication.ErrEquivalentWriteInProgress):
+		erpProblem(w, http.StatusConflict, "equivalent_write_in_progress", "the same comment is being sent to this ERP ticket or was just sent: look at the ticket before sending it again")
 	case errors.Is(err, ticketsapplication.ErrConfirmationUsed):
 		erpProblem(w, http.StatusConflict, "confirmation_already_used", "the confirmation was already used: preview again")
 	case errors.Is(err, ticketsapplication.ErrConfirmationMismatch):

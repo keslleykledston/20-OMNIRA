@@ -3,6 +3,7 @@ package adapters
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -205,6 +206,13 @@ func (s *CopilotStore) Eligibility(ctx context.Context, tenantID, conversationID
 	return el, err
 }
 
+// copilotOverlap is how far behind the watermark a message may still turn up: a message whose transaction committed late carries a created_at older than the watermark.
+// Inside this window the reading takes every visible message that is NOT in the set of the ones already analyzed (group_copilot_watermarks.analyzed_ids).
+const copilotOverlap = "interval '10 minutes'"
+
+// copilotAnalyzedCap is the most ids the overlap set keeps; past it the window starts after the oldest kept message (analyzed_floor), so nothing analyzed is ever read as new.
+const copilotAnalyzedCap = 500
+
 // the messages a group would show: not private notes, and a send only once it left (the same rule as the group_message_log view)
 const copilotVisibleMessage = `m.tenant_id = $1 AND m.conversation_id = $2 AND m.in_group_conversation AND NOT m.private AND (m.direction = 'inbound' OR m.status IN ('sent', 'delivered', 'read'))`
 
@@ -213,7 +221,10 @@ func (s *CopilotStore) Load(ctx context.Context, j application.CopilotJob, maxMe
 	err := s.inTenant(ctx, j.TenantID, func(c context.Context) error {
 		q := s.q(c)
 		var w application.CopilotWatermark
-		err := q.QueryRow(c, `SELECT last_message_id, last_message_at FROM group_copilot_watermarks WHERE tenant_id = $1 AND conversation_id = $2`, j.TenantID, j.ConversationID).Scan(&w.MessageID, &w.At)
+		var rawSet []byte
+		var floor *time.Time
+		err := q.QueryRow(c, `SELECT last_message_id, last_message_at, analyzed_ids, analyzed_floor FROM group_copilot_watermarks WHERE tenant_id = $1 AND conversation_id = $2`,
+			j.TenantID, j.ConversationID).Scan(&w.MessageID, &w.At, &rawSet, &floor)
 		switch {
 		case err == nil:
 			in.Watermark = &w
@@ -230,8 +241,11 @@ func (s *CopilotStore) Load(ctx context.Context, j application.CopilotJob, maxMe
 		rows, err := q.Query(c, `
 			SELECT m.id, m.direction = 'inbound', m.message_type, COALESCE(m.body, ''), m.created_at, COALESCE(NULLIF(btrim(cp.display_name), ''), cp.external_participant_id, '')
 			FROM messages m LEFT JOIN channel_participants cp ON cp.tenant_id = m.tenant_id AND cp.id = m.sender_channel_participant_id
-			WHERE `+copilotVisibleMessage+` AND (($3 AND (m.created_at, m.id) > ($4, $5)) OR (NOT $3 AND m.created_at >= $6))
-			ORDER BY m.created_at, m.id LIMIT $7`, j.TenantID, j.ConversationID, hasW, after, afterID, since, maxMessages+1)
+			WHERE `+copilotVisibleMessage+` AND (($3 AND ((m.created_at, m.id) > ($4, $5)
+			        -- the overlap: a message committed late (created_at behind the watermark) that no run analyzed yet
+			        OR (m.created_at > GREATEST($4::timestamptz - `+copilotOverlap+`, COALESCE($8::timestamptz, '-infinity'::timestamptz)) AND NOT ($9::jsonb @> to_jsonb(m.id::text))))
+			      ) OR (NOT $3 AND m.created_at >= $6))
+			ORDER BY m.created_at, m.id LIMIT $7`, j.TenantID, j.ConversationID, hasW, after, afterID, since, maxMessages+1, floor, analyzedSet(rawSet))
 		if err != nil {
 			return err
 		}
@@ -255,6 +269,9 @@ func (s *CopilotStore) Load(ctx context.Context, j application.CopilotJob, maxMe
 		}
 		last := in.Messages[len(in.Messages)-1]
 		in.LastID, in.LastAt = last.ID, last.At
+		for _, m := range in.Messages {
+			in.Analyzed = append(in.Analyzed, m.ID)
+		}
 
 		// the open subjects, however old they are (a subject opened days ago can be taken up again now)
 		srows, err := q.Query(c, `
@@ -317,6 +334,14 @@ func (s *CopilotStore) Load(ctx context.Context, j application.CopilotJob, maxMe
 		return err
 	})
 	return in, err
+}
+
+// analyzedSet is the stored overlap set as the JSON text the queries take ('[]' when there is none).
+func analyzedSet(raw []byte) string {
+	if len(raw) == 0 {
+		return "[]"
+	}
+	return string(raw)
 }
 
 // snapshot reads the state every suggestion stands on: the subjects (status, reopenings, evidence) and the cited messages (the subjects they are tied to, their obligations).
@@ -467,25 +492,46 @@ func (s *CopilotStore) Commit(ctx context.Context, cm application.CopilotCommit)
 		if stale {
 			return nil // another run owns the watermark: it only moves forward, never by a late answer
 		}
+		// the watermark only moves forward: a run that read nothing but late messages (created_at behind it) leaves it where it is and only grows the analyzed set
 		if _, err := q.Exec(c, `
 			INSERT INTO group_copilot_watermarks AS w (tenant_id, conversation_id, last_message_id, last_message_at) VALUES ($1,$2,$3,$4)
-			ON CONFLICT (tenant_id, conversation_id) DO UPDATE SET last_message_id = EXCLUDED.last_message_id, last_message_at = EXCLUDED.last_message_at, updated_at = now()
-			WHERE (EXCLUDED.last_message_at, EXCLUDED.last_message_id) > (w.last_message_at, w.last_message_id)`, t, conv, cm.LastID, cm.LastAt); err != nil {
+			ON CONFLICT (tenant_id, conversation_id) DO UPDATE SET
+			  last_message_id = CASE WHEN (EXCLUDED.last_message_at, EXCLUDED.last_message_id) > (w.last_message_at, w.last_message_id) THEN EXCLUDED.last_message_id ELSE w.last_message_id END,
+			  last_message_at = CASE WHEN (EXCLUDED.last_message_at, EXCLUDED.last_message_id) > (w.last_message_at, w.last_message_id) THEN EXCLUDED.last_message_at ELSE w.last_message_at END,
+			  updated_at = now()`, t, conv, cm.LastID, cm.LastAt); err != nil {
 			return err
 		}
-		// more messages are waiting behind this batch: the group gets its (single) pending job again, due at once
+		// the ids analyzed inside the overlap window behind the (new) watermark: the ones already in the set plus this run's, newest first, at most copilotAnalyzedCap; past the cap the
+		// window starts after the oldest kept one (analyzed_floor), so a message of the set is never read as new
+		if _, err := q.Exec(c, fmt.Sprintf(`
+			WITH cand AS (
+			  SELECT m.id, m.created_at, row_number() OVER (ORDER BY m.created_at DESC, m.id DESC) AS rn
+			  FROM group_copilot_watermarks w0 JOIN messages m ON m.tenant_id = w0.tenant_id AND m.conversation_id = w0.conversation_id
+			  WHERE w0.tenant_id = $1 AND w0.conversation_id = $2 AND `+copilotVisibleMessage+`
+			    AND m.created_at > GREATEST(w0.last_message_at - %[1]s, COALESCE(w0.analyzed_floor, '-infinity'::timestamptz)) AND (m.created_at, m.id) <= (w0.last_message_at, w0.last_message_id)
+			    AND (m.id = ANY($3::uuid[]) OR w0.analyzed_ids @> to_jsonb(m.id::text)))
+			UPDATE group_copilot_watermarks w SET
+			  analyzed_ids = COALESCE((SELECT jsonb_agg(c.id::text ORDER BY c.rn) FROM cand c WHERE c.rn <= %[2]d), '[]'::jsonb),
+			  analyzed_floor = CASE WHEN EXISTS (SELECT 1 FROM cand WHERE rn > %[2]d) THEN (SELECT c.created_at FROM cand c WHERE c.rn = %[2]d) END
+			WHERE w.tenant_id = $1 AND w.conversation_id = $2`, copilotOverlap, copilotAnalyzedCap), t, conv, cm.Analyzed); err != nil {
+			return err
+		}
+		// more messages are waiting behind this batch (newer than the watermark, or late and not analyzed yet): the group gets its (single) pending job again, due at once
+		const behind = `EXISTS (SELECT 1 FROM group_copilot_watermarks w WHERE w.tenant_id = m.tenant_id AND w.conversation_id = m.conversation_id AND (
+		    (m.created_at, m.id) > (w.last_message_at, w.last_message_id)
+		    OR (m.created_at > GREATEST(w.last_message_at - ` + copilotOverlap + `, COALESCE(w.analyzed_floor, '-infinity'::timestamptz)) AND NOT (w.analyzed_ids @> to_jsonb(m.id::text)))))`
 		var more bool
-		if err := q.QueryRow(c, `SELECT EXISTS (SELECT 1 FROM messages m WHERE `+copilotVisibleMessage+` AND (m.created_at, m.id) > ($3, $4))`, t, conv, cm.LastAt, cm.LastID).Scan(&more); err != nil {
+		if err := q.QueryRow(c, `SELECT EXISTS (SELECT 1 FROM messages m WHERE `+copilotVisibleMessage+` AND `+behind+`)`, t, conv).Scan(&more); err != nil {
 			return err
 		}
 		if more {
 			tag, err := q.Exec(c, `
 				INSERT INTO group_copilot_jobs AS j (tenant_id, conversation_id, first_message_at, last_message_at, last_message_id)
 				SELECT $1::uuid, $2::uuid, min(m.created_at), max(m.created_at), (array_agg(m.id ORDER BY m.created_at DESC, m.id DESC))[1]
-				FROM messages m WHERE `+copilotVisibleMessage+` AND m.direction = 'inbound' AND (m.created_at, m.id) > ($3, $4) HAVING count(*) > 0
+				FROM messages m WHERE `+copilotVisibleMessage+` AND m.direction = 'inbound' AND `+behind+` HAVING count(*) > 0
 				ON CONFLICT (tenant_id, conversation_id) WHERE state = 'pending' DO UPDATE SET
 				  first_message_at = LEAST(j.first_message_at, EXCLUDED.first_message_at), last_message_at = GREATEST(j.last_message_at, EXCLUDED.last_message_at),
-				  last_message_id = CASE WHEN EXCLUDED.last_message_at >= j.last_message_at THEN EXCLUDED.last_message_id ELSE j.last_message_id END`, t, conv, cm.LastAt, cm.LastID)
+				  last_message_id = CASE WHEN EXCLUDED.last_message_at >= j.last_message_at THEN EXCLUDED.last_message_id ELSE j.last_message_id END`, t, conv)
 			if err != nil {
 				return err
 			}

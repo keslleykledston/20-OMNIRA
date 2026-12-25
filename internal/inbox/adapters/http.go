@@ -317,7 +317,7 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 	// the caller's unread probe (list_views.go): bind placeholders exist only while the switch is ON
 	unreadJoin := unreadJoinSQL(false, "", "")
 	if flags.Views {
-		unreadJoin = unreadJoinSQL(true, arg(tc.ActorID), arg(h.unreadBaseline()))
+		unreadJoin = unreadJoinSQL(true, arg(tc.ActorID), arg(h.unreadBaseline(flags)))
 	}
 	// F8: communities in the groups view (list_communities.go). Asked BEFORE the page query like the capabilities; params are IGNORED unless every switch is on.
 	comm := communityParams{join: noCommunityColumns}
@@ -342,7 +342,7 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 			case "group":
 				where += " AND c.conversation_kind = 'group'"
 			case "all":
-				where += " AND (c.conversation_kind IS DISTINCT FROM 'group' OR " + activity + " >= " + arg(groupViewCutoff(h.clock(), h.groupWindow)) + " OR " + groupPendingExceptionSQL(flags.Obligations) + ")"
+				where += " AND (c.conversation_kind IS DISTINCT FROM 'group' OR " + activity + " >= " + arg(groupViewCutoff(h.clock(), h.groupWindow)) + " OR " + groupPendingExceptionSQL(flags.Obligations, flags.Subjects) + ")"
 			}
 		}
 	}
@@ -372,7 +372,7 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 	// them with status=closed, or for everything with status=all.
 	switch st := r.URL.Query().Get("status"); st {
 	case "", "open":
-		where += " AND c.status='open'"
+		where += " AND " + flags.openStatusSQL()
 	case "closed":
 		where += " AND c.status='closed'"
 	case "all":
@@ -418,6 +418,7 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 			ORDER BY tk.topic_scoped ASC, tk.created_at DESC LIMIT 1) t ON true
 		LEFT JOIN LATERAL (SELECT m.direction,m.message_type,m.body,m.created_at FROM messages m
 			WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND NOT m.private
+			  AND NOT (m.direction='outbound' AND m.status='failed') -- a send that failed never reached the customer: it does not reposition the conversation (P03)
 			ORDER BY m.created_at DESC,m.id DESC LIMIT 1) lm ON true
 		LEFT JOIN LATERAL (SELECT min(m.created_at) AS since FROM messages m
 			WHERE lm.direction='inbound' AND m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND m.direction='inbound'

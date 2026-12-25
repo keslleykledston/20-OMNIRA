@@ -513,3 +513,26 @@ func TestProjector_LastActivityIgnoresPrivateNotesAndRegressiveMessages(t *testi
 		t.Fatalf("backfill gave %v, the projection had %v", after, before)
 	}
 }
+
+// C6 (P03): an outbound message that FAILED never reached the customer, so it does not move the conversation in the Hub's projection; one that was sent does.
+func TestProjector_FailedSendDoesNotMoveLastActivity(t *testing.T) {
+	f := newFx(t)
+	a := f.tenant("A", f.hub)
+	conv := f.conversation(a, &a.queue1)
+	f.message(a, conv, "inbound", 600*time.Second) // the last VALID message: ~600s ago
+	f.exec(`INSERT INTO messages (tenant_id, conversation_id, direction, message_type, body, status, created_at) VALUES ($1, $2, 'outbound', 'text', 'falhou', 'failed', now() - interval '10 seconds')`, a.id, conv)
+	f.reconcile()
+	ago := func() float64 {
+		var s float64
+		f.must(f.owner.QueryRow(f.ctx, `SELECT extract(epoch FROM now() - last_activity_at) FROM hub_inbox_items WHERE conversation_id = $1`, conv).Scan(&s))
+		return s
+	}
+	if s := ago(); s < 595 || s > 640 {
+		t.Fatalf("a failed send moved the conversation: last_activity_at is %.0fs ago, want ~600s", s)
+	}
+	f.exec(`INSERT INTO messages (tenant_id, conversation_id, direction, message_type, body, status, provider_message_id, created_at) VALUES ($1, $2, 'outbound', 'text', 'foi', 'sent', 'wamid-c6', now() - interval '20 seconds')`, a.id, conv)
+	f.reconcile()
+	if s := ago(); s < 15 || s > 60 {
+		t.Fatalf("a sent message must move the conversation: last_activity_at is %.0fs ago, want ~20s", s)
+	}
+}

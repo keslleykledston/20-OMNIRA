@@ -54,12 +54,14 @@ func newF3Env(t *testing.T, clock time.Time) *f3Env {
 }
 
 func (e *f3Env) flags(tenant uuid.UUID, keys ...string) {
-	for _, k := range []string{"inbox_group_views", "group_reply_obligations", "group_lifecycle_policy"} {
+	for _, k := range []string{"inbox_group_views", "group_reply_obligations", "group_lifecycle_policy", "group_case_subjects"} {
 		on := false
 		for _, want := range keys {
 			on = on || want == k
 		}
-		e.exec(`INSERT INTO tenant_entitlements(tenant_id,capability,enabled) VALUES($1,$2,$3) ON CONFLICT (tenant_id,capability) DO UPDATE SET enabled=EXCLUDED.enabled`, tenant, k, on)
+		// the harness turns the switch ON one window before its clock (see viewsEnv.flag): the unread baseline of a person without a cursor is that instant (C1)
+		e.exec(`INSERT INTO tenant_entitlements(tenant_id,capability,enabled,updated_at) VALUES($1,$2,$3,$4) ON CONFLICT (tenant_id,capability) DO UPDATE SET enabled=EXCLUDED.enabled, updated_at=EXCLUDED.updated_at`,
+			tenant, k, on, e.clock.Add(-inboxadapters.DefaultGroupWindow))
 	}
 }
 

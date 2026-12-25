@@ -42,8 +42,10 @@ func newViewsEnv(t *testing.T, clock time.Time) *viewsEnv {
 }
 
 func (e *viewsEnv) flag(tenant uuid.UUID, on bool) {
-	e.exec(`INSERT INTO tenant_entitlements(tenant_id,capability,enabled) VALUES($1,'inbox_group_views',$2)
-	        ON CONFLICT (tenant_id,capability) DO UPDATE SET enabled=EXCLUDED.enabled`, tenant, on)
+	// C1: the unread baseline of a person without a cursor is the instant the company turned the switch ON; the harness turns it ON one window before its clock (what "now - window"
+	// used to be), so the scenarios written for that rule keep their meaning
+	e.exec(`INSERT INTO tenant_entitlements(tenant_id,capability,enabled,updated_at) VALUES($1,'inbox_group_views',$2,$3)
+	        ON CONFLICT (tenant_id,capability) DO UPDATE SET enabled=EXCLUDED.enabled, updated_at=EXCLUDED.updated_at`, tenant, on, e.clock.Add(-inboxadapters.DefaultGroupWindow))
 }
 
 // group seeds a WhatsApp group and its conversation.

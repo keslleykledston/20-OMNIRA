@@ -153,8 +153,8 @@ func (h *InboxAPIHandler) Counts(w http.ResponseWriter, r *http.Request) {
 	resp.Features.Unread, resp.Features.ReplyObligations = flags.Views, flags.Views && flags.Obligations
 	if flags.Views {
 		q := platformdb.QuerierFromContext(r.Context(), h.pool)
-		args := []any{tc.TenantID, tc.ActorID, h.unreadBaseline()}
-		where := "c.tenant_id=$1 AND c.status='open' AND c.conversation_kind <> 'internal' AND (co.kind IS NULL OR co.kind <> 'spam')"
+		args := []any{tc.TenantID, tc.ActorID, h.unreadBaseline(flags)}
+		where := "c.tenant_id=$1 AND " + flags.openStatusSQL() + " AND c.conversation_kind <> 'internal' AND (co.kind IS NULL OR co.kind <> 'spam')"
 		if canInternal, perr := tenancyadapters.CanReadInternalConversations(r.Context(), q, tc); perr != nil {
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return

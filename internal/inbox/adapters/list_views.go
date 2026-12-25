@@ -35,22 +35,41 @@ const DefaultGroupWindow = 24 * time.Hour
 //   - with the obligations switch OFF only: the customers' last message has no operator reply after it (w.since), the F2 rule;
 //   - with the obligations switch ON that last rule is DROPPED: the pending answer is the obligation a person marked, not the order of the last two messages (P04 "não
 //     presumir resposta pendente para toda mensagem de grupo"), so a group whose customers wrote last but that nobody marked, and that the caller has read, leaves Todos
-//     after the window (it stays in Grupos).
+//     after the window (it stays in Grupos);
+//   - with the company's group_case_subjects switch ON: a SUBJECT of the group is still waiting for the TEAM'S action (openSubjectExistsSQL; decision D7): open or under
+//     investigation and not classified as informative / duplicate / no action. A subject waiting for the customer (`waiting`), resolved, closed, cancelled or classified is not.
 //
-// An open ticket, a case or any other "ocorrência" without a pending action is NOT a reason, with the switches on or off.
-func groupPendingExceptionSQL(obligations bool) string {
-	if obligations {
-		return "(u.n > 0 OR EXISTS (SELECT 1 FROM group_reply_obligations go_ WHERE go_.tenant_id=c.tenant_id AND go_.conversation_id=c.id AND go_.status='open'))"
+// An open ERP ticket or any other "ocorrência" without such a pending action is NOT a reason, with the switches on or off.
+func groupPendingExceptionSQL(obligations, subjects bool) string {
+	subject := ""
+	if subjects {
+		subject = " OR " + openSubjectExistsSQL("c.tenant_id", "c.id")
 	}
-	return "(w.since IS NOT NULL OR u.n > 0)"
+	if obligations {
+		return "(u.n > 0 OR EXISTS (SELECT 1 FROM group_reply_obligations go_ WHERE go_.tenant_id=c.tenant_id AND go_.conversation_id=c.id AND go_.status='open')" + subject + ")"
+	}
+	return "(w.since IS NOT NULL OR u.n > 0" + subject + ")"
+}
+
+// openSubjectExistsSQL: the group conversation (tenant and conversation SQL expressions) has a subject (service_cases tied to it directly, by its origin session or by a linked
+// session: the same three ties service_case_in_conversation answers, as indexed lookups instead of a function call per case) that is `open` or `investigating` and not classified.
+// It runs under the caller's own RLS: a subject the caller cannot read is not a pendency for them. The caller guards it with the company's group_case_subjects switch.
+func openSubjectExistsSQL(tenant, conversation string) string {
+	const pending = "sc_.status IN ('open','investigating') AND sc_.classification IS NULL"
+	return `(EXISTS (SELECT 1 FROM service_cases sc_ WHERE sc_.tenant_id=` + tenant + ` AND sc_.conversation_id=` + conversation + ` AND ` + pending + `)
+		OR EXISTS (SELECT 1 FROM service_sessions ss_ JOIN service_cases sc_ ON sc_.tenant_id=ss_.tenant_id AND sc_.origin_session_id=ss_.id
+		           WHERE ss_.tenant_id=` + tenant + ` AND ss_.conversation_id=` + conversation + ` AND ` + pending + `)
+		OR EXISTS (SELECT 1 FROM service_sessions ss_ JOIN service_case_sessions sl_ ON sl_.tenant_id=ss_.tenant_id AND sl_.session_id=ss_.id
+		           JOIN service_cases sc_ ON sc_.tenant_id=sl_.tenant_id AND sc_.id=sl_.case_id
+		           WHERE ss_.tenant_id=` + tenant + ` AND ss_.conversation_id=` + conversation + ` AND ` + pending + `))`
 }
 
 // unreadCap is the most unread messages a row counts; the DTO says "99+" past it. The probe stops at unreadCap+1 rows, so its cost is bounded however long the backlog is.
 const unreadCap = 99
 
 // unreadJoinSQL joins the caller's read cursor (rc) and the probe u.n of the UNREAD messages of the row for that caller: inbound, not a private note, after the cursor
-// (created_at, id); with NO cursor yet, from the baseline instant on (arg $baseline: now - window, inclusive), so the history that existed before anybody read the
-// conversation (an import, an old backlog) never floods the counter. With the switch OFF it is NULL and costs nothing. `actor` and `baseline` are bind placeholders.
+// (created_at, id); with NO cursor yet, from the baseline instant on (arg $baseline: the instant the company turned the switch ON, inclusive; see unreadBaseline), so the
+// history that existed before the feature (an import, an old backlog) never floods the counter and a newer message never ages out. With the switch OFF it is NULL and costs nothing. `actor` and `baseline` are bind placeholders.
 func unreadJoinSQL(on bool, actor, baseline string) string {
 	if !on {
 		return "LEFT JOIN LATERAL (SELECT NULL::bigint AS n) u ON true"
@@ -115,19 +134,37 @@ func parseView(w http.ResponseWriter, raw string) (string, bool) {
 type groupFlags struct {
 	Views       bool // inbox_group_views: views, read cursor, unread counters, counts
 	Obligations bool // group_reply_obligations
-	Lifecycle   bool // group_lifecycle_policy (only to describe the conversation's capabilities)
+	Lifecycle   bool // group_lifecycle_policy (the conversation's capabilities; with the views, also the default status filter, see openStatusSQL)
+	Subjects    bool // group_case_subjects (a subject waiting for the team's action keeps the group in Todos)
 	Communities bool // group_communities_inbox (F8; also needs the instance switch and community.read, see list_communities.go)
+	// ViewsSince is the instant the company turned inbox_group_views ON (nil when unknown): the FIXED reference of the unread counter of a person without a cursor (C1).
+	ViewsSince *time.Time
 }
 
 func (h *InboxAPIHandler) groupFlags(ctx context.Context, tenant uuid.UUID) (groupFlags, error) {
 	var f groupFlags
-	err := platformdb.QuerierFromContext(ctx, h.pool).QueryRow(ctx, `SELECT group_ops_flag($1,'inbox_group_views'), group_ops_flag($1,'group_reply_obligations'), group_ops_flag($1,'group_lifecycle_policy'), group_ops_flag($1,'group_communities_inbox')`,
-		tenant).Scan(&f.Views, &f.Obligations, &f.Lifecycle, &f.Communities)
+	err := platformdb.QuerierFromContext(ctx, h.pool).QueryRow(ctx, `SELECT group_ops_flag($1,'inbox_group_views'), group_ops_flag($1,'group_reply_obligations'), group_ops_flag($1,'group_lifecycle_policy'), group_ops_flag($1,'group_communities_inbox'), group_ops_flag_since($1,'inbox_group_views'), group_ops_flag($1,'group_case_subjects')`,
+		tenant).Scan(&f.Views, &f.Obligations, &f.Lifecycle, &f.Communities, &f.ViewsSince, &f.Subjects)
 	return f, err
 }
 
-// unreadBaseline is the instant before which a conversation WITHOUT a cursor counts nothing as unread: now - the group window.
-func (h *InboxAPIHandler) unreadBaseline() time.Time {
+// openStatusSQL is the default status filter of the lists and aggregates (c = conversation). A group has no service session to finalize (group-operations F1), so a group that an older
+// version left `closed` would vanish from every view for good: with BOTH inbox_group_views and group_lifecycle_policy ON the default filter keeps every group (C2). An individual
+// conversation is unaffected, `status=closed` keeps its meaning, and with either switch OFF it is exactly `c.status='open'`.
+func (f groupFlags) openStatusSQL() string {
+	if f.Views && f.Lifecycle {
+		return "(c.status='open' OR c.conversation_kind='group')"
+	}
+	return "c.status='open'"
+}
+
+// unreadBaseline is the instant before which a conversation WITHOUT a cursor counts nothing as unread: the FIXED instant the company turned inbox_group_views ON (C1: the history
+// that existed before the feature never floods the counter, and a message that arrived after it stays unread however much time passes). Only when the company has no such
+// instant on record does it fall back to now - the group window.
+func (h *InboxAPIHandler) unreadBaseline(f groupFlags) time.Time {
+	if f.ViewsSince != nil {
+		return f.ViewsSince.UTC()
+	}
 	return groupViewCutoff(h.clock(), h.groupWindow)
 }
 

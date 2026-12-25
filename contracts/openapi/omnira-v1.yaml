@@ -4914,7 +4914,7 @@ paths:
       description: |
         Group-operations F6. Needs `ticket.update` (delegable) and the `confirmation_token` of the preview with an IDENTICAL payload; the idempotency key is `Idempotency-Key` or `idempotency_key`. Without the token
         422 `confirmation_required`; 409 `confirmation_mismatch` (the payload, ticket or demand differs from the preview), `confirmation_expired`, `confirmation_already_used` (consumed by another key),
-        `confirmation_invalid` (not this person/conversation). The first write consumes the token; the SAME key and payload again reaches the idempotent flow and answers what already happened (no second write).
+        `confirmation_invalid` (not this person/conversation); 409 `equivalent_write_in_progress` (ANOTHER preview's token of the very same comment to the same ERP ticket is being sent or was confirmed by the ERP in the last 10 minutes: nothing is sent, look at the ticket before sending it again; a definitive failure or a released token never blocks) and 409 `write_outcome_uncertain` with `attempt_id` (an equivalent comment's outcome is unknown: reconcile it first). The first write consumes the token; the SAME key and payload again reaches the idempotent flow and answers what already happened (no second write).
         A refusal that happens before anything is recorded or sent (a file refused, a selection outside the conversation) gives the token back. After the token the write IS the existing follow-up flow
         (`/conversations/{id}/ticket/followup`): one attempt row before anything leaves, the comment once, each file's own result (`files[]`), the actor kept; the answer has the same body and codes
         (200 sent, 409 NOTE_OUTCOME_UNCERTAIN | NOTE_IN_PROGRESS | NOTE_DUPLICATE, 422 NOTE_REJECTED | ATTACHMENT_REFUSED). Resuming only the file that failed, and reconciling an uncertain write by READING the ERP
@@ -4941,7 +4941,7 @@ paths:
         '401': { $ref: '#/components/responses/Text401' }
         '403': { description: 'forbidden or erp_central_disabled', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
         '404': { $ref: '#/components/responses/Text404' }
-        '409': { description: 'confirmation_* | NOTE_OUTCOME_UNCERTAIN | NOTE_IN_PROGRESS | NOTE_DUPLICATE | erp_company_unresolved | not_a_group', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
+        '409': { description: 'confirmation_* | equivalent_write_in_progress | write_outcome_uncertain | NOTE_OUTCOME_UNCERTAIN | NOTE_IN_PROGRESS | NOTE_DUPLICATE | erp_company_unresolved | not_a_group', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
         '422': { description: 'confirmation_required | NOTE_REJECTED | ATTACHMENT_REFUSED', content: { application/json: { schema: { $ref: '#/components/schemas/GroupErpProblem' } } } }
   /tenants/{tenant_id}/inbox/conversations/{conversation_id}/reply-obligations/{obligation_id}:
     patch:
@@ -9759,7 +9759,7 @@ components:
       type: object
       required: [code]
       properties:
-        code: { type: string, description: 'Stable code (erp_company_unresolved, erp_central_disabled, case_already_has_ticket, ticket_already_linked, confirmation_*, ...)' }
+        code: { type: string, description: 'Stable code (erp_company_unresolved, erp_central_disabled, case_already_has_ticket, ticket_already_linked, confirmation_*, equivalent_write_in_progress, write_outcome_uncertain, ...)' }
         reason: { type: string }
         error: { type: string }
     GroupErpCapability:

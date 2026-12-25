@@ -37,6 +37,9 @@ var (
 	ErrConfirmationExpired  = errors.New("tickets: the confirmation token expired")
 	ErrConfirmationUsed     = errors.New("tickets: the confirmation token was already used")
 	ErrConfirmationMismatch = errors.New("tickets: what is being sent differs from what was previewed")
+	// ErrEquivalentWriteInProgress: ANOTHER confirmation (another preview, another token) of the very same comment to the same ERP ticket is being sent or was confirmed by the ERP in
+	// the last 10 minutes. Nothing is sent by this call; the person looks at the ticket before sending the same comment again (409 equivalent_write_in_progress).
+	ErrEquivalentWriteInProgress = errors.New("tickets: an equivalent comment is being sent or was just sent to this ERP ticket")
 )
 
 // UncertainWriteError: the same comment was sent to this ticket before and the ERP's answer was lost (outcome unknown): it may already be there. It is NOT sent again (no blind
@@ -345,6 +348,20 @@ func (s *ERPCentralService) ConfirmWrite(ctx context.Context, cmd ERPConfirmComm
 	}
 	caseID := cmd.ServiceCaseID
 	hash := tokenHashOf(cmd.Token)
+	// the EQUIVALENT operation (same ERP ticket, same payload) made with another preview's token: serialized here (the lock lasts until the confirmation commits, which happens
+	// before the send starts) so two clicks of two previews never put the same comment in the ERP twice
+	st, attempt, err := s.store.EquivalentWrite(ctx, cmd.TenantID, cmd.ConversationID, t.external, t.hash, hash, cmd.IdempotencyKey, s.now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	switch st {
+	case ports.EquivalentUncertain:
+		erpOps.Inc("confirm_refused")
+		return nil, &UncertainWriteError{AttemptID: attempt}
+	case ports.EquivalentInProgress, ports.EquivalentRecentSuccess:
+		erpOps.Inc("confirm_refused")
+		return nil, ErrEquivalentWriteInProgress
+	}
 	outcome, err := s.store.ConsumeIntent(ctx, cmd.TenantID, cmd.ConversationID, t.tc.ActorID, hash, t.hash, t.external, &caseID, cmd.IdempotencyKey, s.now().UTC())
 	if err != nil {
 		return nil, err

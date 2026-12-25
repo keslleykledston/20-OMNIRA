@@ -213,6 +213,25 @@ func (s *ERPCentralStore) CreateIntent(ctx context.Context, in ports.NewWriteInt
 	return id, nil
 }
 
+func (s *ERPCentralStore) EquivalentWrite(ctx context.Context, tenant, conversation uuid.UUID, externalTicketID, payloadHash, tokenHash, key string, now time.Time) (ports.EquivalentWriteState, uuid.UUID, error) {
+	var (
+		state string
+		id    *uuid.UUID
+	)
+	err := s.q(ctx).QueryRow(ctx, `SELECT state, attempt_id FROM erp_write_equivalent_guard($1,$2,$3,$4,$5,$6,$7)`, tenant, conversation, externalTicketID, payloadHash, tokenHash, key, now).Scan(&state, &id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ports.EquivalentNone, uuid.Nil, nil
+	}
+	if err != nil {
+		return ports.EquivalentNone, uuid.Nil, fmt.Errorf("tickets: look for an equivalent write: %w", err)
+	}
+	out := uuid.Nil
+	if id != nil {
+		out = *id
+	}
+	return ports.EquivalentWriteState(state), out, nil
+}
+
 func (s *ERPCentralStore) ConsumeIntent(ctx context.Context, tenant, conversation, actor uuid.UUID, tokenHash, payloadHash, externalTicketID string, caseID *uuid.UUID, key string, now time.Time) (ports.IntentOutcome, error) {
 	q := s.q(ctx)
 	// one winner: the row is consumed only while it is the person's, of this conversation, unexpired, unconsumed, and says EXACTLY this payload, ticket and demand

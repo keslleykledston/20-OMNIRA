@@ -64,7 +64,7 @@ func TestHubInbox_ViewsFollowTheCompanysSwitch(t *testing.T) {
 	}
 
 	// A turns it on: A's old group item leaves Todos and Individuais, stays in Grupos; B (OFF) is listed as before
-	w.exec(`INSERT INTO tenant_entitlements (tenant_id, capability, enabled) VALUES ($1, 'inbox_group_views', true)`, w.tenant["A"])
+	w.exec(`INSERT INTO tenant_entitlements (tenant_id, capability, enabled, updated_at) VALUES ($1, 'inbox_group_views', true, now() - interval '24 hours')`, w.tenant["A"])
 	same("A on, Todos", ids("?view=all"), ordA, ordB)
 	same("A on, Individuais", ids("?view=private"), ordA, ordB)
 	same("A on, Grupos", ids("?view=group"), g.conv, ordB) // B keeps everything while its switch is off
