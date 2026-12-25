@@ -102,3 +102,8 @@
 - 2ª rodada, host sem outras cargas de teste, árvore com os ciclos 1 e 2: PASS, 854 s; os dois levaram 47,3 s e 58,9 s (limite 60 s).
 - Mesmo pacote no BASELINE `e50f44bc` (worktree temporário, removido): 47,5 s PASS e 60,0 s FAIL. Conclusão: a lentidão desses dois testes quando rodam depois dos outros do pacote é PRÉ-EXISTENTE neste host e não aumentou com a branch. No CI do GitHub o baseline é verde.
 - Não reexecutado inteiro após 2dda8dfa (mudança só na função `erp_write_equivalent_guard`; `TestReviewC4|TestF6|TestF8ERP` PASS). `routing/engine` inteiro não concluído neste host.
+
+## 000259 — visibilidade dos helpers (2026-12-25)
+- `TestGroupHelpersAnswerOnlyWhoSeesTheConversation`: membro sem `group.read`, outra empresa e delegado de Hub de outra fila recebem falso/nulo nos seis helpers.
+- Pacotes inbox, groupai, grouptriage, tickets, servicectx, sectors e platform/db: ok. up/down/up 000252–000259: idêntico.
+- hub/adapters inteiro: 1 falha por limite de 60 s (`ContractBookkeeping...`), que passa isolado em 0,6 s.

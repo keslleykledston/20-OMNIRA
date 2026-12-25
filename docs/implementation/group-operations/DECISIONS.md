@@ -9,3 +9,6 @@
 - D8 (F9): não lidas sem cursor contam a partir do instante em que a empresa ligou `inbox_group_views` (fixo), não de `agora - janela`. Religar a flag move a referência. Aprovada pelo usuário em 2026-12-25.
 - D9 (F9): saída `queued` conta como mensagem válida para ordenação (aceite pelo próprio OMNIRA); `failed` não conta, só em empresa com `inbox_group_views` ligada. Com a flag ligada a regra vale também para conversa individual. A REVER COM O DONO DO PRODUTO.
 - D10 (F9): limite de ciclos atingido (2 correções + tentativa final). Itens que o Codex manteve como condição de piloto ficam como risco aceito/pendente, não como PASS: ver READINESS.md.
+
+## Helpers DEFINER respondem pela visibilidade da conversa (2026-12-25)
+A 000259 consulta `conversations` por uma função pertencente a `omnira_app`, para a RLS valer sem copiar políticas. D9 mantido e projeção adiada por delegação do dono.

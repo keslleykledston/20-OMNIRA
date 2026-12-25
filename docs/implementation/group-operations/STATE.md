@@ -29,3 +29,5 @@ G9: aceite de risco dos helpers SECURITY DEFINER (decisão do usuário). Push/PR
 
 ## Próximos passos
 Ver READINESS.md (plano de piloto, rollback, pendências do usuário).
+
+2026-12-25: risco dos helpers corrigido (000259); PR aberto para leitura do dono, sem mesclar nem implantar.
