@@ -93,10 +93,23 @@ export const subjectsAPI = {
   classify: (s: Pick<GroupSubject, 'id' | 'version'>, classification: SubjectClassification | '') =>
     call<unknown>(() => axios.patch(`${caseBase(s.id)}`, { classification }, { headers: { ...authHeaders(), 'If-Match': ifMatch(s.version) } })),
 
+  /**
+   * F8/B1: opens a NEW subject of a group WITHOUT a service session (the occurrence is tied straight to the conversation). `key` is the Idempotency-Key: the same key and body
+   * is a replay (200 with the same subject), the same key with another body is a 422. The group is named in the path; nothing else about the company is sent.
+   */
+  create: (conversationId: string, body: CreateSubjectBody, key: string) =>
+    call<GroupSubject>(() => axios.post(`${convBase(conversationId)}/subjects`, body, { headers: { ...authHeaders(), 'Idempotency-Key': key } })),
+
   /** F3 obligation tied to (or freed from) a subject; the obligation's own version is the guard. */
   linkObligation: (conversationId: string, o: Pick<ReplyObligation, 'id' | 'version'>, caseId: string | null) =>
     call<ReplyObligation>(() => axios.patch(`${convBase(conversationId)}/reply-obligations/${o.id}`, { version: o.version, service_case_id: caseId }, { headers: authHeaders() })),
 };
+
+export interface CreateSubjectBody {
+  title: string;
+  origin_message_id?: string;
+  evidence_message_ids?: string[];
+}
 
 export interface ResolveBody {
   status: 'resolved';
@@ -161,6 +174,17 @@ export function describeSubjectError(err: unknown): string {
   if (status === 404) return 'Assunto ou mensagem não encontrado.';
   if (status === 422 || status === 400) return 'Não foi possível aplicar esta ação a este assunto.';
   return 'Não foi possível concluir a ação. Tente de novo.';
+}
+
+/** Wording for the refusals of "Novo assunto" (403 switch off / no permission, 409 not a group, 422 invalid body or key reused, 503 service off). */
+export function describeCreateSubjectError(err: unknown): string {
+  const status = (err as { response?: { status?: number } } | null)?.response?.status;
+  if (status === 403) return 'Você não tem permissão para abrir assuntos neste grupo, ou o recurso não está liberado para esta empresa.';
+  if (status === 404) return 'Grupo não encontrado.';
+  if (status === 409) return 'Esta conversa não é um grupo; o assunto não foi criado.';
+  if (status === 422 || status === 400) return 'O assunto não foi criado: confira o título (até 200 caracteres) e tente de novo.';
+  if (status === 503) return 'O módulo de atendimento não está disponível agora. O assunto não foi criado; tente mais tarde.';
+  return 'Não foi possível criar o assunto. Tente de novo.';
 }
 
 /** Evidence has its own rules: the message of origin stays, a final subject is not edited. */

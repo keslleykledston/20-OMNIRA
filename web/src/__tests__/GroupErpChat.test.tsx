@@ -99,8 +99,7 @@ describe('ContextPane: the section lives in the group panel', () => {
 
 describe('F5 adjustment: Novo assunto in a group without a session', () => {
   const can = () => true
-  it('opens an occurrence on the conversation\'s session (kept as history) with an idempotency key', async () => {
-    session = { id: 's-1', status: 'in_progress', protocol: 'P-1' }
+  it('F8/B1: opens the subject straight on the group (POST .../subjects) with an idempotency key, no session needed', async () => {
     serve()
     vi.mocked(axios.post).mockResolvedValue({ data: { id: 'c-9' } })
     renderAt(<GroupSubjectsSection conversationId={G} can={can} sessionless />)
@@ -109,16 +108,16 @@ describe('F5 adjustment: Novo assunto in a group without a session', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Criar assunto' }))
     await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1))
     const [url, body, cfg] = vi.mocked(axios.post).mock.calls[0] as [string, Record<string, unknown>, { headers: Record<string, string> }]
-    expect(url).toMatch(/\/service-cases$/)
-    expect(body).toEqual({ title: 'Lentidão no link', session_id: 's-1' })
+    expect(url).toMatch(/\/inbox\/conversations\/g-1\/subjects$/)
+    expect(body).toEqual({ title: 'Lentidão no link' })
     expect(cfg.headers['Idempotency-Key']).toBeTruthy()
   })
 
-  it('without any session it says so and offers no button that would fail (backend dependency)', async () => {
+  it('F8/B1: a group with no session also offers "Novo assunto" (the old "indisponível" note is gone)', async () => {
     serve()
     renderAt(<GroupSubjectsSection conversationId={G} can={can} sessionless />)
-    expect(await screen.findByText(/Novo assunto ainda não está disponível neste grupo/)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Novo assunto' })).toBeNull()
+    expect(await screen.findByRole('button', { name: 'Novo assunto' })).toBeInTheDocument()
+    expect(screen.queryByText(/Novo assunto ainda não está disponível neste grupo/)).toBeNull()
   })
 
   it('a group with sessions keeps using Adicionar ocorrência: no "Novo assunto"', async () => {

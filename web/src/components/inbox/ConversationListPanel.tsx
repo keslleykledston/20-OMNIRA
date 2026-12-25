@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
-import { ConversationItem, InboxCounts } from '../../types/api';
+import { ConversationItem, InboxCommunitiesSummary, InboxCounts } from '../../types/api';
+import CommunityFilter from './CommunityFilter';
+import { obligationsBadge } from '../../lib/groupOps';
 import { Icon } from '../primitives';
 import { WhatsAppName } from '../contacts/WhatsAppName';
 import { ChannelBadge } from './ChannelBadge';
@@ -37,6 +39,11 @@ interface ConversationListPanelProps {
   /** The list could not be read (not the same as empty). */
   isError?: boolean;
   onRetry?: () => void;
+  /** F8: the communities of the Grupos tab. Absent (403/404/error from the server) = the flat view, with no filter. */
+  communitySummary?: InboxCommunitiesSummary;
+  communitiesLoading?: boolean;
+  communityId?: string;
+  onCommunityChange?: (value: string) => void;
 }
 
 const SEGMENTS: { id: InboxSegment; label: string }[] = [
@@ -95,6 +102,10 @@ export default function ConversationListPanel({
   countsError = false,
   isError = false,
   onRetry,
+  communitySummary,
+  communitiesLoading = false,
+  communityId = '',
+  onCommunityChange,
 }: ConversationListPanelProps) {
   const multiChannel = channels.length > 1;
   const lineById = new Map(channels.map((c) => [c.id, c] as const));
@@ -196,6 +207,12 @@ export default function ConversationListPanel({
               );
             })}
           </div>
+        )}
+        {viewsEnabled && view === 'group' && onCommunityChange && communitiesLoading && !communitySummary && (
+          <p role="status" className="m-0 text-[11px] text-text-tertiary">Carregando comunidades…</p>
+        )}
+        {viewsEnabled && view === 'group' && onCommunityChange && communitySummary && communitySummary.communities.length > 0 && (
+          <CommunityFilter summary={communitySummary} value={communityId} onChange={onCommunityChange} />
         )}
         {viewsEnabled && countsError && <p role="status" className="m-0 text-[11px] text-text-tertiary">Contadores indisponíveis agora.</p>}
         <label className="relative block">
@@ -370,6 +387,7 @@ function ConversationRow({
   // a group is answered by several people at once: having no attendant is its normal state, not a warning (ADR-0062)
   const unassigned = !inSpam && !internal && conv.conversation_kind !== 'group' && !conv.assigned_to_user_id && conv.status !== 'closed';
   const unread = showUnread ? unreadBadge(conv.unread_count, conv.unread_capped) : null;
+  const pending = obligationsBadge(conv.open_reply_obligations);
   const state = conv.status === 'closed' ? 'Finalizada' : unassigned ? 'Sem atendente' : internal ? 'Interna' : 'Em atendimento';
   return (
     <li>
@@ -415,6 +433,16 @@ function ConversationRow({
                 className="inline-flex min-w-[1.25rem] flex-shrink-0 items-center justify-center rounded-pill bg-accent-primary px-1.5 text-xs font-semibold leading-4 text-on-accent tabular-nums"
               >
                 {unread}
+              </span>
+            )}
+            {pending && (
+              <span
+                title={pending.label}
+                aria-label={pending.label}
+                className="inline-flex flex-shrink-0 items-center gap-0.5 rounded-pill bg-status-warning-soft px-1.5 text-xs font-medium leading-4 text-status-warning tabular-nums"
+              >
+                <Icon name="clock" size={10} />
+                {pending.text}
               </span>
             )}
             {wait && (

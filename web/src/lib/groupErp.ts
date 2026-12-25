@@ -32,7 +32,7 @@ export interface ErpTicketRow {
   linked_elsewhere: boolean;
   service_case_id?: string;
   opened_by_name?: string;
-  /** Not in the contract today (see the report): honoured only when the server sends it and it is an http(s) address. */
+  /** F8/B3: the ERP's own page of the ticket; null when it cannot be built (and always null in scope=group|subject). Only an http(s) address is ever linked. */
   crm_url?: string | null;
 }
 
@@ -61,6 +61,10 @@ export interface ErpPreview {
 /** The payload of the preview AND of the send: they must be identical, so it is one object built once. */
 export interface ErpWrite {
   service_case_id: string;
+  /** F8/B3: the demand under the name the group screen uses; sent (equal to service_case_id) only when the dialog starts from a subject. */
+  subject_id?: string;
+  /** F8/B3: the SERVER adds the demand's own non-private evidence messages (the client never lists them; the preview shows them). Sent only when true. */
+  include_subject_evidence?: boolean;
   content: string;
   private: boolean;
   message_ids: string[];

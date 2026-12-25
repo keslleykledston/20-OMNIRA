@@ -4,13 +4,12 @@ import clsx from 'clsx';
 import { getTenantId } from '../../lib/session';
 import { obligationsKey } from '../../lib/groupOps';
 import {
-  CLASSIFICATION_LABEL, RELATION_LABEL, STATUS_LABEL, buildResolveBody, canReopenSubject, describeEvidenceError, describeSubjectError, isOpenSubject,
+  CLASSIFICATION_LABEL, RELATION_LABEL, STATUS_LABEL, buildResolveBody, canReopenSubject, describeCreateSubjectError, describeEvidenceError, describeSubjectError, isOpenSubject,
   isSubjectConflict, responsibleLabel, scrollToMessage, slaBadge, subjectEvidenceKey, subjectsAPI, subjectsKey, useGroupSubjects,
   type GroupSubject, type SubjectClassification, type SubjectEvidence,
 } from '../../lib/groupSubjects';
 import { capOn, useGroupErpCapabilities } from '../../lib/groupErp';
-import { newKey, serviceAPI } from '../../lib/serviceContext';
-import { serviceSessionKey } from '../service/ProtocolTag';
+import { newKey } from '../../lib/serviceContext';
 import { Button } from '../primitives';
 import { CollapsibleSection } from './CollapsibleSection';
 import GroupErpFollowupDialog from './GroupErpFollowupDialog';
@@ -259,40 +258,43 @@ function SubjectItem({ subject: s, conversationId, can, reload, failed, setError
 }
 
 /**
- * "Novo assunto" for a group WITHOUT a session (the lifecycle policy is on: "Protocolo e tarefas" is hidden, so "Adicionar ocorrência" is not there). The only door today is
- * POST /service-cases with the session of the conversation (`session_id`): a group that still has one (kept as history) can open a subject; one that never had a session has
- * no way to tie a new occurrence to the conversation, and the screen says so instead of offering a button that fails.
+ * "Novo assunto" for a group WITHOUT a session (the lifecycle policy is on: "Protocolo e tarefas" is hidden, so "Adicionar ocorrência" is not there). F8/B1: the occurrence is tied
+ * straight to the group by POST .../subjects. The Idempotency-Key is made once per opening of the form and reused by a retry of the SAME title (a repeat returns the same subject);
+ * a changed title is another request and gets another key (the server refuses one key with two bodies). The server decides who may (403) and what a group is (409).
  */
 function NewSubjectBox({ conversationId, reload, setNotice, setError }: { conversationId: string; reload: () => Promise<void>; setNotice: (m: string | null) => void; setError: (m: string | null) => void }) {
-  const session = useQuery({ queryKey: [...serviceSessionKey(conversationId)], queryFn: () => serviceAPI.ofConversation(conversationId), retry: false, staleTime: 30_000 });
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [busy, setBusy] = useState(false);
-  const keyRef = useRef(newKey());
-  if (session.isLoading) return null;
-  const s = session.data;
-  if (!s || s.status === 'closed' || s.status === 'abandoned') {
-    return <p role="note" className="m-0 mt-2 text-xs text-text-tertiary">Novo assunto ainda não está disponível neste grupo: ele não tem um protocolo ao qual o assunto possa ser ligado.</p>;
-  }
+  const keyRef = useRef<{ key: string; title: string | null }>({ key: '', title: null });
+  const openForm = () => {
+    keyRef.current = { key: newKey(), title: null };
+    setOpen(true);
+  };
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy || !title.trim()) return;
+    const clean = title.trim();
+    if (busy || !clean) return;
+    // a retry of the same title keeps the key; an edited title is a different body and needs its own
+    if (keyRef.current.title !== null && keyRef.current.title !== clean) keyRef.current = { key: newKey(), title: null };
+    keyRef.current.title = clean;
     setBusy(true);
     setError(null);
     try {
-      await serviceAPI.openCase({ title: title.trim(), session_id: s.id }, keyRef.current);
-      keyRef.current = newKey();
+      await subjectsAPI.create(conversationId, { title: clean }, keyRef.current.key);
       setNotice('Assunto criado.');
       setTitle('');
       setOpen(false);
+      keyRef.current = { key: '', title: null };
       await reload();
     } catch (err) {
-      setError(describeSubjectError(err));
+      setNotice(null);
+      setError(describeCreateSubjectError(err));
     } finally {
       setBusy(false);
     }
   };
-  if (!open) return <div className="mt-2"><Button size="sm" variant="secondary" onClick={() => setOpen(true)}>Novo assunto</Button></div>;
+  if (!open) return <div className="mt-2"><Button size="sm" variant="secondary" onClick={openForm}>Novo assunto</Button></div>;
   return (
     <form className="mt-2 grid gap-2 text-xs" aria-label="Novo assunto" onSubmit={(e) => void submit(e)}>
       <label className="grid gap-1 text-text-secondary">

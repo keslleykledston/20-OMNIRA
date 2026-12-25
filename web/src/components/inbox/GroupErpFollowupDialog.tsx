@@ -95,6 +95,7 @@ export default function GroupErpFollowupDialog({ conversationId, selected, initi
   const [isPrivate, setIsPrivate] = useState(true); // internal by default: a public comment is a deliberate choice
   const template = (ids: string[]) => buildFollowupText(selected, selected.filter((m) => ids.includes(m.id) && hasAttachment(m)));
   const [text, setText] = useState(() => initialText ?? template(sendable.slice(0, FOLLOWUP_MAX_ATTACHMENTS).map((m) => m.id)));
+  const [includeEvidence, setIncludeEvidence] = useState(false);
   const [dirty, setDirty] = useState(initialText !== undefined);
 
   const [step, setStep] = useState<Step>('compose');
@@ -124,7 +125,16 @@ export default function GroupErpFollowupDialog({ conversationId, selected, initi
   }, [step]);
 
   const chars = [...text].length;
-  const payload: ErpWrite = { service_case_id: caseId, content: text, private: isPrivate, message_ids: selected.map((m) => m.id), attachment_ids: fileIds };
+  // the evidence option belongs to a demand the dialog was opened from; the SAME value goes to the preview and to the send (payloadRef is the one object)
+  const fromSubject = !!initialSubjectId && caseId === initialSubjectId;
+  const payload: ErpWrite = {
+    service_case_id: caseId,
+    ...(fromSubject ? { subject_id: caseId, ...(includeEvidence ? { include_subject_evidence: true as const } : {}) } : {}),
+    content: text,
+    private: isPrivate,
+    message_ids: selected.map((m) => m.id),
+    attachment_ids: fileIds,
+  };
   const canReview = !!caseId && !!text.trim() && chars <= FOLLOWUP_MAX_CHARS && step === 'compose';
 
   const toggleFile = (id: string) => {
@@ -306,6 +316,16 @@ export default function GroupErpFollowupDialog({ conversationId, selected, initi
           </label>
           {dirty && selected.length > 0 && <button type="button" className="justify-self-start text-xs font-medium text-accent-primary hover:underline" onClick={() => { setDirty(false); setText(template(fileIds)); }}>Refazer o texto a partir da seleção</button>}
 
+          {fromSubject && (
+            <label className="flex items-start gap-2 text-xs text-text-primary">
+              <input type="checkbox" className="mt-0.5" checked={includeEvidence} onChange={(e) => setIncludeEvidence(e.target.checked)} disabled={step === 'previewing'} />
+              <span>
+                Incluir evidências do assunto
+                <span className="block text-text-tertiary">O OMNIRA junta as mensagens que já são evidência deste assunto (as privadas ficam de fora). A prévia mostra todas.</span>
+              </span>
+            </label>
+          )}
+
           <fieldset className="m-0 flex flex-wrap gap-4 border-0 p-0 text-xs text-text-primary">
             <legend className="mb-1 font-medium">Visibilidade</legend>
             <label className="flex items-center gap-1.5"><input type="radio" name="erp-visibility" checked={isPrivate} onChange={() => setIsPrivate(true)} /> Interno (só a equipe)</label>
@@ -331,7 +351,7 @@ export default function GroupErpFollowupDialog({ conversationId, selected, initi
             <p className="m-0 mb-1 font-medium">Mensagens ({preview.messages.length})</p>
             {preview.messages.length === 0 ? <p className="m-0 text-text-secondary">Nenhuma mensagem anexada: só o comentário.</p> : (
               <ul className="m-0 list-none space-y-0.5 p-0">
-                {preview.messages.map((m) => <li key={m.message_id}>{m.direction === 'outbound' ? 'Enviada' : 'Recebida'} {stamp(m.created_at)} · {m.kind === 'text' ? `${m.text_chars} caracteres` : m.kind}</li>)}
+                {preview.messages.map((m) => <li key={m.message_id}>{m.direction === 'outbound' ? 'Enviada' : 'Recebida'} {stamp(m.created_at)} · {m.kind === 'text' ? `${m.text_chars} caracteres` : m.kind}{m.is_evidence ? ' · evidência do assunto' : ''}</li>)}
               </ul>
             )}
           </div>

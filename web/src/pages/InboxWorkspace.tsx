@@ -11,12 +11,12 @@ import ConversationListPanel from '../components/inbox/ConversationListPanel';
 import ChatPane from '../components/inbox/ChatPane';
 import ContextPane from '../components/inbox/ContextPane';
 import { InboxSegment, InboxView, viewParam } from '../lib/inboxModel';
-import { groupOpsAPI } from '../lib/groupOps';
+import { communitiesSummaryKey, groupOpsAPI } from '../lib/groupOps';
 import { useInboxSettings } from '../hooks/useInboxSettings';
 import { useDebounced } from '../hooks/useDebounced';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { Drawer } from '../components/primitives';
-import type { ConversationItem, InboxCounts } from '../types/api';
+import type { ConversationItem, InboxCommunitiesSummary, InboxCounts } from '../types/api';
 import { useChannelLines } from '../lib/channelLines';
 import { getActingHub, getActingName, isActing } from '../lib/acting';
 import { useAccess } from '../lib/useAccess';
@@ -75,6 +75,8 @@ export default function InboxWorkspace() {
   const [segment, setSegment] = useState<InboxSegment>('all');
   // Group operations F2: Todos | Individuais | Grupos. Only offered (and only sent to the API) while the server says views_enabled.
   const [view, setView] = useState<InboxView>('all');
+  // F8: '' = every group, 'none' = the groups in no community, else a community id. Only used while the Grupos tab is on AND the server answered the summary.
+  const [communityId, setCommunityId] = useState('');
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounced(search.trim(), 300);
   const viewsEnabledRef = useRef(false);
@@ -102,6 +104,21 @@ export default function InboxWorkspace() {
   const [deepLinkState, setDeepLinkState] = useState<DeepLinkState>('idle');
   const deepLinkRequestIdRef = useRef(0);
 
+  const [viewsEnabled, setViewsEnabled] = useState(false);
+  // F8: the communities summary of the Grupos tab. 403/404/any error = the flat view, with no filter and no message (the server decides who has communities).
+  const groupTab = viewsEnabled && view === 'group';
+  const communitiesQuery = useQuery<InboxCommunitiesSummary>({
+    queryKey: communitiesSummaryKey(tenantId),
+    queryFn: ({ signal }) => groupOpsAPI.communitiesSummary(signal),
+    enabled: !!tenantId && groupTab,
+    retry: false,
+    staleTime: 15_000,
+    refetchInterval: groupTab && !isActing() ? 300_000 : false,
+  });
+  const communitySummary = groupTab && communitiesQuery.isSuccess && Array.isArray(communitiesQuery.data?.communities) ? communitiesQuery.data : undefined;
+  const knownCommunity = communityId === '' || communityId === 'none' || !!communitySummary?.communities.some((c) => c.community_id === communityId);
+  const effectiveCommunity = communitySummary && knownCommunity ? communityId : '';
+
   // Conversation list: most recent activity first, paged WITHOUT a cap — the panel asks for the
   // next page as the user scrolls, so nothing is ever unreachable. Search and the "Aguardando" /
   // "Minhas" filters run on the server so they cover every conversation, not just the loaded ones.
@@ -115,7 +132,7 @@ export default function InboxWorkspace() {
     fetchNextPage,
   } = useInfiniteQuery({
     // the view is part of the key: an answer for another tab/search can never be shown under this one (react-query drops it, and the signal cancels the request)
-    queryKey: ['inbox-conversations', tenantId, segment, debouncedSearch, view],
+    queryKey: ['inbox-conversations', tenantId, segment, debouncedSearch, view, effectiveCommunity],
     initialPageParam: '' as string,
     queryFn: async ({ pageParam, signal }) => {
       try {
@@ -133,6 +150,8 @@ export default function InboxWorkspace() {
             status: segment === 'closed' ? 'closed' : undefined,
             conversation_kind: segment === 'unclassified' || segment === 'internal' ? segment : undefined,
             view: viewParam(view, viewsEnabledRef.current),
+            // F8: only with the Grupos tab and a summary the server answered; the server ignores it when communities are off
+            community_id: effectiveCommunity || undefined,
           },
           headers: authHeaders(),
           signal,
@@ -153,7 +172,6 @@ export default function InboxWorkspace() {
 
   // Remembered across tabs/searches: while another view loads there is no data yet, and the tabs must not vanish (focus would be lost) meanwhile.
   const answeredViews = conversationsData?.pages[0]?.views_enabled;
-  const [viewsEnabled, setViewsEnabled] = useState(false);
   useEffect(() => {
     if (answeredViews !== undefined) setViewsEnabled(answeredViews === true);
     else if (conversationsData?.pages.length) setViewsEnabled(false); // an answer without the field: an older backend
@@ -161,7 +179,12 @@ export default function InboxWorkspace() {
   useEffect(() => {
     setViewsEnabled(false);
     setView('all');
+    setCommunityId('');
   }, [tenantId]);
+  // a community the server no longer lists (archived, access changed) is forgotten: back to every group
+  useEffect(() => {
+    if (communitySummary && !knownCommunity) setCommunityId('');
+  }, [communitySummary, knownCommunity]);
   viewsEnabledRef.current = viewsEnabled;
   const activeView: InboxView = viewsEnabled ? view : 'all';
   // the first answer is what tells the tabs exist: the list read before knowing is read again once, now with the view
@@ -199,6 +222,7 @@ export default function InboxWorkspace() {
       }
       void queryClient.invalidateQueries({ queryKey: ['inbox-conversations', tenantId] });
       if (viewsEnabledRef.current) void queryClient.invalidateQueries({ queryKey: ['inbox-counts', tenantId] });
+      if (viewsEnabledRef.current) void queryClient.invalidateQueries({ queryKey: communitiesSummaryKey(tenantId) });
       // F7: the copilot proposed, or somebody decided, a suggestion of this group: read the group's suggestions again (references only in the event)
       if (event.type === 'conversation_updated' && event.data?.reason === 'copilot_suggestion') {
         void queryClient.invalidateQueries({ queryKey: event.id ? ['group-copilot-suggestions', tenantId, event.id] : ['group-copilot-suggestions', tenantId] });
@@ -208,6 +232,7 @@ export default function InboxWorkspace() {
       void queryClient.invalidateQueries({ queryKey: ['inbox-conversations', tenantId] });
       void queryClient.invalidateQueries({ queryKey: ['group-copilot-suggestions', tenantId] });
       if (viewsEnabledRef.current) void queryClient.invalidateQueries({ queryKey: ['inbox-counts', tenantId] });
+      if (viewsEnabledRef.current) void queryClient.invalidateQueries({ queryKey: communitiesSummaryKey(tenantId) });
     },
   });
 
@@ -336,6 +361,10 @@ export default function InboxWorkspace() {
             countsError={countsQuery.isError}
             isError={viewsEnabled && listError}
             onRetry={() => void refetchList()}
+            communitySummary={communitySummary}
+            communitiesLoading={communitiesQuery.isLoading}
+            communityId={effectiveCommunity}
+            onCommunityChange={setCommunityId}
           />
         </div>
         )}

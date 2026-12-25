@@ -58,6 +58,39 @@ export interface ConversationItem {
   // List only, only while the company's inbox_group_views is ON: inbound messages the CALLER has not read here, capped at 99.
   unread_count?: number;
   unread_capped?: boolean;
+  // F8/B2: the team's open reply obligations of a group (capped at 99 by the server); only while the company's group_reply_obligations switch is ON, absent otherwise (never a false 0).
+  open_reply_obligations?: number;
+  // F8: with group_by=community only; display only.
+  communities?: CommunityRef[];
+}
+
+export interface CommunityRef {
+  id: string;
+  name: string;
+  classification: 'primary' | 'secondary';
+}
+
+// GET /inbox/communities/summary (F8): distinct open group conversations. total_* are NOT the sum of the lines (a group may sit in two communities).
+export interface InboxCommunitiesSummaryLine {
+  community_id: string | null; // null on the "without community" line
+  name: string; // empty on the "without community" line
+  color?: string;
+  icon?: string;
+  groups: number;
+  unread_groups: number;
+  open_obligation_groups: number;
+  last_activity_at: string | null;
+}
+
+export interface InboxCommunitiesSummary {
+  unit: 'distinct_group_conversations';
+  scope: string;
+  total_groups: number;
+  total_unread_groups: number;
+  total_open_obligation_groups: number;
+  groups_in_more_than_one_community: number;
+  communities: InboxCommunitiesSummaryLine[];
+  without_community: InboxCommunitiesSummaryLine;
 }
 
 export interface ConversationCapabilities {

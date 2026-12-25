@@ -156,6 +156,13 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
     return out;
   }, [inbox.data]);
 
+  // F8/B2: which companies of the page have the group views ON (merged over the pages loaded; the newest answer of a company wins).
+  const viewsEnabled = useMemo(() => {
+    const out: Record<string, boolean> = {};
+    for (const page of inbox.data?.pages ?? []) Object.assign(out, page.views_enabled ?? {});
+    return out;
+  }, [inbox.data]);
+
   // "Something changed in an instance you serve" (no content): re-read the lists and the open attendance now instead of waiting for the next poll.
   useHubEvents(hubId, () => {
     void queryClient.invalidateQueries({ queryKey: ['hub-inbox', hubId] });
@@ -265,7 +272,7 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
                 <EmptyState title="Nenhuma conversa" description={emptyText(view, debouncedSearch)} />
               )}
               {items.length > 0 && (
-                <HubInboxList items={items} selectedId={selected} onSelect={(id) => setSelected(id, items.find((i) => i.id === id))} hasMore={!!inbox.hasNextPage} loadingMore={inbox.isFetchingNextPage} onLoadMore={() => void inbox.fetchNextPage()} />
+                <HubInboxList viewsEnabled={viewsEnabled} items={items} selectedId={selected} onSelect={(id) => setSelected(id, items.find((i) => i.id === id))} hasMore={!!inbox.hasNextPage} loadingMore={inbox.isFetchingNextPage} onLoadMore={() => void inbox.fetchNextPage()} />
               )}
             </div>
           </section>
@@ -289,6 +296,7 @@ export default function HubInboxPage({ hubId: preferredHub, onlyCompany, notice 
               <HubItemView
                 hubId={hubId}
                 detail={detail.data}
+                capabilities={detail.data.item.capabilities ?? items.find((i) => i.id === selected)?.capabilities}
                 onBack={isMobile ? () => setSelected('') : undefined}
                 onToggleContext={() => (contextInRow ? setShowContext(!showContext) : setDrawerOpen(true))}
               />
