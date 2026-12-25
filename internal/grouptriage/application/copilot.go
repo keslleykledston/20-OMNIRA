@@ -36,12 +36,6 @@ type CopilotStore interface {
 	Atomic(ctx context.Context, fn func(ctx context.Context) error) error
 }
 
-// CaseOpener opens the occurrence of a NEW subject through the service module, under the session of the person who accepted (their service.create); the key makes a repeated
-// acceptance return the same occurrence.
-type CaseOpener interface {
-	OpenCase(ctx context.Context, title string, sessionID uuid.UUID, idempotencyKey string) (uuid.UUID, error)
-}
-
 const (
 	ActionCopilotAccepted   auditdomain.AuditAction = "group.copilot_suggestion_accepted"
 	ActionCopilotRejected   auditdomain.AuditAction = "group.copilot_suggestion_rejected"
@@ -57,7 +51,6 @@ type CopilotService struct {
 	store       CopilotStore
 	subjects    *SubjectService
 	obligations *Service
-	opener      CaseOpener
 	audit       auditports.AuditEventRepository
 }
 
@@ -65,8 +58,12 @@ func NewCopilotService(store CopilotStore, subjects *SubjectService, obligations
 	return &CopilotService{store: store, subjects: subjects, obligations: obligations, audit: audit}
 }
 
-// WithCaseOpener enables accepting `new_subject` (without it the suggestion answers 409 needs_session).
-func (s *CopilotService) WithCaseOpener(o CaseOpener) *CopilotService { s.opener = o; return s }
+// WithCaseOpener enables accepting `new_subject`: the subject is opened tied directly to the group conversation, with no service session (B1). Without it the suggestion
+// answers 409 subject_needs_session (the opener is the subject service's).
+func (s *CopilotService) WithCaseOpener(o CaseOpener) *CopilotService {
+	s.subjects.WithCaseOpener(o)
+	return s
+}
 
 func copilotRefuse(reason string, err error) error { copilotRefusals.Inc(reason); return err }
 
@@ -232,29 +229,17 @@ func (s *CopilotService) apply(ctx context.Context, tc *tenancydomain.TenantCont
 		if sg.Title == nil || len(sg.EvidenceMessageIDs) == 0 {
 			return copilotRefuse("invalid", domain.ErrInvalid)
 		}
-		if s.opener == nil {
+		if s.subjects.opener == nil {
 			return copilotRefuse("needs_session", domain.ErrNeedsSession)
 		}
-		session, err := s.store.ConversationSession(ctx, tc.TenantID, conversation)
-		if err != nil {
-			return s.note(err)
-		}
-		if session == nil {
-			return copilotRefuse("needs_session", domain.ErrNeedsSession)
-		}
-		caseID, err := s.opener.OpenCase(ctx, *sg.Title, *session, "gcs:"+sg.ID.String())
+		origin := sg.EvidenceMessageIDs[0]
+		sub, _, err := s.subjects.CreateSubject(ctx, tc, conversation, CreateSubjectInput{Title: *sg.Title, OriginMessageID: &origin, EvidenceMessageIDs: sg.EvidenceMessageIDs[1:], IdempotencyKey: "gcs:" + sg.ID.String()})
 		if err != nil {
 			return err
 		}
+		caseID := sub.ID
 		var tied []string
-		for i, m := range sg.EvidenceMessageIDs {
-			rel := domain.RelationEvidence
-			if i == 0 {
-				rel = domain.RelationOrigin
-			}
-			if _, _, err := s.subjects.AddEvidence(ctx, tc, conversation, caseID, m, rel); err != nil {
-				return err
-			}
+		for _, m := range sg.EvidenceMessageIDs {
 			tied = append(tied, m.String())
 		}
 		res.Applied["service_case_id"], res.Applied["message_ids"] = caseID.String(), tied

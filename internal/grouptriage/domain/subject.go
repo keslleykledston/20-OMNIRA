@@ -26,6 +26,9 @@ func (r Relation) Valid() bool {
 // ErrSubjectsDisabled: the company's group_case_subjects switch is OFF (403, like the reply obligations).
 var ErrSubjectsDisabled = errors.New("group subjects are not enabled for this company")
 
+// ErrCaseOpenerUnavailable: the service module is not wired in this instance (OMNIRA_SERVICE_CONTEXT_ENABLED off): a new subject cannot be opened (503).
+var ErrCaseOpenerUnavailable = errors.New("opening a subject needs the service context, which is not enabled")
+
 // Evidence is a message tied to a subject. It carries references only, never the text of the message.
 type Evidence struct {
 	CaseID           uuid.UUID  `json:"service_case_id"`

@@ -417,6 +417,9 @@ type ERPListedTicket struct {
 	ServiceCaseID   *uuid.UUID // the demand it is tied to here
 	LinkedElsewhere bool       // tied to a local ticket that is not this conversation's (the link would be refused); never says which
 	OpenedByName    string
+	// CRMURL is the ERP's own page of the ticket, only when the connector can build it from configuration the company already holds (the same function the ticket detail uses); "" otherwise.
+	// Only the company scope resolves the connector: the group and subject scopes list OMNIRA's own rows and carry none.
+	CRMURL string
 }
 
 // ERPListResult: State != ok means Items is empty and the reason is in State (the conversation never depends on the ERP).
@@ -675,7 +678,8 @@ func (s *ERPCentralService) listCompany(ctx context.Context, run SessionRunner, 
 	for _, t := range pg.Items {
 		caseID, mine := here[t.ExternalID]
 		out.Items = append(out.Items, ERPListedTicket{ExternalID: t.ExternalID, Title: t.Title, StatusCode: t.StatusCode, StatusLabel: t.StatusLabel, Assignee: t.Assignee,
-			UpdatedAt: t.UpdatedAt, Linked: mine, ServiceCaseID: caseID, LinkedElsewhere: !mine && elsewhere[t.ExternalID]})
+			UpdatedAt: t.UpdatedAt, Linked: mine, ServiceCaseID: caseID, LinkedElsewhere: !mine && elsewhere[t.ExternalID],
+			CRMURL: ticketPageURL(target.rt.TicketingConnector, t.ExternalID)})
 	}
 	out.HasMore, out.Total, out.LastSyncedAt, out.Cached = pg.HasMore, pg.Total, fetched, cached
 	if pg.HasMore {

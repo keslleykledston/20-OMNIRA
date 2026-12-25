@@ -6,3 +6,6 @@ func (a *AccessSignals) HoldSubscriptionsForTest() (release func()) {
 	a.mu.Lock()
 	return a.mu.Unlock
 }
+
+// InboxGroupOpsRowsSQLForTest exposes the per-row query of the Hub list for the EXPLAIN check (group-operations F8/B2).
+const InboxGroupOpsRowsSQLForTest = inboxGroupOpsRowsSQL

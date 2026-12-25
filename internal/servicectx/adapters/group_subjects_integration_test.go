@@ -37,7 +37,8 @@ func newF5(t *testing.T) *f5 {
 	f := &f5{stack: newStack(t), clock: time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)}
 	audit := auditadapters.NewPostgresAuditEventRepository(f.env.App)
 	store := grouptriageadapters.NewStore(f.env.App)
-	subjects := grouptriageadapters.NewSubjectsHandler(grouptriageapplication.NewSubjectService(store, audit).WithClock(func() time.Time { return f.clock }))
+	subjects := grouptriageadapters.NewSubjectsHandler(grouptriageapplication.NewSubjectService(store, audit).WithClock(func() time.Time { return f.clock }).
+		WithCaseOpener(grouptriageadapters.NewCaseOpener(f.svc)))
 	triage := grouptriageadapters.NewHandler(grouptriageapplication.NewService(store, audit))
 	wrap := func(fn http.HandlerFunc) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +58,7 @@ func newF5(t *testing.T) *f5 {
 	const c = "/api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}"
 	f.mux = http.NewServeMux()
 	f.mux.Handle("GET "+c+"/subjects", wrap(subjects.List))
+	f.mux.Handle("POST "+c+"/subjects", wrap(subjects.Create))
 	f.mux.Handle("GET "+c+"/subjects/{case_id}", wrap(subjects.Get))
 	f.mux.Handle("GET "+c+"/subjects/{case_id}/evidence", wrap(subjects.Evidence))
 	f.mux.Handle("POST "+c+"/subjects/{case_id}/evidence", wrap(subjects.AddEvidence))

@@ -81,6 +81,12 @@ func (h *InboxAPIHandler) WithGroupWindow(d time.Duration) *InboxAPIHandler {
 	return h
 }
 
+// WithCommunities sets the instance switch of the communities in the groups view (OMNIRA_OPERATIONAL_COMMUNITIES_ENABLED); off (the default) ignores the parameters and refuses the summary.
+func (h *InboxAPIHandler) WithCommunities(on bool) *InboxAPIHandler {
+	h.communities = on
+	return h
+}
+
 // WithClock injects the clock the window is measured with (tests); nil keeps time.Now.
 func (h *InboxAPIHandler) WithClock(now func() time.Time) *InboxAPIHandler {
 	h.now = now
@@ -110,12 +116,13 @@ type groupFlags struct {
 	Views       bool // inbox_group_views: views, read cursor, unread counters, counts
 	Obligations bool // group_reply_obligations
 	Lifecycle   bool // group_lifecycle_policy (only to describe the conversation's capabilities)
+	Communities bool // group_communities_inbox (F8; also needs the instance switch and community.read, see list_communities.go)
 }
 
 func (h *InboxAPIHandler) groupFlags(ctx context.Context, tenant uuid.UUID) (groupFlags, error) {
 	var f groupFlags
-	err := platformdb.QuerierFromContext(ctx, h.pool).QueryRow(ctx, `SELECT group_ops_flag($1,'inbox_group_views'), group_ops_flag($1,'group_reply_obligations'), group_ops_flag($1,'group_lifecycle_policy')`,
-		tenant).Scan(&f.Views, &f.Obligations, &f.Lifecycle)
+	err := platformdb.QuerierFromContext(ctx, h.pool).QueryRow(ctx, `SELECT group_ops_flag($1,'inbox_group_views'), group_ops_flag($1,'group_reply_obligations'), group_ops_flag($1,'group_lifecycle_policy'), group_ops_flag($1,'group_communities_inbox')`,
+		tenant).Scan(&f.Views, &f.Obligations, &f.Lifecycle, &f.Communities)
 	return f, err
 }
 

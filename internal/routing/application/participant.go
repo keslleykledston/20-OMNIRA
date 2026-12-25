@@ -68,6 +68,11 @@ func (s *ParticipantService) Invite(
 		return InviteResult{}, errors.New("participant: conversation not found")
 	}
 
+	// group-operations F8/B6: co-attending is taking part in the attendance of a conversation; a group has none (company switch group_lifecycle_policy ON: 409)
+	if err := enforceGroupPolicy(ctx, tc.TenantID, conversationID, conversationcontrol.OpClaim); err != nil {
+		return InviteResult{}, err
+	}
+
 	// Verificar se target é eligible (conversation.claim)
 	if ok, err := s.conv.HasPermission(ctx, targetUserID, "conversation.claim"); err != nil || !ok {
 		return InviteResult{}, errors.New("participant: target is not an eligible agent")
@@ -238,6 +243,11 @@ func (s *ParticipantService) AcceptInvite(
 
 	tc, err := tenantFromContext(ctx)
 	if err != nil {
+		return AcceptResult{}, err
+	}
+
+	// group-operations F8/B6: an invitation that already exists on a group is not accepted while the lifecycle policy is ON (nothing is deleted; the invitation just stays pending)
+	if err := enforceGroupPolicy(ctx, tc.TenantID, conversationID, conversationcontrol.OpClaim); err != nil {
 		return AcceptResult{}, err
 	}
 

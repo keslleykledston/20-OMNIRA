@@ -21,14 +21,14 @@ var (
 
 const caseColumns = `id, tenant_id, case_number, case_sequence, title, description, customer_id, category_id, priority, status, assigned_team_id, assigned_agent_id,
 	origin_session_id, resolution, cancel_reason, created_by_user_id, opened_at, resolved_at, closed_at, cancelled_at, reopen_count, last_reopen_reason,
-	version, created_at, updated_at, classification`
+	version, created_at, updated_at, classification, conversation_id`
 
 func scanCase(row pgx.Row) (*domain.Case, error) {
 	c := &domain.Case{}
 	var priority, status string
 	if err := row.Scan(&c.ID, &c.TenantID, &c.CaseNumber, &c.CaseSequence, &c.Title, &c.Description, &c.CustomerID, &c.CategoryID, &priority, &status, &c.AssignedTeamID,
 		&c.AssignedAgentID, &c.OriginSessionID, &c.Resolution, &c.CancelReason, &c.CreatedBy, &c.OpenedAt, &c.ResolvedAt, &c.ClosedAt, &c.CancelledAt, &c.ReopenCount, &c.LastReopenReason,
-		&c.Version, &c.CreatedAt, &c.UpdatedAt, &c.Classification); err != nil {
+		&c.Version, &c.CreatedAt, &c.UpdatedAt, &c.Classification, &c.ConversationID); err != nil {
 		return nil, err
 	}
 	c.Priority, c.Status = domain.Priority(priority), domain.CaseStatus(status)
@@ -75,10 +75,10 @@ func (r *PostgresRepository) InsertCase(ctx context.Context, c *domain.Case) err
 	}
 	_, err := r.q(ctx).Exec(ctx, `
 		INSERT INTO service_cases (id, tenant_id, case_number, case_sequence, title, description, customer_id, category_id, priority, status, assigned_team_id, assigned_agent_id,
-			origin_session_id, created_by_user_id, opened_at, version, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+			origin_session_id, created_by_user_id, opened_at, version, created_at, updated_at, conversation_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
 		c.ID, c.TenantID, c.CaseNumber, c.CaseSequence, c.Title, c.Description, c.CustomerID, c.CategoryID, string(c.Priority), string(c.Status), c.AssignedTeamID, c.AssignedAgentID,
-		c.OriginSessionID, c.CreatedBy, c.OpenedAt, c.Version, c.CreatedAt, c.UpdatedAt)
+		c.OriginSessionID, c.CreatedBy, c.OpenedAt, c.Version, c.CreatedAt, c.UpdatedAt, c.ConversationID)
 	return mapErr(err)
 }
 

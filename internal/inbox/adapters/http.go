@@ -32,6 +32,8 @@ type InboxAPIHandler struct {
 	// groupWindow and now: the window of the "Todos" view for groups and the clock it is measured with (list_views.go); zero / nil = 24h and time.Now.
 	groupWindow time.Duration
 	now         func() time.Time
+	// communities (OMNIRA_OPERATIONAL_COMMUNITIES_ENABLED, group-operations F8): the instance-level switch of the communities in the groups view; see list_communities.go.
+	communities bool
 }
 
 func NewInboxAPIHandler(pool *pgxpool.Pool) *InboxAPIHandler { return &InboxAPIHandler{pool: pool} }
@@ -128,6 +130,11 @@ type ConversationItem struct {
 	UnreadCapped bool `json:"unread_capped,omitempty"`
 	// Capabilities (list and detail): what the server allows on this conversation, so the UI renders actions from it (see conversationcontrol.Capabilities).
 	Capabilities *conversationcontrol.Capabilities `json:"capabilities,omitempty"`
+	// OpenReplyObligations (list only; F8/B2): how many reply obligations are OPEN on this conversation (a group's), capped at 99; present only while the company's
+	// group_reply_obligations switch is ON (absent otherwise, never a false 0). It is the team's count, not the caller's.
+	OpenReplyObligations *int `json:"open_reply_obligations,omitempty"`
+	// Communities (list only; F8): the operational communities this group belongs to, present only with group_by=community on an enabled company (see list_communities.go).
+	Communities []CommunityRef `json:"communities,omitempty"`
 }
 
 // conversationPage is the list answer: the page plus ViewsEnabled (the company's inbox_group_views switch), so a client knows whether Todos / Individuais / Grupos and the
@@ -312,6 +319,21 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 	if flags.Views {
 		unreadJoin = unreadJoinSQL(true, arg(tc.ActorID), arg(h.unreadBaseline()))
 	}
+	// F8: communities in the groups view (list_communities.go). Asked BEFORE the page query like the capabilities; params are IGNORED unless every switch is on.
+	comm := communityParams{join: noCommunityColumns}
+	if view == "group" && flags.Views {
+		var okc bool
+		if comm, okc = h.communityParams(w, r, tc, flags, arg); !okc {
+			return
+		}
+		where += comm.where
+	}
+	obligationJoin := "LEFT JOIN LATERAL (SELECT NULL::bigint AS n) ob ON true"
+	if flags.Obligations {
+		// the open obligations of a GROUP row, capped (the probe stops at 100 rows); individual rows cost nothing and read 0
+		obligationJoin = `LEFT JOIN LATERAL (SELECT count(*) AS n FROM (SELECT 1 FROM group_reply_obligations ob_ WHERE c.conversation_kind='group' AND ob_.tenant_id=c.tenant_id
+			AND ob_.conversation_id=c.id AND ob_.status='open' LIMIT 100) x) ob ON true`
+	}
 	if view != "" {
 		if flags.Views {
 			switch view {
@@ -384,9 +406,11 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 		       c.conversation_kind,c.has_unclassified_participants,c.internal_user_id,coalesce(co.whatsapp_name,''),coalesce(co.internal_role,''),
 		       c.control_kind,c.control_origin,c.control_version,c.control_since,c.wa_group_id,`+groupColumnsSQL+`,
 		       coalesce(lq.name,''),coalesce(NULLIF(btrim(lu.display_name),''),lu.email,tenant_peer_name(c.tenant_id,c.assigned_to_user_id),''),
-		       u.n
+		       u.n,ob.n,cm.j
 		FROM conversations c `+conversationJoinsSQL+`
 		`+unreadJoin+`
+		`+obligationJoin+`
+		`+comm.join+`
 		LEFT JOIN queues lq ON lq.id=c.queue_id AND lq.tenant_id=c.tenant_id
 		LEFT JOIN users lu ON lu.id=c.assigned_to_user_id
 		LEFT JOIN LATERAL (SELECT tk.status,tk.priority FROM tickets tk
@@ -662,12 +686,23 @@ func scanConversationListItem(row rowScanner) (ConversationItem, time.Time, erro
 	var ctrlKind, ctrlOrigin *string
 	var ctrlVersion int64
 	var ctrlSince *time.Time
-	var unread *int64
+	var unread, oblig *int64
+	var comm []byte
 	err := row.Scan(&item.ID, &item.ContactID, &item.ChannelConnectionID, &status, &item.Title, &item.AssignedToUserID, &item.QueueID, &item.ContactName, &item.ContactPhone, &ticketStatus, &ticketPriority, &item.CRMContactID, &created, &updated,
 		&activity, &lastAt, &item.LastMessageDirection, &item.LastMessageType, &item.LastMessagePreview, &waitingSince, &item.ContactKind,
 		&item.ConversationKind, &item.HasUnclassifiedParticipants, &item.InternalUserID, &item.ContactWhatsAppName, &item.ContactInternalRole, &ctrlKind, &ctrlOrigin, &ctrlVersion, &ctrlSince, &item.WaGroupID,
-		&item.GroupName, &item.GroupAccountID, &item.GroupAccountName, &item.QueueName, &item.AssignedToName, &unread)
+		&item.GroupName, &item.GroupAccountID, &item.GroupAccountName, &item.QueueName, &item.AssignedToName, &unread, &oblig, &comm)
 	item.Status, item.TicketStatus, item.TicketPriority = status, ticketStatus, ticketPriority
+	if oblig != nil { // NULL while group_reply_obligations is OFF
+		n := int(*oblig)
+		if n > unreadCap {
+			n = unreadCap
+		}
+		item.OpenReplyObligations = &n
+	}
+	if len(comm) > 0 {
+		_ = json.Unmarshal(comm, &item.Communities)
+	}
 	item.Control = controlItem(ctrlKind, ctrlOrigin, ctrlVersion, ctrlSince)
 	item.CreatedAt, item.UpdatedAt = created.UTC().Format(time.RFC3339Nano), updated.UTC().Format(time.RFC3339Nano)
 	if unread != nil { // NULL while inbox_group_views is OFF

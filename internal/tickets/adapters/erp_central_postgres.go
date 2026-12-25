@@ -52,6 +52,24 @@ func (s *ERPCentralStore) CaseInConversation(ctx context.Context, tenant, conver
 	return ok, err
 }
 
+func (s *ERPCentralStore) CaseEvidenceMessageIDs(ctx context.Context, tenant, caseID uuid.UUID, limit int) ([]uuid.UUID, error) {
+	rows, err := s.q(ctx).Query(ctx, `SELECT l.message_id FROM service_case_message_links l JOIN messages m ON m.tenant_id = l.tenant_id AND m.id = l.message_id
+		WHERE l.tenant_id = $1 AND l.service_case_id = $2 AND NOT m.private ORDER BY m.created_at, l.message_id LIMIT $3`, tenant, caseID, limit+1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 func (s *ERPCentralStore) TicketOfCase(ctx context.Context, tenant, caseID uuid.UUID) (*domain.Ticket, error) {
 	return scanLocalTicket(s.q(ctx).QueryRow(ctx, `SELECT `+caseTicketColumns+` FROM tickets WHERE tenant_id = $1 AND service_case_id = $2`, tenant, caseID))
 }

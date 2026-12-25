@@ -7,6 +7,7 @@ package application
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,8 +32,26 @@ type SubjectStore interface {
 	RemoveEvidence(ctx context.Context, tenant, caseID, message uuid.UUID) error
 	SLAPolicy(ctx context.Context, tenant, queue uuid.UUID) (*domain.Policy, error)
 	// DueAfter counts a target from an instant on the queue's calendar (business) or the wall clock; ErrCalendarUnavailable when the calendar is not readable by the caller.
-	DueAfter(ctx context.Context, tenant, queue uuid.UUID, from time.Time, d time.Duration, business bool) (time.Time, error)
+	DueAfter(ctx context.Context, tenant, conversation, queue uuid.UUID, from time.Time, d time.Duration, business bool) (time.Time, error)
 }
+
+// CaseOpener opens the occurrence of a NEW subject of a group, tied directly to the group conversation (no service session: the lifecycle policy refuses sessions in a group), through
+// the service module, with the permissions of the person who is asking (service.create and group.read, asked of the database). The key makes a repeated command return the same
+// occurrence (replay=true).
+type CaseOpener interface {
+	OpenGroupCase(ctx context.Context, title string, conversation uuid.UUID, idempotencyKey string) (caseID uuid.UUID, replay bool, err error)
+}
+
+// CreateSubjectInput is the "new subject" command of a group (B1).
+type CreateSubjectInput struct {
+	Title string
+	// OriginMessageID is the message that started the demand (the SLA counts from it); optional. EvidenceMessageIDs are further messages that sustain it (up to 50).
+	OriginMessageID    *uuid.UUID
+	EvidenceMessageIDs []uuid.UUID
+	IdempotencyKey     string
+}
+
+const maxCreateEvidence = 50
 
 // ErrCalendarUnavailable: the calendar that would count the target cannot be read by the caller (not a fault: the demand shows no SLA instead of a wrong one).
 var ErrCalendarUnavailable = errors.New("the calendar of the queue is not readable")
@@ -41,20 +60,25 @@ var ErrCalendarUnavailable = errors.New("the calendar of the queue is not readab
 const (
 	ActionEvidenceAdded   auditdomain.AuditAction = "group.case_evidence_added"
 	ActionEvidenceRemoved auditdomain.AuditAction = "group.case_evidence_removed"
+	ActionSubjectCreated  auditdomain.AuditAction = "group.subject_created"
 )
 
-var subjectCommands = opsmetrics.NewCounter("omnira_group_case_subject_commands_total", "Group subject commands that succeeded, by command", "command", "evidence_add", "evidence_remove")
+var subjectCommands = opsmetrics.NewCounter("omnira_group_case_subject_commands_total", "Group subject commands that succeeded, by command", "command", "evidence_add", "evidence_remove", "subject_create", "subject_create_replay")
 var subjectRefusals = opsmetrics.NewCounter("omnira_group_case_subject_refused_total", "Group subject commands refused, by reason", "reason",
-	"disabled", "forbidden", "not_found", "not_group", "invalid_state", "invalid")
+	"disabled", "forbidden", "not_found", "not_group", "invalid_state", "invalid", "unavailable")
 
 // SubjectCommands reads the success counter of a command (tests).
 func SubjectCommands(command string) uint64 { return subjectCommands.Value(command) }
 
 type SubjectService struct {
-	store SubjectStore
-	audit auditports.AuditEventRepository
-	now   func() time.Time
+	store  SubjectStore
+	audit  auditports.AuditEventRepository
+	now    func() time.Time
+	opener CaseOpener
 }
+
+// WithCaseOpener enables the "new subject" command (without it CreateSubject answers domain.ErrCaseOpenerUnavailable, 503).
+func (s *SubjectService) WithCaseOpener(o CaseOpener) *SubjectService { s.opener = o; return s }
 
 func NewSubjectService(store SubjectStore, audit auditports.AuditEventRepository) *SubjectService {
 	return &SubjectService{store: store, audit: audit, now: func() time.Time { return time.Now().UTC() }}
@@ -81,6 +105,14 @@ func (s *SubjectService) note(err error) error {
 
 // gate runs the checks common to every command and read of a group's subjects.
 func (s *SubjectService) gate(ctx context.Context, tc *tenancydomain.TenantContext, conversation uuid.UUID, write bool) error {
+	if write {
+		return s.gatePerm(ctx, tc, conversation, "service.update")
+	}
+	return s.gatePerm(ctx, tc, conversation, "")
+}
+
+// gatePerm is gate with the permission the command asks ("" for a read).
+func (s *SubjectService) gatePerm(ctx context.Context, tc *tenancydomain.TenantContext, conversation uuid.UUID, permission string) error {
 	if tc == nil || tc.TenantID == uuid.Nil || tc.ActorID == uuid.Nil {
 		return subjectRefuse("forbidden", domain.ErrForbidden)
 	}
@@ -91,8 +123,8 @@ func (s *SubjectService) gate(ctx context.Context, tc *tenancydomain.TenantConte
 	if !on {
 		return subjectRefuse("disabled", domain.ErrSubjectsDisabled)
 	}
-	if write {
-		ok, err := s.store.HasPermission(ctx, tc.TenantID, tc.ActorID, "service.update")
+	if permission != "" {
+		ok, err := s.store.HasPermission(ctx, tc.TenantID, tc.ActorID, permission)
 		if err != nil {
 			return err
 		}
@@ -118,7 +150,9 @@ func (s *SubjectService) record(ctx context.Context, tc *tenancydomain.TenantCon
 	// the actor is the REAL person (a Hub agent included); the conversation is the audited resource, the occurrence and the message ids in the metadata
 	if ev, err := auditdomain.NewAuditEvent(tc.TenantID, tc.ActorID, action, auditdomain.ResourceConversation, conversation, auditdomain.OutcomeSuccess, uuid.Nil); err == nil {
 		ev.SetMetadata("service_case_id", caseID.String())
-		ev.SetMetadata("message_id", message.String())
+		if message != uuid.Nil {
+			ev.SetMetadata("message_id", message.String())
+		}
 		if relation != "" {
 			ev.SetMetadata("relation", string(relation))
 		}
@@ -143,7 +177,7 @@ func (s *SubjectService) List(ctx context.Context, tc *tenancydomain.TenantConte
 	if err != nil {
 		return nil, s.note(err)
 	}
-	return items, s.withSLA(ctx, tc.TenantID, items)
+	return items, s.withSLA(ctx, tc.TenantID, conversation, items)
 }
 
 // Get returns one subject of the conversation, with its evidence.
@@ -158,7 +192,7 @@ func (s *SubjectService) Get(ctx context.Context, tc *tenancydomain.TenantContex
 	if len(items) == 0 {
 		return nil, nil, subjectRefuse("not_found", domain.ErrNotFound)
 	}
-	if err := s.withSLA(ctx, tc.TenantID, items); err != nil {
+	if err := s.withSLA(ctx, tc.TenantID, conversation, items); err != nil {
 		return nil, nil, err
 	}
 	ev, err := s.store.ListEvidence(ctx, tc.TenantID, caseID)
@@ -174,7 +208,7 @@ func (s *SubjectService) OfMessage(ctx context.Context, tc *tenancydomain.Tenant
 	if err != nil {
 		return nil, s.note(err)
 	}
-	return items, s.withSLA(ctx, tc.TenantID, items)
+	return items, s.withSLA(ctx, tc.TenantID, conversation, items)
 }
 
 // Evidence lists the messages tied to a subject of the conversation (oldest first).
@@ -239,7 +273,7 @@ func (s *SubjectService) RemoveEvidence(ctx context.Context, tc *tenancydomain.T
 
 // withSLA fills the SLA indicator of each subject: a target from the ORIGIN (the origin message's time, else the occurrence's opening) on the calendar of the demand's queue, by
 // the policy of that queue. No policy, no queue or no calendar to count on: state none, never an invented target. Policies are read once per queue.
-func (s *SubjectService) withSLA(ctx context.Context, tenant uuid.UUID, items []*domain.Subject) error {
+func (s *SubjectService) withSLA(ctx context.Context, tenant, conversation uuid.UUID, items []*domain.Subject) error {
 	now := s.now()
 	policies := map[uuid.UUID]*domain.Policy{}
 	for _, it := range items {
@@ -274,10 +308,10 @@ func (s *SubjectService) withSLA(ctx context.Context, tenant uuid.UUID, items []
 		}
 		business := pol.Counting == "business"
 		total := time.Duration(pol.Seconds) * time.Second
-		due, err := s.store.DueAfter(ctx, tenant, *queue, origin, total, business)
+		due, err := s.store.DueAfter(ctx, tenant, conversation, *queue, origin, total, business)
 		if err == nil {
 			var risk time.Time
-			if risk, err = s.store.DueAfter(ctx, tenant, *queue, origin, total*time.Duration(pol.RiskPercent)/100, business); err == nil {
+			if risk, err = s.store.DueAfter(ctx, tenant, conversation, *queue, origin, total*time.Duration(pol.RiskPercent)/100, business); err == nil {
 				q := *queue
 				it.SLA = domain.SLA{State: domain.Evaluate(it.Status, it.ResolvedAt, now, due, risk), DueAt: &due, RiskAt: &risk, OriginAt: &origin, OriginSource: source,
 					BudgetSeconds: pol.Seconds, Counting: pol.Counting, QueueID: &q}
@@ -291,4 +325,99 @@ func (s *SubjectService) withSLA(ctx context.Context, tenant uuid.UUID, items []
 		return err
 	}
 	return nil
+}
+
+// CreateSubject opens a NEW subject (occurrence) of a group WITHOUT a service session (B1): tied directly to the group conversation, optionally with the message of origin and more
+// evidence. Order of checks: who is asking -> group_case_subjects on -> service.create (and service.update when evidence is given: the evidence table asks it of the database) ->
+// the conversation is a group the caller can read -> the occurrence is opened by the service module (its own checks, idempotency, audit and events) -> the evidence. The whole
+// command is atomic (a refused message leaves no occurrence behind). created=false is an idempotent replay of the same key: the existing subject, nothing written again.
+func (s *SubjectService) CreateSubject(ctx context.Context, tc *tenancydomain.TenantContext, conversation uuid.UUID, in CreateSubjectInput) (*domain.Subject, bool, error) {
+	title := strings.TrimSpace(in.Title)
+	if n := len([]rune(title)); n < 1 || n > 200 || strings.ContainsAny(title, "\n\r") {
+		return nil, false, subjectRefuse("invalid", domain.ErrInvalid)
+	}
+	evidence := make([]uuid.UUID, 0, len(in.EvidenceMessageIDs))
+	seen := map[uuid.UUID]bool{}
+	if in.OriginMessageID != nil {
+		if *in.OriginMessageID == uuid.Nil {
+			return nil, false, subjectRefuse("invalid", domain.ErrInvalid)
+		}
+		seen[*in.OriginMessageID] = true
+	}
+	for _, m := range in.EvidenceMessageIDs {
+		if m == uuid.Nil {
+			return nil, false, subjectRefuse("invalid", domain.ErrInvalid)
+		}
+		if !seen[m] {
+			seen[m] = true
+			evidence = append(evidence, m)
+		}
+	}
+	if len(evidence) > maxCreateEvidence {
+		return nil, false, subjectRefuse("invalid", domain.ErrInvalid)
+	}
+	if err := s.gatePerm(ctx, tc, conversation, "service.create"); err != nil {
+		return nil, false, err
+	}
+	if in.OriginMessageID != nil || len(evidence) > 0 {
+		ok, err := s.store.HasPermission(ctx, tc.TenantID, tc.ActorID, "service.update")
+		if err != nil {
+			return nil, false, err
+		}
+		if !ok {
+			return nil, false, subjectRefuse("forbidden", domain.ErrForbidden)
+		}
+	}
+	if s.opener == nil {
+		return nil, false, subjectRefuse("unavailable", domain.ErrCaseOpenerUnavailable)
+	}
+	var caseID uuid.UUID
+	var replay bool
+	run := func(ctx context.Context) error {
+		var err error
+		if caseID, replay, err = s.opener.OpenGroupCase(ctx, title, conversation, in.IdempotencyKey); err != nil {
+			return err
+		}
+		if replay {
+			return nil
+		}
+		if in.OriginMessageID != nil {
+			if _, _, err := s.store.AddEvidence(ctx, tc.TenantID, caseID, *in.OriginMessageID, domain.RelationOrigin); err != nil {
+				return err
+			}
+		}
+		for _, m := range evidence {
+			if _, _, err := s.store.AddEvidence(ctx, tc.TenantID, caseID, m, domain.RelationEvidence); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	var err error
+	if a, ok := s.store.(interface {
+		Atomic(ctx context.Context, fn func(ctx context.Context) error) error
+	}); ok {
+		err = a.Atomic(ctx, run)
+	} else {
+		err = run(ctx)
+	}
+	if err != nil {
+		return nil, false, s.note(err)
+	}
+	items, err := s.store.ListSubjects(ctx, tc.TenantID, conversation, "all", &caseID, 1)
+	if err != nil {
+		return nil, false, s.note(err)
+	}
+	if len(items) == 0 {
+		return nil, false, subjectRefuse("not_found", domain.ErrNotFound)
+	}
+	if err := s.withSLA(ctx, tc.TenantID, conversation, items); err != nil {
+		return nil, false, err
+	}
+	if replay {
+		subjectCommands.Inc("subject_create_replay")
+		return items[0], false, nil
+	}
+	s.record(ctx, tc, ActionSubjectCreated, conversation, caseID, uuid.Nil, "", "subject_create")
+	return items[0], true, nil
 }

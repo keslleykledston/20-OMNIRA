@@ -551,6 +551,11 @@ func (s *Service) FinalizeBySystemWithReason(ctx context.Context, conversationID
 	if err != nil {
 		return FinalizeResult{}, err
 	}
+	// group-operations F8/B6: the system (the flow engine) never ends the attendance of a group either: with the company's lifecycle policy ON the refusal is the group's own
+	// (409 group_session_operation_not_allowed); with it OFF this is exactly what it was (a group has no contact: ErrNotAContact below)
+	if err := enforceGroupPolicy(ctx, tc.TenantID, facts); err != nil {
+		return FinalizeResult{}, err
+	}
 	if facts.ContactID == nil || facts.Kind == "internal" {
 		return FinalizeResult{}, domain.ErrNotAContact
 	}

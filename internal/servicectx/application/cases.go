@@ -141,6 +141,25 @@ func (s *Service) OpenCase(ctx context.Context, raw domain.CaseOpenInput) (CaseR
 	if customer == nil && origin != nil {
 		customer = origin.CustomerID
 	}
+	// group-operations F8/B1: a SUBJECT of a group opened without a service session (the lifecycle policy refuses sessions in a group). The conversation must be a group the caller
+	// may read (RLS, and group.read asked of the database like every group door); the case is tied to it directly and inherits the group's company when none was given.
+	var direct *ports.ConversationFacts
+	if in.ConversationID != nil {
+		facts, err := s.repo.ReadConversation(ctx, *in.ConversationID)
+		if err != nil {
+			return CaseResult{}, err
+		}
+		if facts.Kind != KindGroup {
+			return CaseResult{}, domain.Invalid("conversation_id is not a group conversation")
+		}
+		if err := s.groupAuthority(ctx, c, facts); err != nil {
+			return CaseResult{}, err
+		}
+		direct = facts
+		if customer == nil {
+			customer = facts.GroupAccountID
+		}
+	}
 	// a DEMAND opened inside a group's attendance may carry a company of its own, other than the group's (owner decision 2026-12): explicit, visible to the
 	// caller (checkRefs above, under RLS and the Hub instance), and only for who holds the authority over the group itself. The group's company and its
 	// session stay as they are; the case and its audit carry the group's company and the one named (ids only).
@@ -169,7 +188,7 @@ func (s *Service) OpenCase(ctx context.Context, raw domain.CaseOpenInput) (CaseR
 	cs := &domain.Case{
 		ID: uuid.New(), TenantID: c.tc.TenantID, CaseNumber: domain.FormatProtocol(prefix, seq), CaseSequence: seq, Title: in.Title, Description: in.Description,
 		CustomerID: customer, CategoryID: in.CategoryID, Priority: in.Priority, Status: domain.CaseOpen, AssignedTeamID: in.AssignedTeamID, AssignedAgentID: in.AssignedAgentID,
-		OriginSessionID: in.SessionID, CreatedBy: c.actorID(), OpenedAt: now, Version: 1, CreatedAt: now, UpdatedAt: now,
+		OriginSessionID: in.SessionID, ConversationID: in.ConversationID, CreatedBy: c.actorID(), OpenedAt: now, Version: 1, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.cases.InsertCase(ctx, cs); err != nil {
 		return CaseResult{}, err
@@ -184,7 +203,13 @@ func (s *Service) OpenCase(ctx context.Context, raw domain.CaseOpenInput) (CaseR
 		}
 		l.session, l.conv, l.contact = &origin.ID, origin.ConversationID, origin.ContactID
 	}
+	if direct != nil {
+		l.conv = &direct.ID
+	}
 	opened := map[string]any{"case_number": cs.CaseNumber, "priority": string(cs.Priority), "from_session": origin != nil, "assigned": cs.AssignedAgentID != nil || cs.AssignedTeamID != nil}
+	if direct != nil {
+		opened["from_group_conversation"] = true
+	}
 	audit := map[string]any{"case_number": cs.CaseNumber, "from_session": origin != nil}
 	if outsideGroup {
 		for _, m := range []map[string]any{opened, audit} {

@@ -142,11 +142,11 @@ func TestF5GroupSubjectsOnTheHubDoors(t *testing.T) {
 		if code != 200 || json.Unmarshal([]byte(body), &out) != nil {
 			t.Fatalf("delegated SLA with a calendar = %d %s", code, body)
 		}
-		// never a wrong number: either the calendar was readable (a real state) or the demand honestly says "none / calendar_unavailable"
-		if out.Subject.SLA.State == "none" && out.Subject.SLA.Reason != "calendar_unavailable" {
-			t.Fatalf("a delegate with a business policy: %s", body)
+		// F8/B4: group_calendar_spec hands the delegate the queue's effective calendar, so the demand has a REAL state, never "none / calendar_unavailable"
+		if out.Subject.SLA.State == "none" {
+			t.Fatalf("a delegate with a business policy must get a real SLA state (reason %q): %s", out.Subject.SLA.Reason, body)
 		}
-		t.Logf("delegate + business calendar: state=%s reason=%q", out.Subject.SLA.State, out.Subject.SLA.Reason)
+		t.Logf("delegate + business calendar: state=%s", out.Subject.SLA.State)
 	})
 
 	t.Run("without service.update, a revoked grant, another company or the switch OFF: nothing is written", func(t *testing.T) {

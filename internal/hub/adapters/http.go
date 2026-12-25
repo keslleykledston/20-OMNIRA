@@ -105,6 +105,12 @@ type inboxItemDTO struct {
 	UnreadCount    int        `json:"unread_count"`
 	// Assignment is relative to the caller (none | me | other): the server never names another operator.
 	Assignment string `json:"assignment"`
+	// F8/B2, additive. For a company whose inbox_group_views switch is ON, unread_count is the CALLER's own (their read cursor, capped at 20 in the Hub, unread_capped says it was cut); for the
+	// others it is the projection's, as before. Capabilities say what the server allows on this conversation for this agent (same rules as the company's inbox);
+	// open_reply_obligations (the team's count, capped at 99) exists only while the company's group_reply_obligations switch is ON.
+	UnreadCapped         bool                              `json:"unread_capped,omitempty"`
+	Capabilities         *conversationcontrol.Capabilities `json:"capabilities,omitempty"`
+	OpenReplyObligations *int                              `json:"open_reply_obligations,omitempty"`
 }
 
 func toDTO(i *domain.HubInboxItem, actor uuid.UUID) inboxItemDTO {
@@ -265,15 +271,33 @@ func (h *HTTPHandler) ListInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	names := h.tenantNames(r.Context(), items)
+	// F8/B2: per-company switches (views_enabled, a map by tenant id) and per-row capabilities / the caller's unread / open obligations, in two queries for the whole page.
+	var companyOps map[uuid.UUID]CompanyGroupOps
+	var rowOps map[uuid.UUID]ItemGroupOps
+	if c, rws, gerr := h.repo.InboxGroupOps(r.Context(), hubID, actor, items, h.groupViewCutoff()); gerr == nil {
+		companyOps, rowOps = c, rws
+	}
 	out := make([]inboxItemDTO, 0, len(items))
 	for _, it := range items {
 		dto := toDTO(it, actor)
 		dto.TenantName = names[it.TenantID]
+		if op, ok := rowOps[it.ID]; ok {
+			caps := op.Capabilities
+			dto.Capabilities = &caps
+			if op.Unread != nil {
+				dto.UnreadCount, dto.UnreadCapped = *op.Unread, op.UnreadCapped
+			}
+			dto.OpenReplyObligations = op.Obligations
+		}
 		out = append(out, dto)
+	}
+	viewsEnabled := map[string]bool{}
+	for t, c := range companyOps {
+		viewsEnabled[t.String()] = c.Views
 	}
 	pagination.WritePaginationHeaders(w, &pagination.PageResult{Count: len(out), Limit: opts.Limit, HasMore: next != "", NextCursor: next})
 	body := map[string]any{"items": out, "has_more": next != "", "next_cursor": next, "count": len(out), "limit": opts.Limit,
-		"companies": h.companiesOf(r.Context(), hubID, actor, include["company_counts"])}
+		"companies": h.companiesOf(r.Context(), hubID, actor, include["company_counts"]), "views_enabled": viewsEnabled}
 	// The tabs' counters come with the first page only, and only when asked for (under the caller's own session, so only what RLS shows them).
 	if include["counts"] && opts.Cursor == "" {
 		if c, err := h.repo.CountHubInboxSegments(r.Context(), hubID, only, actor, h.groupViewCutoff()); err == nil {

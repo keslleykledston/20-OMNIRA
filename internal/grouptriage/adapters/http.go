@@ -64,6 +64,8 @@ func fail(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, domain.ErrDisabled), errors.Is(err, domain.ErrSubjectsDisabled), errors.Is(err, domain.ErrForbidden):
 		http.Error(w, "forbidden", http.StatusForbidden)
+	case errors.Is(err, domain.ErrCaseOpenerUnavailable):
+		http.Error(w, "the service context is not enabled", http.StatusServiceUnavailable)
 	case errors.Is(err, domain.ErrNotFound):
 		http.Error(w, "not found", http.StatusNotFound)
 	case errors.Is(err, domain.ErrNotGroup):

@@ -30,11 +30,13 @@ func (s *Store) CaseStatusInConversation(ctx context.Context, tenant, conversati
 	return status, mapErr(err)
 }
 
-// the occurrences tied to a conversation: by the origin session or by any linked session (a case can be referred to by several attendances)
+// the occurrences tied to a conversation: by the origin session, by any linked session (a case can be referred to by several attendances) or DIRECTLY (a subject opened with no session, F8/B1)
 const casesOfConversation = `c.id IN (
 	SELECT l.case_id FROM service_case_sessions l JOIN service_sessions s ON s.tenant_id = l.tenant_id AND s.id = l.session_id WHERE l.tenant_id = $1 AND s.conversation_id = $2
 	UNION
-	SELECT c2.id FROM service_cases c2 JOIN service_sessions s2 ON s2.tenant_id = c2.tenant_id AND s2.id = c2.origin_session_id WHERE c2.tenant_id = $1 AND s2.conversation_id = $2)`
+	SELECT c2.id FROM service_cases c2 JOIN service_sessions s2 ON s2.tenant_id = c2.tenant_id AND s2.id = c2.origin_session_id WHERE c2.tenant_id = $1 AND s2.conversation_id = $2
+	UNION
+	SELECT c3.id FROM service_cases c3 WHERE c3.tenant_id = $1 AND c3.conversation_id = $2)`
 
 const subjectColumns = `c.id, c.case_number, c.title, c.status, c.priority, c.classification, c.assigned_agent_id, c.assigned_team_id, c.opened_at, c.resolved_at, c.reopen_count, c.version,
 	(SELECT count(*) FROM service_case_message_links l WHERE l.tenant_id = c.tenant_id AND l.service_case_id = c.id),
@@ -153,8 +155,13 @@ func (s *Store) SLAPolicy(ctx context.Context, tenant, queue uuid.UUID) (*domain
 }
 
 // DueAfter reuses the calendar arithmetic of the queues (internal/sectors): business time on the queue's inherited calendar (queue, sector, tenant default), wall-clock otherwise.
-func (s *Store) DueAfter(ctx context.Context, tenant, queue uuid.UUID, from time.Time, d time.Duration, business bool) (time.Time, error) {
+// A caller that cannot read calendars (a Hub delegate) gets the same arithmetic on the calendar group_calendar_spec hands over for THIS conversation's queue (F8/B4); when
+// even that answers nothing the SLA stays "calendar_unavailable".
+func (s *Store) DueAfter(ctx context.Context, tenant, conversation, queue uuid.UUID, from time.Time, d time.Duration, business bool) (time.Time, error) {
 	due, err := sectorsadapters.DueAfter(ctx, s.q(ctx), tenant, queue, from, d, business)
+	if errors.Is(err, sectorsadapters.ErrNotFound) && business {
+		due, err = sectorsadapters.DueAfterForGroup(ctx, s.q(ctx), tenant, conversation, queue, from, d, business)
+	}
 	if errors.Is(err, sectorsadapters.ErrNotFound) {
 		return time.Time{}, application.ErrCalendarUnavailable
 	}

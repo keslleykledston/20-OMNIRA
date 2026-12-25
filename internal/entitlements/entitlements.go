@@ -62,6 +62,10 @@ const (
 	// reply, a draft ticket comment). It never writes, sends or opens anything: a person accepts or rejects each suggestion, with their own permissions. It spends AI budget and
 	// reads customer text, so it starts OFF and is the owner's call per company. OFF: no job is queued, nothing is analysed and the routes answer 403; manual work is unaffected.
 	GroupCopilotSubjects = "group_copilot_subjects"
+	// GroupCommunitiesInbox turns on the operational communities in the GROUPS view of the inbox (group-operations F8, ADR-0061 / ADR-0062): the optional group_by=community and
+	// community_id=<uuid>|none of the list, and the per-community summary. It also needs OMNIRA_OPERATIONAL_COMMUNITIES_ENABLED and the caller's community.read. Purely organizational:
+	// it never widens who can read a group. It changes what the list shows, so it starts OFF and is the owner's call per company. OFF: the parameters are ignored, the summary is 403.
+	GroupCommunitiesInbox = "group_communities_inbox"
 )
 
 // ErrDisabled: the company's operator has switched this capability off.
@@ -105,6 +109,8 @@ var Registry = []Capability{
 		"As rotas da central ERP do grupo (listagem por empresa/grupo/assunto, vincular chamado existente, prévia e envio confirmado: 403) e a lista de capacidades (tudo desabilitado). Abrir chamado, nota, acompanhamento, status e reconciliação de sempre não mudam; desligar não apaga vínculos nem desfaz envios.", true},
 	{GroupCopilotSubjects, "Copiloto de assuntos do grupo", "A IA lê as mensagens novas dos grupos com IA habilitada e SUGERE: ligar mensagens a um assunto, propor um novo assunto, marcar resposta pendente, resumir um assunto e rascunhar resposta ou comentário de chamado. A pessoa aceita ou rejeita cada sugestão; a IA nunca escreve, envia nem abre nada sozinha.",
 		"A fila e a análise do copiloto de grupo (nada é lido nem enviado ao provedor de IA) e as rotas de sugestões (403). A operação manual de sempre não muda; desligar não apaga sugestões nem decisões já tomadas.", true},
+	{GroupCommunitiesInbox, "Comunidades na visão de grupos", "Na aba Grupos, permite ver os grupos por comunidade operacional (ISP, cliente, projetos...) e filtrar por comunidade ou por \"sem comunidade\", com o resumo de grupos distintos, não lidas e respostas pendentes de cada uma.",
+		"Os parâmetros group_by=community e community_id da lista de conversas (ignorados com a chave desligada) e a rota de resumo por comunidade (403). Só para quem tem a permissão de ver comunidades; a lista plana de sempre não muda e nenhum grupo some: grupo sem comunidade continua localizável. Não apaga nem move nada.", true},
 }
 
 func Known(key string) bool {

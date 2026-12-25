@@ -19,18 +19,19 @@ var _ application.CaseOpener = (*CaseOpener)(nil)
 
 func NewCaseOpener(svc *servicectxapp.Service) *CaseOpener { return &CaseOpener{svc: svc} }
 
-func (o *CaseOpener) OpenCase(ctx context.Context, title string, sessionID uuid.UUID, key string) (uuid.UUID, error) {
-	res, err := o.svc.OpenCase(ctx, servicectxdomain.CaseOpenInput{Title: title, SessionID: &sessionID, IdempotencyKey: key})
+// OpenGroupCase opens the occurrence tied directly to the group conversation (no service session).
+func (o *CaseOpener) OpenGroupCase(ctx context.Context, title string, conversation uuid.UUID, key string) (uuid.UUID, bool, error) {
+	res, err := o.svc.OpenCase(ctx, servicectxdomain.CaseOpenInput{Title: title, ConversationID: &conversation, IdempotencyKey: key})
 	if err != nil {
 		switch {
 		case errors.Is(err, servicectxdomain.ErrForbidden):
-			return uuid.Nil, domain.ErrForbidden
+			return uuid.Nil, false, domain.ErrForbidden
 		case errors.Is(err, servicectxdomain.ErrNotFound):
-			return uuid.Nil, domain.ErrNotFound
+			return uuid.Nil, false, domain.ErrNotFound
 		case errors.Is(err, servicectxdomain.ErrInvalid), errors.Is(err, servicectxdomain.ErrIdempotencyMismatch):
-			return uuid.Nil, domain.ErrInvalid
+			return uuid.Nil, false, domain.ErrInvalid
 		}
-		return uuid.Nil, err
+		return uuid.Nil, false, err
 	}
-	return res.Case.ID, nil
+	return res.Case.ID, res.Replay, nil
 }

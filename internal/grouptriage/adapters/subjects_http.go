@@ -11,6 +11,7 @@ import (
 // SubjectsHandler serves the subjects of a group conversation (group-operations F5). Routes, all under /api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}:
 //
 //	GET    /subjects?status=working|all|open|investigating|waiting|resolved|closed|cancelled   conversation.read (Delegable)  the occurrences of the group with evidence count and SLA
+//	POST   /subjects  {title, origin_message_id?, evidence_message_ids?[]}   service.create (+ service.update with evidence)  201 created, 200 replay of the same Idempotency-Key
 //	GET    /subjects/{case_id}                                                                  conversation.read              one subject with its evidence
 //	GET    /subjects/{case_id}/evidence                                                         conversation.read
 //	POST   /subjects/{case_id}/evidence  {message_id, relation}                                 service.update                 201 created, 200 when it already stood
@@ -144,4 +145,34 @@ func (h *SubjectsHandler) OfMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+type createSubjectRequest struct {
+	Title              string      `json:"title"`
+	OriginMessageID    *uuid.UUID  `json:"origin_message_id"`
+	EvidenceMessageIDs []uuid.UUID `json:"evidence_message_ids"`
+}
+
+// Create: POST .../subjects. A new subject of a group WITHOUT a service session: the occurrence is tied directly to the group conversation (the lifecycle policy refuses sessions
+// in a group). Idempotency-Key makes a repeated command return the same subject (200 instead of 201).
+func (h *SubjectsHandler) Create(w http.ResponseWriter, r *http.Request) {
+	tc, conv, ok := tenantContext(w, r)
+	if !ok {
+		return
+	}
+	var req createSubjectRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	sub, created, err := h.svc.CreateSubject(r.Context(), tc, conv, application.CreateSubjectInput{Title: req.Title, OriginMessageID: req.OriginMessageID,
+		EvidenceMessageIDs: req.EvidenceMessageIDs, IdempotencyKey: r.Header.Get("Idempotency-Key")})
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, sub)
 }

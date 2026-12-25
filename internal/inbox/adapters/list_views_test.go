@@ -28,6 +28,7 @@ type viewsEnv struct {
 	clock time.Time
 	mux   *http.ServeMux
 	n     int
+	lh    *inboxadapters.InboxAPIHandler // the handler of the list route (tests that need to switch a handler option)
 }
 
 func newViewsEnv(t *testing.T, clock time.Time) *viewsEnv {
@@ -35,6 +36,7 @@ func newViewsEnv(t *testing.T, clock time.Time) *viewsEnv {
 	authz := tenancyapplication.NewAuthorizationService(tenancyadapters.NewPostgresMembershipRepository(e.app), tenancyadapters.NewPostgresTenantRepository(e.app))
 	h := inboxadapters.NewInboxAPIHandler(e.app).WithGroupConversations(true).WithClock(func() time.Time { return e.clock })
 	e.mux = http.NewServeMux()
+	e.lh = h
 	e.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/conversations", tenancyadapters.AuthorizationMiddleware(e.app, authz)(http.HandlerFunc(h.ListConversations)))
 	return e
 }

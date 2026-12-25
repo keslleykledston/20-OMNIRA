@@ -874,7 +874,7 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 		tenancyadapters.NewPostgresTenantRepository(dbPool),
 	)
 	tenantSession := tenancyadapters.AuthorizationMiddleware(dbPool, authzSvc)
-	handler := inboxadapters.NewInboxAPIHandler(dbPool).WithGroupConversations(cfg != nil && cfg.GroupConversationsEnabled)
+	handler := inboxadapters.NewInboxAPIHandler(dbPool).WithGroupConversations(cfg != nil && cfg.GroupConversationsEnabled).WithCommunities(cfg != nil && cfg.OperationalCommunitiesEnabled)
 	if cfg != nil {
 		handler = handler.WithGroupWindow(time.Duration(cfg.InboxGroupWindowHours) * time.Hour) // group-operations F2: window of "Todos" for groups
 	}
@@ -894,6 +894,9 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	// (inbox_group_views / group_reply_obligations, default OFF) and runs in the caller's own RLS session, a Hub agent's delegated one included (the real user is recorded).
 	s.mux.Handle("POST /api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/read", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(handler.MarkRead)))))
 	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/counts", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(handler.Counts)))))
+	// group-operations F8 (ADR-0061): per-community summary of the groups view. Members only (community.read is not delegable) and behind OMNIRA_OPERATIONAL_COMMUNITIES_ENABLED +
+	// the company's group_communities_inbox switch; 403 otherwise.
+	s.mux.Handle("GET /api/v1/tenants/{tenant_id}/inbox/communities/summary", authnMiddleware(tenantSession(http.HandlerFunc(handler.CommunitiesSummary))))
 	triage := grouptriageadapters.NewHandler(grouptriageapplication.NewService(grouptriageadapters.NewStore(dbPool), auditadapters.NewPostgresAuditEventRepository(dbPool)))
 	const obligations = "/api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}/reply-obligations"
 	s.mux.Handle("GET "+obligations, tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(triage.List)))))
@@ -904,9 +907,16 @@ func (s *Server) RegisterInboxHandlers(dbPool *pgxpool.Pool, cfg *config.Config)
 	s.mux.Handle("PATCH "+obligations+"/{obligation_id}", tenancyadapters.Delegable("service.create", authnMiddleware(tenantSession(http.HandlerFunc(triage.Update)))))
 	// group-operations F5 (ADR-0062): the subjects (occurrences) of a group: evidence N:N with messages, the SLA indicator per demand. Behind group_case_subjects (default OFF).
 	// Opening, assigning, resolving and reopening the occurrence are the service-cases routes, with If-Match as always.
-	subjects := grouptriageadapters.NewSubjectsHandler(grouptriageapplication.NewSubjectService(grouptriageadapters.NewStore(dbPool), auditadapters.NewPostgresAuditEventRepository(dbPool)))
+	subjectSvc := grouptriageapplication.NewSubjectService(grouptriageadapters.NewStore(dbPool), auditadapters.NewPostgresAuditEventRepository(dbPool))
+	if dbPool != nil && cfg != nil && cfg.ServiceContextEnabled {
+		// B1: a new subject is opened tied to the group conversation, without a service session, through the service module with the caller's own permissions
+		caseSvc, _, _ := servicectxadapters.Build(dbPool, servicectxadapters.Options{})
+		subjectSvc.WithCaseOpener(grouptriageadapters.NewCaseOpener(caseSvc))
+	}
+	subjects := grouptriageadapters.NewSubjectsHandler(subjectSvc)
 	const subjectsBase = "/api/v1/tenants/{tenant_id}/inbox/conversations/{conversation_id}"
 	s.mux.Handle("GET "+subjectsBase+"/subjects", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(subjects.List)))))
+	s.mux.Handle("POST "+subjectsBase+"/subjects", tenancyadapters.Delegable("service.create", authnMiddleware(tenantSession(http.HandlerFunc(subjects.Create)))))
 	s.mux.Handle("GET "+subjectsBase+"/subjects/{case_id}", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(subjects.Get)))))
 	s.mux.Handle("GET "+subjectsBase+"/subjects/{case_id}/evidence", tenancyadapters.Delegable("conversation.read", authnMiddleware(tenantSession(http.HandlerFunc(subjects.Evidence)))))
 	s.mux.Handle("POST "+subjectsBase+"/subjects/{case_id}/evidence", tenancyadapters.Delegable("service.update", authnMiddleware(tenantSession(http.HandlerFunc(subjects.AddEvidence)))))

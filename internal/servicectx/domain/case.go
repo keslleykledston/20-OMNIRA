@@ -76,19 +76,22 @@ const (
 )
 
 type Case struct {
-	ID               uuid.UUID
-	TenantID         uuid.UUID
-	CaseNumber       string
-	CaseSequence     int64
-	Title            string
-	Description      string
-	CustomerID       *uuid.UUID
-	CategoryID       *uuid.UUID
-	Priority         Priority
-	Status           CaseStatus
-	AssignedTeamID   *uuid.UUID
-	AssignedAgentID  *uuid.UUID
-	OriginSessionID  *uuid.UUID
+	ID              uuid.UUID
+	TenantID        uuid.UUID
+	CaseNumber      string
+	CaseSequence    int64
+	Title           string
+	Description     string
+	CustomerID      *uuid.UUID
+	CategoryID      *uuid.UUID
+	Priority        Priority
+	Status          CaseStatus
+	AssignedTeamID  *uuid.UUID
+	AssignedAgentID *uuid.UUID
+	OriginSessionID *uuid.UUID
+	// ConversationID is the GROUP conversation the case is tied to DIRECTLY, without a service session (group-operations F8/B1: a group has no session, ADR-0062). nil for a case
+	// born from a session. Set once at insert.
+	ConversationID   *uuid.UUID
 	Resolution       *string
 	CancelReason     *string
 	CreatedBy        *uuid.UUID
@@ -129,7 +132,9 @@ type CaseOpenInput struct {
 	AssignedTeamID  *uuid.UUID
 	AssignedAgentID *uuid.UUID
 	SessionID       *uuid.UUID // the session it was opened from (kept as the origin link)
-	IdempotencyKey  string
+	// ConversationID opens the case tied to a GROUP conversation without a session (group-operations F8/B1; the lifecycle policy refuses sessions in a group). Mutually exclusive with SessionID.
+	ConversationID *uuid.UUID
+	IdempotencyKey string
 }
 
 func (in CaseOpenInput) Normalize() (CaseOpenInput, error) {
@@ -154,10 +159,16 @@ func (in CaseOpenInput) Normalize() (CaseOpenInput, error) {
 	if out.IdempotencyKey != "" && !ValidIdempotencyKey(out.IdempotencyKey) {
 		return CaseOpenInput{}, invalid("Idempotency-Key must be 8-128 characters of letters, digits . _ : -")
 	}
+	if in.ConversationID != nil && in.SessionID != nil {
+		return CaseOpenInput{}, invalid("a case is tied to a session or to a group conversation, not both")
+	}
 	return out, nil
 }
 
 func (in CaseOpenInput) Hash() string {
+	if in.ConversationID != nil { // a different fingerprint only for the new shape: every existing receipt keeps hashing as before
+		return fingerprint("case", in.Title, in.Description, id(in.CustomerID), id(in.CategoryID), string(in.Priority), id(in.AssignedTeamID), id(in.AssignedAgentID), id(in.SessionID), "conv:"+id(in.ConversationID))
+	}
 	return fingerprint("case", in.Title, in.Description, id(in.CustomerID), id(in.CategoryID), string(in.Priority), id(in.AssignedTeamID), id(in.AssignedAgentID), id(in.SessionID))
 }
 

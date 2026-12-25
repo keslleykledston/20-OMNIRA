@@ -58,6 +58,8 @@ type ERPCentralStore interface {
 	HubStatusAllowed(ctx context.Context, tenant uuid.UUID) (bool, error)
 	// CaseInConversation: the demand exists for the caller and is tied to this conversation (origin or linked session).
 	CaseInConversation(ctx context.Context, tenant, conversation, caseID uuid.UUID) (bool, error)
+	// CaseEvidenceMessageIDs: the (non-private) messages the demand holds as evidence, oldest first, at most limit+1 (the caller sees whether it went over). Under the caller's RLS.
+	CaseEvidenceMessageIDs(ctx context.Context, tenant, caseID uuid.UUID, limit int) ([]uuid.UUID, error)
 	// TicketOfCase returns the local ticket of the demand (any status), or nil.
 	TicketOfCase(ctx context.Context, tenant, caseID uuid.UUID) (*ticketsdomain.Ticket, error)
 	// LinkedExternalIDs: which of these ERP ids are already tied to a local ticket the caller can see.

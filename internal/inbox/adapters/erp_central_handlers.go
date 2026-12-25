@@ -249,7 +249,7 @@ func (h *ERPCentralHandlers) Tickets(w http.ResponseWriter, r *http.Request) {
 	items := make([]map[string]any, 0, len(res.Items))
 	for _, t := range res.Items {
 		it := map[string]any{"external_id": t.ExternalID, "title": t.Title, "status_code": t.StatusCode, "status_label": t.StatusLabel, "assignee": strOrNil(t.Assignee),
-			"updated_at": rfc3339OrNil(t.UpdatedAt), "linked": t.Linked, "linked_elsewhere": t.LinkedElsewhere}
+			"updated_at": rfc3339OrNil(t.UpdatedAt), "linked": t.Linked, "linked_elsewhere": t.LinkedElsewhere, "crm_url": strOrNil(t.CRMURL)}
 		if t.ServiceCaseID != nil {
 			it["service_case_id"] = t.ServiceCaseID.String()
 		}
@@ -304,11 +304,15 @@ func (h *ERPCentralHandlers) LinkTicket(w http.ResponseWriter, r *http.Request) 
 }
 
 type erpWriteBody struct {
-	ServiceCaseID *uuid.UUID  `json:"service_case_id"`
-	Content       string      `json:"content"`
-	Private       *bool       `json:"private"`
-	MessageIDs    []uuid.UUID `json:"message_ids"`
-	AttachmentIDs []uuid.UUID `json:"attachment_ids"`
+	ServiceCaseID *uuid.UUID `json:"service_case_id"`
+	// SubjectID is the same demand under the name the group's screen uses (a subject IS the occurrence); when both are sent they must be the same. IncludeSubjectEvidence asks the
+	// SERVER to take the demand's evidence messages (never private notes) as the selected messages, after the ones in message_ids: the client never lists them, the preview does.
+	SubjectID              *uuid.UUID  `json:"subject_id"`
+	IncludeSubjectEvidence bool        `json:"include_subject_evidence"`
+	Content                string      `json:"content"`
+	Private                *bool       `json:"private"`
+	MessageIDs             []uuid.UUID `json:"message_ids"`
+	AttachmentIDs          []uuid.UUID `json:"attachment_ids"`
 }
 
 type erpFollowupBody struct {
@@ -318,10 +322,16 @@ type erpFollowupBody struct {
 }
 
 func (b erpWriteBody) command(tid, cid uuid.UUID) (ticketsapplication.ERPWriteCommand, bool) {
-	if b.ServiceCaseID == nil {
+	caseID := b.ServiceCaseID
+	if caseID == nil {
+		caseID = b.SubjectID
+	} else if b.SubjectID != nil && *b.SubjectID != *caseID {
 		return ticketsapplication.ERPWriteCommand{}, false
 	}
-	return ticketsapplication.ERPWriteCommand{TenantID: tid, ConversationID: cid, ServiceCaseID: *b.ServiceCaseID, Content: b.Content, Private: b.Private, MessageIDs: b.MessageIDs, AttachmentIDs: b.AttachmentIDs}, true
+	if caseID == nil {
+		return ticketsapplication.ERPWriteCommand{}, false
+	}
+	return ticketsapplication.ERPWriteCommand{TenantID: tid, ConversationID: cid, ServiceCaseID: *caseID, Content: b.Content, Private: b.Private, MessageIDs: b.MessageIDs, AttachmentIDs: b.AttachmentIDs}, true
 }
 
 // Preview — POST .../erp/preview
@@ -336,8 +346,15 @@ func (h *ERPCentralHandlers) Preview(w http.ResponseWriter, r *http.Request) {
 	}
 	cmd, ok := req.command(tid, cid)
 	if !ok {
-		erpProblem(w, http.StatusBadRequest, "invalid_request", "service_case_id is required")
+		erpProblem(w, http.StatusBadRequest, "invalid_request", "service_case_id (or subject_id) is required")
 		return
+	}
+	if req.IncludeSubjectEvidence {
+		var err error
+		if cmd, err = svc.WithSubjectEvidence(r.Context(), cmd); err != nil {
+			erpFail(w, err)
+			return
+		}
 	}
 	p, err := svc.PreviewWrite(r.Context(), cmd)
 	if err != nil {
@@ -436,8 +453,16 @@ func (h *ERPCentralHandlers) Followup(w http.ResponseWriter, r *http.Request) {
 	}
 	cmd, ok := req.command(tid, cid)
 	if !ok {
-		erpProblem(w, http.StatusBadRequest, "invalid_request", "service_case_id is required")
+		erpProblem(w, http.StatusBadRequest, "invalid_request", "service_case_id (or subject_id) is required")
 		return
+	}
+	if req.IncludeSubjectEvidence {
+		// the same resolution the preview made: if the evidence changed since, the payload hash differs and the confirmation is refused (409 confirmation_mismatch)
+		if cmd, err = svc.WithSubjectEvidence(r.Context(), cmd); err != nil {
+			erpFail(w, err)
+			return
+		}
+		req.MessageIDs = cmd.MessageIDs
 	}
 	conf, err := svc.ConfirmWrite(r.Context(), ticketsapplication.ERPConfirmCommand{ERPWriteCommand: cmd, Token: req.ConfirmationToken, IdempotencyKey: key})
 	if err != nil {
@@ -453,7 +478,7 @@ func (h *ERPCentralHandlers) Followup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	inner, _ := json.Marshal(map[string]any{"content": req.Content, "private": req.Private, "message_ids": req.MessageIDs, "attachment_ids": req.AttachmentIDs,
-		"idempotency_key": key, "service_case_id": req.ServiceCaseID})
+		"idempotency_key": key, "service_case_id": cmd.ServiceCaseID})
 	r2 := r.Clone(r.Context())
 	r2.Body = io.NopCloser(bytes.NewReader(inner))
 	r2.Header.Set("Idempotency-Key", key)

@@ -59,6 +59,46 @@ type ERPWriteCommand struct {
 	AttachmentIDs  []uuid.UUID
 }
 
+// WithSubjectEvidence resolves "include the subject's evidence" ON THE SERVER: the (non-private) messages the demand holds as evidence, oldest first, merged after the ones the
+// person already selected (no duplicates). The client never names them, and the preview lists every one. The same doors as the write run first (tenant, ticket.update, the
+// demand of THIS conversation); more than MaxFollowupMessages in all is refused (ErrFollowupInvalid), never silently cut.
+func (s *ERPCentralService) WithSubjectEvidence(ctx context.Context, cmd ERPWriteCommand) (ERPWriteCommand, error) {
+	tc, err := s.enter(ctx, cmd.TenantID, cmd.ConversationID)
+	if err != nil {
+		return cmd, err
+	}
+	if err := s.require(ctx, tc, PermissionTicketUpdate); err != nil {
+		return cmd, err
+	}
+	inConv, err := s.store.CaseInConversation(ctx, cmd.TenantID, cmd.ConversationID, cmd.ServiceCaseID)
+	if err != nil {
+		return cmd, err
+	}
+	if !inConv {
+		return cmd, ports.ErrCaseNotInConversation
+	}
+	ids, err := s.store.CaseEvidenceMessageIDs(ctx, cmd.TenantID, cmd.ServiceCaseID, MaxFollowupMessages)
+	if err != nil {
+		return cmd, err
+	}
+	merged := append([]uuid.UUID{}, cmd.MessageIDs...)
+	seen := map[uuid.UUID]bool{}
+	for _, id := range merged {
+		seen[id] = true
+	}
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			merged = append(merged, id)
+		}
+	}
+	if len(merged) > MaxFollowupMessages {
+		return cmd, ErrFollowupInvalid
+	}
+	cmd.MessageIDs = merged
+	return cmd, nil
+}
+
 // ERPPreviewFile is one file the write would attach.
 type ERPPreviewFile struct {
 	MessageID uuid.UUID
