@@ -520,6 +520,7 @@ func TestProjector_FailedSendDoesNotMoveLastActivity(t *testing.T) {
 	a := f.tenant("A", f.hub)
 	conv := f.conversation(a, &a.queue1)
 	f.message(a, conv, "inbound", 600*time.Second) // the last VALID message: ~600s ago
+	f.exec(`INSERT INTO tenant_entitlements (tenant_id, capability, enabled) VALUES ($1, 'inbox_group_views', true)`, a.id) // the rule is the company's switch
 	f.exec(`INSERT INTO messages (tenant_id, conversation_id, direction, message_type, body, status, created_at) VALUES ($1, $2, 'outbound', 'text', 'falhou', 'failed', now() - interval '10 seconds')`, a.id, conv)
 	f.reconcile()
 	ago := func() float64 {

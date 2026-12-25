@@ -152,9 +152,13 @@ func TestReviewC6_FailedSendDoesNotRepositionTheConversation(t *testing.T) {
 	a, b := e.indiv(tenant, "A"), e.indiv(tenant, "B")
 	e.msg(tenant, a, "inbound", "text", now.Add(-3*time.Hour))
 	e.msg(tenant, b, "inbound", "text", now.Add(-2*time.Hour))
+	e.flags(tenant, "inbox_group_views")
 	e.order(tenant, ana, "", b, a)
 
 	e.exec(`INSERT INTO messages(tenant_id,conversation_id,direction,message_type,body,status,created_at) VALUES($1,$2,'outbound','text','falhou','failed',$3)`, tenant, a, now.Add(-time.Hour))
+	e.flags(tenant)
+	e.order(tenant, ana, "", a, b) // switch OFF: the list is what it always was (the failed send still counts)
+	e.flags(tenant, "inbox_group_views")
 	e.order(tenant, ana, "", b, a) // A did not move
 	if code, body := e.call(ana, "GET", base(tenant)+"/conversations", nil); code != 200 || contains(string(body), "falhou") {
 		t.Fatalf("the failed send became the last message: %d %s", code, body)

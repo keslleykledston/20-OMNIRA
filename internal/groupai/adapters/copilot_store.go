@@ -512,7 +512,8 @@ func (s *CopilotStore) Commit(ctx context.Context, cm application.CopilotCommit)
 			    AND (m.id = ANY($3::uuid[]) OR w0.analyzed_ids @> to_jsonb(m.id::text)))
 			UPDATE group_copilot_watermarks w SET
 			  analyzed_ids = COALESCE((SELECT jsonb_agg(c.id::text ORDER BY c.rn) FROM cand c WHERE c.rn <= %[2]d), '[]'::jsonb),
-			  analyzed_floor = CASE WHEN EXISTS (SELECT 1 FROM cand WHERE rn > %[2]d) THEN (SELECT c.created_at FROM cand c WHERE c.rn = %[2]d) END
+			  -- the floor only moves forward: once ids were dropped from the set, the messages behind it stay out of the window for good
+			  analyzed_floor = CASE WHEN EXISTS (SELECT 1 FROM cand WHERE rn > %[2]d) THEN (SELECT c.created_at FROM cand c WHERE c.rn = %[2]d) ELSE w.analyzed_floor END
 			WHERE w.tenant_id = $1 AND w.conversation_id = $2`, copilotOverlap, copilotAnalyzedCap), t, conv, cm.Analyzed); err != nil {
 			return err
 		}

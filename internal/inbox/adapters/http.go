@@ -399,6 +399,12 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 	// JIT-compiling ~870 functions per page at 10k open conversations; with JIT off the same handler answers in ~0.76 s (docs/perf/RLS-BENCHMARK.md).
 	// Transaction-local, best effort.
 	_, _ = platformdb.QuerierFromContext(r.Context(), h.pool).Exec(r.Context(), `SELECT set_config('jit', 'off', true)`)
+	// P03: a send that failed never reached the customer, so it does not reposition the conversation. Behind inbox_group_views like the rest of the new ordering rules:
+	// with the switch OFF the list (individual attendances included) is exactly what it was.
+	lastValidSQL := ""
+	if flags.Views {
+		lastValidSQL = "AND NOT (m.direction='outbound' AND m.status='failed')"
+	}
 	rows, err := platformdb.QuerierFromContext(r.Context(), h.pool).Query(r.Context(), `
 		SELECT c.id,c.contact_id,c.channel_connection_id,c.status,c.title,c.assigned_to_user_id,c.queue_id,
 		       `+displayNameSQL+`,coalesce(co.phone_e164,''),t.status,t.priority,c.crm_contact_id,c.created_at,c.updated_at,
@@ -418,7 +424,7 @@ func (h *InboxAPIHandler) ListConversations(w http.ResponseWriter, r *http.Reque
 			ORDER BY tk.topic_scoped ASC, tk.created_at DESC LIMIT 1) t ON true
 		LEFT JOIN LATERAL (SELECT m.direction,m.message_type,m.body,m.created_at FROM messages m
 			WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND NOT m.private
-			  AND NOT (m.direction='outbound' AND m.status='failed') -- a send that failed never reached the customer: it does not reposition the conversation (P03)
+			  `+lastValidSQL+`
 			ORDER BY m.created_at DESC,m.id DESC LIMIT 1) lm ON true
 		LEFT JOIN LATERAL (SELECT min(m.created_at) AS since FROM messages m
 			WHERE lm.direction='inbound' AND m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND m.direction='inbound'
