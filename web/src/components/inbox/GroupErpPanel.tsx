@@ -122,7 +122,6 @@ export default function GroupErpPanel({ conversationId }: { conversationId: stri
             })}
           </div>
           <label className="ml-auto flex items-center gap-1 text-xs text-text-secondary">
-            <span className="sr-only">Situação dos chamados</span>
             <select className={FIELD} aria-label="Situação dos chamados" value={status} onChange={(e) => setStatus(e.target.value as 'open' | 'history')}>
               <option value="open">Abertos</option>
               <option value="history">Histórico</option>
