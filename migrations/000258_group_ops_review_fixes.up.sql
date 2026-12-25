@@ -42,6 +42,14 @@ BEGIN
           OR EXISTS (SELECT 1 FROM public.hub_reach() r WHERE r.tenant_id = p_tenant)) THEN
     RETURN;
   END IF;
+  -- the caller proves the question is theirs to ask: they hold the intent of THIS token for exactly this operation (an intent is only created by a preview, which runs under the
+  -- caller's own view of the conversation). Without it nothing is answered: knowing the ids of a conversation one cannot see reveals no state and no attempt id.
+  IF NOT public.is_system_admin() AND NOT EXISTS (
+       SELECT 1 FROM public.erp_write_intents o
+        WHERE o.tenant_id = p_tenant AND o.conversation_id = p_conversation AND o.external_ticket_id = p_external AND o.payload_hash = p_payload_hash
+          AND o.token_hash = p_token_hash AND o.user_id = public.current_user_id()) THEN
+    RETURN;
+  END IF;
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('erp-equivalent-write|' || p_tenant::text || '|' || p_conversation::text || '|' || p_external || '|' || p_payload_hash, 0));
   RETURN QUERY
   SELECT x.st, x.aid FROM (
